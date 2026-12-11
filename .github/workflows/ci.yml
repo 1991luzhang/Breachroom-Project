@@ -1,0 +1,40 @@
+name: Breachroom CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies from bun.lock
+        run: bun install --frozen-lockfile
+
+      - name: TypeScript typecheck
+        run: bun run lint
+
+      - name: Audit Firestore security rules
+        run: bun run lint:rules
+
+      - name: Run automated security & regression tests
+        run: bun run test
+
+      - name: Build production client and server bundles
+        run: bun run build
+
+      - name: Run dependency security audit
+        run: bun audit --audit-level=high

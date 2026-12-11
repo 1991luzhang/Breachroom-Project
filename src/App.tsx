@@ -1,32 +1,47 @@
 import { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Award,
   CheckCircle2,
   Lock,
+  LogIn,
+  LogOut,
   RotateCcw,
   Shield,
   Sparkles,
   Unlock,
+  UserCheck,
 } from 'lucide-react';
 import { AchievementsView } from './components/AchievementsView';
+import { AuthModal } from './components/AuthModal';
 import { DynamicChallengeWorkspace } from './components/DynamicChallengeWorkspace';
 import { LeaderboardView } from './components/LeaderboardView';
 import { RoomWorkspace } from './components/RoomWorkspace';
 import { ThreatFeedView } from './components/ThreatFeedView';
+import { useAuth } from './contexts/AuthContext';
 import { ACHIEVEMENTS, HERO_VAULT_IMAGE, ROOMS } from './data/levels';
 import type { Difficulty, PlayerProgress } from './types/game';
+import {
+  syncCampaignSummaryToFirestore,
+  syncRoomCompletionToFirestore,
+  syncUserProfileToFirestore,
+} from './utils/firestoreSync';
 import { soundFX } from './utils/sound';
 import {
   computeSummaryStats,
+  fetchAccountProgress,
   loadProgress,
+  markServerIntelRead,
+  migrateLocalProgressToServer,
+  recordServerRoomCompletion,
   saveProgress,
-  submitLeaderboardScore,
 } from './utils/storage';
 
 type NavTab = 'rooms' | 'intel' | 'achievements' | 'leaderboard';
 
 export default function App() {
+  const { authReady, user, getFreshToken, signOutUser } = useAuth();
   const [progress, setProgress] = useState<PlayerProgress>(() => loadProgress());
   const [activeTab, setActiveTab] = useState<NavTab>('rooms');
   const [gameMode, setGameMode] = useState<'campaign' | 'dynamic'>('campaign');
@@ -35,6 +50,9 @@ export default function App() {
   const [practiceUnlockAll, setPracticeUnlockAll] = useState(false);
   const [heroImgFailed, setHeroImgFailed] = useState(false);
   const [toastAchievement, setToastAchievement] = useState<string | null>(null);
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [migrationError, setMigrationError] = useState<string | null>(null);
+  const [migrationNotice, setMigrationNotice] = useState<string | null>(null);
 
   useEffect(() => {
     soundFX.setMuted(progress.muted);
@@ -46,6 +64,90 @@ export default function App() {
     const timer = window.setTimeout(() => setToastAchievement(null), 4500);
     return () => window.clearTimeout(timer);
   }, [toastAchievement]);
+
+  // Synchronize signed-in account progress & safely migrate local guest progress once
+  useEffect(() => {
+    if (!authReady || !user) return;
+
+    let cancelled = false;
+    const syncAccount = async () => {
+      try {
+        setMigrationError(null);
+        const token = await getFreshToken();
+        if (!token || cancelled) return;
+
+        const { progress: serverProgress } = await fetchAccountProgress(token);
+        if (cancelled) return;
+
+        const localSnapshot = loadProgress();
+        const hasLocalData =
+          Object.keys(localSnapshot.completedRooms).length > 0 ||
+          localSnapshot.readIntelIds.length > 0;
+
+        let authoritative = serverProgress;
+        if (hasLocalData && !serverProgress.migratedLocalAt) {
+          const migrated = await migrateLocalProgressToServer(localSnapshot, token);
+          if (cancelled) return;
+          authoritative = migrated.progress;
+          if (migrated.importedRoomsCount > 0) {
+            setMigrationNotice(
+              `Synced ${migrated.importedRoomsCount} local room completion${
+                migrated.importedRoomsCount > 1 ? 's' : ''
+              } to your verified account.`
+            );
+          }
+        }
+
+        // Sync user profile and campaign summary cleanly to Firestore when emailVerified
+        await syncUserProfileToFirestore(user, authoritative.callsign || localSnapshot.callsign).catch(
+          () => {}
+        );
+        await syncCampaignSummaryToFirestore(user, {
+          readIntelIds: authoritative.readIntelIds,
+          unlockedAchievements: authoritative.unlockedAchievements,
+          muted: localSnapshot.muted,
+        }).catch(() => {});
+
+        for (const rec of Object.values(authoritative.completedRooms)) {
+          await syncRoomCompletionToFirestore(user, rec).catch(() => {});
+        }
+
+        if (!cancelled) {
+          setProgress((prev) => ({
+            ...prev,
+            callsign: authoritative.callsign || prev.callsign,
+            completedRooms:
+              Object.keys(authoritative.completedRooms).length > 0
+                ? authoritative.completedRooms
+                : prev.completedRooms,
+            unlockedAchievements: Array.from(
+              new Set([
+                ...authoritative.unlockedAchievements,
+                ...(Object.keys(authoritative.completedRooms).length > 0
+                  ? []
+                  : prev.unlockedAchievements),
+              ])
+            ),
+            readIntelIds: Array.from(
+              new Set([...prev.readIntelIds, ...authoritative.readIntelIds])
+            ),
+          }));
+        }
+      } catch {
+        if (!cancelled) {
+          // Preserve local progress cleanly on migration/sync failure
+          setMigrationError(
+            'Unable to sync your local progress to the server right now. Your local progress remains safely stored in this browser.'
+          );
+        }
+      }
+    };
+
+    void syncAccount();
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user?.uid, getFreshToken]);
 
   const stats = computeSummaryStats(progress);
 
@@ -115,6 +217,21 @@ export default function App() {
         soundFX.achievement();
         setToastAchievement(newlyUnlocked[0]);
       }
+
+      if (user) {
+        void (async () => {
+          const token = await getFreshToken();
+          if (token) {
+            await markServerIntelRead(intelId, token).catch(() => {});
+          }
+          await syncCampaignSummaryToFirestore(user, {
+            readIntelIds: updated.readIntelIds,
+            unlockedAchievements: updated.unlockedAchievements,
+            muted: updated.muted,
+          }).catch(() => {});
+        })();
+      }
+
       return updated;
     });
   };
@@ -154,8 +271,28 @@ export default function App() {
         setToastAchievement(newlyUnlocked[0]);
       }
 
-      if (updated.callsign.trim().length >= 2) {
-        submitLeaderboardScore(updated).catch(() => {});
+      if (user) {
+        void (async () => {
+          const token = await getFreshToken();
+          if (token) {
+            await recordServerRoomCompletion(
+              {
+                roomId: result.roomId,
+                elapsedSeconds: result.elapsedSeconds,
+                hintsUsed: result.hintsUsed,
+                mistakes: result.mistakes,
+                callsign: updated.callsign,
+              },
+              token
+            ).catch(() => {});
+          }
+          await syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
+          await syncCampaignSummaryToFirestore(user, {
+            readIntelIds: updated.readIntelIds,
+            unlockedAchievements: updated.unlockedAchievements,
+            muted: updated.muted,
+          }).catch(() => {});
+        })();
       }
 
       return updated;
@@ -181,7 +318,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col">
       <header className="sticky top-0 z-30 bg-[#0B1120]/95 backdrop-blur border-b border-slate-800/90">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
           <button
             type="button"
             onClick={() => {
@@ -195,7 +332,7 @@ export default function App() {
             Breachroom
           </button>
 
-          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+          <nav className="hidden md:flex items-center gap-6 text-sm font-medium">
             <button
               type="button"
               onClick={() => {
@@ -257,22 +394,54 @@ export default function App() {
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              setGameMode('campaign');
-              setActiveTab('rooms');
-              setActiveRoomId(highestUnlockedRoom);
-            }}
-            className="px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            {stats.roomsCleared === 0
-              ? 'Start Room 01'
-              : stats.roomsCleared < 10
-              ? `Continue Room ${String(highestUnlockedRoom).padStart(2, '0')}`
-              : 'Replay Room 10'}
-          </button>
+          <div className="flex items-center gap-2.5 shrink-0">
+            {user ? (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  void signOutUser();
+                }}
+                title={user.email || 'Signed in operator'}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="hidden sm:inline max-w-[110px] truncate">
+                  {progress.callsign || user.displayName || 'Account'}
+                </span>
+                <LogOut className="w-3.5 h-3.5 text-slate-400" />
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setAuthModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5 text-sky-400" />
+                Sign In
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setGameMode('campaign');
+                setActiveTab('rooms');
+                setActiveRoomId(highestUnlockedRoom);
+              }}
+              className="px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              {stats.roomsCleared === 0
+                ? 'Start Room 01'
+                : stats.roomsCleared < 10
+                ? `Continue Room ${String(highestUnlockedRoom).padStart(2, '0')}`
+                : 'Replay Room 10'}
+            </button>
+          </div>
         </div>
 
         <nav className="md:hidden border-t border-slate-800/80 px-4 py-2 flex items-center justify-between gap-3 overflow-x-auto text-xs font-medium">
@@ -337,6 +506,38 @@ export default function App() {
       </header>
 
       <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+        {migrationError && (
+          <div className="mb-6 flex items-center justify-between gap-3 p-3.5 rounded-lg border bg-amber-950/40 border-amber-800/80 text-amber-200 text-xs">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>{migrationError}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMigrationError(null)}
+              className="text-amber-300 hover:text-amber-100 font-semibold shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {migrationNotice && (
+          <div className="mb-6 flex items-center justify-between gap-3 p-3.5 rounded-lg border bg-emerald-950/30 border-emerald-800/70 text-emerald-200 text-xs">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <span>{migrationNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMigrationNotice(null)}
+              className="text-emerald-300 hover:text-emerald-100 font-semibold shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {activeRoom ? (
           <RoomWorkspace
             room={activeRoom}
@@ -370,6 +571,7 @@ export default function App() {
             onUpdateCallsign={(callsign) =>
               setProgress((prev) => ({ ...prev, callsign }))
             }
+            onRequestSignIn={() => setAuthModalOpen(true)}
           />
         ) : gameMode === 'dynamic' ? (
           <DynamicChallengeWorkspace
@@ -378,6 +580,7 @@ export default function App() {
               setProgress((prev) => ({ ...prev, muted: !prev.muted }))
             }
             onBackHome={() => setGameMode('campaign')}
+            onRequestSignIn={() => setAuthModalOpen(true)}
           />
         ) : (
           <div className="space-y-10">
@@ -480,7 +683,7 @@ export default function App() {
                     <span className="text-xs font-medium text-sky-300">Active View</span>
                   </div>
                   <p className="text-sm text-slate-300 leading-relaxed">
-                    Progress through all 10 curated interactive escape rooms—earning achievements, reading Threat Feed dossiers, and climbing the global leaderboard.
+                    Progress through all 10 curated interactive escape rooms—earning achievements, reading Threat Feed dossiers, and climbing the verified global leaderboard.
                   </p>
                 </div>
                 <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-3">
@@ -683,6 +886,8 @@ export default function App() {
           <span>10 Progressive Rooms · Grounded in MITRE ATT&amp;CK &amp; Real Threat Feeds</span>
         </div>
       </footer>
+
+      <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
 
       {toastAchievement && (
         <div className="fixed bottom-5 right-5 z-40 max-w-sm bg-slate-900 border border-sky-500/70 rounded-xl p-4 shadow-xl flex items-center gap-3">

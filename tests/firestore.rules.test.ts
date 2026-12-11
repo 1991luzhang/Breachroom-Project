@@ -1,0 +1,51 @@
+import fs from 'fs';
+import path from 'path';
+import { describe, expect, it } from 'vitest';
+
+const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+const blueprintPath = path.resolve(process.cwd(), 'firebase-blueprint.json');
+const rulesContent = fs.readFileSync(rulesPath, 'utf-8');
+const blueprint = JSON.parse(fs.readFileSync(blueprintPath, 'utf-8')) as {
+  firestore: Record<string, unknown>;
+};
+
+describe('Firestore Security Rules & Blueprint Invariants', () => {
+  it('enforces rules_version 2 and default-deny safety net', () => {
+    expect(rulesContent).toContain("rules_version = '2';");
+    expect(rulesContent).toMatch(/match \/\{document=\*\*\}[\s\S]*allow read, write: if false;/);
+  });
+
+  it('defines a rule block for every collection in firebase-blueprint.json', () => {
+    const collectionPaths = Object.keys(blueprint.firestore);
+    expect(collectionPaths.length).toBeGreaterThanOrEqual(8);
+    expect(rulesContent).toContain('match /users/{userId}');
+    expect(rulesContent).toContain('match /private/{docId}');
+    expect(rulesContent).toContain('match /progress/{progressId}');
+    expect(rulesContent).toContain('match /rooms/{roomId}');
+    expect(rulesContent).toContain('match /leaderboard/{userId}');
+    expect(rulesContent).toContain('match /entitlements/{userId}');
+    expect(rulesContent).toContain('match /dynamicSessions/{sessionId}');
+    expect(rulesContent).toContain('match /privateCriteria/{sessionId}');
+    expect(rulesContent).toContain('match /usageQuotas/{quotaId}');
+  });
+
+  it('denies all client reads and writes to private criteria, dynamic sessions, and usage quotas', () => {
+    expect(rulesContent).toMatch(/match \/dynamicSessions\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/privateCriteria\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/usageQuotas\/\{quotaId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/rateLimits\/\{bucketId\}\s*\{\s*allow read, write: if false;\s*\}/);
+  });
+
+  it('blocks client writes to leaderboard and entitlements', () => {
+    expect(rulesContent).toMatch(/match \/leaderboard\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
+    expect(rulesContent).toMatch(/match \/entitlements\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
+  });
+
+  it('requires email_verified, strict keys, request.time timestamps, and owner UID immutability', () => {
+    expect(rulesContent).toContain('request.auth.token.email_verified == true');
+    expect(rulesContent).toContain('data.keys().hasOnly(');
+    expect(rulesContent).toContain('affectedKeys().hasOnly(');
+    expect(rulesContent).toContain('incoming().uid == existing().uid');
+    expect(rulesContent).toContain('request.time');
+  });
+});

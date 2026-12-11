@@ -1,0 +1,232 @@
+{
+  "entities": {
+    "UserPublicProfile": {
+      "title": "UserPublicProfile",
+      "description": "Publicly non-PII user profile summary keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "callsign": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 24,
+          "pattern": "^[a-zA-Z0-9 _.-]{2,24}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "callsign", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "PII-isolated private user metadata (email, migration marker) readable only by owner.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 254
+        },
+        "migratedLocalAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "createdAt", "updatedAt"]
+    },
+    "CampaignProgressSummary": {
+      "title": "CampaignProgressSummary",
+      "description": "User campaign progress aggregate including intel reviewed and unlocked achievements.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "readIntelIds": {
+          "type": "array",
+          "description": "Bounded list of reviewed threat intel IDs (max 10)."
+        },
+        "unlockedAchievements": {
+          "type": "array",
+          "description": "Bounded list of unlocked achievement IDs (max 12)."
+        },
+        "muted": {
+          "type": "boolean"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "readIntelIds", "unlockedAchievements", "updatedAt"]
+    },
+    "RoomCompletion": {
+      "title": "RoomCompletion",
+      "description": "Per-room campaign completion record stored under users/{userId}/rooms/{roomId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "integer"
+        },
+        "bestScore": {
+          "type": "integer"
+        },
+        "bestTimeSeconds": {
+          "type": "integer"
+        },
+        "hintsUsed": {
+          "type": "integer"
+        },
+        "attempts": {
+          "type": "integer"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "roomId", "bestScore", "bestTimeSeconds", "hintsUsed", "attempts", "completedAt"]
+    },
+    "DynamicChallengeSession": {
+      "title": "DynamicChallengeSession",
+      "description": "Server-only dynamic AI challenge session with atomic grading state machine.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["active", "grading", "completed", "failed"] },
+        "hintsRevealed": { "type": "integer" },
+        "expiresAt": { "type": "integer" }
+      },
+      "required": ["sessionId", "ownerId", "status", "hintsRevealed", "expiresAt"]
+    },
+    "PrivateChallengeCriteria": {
+      "title": "PrivateChallengeCriteria",
+      "description": "Server-only expected answers and private evaluation rubrics; never client-readable.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "expectedAnswer": { "type": "string", "maxLength": 2000 },
+        "evaluationCriteria": { "type": "array" },
+        "explanation": { "type": "string", "maxLength": 2000 }
+      },
+      "required": ["sessionId", "expectedAnswer", "evaluationCriteria", "explanation"]
+    },
+    "UsageQuota": {
+      "title": "UsageQuota",
+      "description": "Server-only distributed daily/monthly Gemini usage counters.",
+      "type": "object",
+      "properties": {
+        "subjectKey": { "type": "string", "maxLength": 160 },
+        "dailyDate": { "type": "string", "maxLength": 10 },
+        "dailyCount": { "type": "integer" },
+        "monthlyDate": { "type": "string", "maxLength": 7 },
+        "monthlyCount": { "type": "integer" },
+        "totalTokens": { "type": "integer" }
+      },
+      "required": ["subjectKey", "dailyDate", "dailyCount", "monthlyDate", "monthlyCount"]
+    },
+    "LeaderboardRecord": {
+      "title": "LeaderboardRecord",
+      "description": "Server-verified global leaderboard ranking record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "callsign": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[a-zA-Z0-9 _.-]{2,24}$" },
+        "score": { "type": "integer" },
+        "roomsCleared": { "type": "integer" },
+        "totalTimeSeconds": { "type": "integer" },
+        "hintsUsed": { "type": "integer" },
+        "achievementsUnlocked": { "type": "integer" },
+        "verified": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "callsign", "score", "roomsCleared", "totalTimeSeconds", "verified", "updatedAt"]
+    },
+    "SubscriptionEntitlement": {
+      "title": "SubscriptionEntitlement",
+      "description": "Server-controlled user subscription entitlement record (future Stripe readiness).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "tier": { "type": "string", "enum": ["free", "pro"] },
+        "status": { "type": "string", "enum": ["active", "trialing", "past_due", "canceled", "expired"] },
+        "currentPeriodEnd": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "tier", "status", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublicProfile" },
+      "description": "User public profile summary (callsign only, no PII)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII profile record accessible strictly by owner."
+    },
+    "/users/{userId}/progress/{progressId}": {
+      "schema": { "$ref": "#/entities/CampaignProgressSummary" },
+      "description": "User campaign aggregate progress and intel/achievements."
+    },
+    "/users/{userId}/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/RoomCompletion" },
+      "description": "Per-room completion stats for rooms 1..10."
+    },
+    "/dynamicSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/DynamicChallengeSession" },
+      "description": "Server-only dynamic challenge sessions (no client access)."
+    },
+    "/privateCriteria/{sessionId}": {
+      "schema": { "$ref": "#/entities/PrivateChallengeCriteria" },
+      "description": "Server-only private grading rubrics and expected answers (no client access)."
+    },
+    "/usageQuotas/{quotaId}": {
+      "schema": { "$ref": "#/entities/UsageQuota" },
+      "description": "Server-only Gemini rate/quota counters (no client access)."
+    },
+    "/leaderboard/{userId}": {
+      "schema": { "$ref": "#/entities/LeaderboardRecord" },
+      "description": "Publicly readable, server-written verified global leaderboard."
+    },
+    "/entitlements/{userId}": {
+      "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
+      "description": "Owner-readable, server-only writable subscription entitlement records."
+    }
+  }
+}

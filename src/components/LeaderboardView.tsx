@@ -1,21 +1,34 @@
 import { useEffect, useState } from 'react';
-import { AlertTriangle, RefreshCw, Trophy, Upload } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, LogIn, RefreshCw, ShieldCheck, Trophy, Upload } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import type { LeaderboardEntry, PlayerProgress } from '../types/game';
 import { soundFX } from '../utils/sound';
-import { computeSummaryStats, fetchLeaderboard, submitLeaderboardScore } from '../utils/storage';
+import {
+  computeSummaryStats,
+  fetchLeaderboard,
+  publishCallsignToLeaderboard,
+} from '../utils/storage';
+
+const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
 
 interface Props {
   progress: PlayerProgress;
   onUpdateCallsign: (callsign: string) => void;
+  onRequestSignIn: () => void;
 }
 
-export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
+export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }: Props) {
+  const { user, getFreshToken } = useAuth();
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [callsignInput, setCallsignInput] = useState(progress.callsign);
+
+  useEffect(() => {
+    setCallsignInput(progress.callsign);
+  }, [progress.callsign]);
 
   const stats = computeSummaryStats(progress);
 
@@ -33,7 +46,7 @@ export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
   };
 
   useEffect(() => {
-    loadEntries();
+    void loadEntries();
   }, []);
 
   const formatTime = (seconds: number) => {
@@ -44,10 +57,15 @@ export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
 
   const handleSubmitRun = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user) {
+      onRequestSignIn();
+      return;
+    }
+
     const trimmed = callsignInput.trim();
-    if (trimmed.length < 2 || trimmed.length > 24) {
+    if (!CALLSIGN_REGEX.test(trimmed)) {
       soundFX.error();
-      setError('Enter a callsign between 2 and 24 characters to publish your score.');
+      setError('Callsign must be 2–24 characters using letters, numbers, spaces, "_", ".", or "-".');
       return;
     }
 
@@ -58,13 +76,21 @@ export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
     setStatusMessage(null);
 
     try {
-      const result = await submitLeaderboardScore({ ...progress, callsign: trimmed });
+      const token = await getFreshToken();
+      if (!token) {
+        throw new Error('Sign in session expired. Please sign in again.');
+      }
+      const result = await publishCallsignToLeaderboard(trimmed, token);
       setEntries(result.entries);
-      setStatusMessage(`Score published. Current Global Rank: #${result.rank}`);
+      setStatusMessage(
+        result.rank
+          ? `Verified callsign published. Current Global Rank: #${result.rank}`
+          : 'Verified callsign saved. Complete a room to claim a global rank.'
+      );
       soundFX.achievement();
     } catch (err) {
       soundFX.error();
-      setError(err instanceof Error ? err.message : 'Failed to publish score.');
+      setError(err instanceof Error ? err.message : 'Failed to publish verified callsign.');
     } finally {
       setSubmitting(false);
     }
@@ -74,9 +100,13 @@ export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
     <div className="space-y-6">
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-800">
         <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Server-Verified Campaign Rankings</span>
+          </div>
           <h1 className="text-3xl font-bold text-slate-100">Global Leaderboard</h1>
           <p className="text-sm text-slate-400">
-            Rankings are sorted by rooms cleared, cumulative score, and fastest total escape time.
+            Rankings are calculated server-side from verified account completions—sorted by rooms cleared, cumulative score, and fastest total escape time.
           </p>
         </div>
 
@@ -84,7 +114,7 @@ export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
           type="button"
           onClick={() => {
             soundFX.click();
-            loadEntries();
+            void loadEntries();
           }}
           className="inline-flex items-center gap-2 px-4 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
@@ -116,24 +146,40 @@ export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
           </div>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
-          <input
-            type="text"
-            value={callsignInput}
-            onChange={(e) => setCallsignInput(e.target.value)}
-            maxLength={24}
-            placeholder="Analyst callsign..."
-            className="px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
-          />
-          <button
-            type="submit"
-            disabled={submitting}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Upload className="w-4 h-4" />
-            {submitting ? 'Publishing...' : 'Publish Score'}
-          </button>
-        </div>
+        {user ? (
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 shrink-0">
+            <input
+              type="text"
+              value={callsignInput}
+              onChange={(e) => setCallsignInput(e.target.value)}
+              maxLength={24}
+              placeholder="Verified callsign..."
+              className="px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
+            />
+            <button
+              type="submit"
+              disabled={submitting}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Upload className="w-4 h-4" />
+              {submitting ? 'Publishing...' : 'Publish Verified Callsign'}
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
+            <span className="text-xs text-slate-400">
+              Guest stats are local-only until verified by signing in.
+            </span>
+            <button
+              type="button"
+              onClick={onRequestSignIn}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-4 h-4" />
+              Sign In to Publish
+            </button>
+          </div>
+        )}
       </form>
 
       {error && (
@@ -156,9 +202,9 @@ export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
         ) : entries.length === 0 ? (
           <div className="p-10 text-center space-y-2">
             <Trophy className="w-8 h-8 text-slate-600 mx-auto" />
-            <p className="text-sm font-medium text-slate-200">No runs published yet</p>
+            <p className="text-sm font-medium text-slate-200">No verified runs published yet</p>
             <p className="text-xs text-slate-400">
-              Clear any room and publish your analyst callsign above to claim Rank #1 on the global board.
+              Sign in, clear campaign rooms, and publish your analyst callsign above to claim Rank #1 on the verified global board.
             </p>
           </div>
         ) : (
@@ -177,13 +223,22 @@ export function LeaderboardView({ progress, onUpdateCallsign }: Props) {
               </thead>
               <tbody className="divide-y divide-slate-800/70">
                 {entries.map((entry, idx) => {
-                  const isYou = entry.playerId === progress.playerId;
+                  const rowKey = entry.uid || entry.playerId || `${entry.callsign}-${idx}`;
+                  const isYou = Boolean(user?.uid && entry.uid === user.uid);
                   return (
-                    <tr key={entry.playerId} className={isYou ? 'bg-sky-950/30' : 'hover:bg-slate-800/30'}>
+                    <tr key={rowKey} className={isYou ? 'bg-sky-950/30' : 'hover:bg-slate-800/30'}>
                       <td className="py-3 px-4 font-mono text-slate-300 tabular-nums">#{idx + 1}</td>
                       <td className="py-3 px-4 font-medium text-slate-100">
-                        {entry.callsign}
-                        {isYou && <span className="ml-2 text-xs text-sky-400">(You)</span>}
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>{entry.callsign}</span>
+                          {entry.verified && (
+                            <CheckCircle2
+                              className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                              aria-label="Verified score"
+                            />
+                          )}
+                          {isYou && <span className="text-xs text-sky-400">(You)</span>}
+                        </span>
                       </td>
                       <td className="py-3 px-4 font-mono text-slate-200 tabular-nums">{entry.roomsCleared} / 10</td>
                       <td className="py-3 px-4 font-mono font-semibold text-sky-300 tabular-nums">

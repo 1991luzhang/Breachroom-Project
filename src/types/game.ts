@@ -81,13 +81,15 @@ export interface PlayerProgress {
 }
 
 export interface LeaderboardEntry {
-  playerId: string;
+  uid?: string;
+  playerId?: string;
   callsign: string;
   score: number;
   roomsCleared: number;
   totalTimeSeconds: number;
   hintsUsed: number;
   achievementsUnlocked: number;
+  verified?: boolean;
   updatedAt: string;
 }
 
@@ -111,9 +113,22 @@ export interface DynamicChallengePublic {
   briefing: string;
   objective: string;
   evidence: DynamicEvidenceItem[];
-  hints: [string, string, string];
+  hintsTotal: number;
+  hintsRevealed: number;
+  revealedHints: string[];
+  hintPenaltyPerHint: number;
   expiresAt: string;
   maxScore: number;
+  quotaRemainingDaily?: number;
+}
+
+export interface DynamicHintRevealResponse {
+  sessionId: string;
+  hintsTotal: number;
+  hintsRevealed: number;
+  revealedHints: string[];
+  hintPenalty: number;
+  locked: boolean;
 }
 
 export interface DynamicChallengeEvaluation {
@@ -122,6 +137,8 @@ export interface DynamicChallengeEvaluation {
   score: number;
   pointsAwarded: number;
   maxScore: number;
+  hintsUsed: number;
+  hintPenalty: number;
   feedback: string;
   keyPointsCovered: string[];
   keyPointsMissed: string[];
@@ -135,6 +152,16 @@ export interface GenerateDynamicChallengeRequest {
 
 export interface SubmitDynamicChallengeRequest {
   answer: string;
-  hintsUsed?: number;
 }
 
+export interface AccountEntitlement {
+  authenticated: boolean;
+  tier: 'guest' | 'free' | 'pro';
+  status: 'active' | 'trialing' | 'past_due' | 'canceled' | 'expired';
+  dailyUsed: number;
+  dailyLimit: number;
+  monthlyUsed: number;
+  monthlyLimit: number;
+  allowedDifficulties: Difficulty[];
+  currentPeriodEnd: string | null;
+}

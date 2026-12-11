@@ -1,0 +1,247 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net — default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Health connectivity ping used by client startup check (no PII)
+    match /test/connection {
+      allow get: if true;
+      allow list, create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Helpers
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidCallsign(val) {
+      return val is string && val.size() >= 2 && val.size() <= 24 && val.matches('^[a-zA-Z0-9 _.-]{2,24}$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // -------------------------------------------------------------------------
+    // Entity Validation Blueprints
+    // -------------------------------------------------------------------------
+    function isValidPublicUser(data, userId) {
+      return data.keys().hasAll(['uid', 'callsign', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'callsign', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidCallsign(data.callsign)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateUser(data, userId) {
+      return data.keys().hasAll(['uid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'migratedLocalAt', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('migratedLocalAt' in data) || data.migratedLocalAt is timestamp)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCampaignProgress(data, userId) {
+      return data.keys().hasAll(['uid', 'readIntelIds', 'unlockedAchievements', 'muted', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'readIntelIds', 'unlockedAchievements', 'muted', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.readIntelIds is list
+        && data.readIntelIds.size() <= 10
+        && (data.readIntelIds.size() == 0 || (data.readIntelIds[0] is string && data.readIntelIds[0].size() <= 32))
+        && data.unlockedAchievements is list
+        && data.unlockedAchievements.size() <= 12
+        && (data.unlockedAchievements.size() == 0 || (data.unlockedAchievements[0] is string && data.unlockedAchievements[0].size() <= 64))
+        && data.muted is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoomCompletion(data, userId, roomIdStr) {
+      return data.keys().hasAll(['uid', 'roomId', 'bestScore', 'bestTimeSeconds', 'hintsUsed', 'attempts', 'completedAt'])
+        && data.keys().hasOnly(['uid', 'roomId', 'bestScore', 'bestTimeSeconds', 'hintsUsed', 'attempts', 'completedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.roomId is int
+        && data.roomId >= 1
+        && data.roomId <= 10
+        && string(data.roomId) == roomIdStr
+        && data.bestScore is int
+        && data.bestScore >= 250
+        && data.bestScore <= 3500
+        && data.bestTimeSeconds is int
+        && data.bestTimeSeconds >= 1
+        && data.bestTimeSeconds <= 86400
+        && data.hintsUsed is int
+        && data.hintsUsed >= 0
+        && data.hintsUsed <= 3
+        && data.attempts is int
+        && data.attempts >= 1
+        && data.attempts <= 10000
+        && data.completedAt is timestamp;
+    }
+
+    // -------------------------------------------------------------------------
+    // User Profiles, PII Isolation & Campaign Progress
+    // -------------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isVerifiedUser()
+        && isValidPublicUser(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isVerifiedUser()
+        && isValidPublicUser(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['callsign', 'updatedAt']);
+      allow delete: if false;
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidPrivateUser(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(docId)
+          && docId == 'info'
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidPrivateUser(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'migratedLocalAt', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /progress/{progressId} {
+        allow get: if isValidId(userId) && isValidId(progressId) && progressId == 'campaign' && isOwner(userId);
+        allow list: if false;
+        allow create: if isValidId(userId)
+          && isValidId(progressId)
+          && progressId == 'campaign'
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidCampaignProgress(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(progressId)
+          && progressId == 'campaign'
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidCampaignProgress(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['readIntelIds', 'unlockedAchievements', 'muted', 'updatedAt']);
+        allow delete: if false;
+      }
+
+      match /rooms/{roomId} {
+        allow get: if isValidId(userId) && isValidId(roomId) && isOwner(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(roomId)
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidRoomCompletion(incoming(), userId, roomId)
+          && incoming().completedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(roomId)
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidRoomCompletion(incoming(), userId, roomId)
+          && incoming().uid == existing().uid
+          && incoming().roomId == existing().roomId
+          && incoming().bestScore >= existing().bestScore
+          && incoming().bestTimeSeconds <= existing().bestTimeSeconds
+          && incoming().attempts >= existing().attempts
+          && incoming().completedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['bestScore', 'bestTimeSeconds', 'hintsUsed', 'attempts', 'completedAt']);
+        allow delete: if false;
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // Public Verified Leaderboard (Server-Only Writes)
+    // -------------------------------------------------------------------------
+    match /leaderboard/{userId} {
+      allow get: if isValidId(userId);
+      allow list: if true;
+      allow create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Subscription Entitlements (Owner Read, Server/Webhook-Only Writes)
+    // -------------------------------------------------------------------------
+    match /entitlements/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create, update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Server-Only Dynamic Challenge, Private Rubrics, Quotas & Rate Limits
+    // -------------------------------------------------------------------------
+    match /dynamicSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /privateCriteria/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /usageQuotas/{quotaId} {
+      allow read, write: if false;
+    }
+
+    match /rateLimits/{bucketId} {
+      allow read, write: if false;
+    }
+
+    match /userCampaignProgress/{userId} {
+      allow read, write: if false;
+    }
+  }
+}

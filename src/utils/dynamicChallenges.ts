@@ -1,16 +1,44 @@
 import type {
+  AccountEntitlement,
   DynamicChallengeEvaluation,
   DynamicChallengePublic,
+  DynamicHintRevealResponse,
   GenerateDynamicChallengeRequest,
   SubmitDynamicChallengeRequest,
 } from '../types/game';
 
+function buildHeaders(idToken?: string | null): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+  return headers;
+}
+
+export async function fetchAccountEntitlements(
+  idToken?: string | null
+): Promise<AccountEntitlement> {
+  const response = await fetch('/api/account/entitlements', {
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+  });
+  const data = (await response.json().catch(() => ({}))) as AccountEntitlement & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || 'Unable to load challenge quota and account tier.');
+  }
+  return data;
+}
+
 export async function generateDynamicChallenge(
-  payload: GenerateDynamicChallengeRequest
+  payload: GenerateDynamicChallengeRequest,
+  idToken?: string | null
 ): Promise<DynamicChallengePublic> {
   const response = await fetch('/api/dynamic-challenges/generate', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: buildHeaders(idToken),
     body: JSON.stringify(payload),
   });
 
@@ -25,14 +53,36 @@ export async function generateDynamicChallenge(
   return data;
 }
 
+export async function revealDynamicChallengeHint(
+  sessionId: string,
+  idToken?: string | null
+): Promise<DynamicHintRevealResponse> {
+  const response = await fetch(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/hints`, {
+    method: 'POST',
+    headers: buildHeaders(idToken),
+    body: JSON.stringify({}),
+  });
+
+  const data = (await response.json().catch(() => ({}))) as DynamicHintRevealResponse & {
+    error?: string;
+  };
+
+  if (!response.ok) {
+    throw new Error(data.error || `Failed to reveal hint (${response.status}).`);
+  }
+
+  return data;
+}
+
 export async function submitDynamicChallengeAnswer(
   sessionId: string,
-  payload: SubmitDynamicChallengeRequest
+  payload: SubmitDynamicChallengeRequest,
+  idToken?: string | null
 ): Promise<DynamicChallengeEvaluation> {
   const response = await fetch(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/submit`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload),
+    headers: buildHeaders(idToken),
+    body: JSON.stringify({ answer: payload.answer }),
   });
 
   const data = (await response.json().catch(() => ({}))) as DynamicChallengeEvaluation & {
