@@ -283,15 +283,32 @@ export async function generateDynamicChallenge(
   payload: GenerateDynamicChallengeRequest,
   idToken?: string | null
 ): Promise<DynamicChallengePublic> {
-  const response = await fetch('/api/dynamic-challenges/generate', {
-    method: 'POST',
-    headers: buildHeaders(idToken),
-    body: JSON.stringify(payload),
-  });
+  let response: Response;
+  let data: DynamicChallengePublic & { error?: string; retryable?: boolean };
 
-  const data = (await response.json().catch(() => ({}))) as DynamicChallengePublic & {
-    error?: string;
-  };
+  for (let attempt = 0; ; attempt++) {
+    response = await fetch('/api/dynamic-challenges/generate', {
+      method: 'POST',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify(payload),
+    });
+
+    data = (await response.json().catch(() => ({}))) as DynamicChallengePublic & {
+      error?: string;
+      retryable?: boolean;
+    };
+
+    const canAutoRetry =
+      attempt === 0 &&
+      (response.status === 502 || response.status === 503) &&
+      data.retryable === true;
+
+    if (!canAutoRetry) {
+      break;
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+  }
 
   if (!response.ok) {
     throw new Error(data.error || `Failed to generate challenge (${response.status}).`);

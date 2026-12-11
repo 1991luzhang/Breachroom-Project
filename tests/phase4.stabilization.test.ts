@@ -696,4 +696,92 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
 
     expect(() => validateRequestedDomain('Nonexistent Injection Domain')).toThrow(GeminiValidationError);
   });
+
+  it('automatically fails over to gemini-4-hydrogen when gemini-3.5-flash-lite returns transient 503 high-demand errors', async () => {
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiModel: 'gemini-3.5-flash-lite',
+      aiReviewMode: 'off',
+    });
+
+    const attemptedModels: Array<{ model: string; hasThinkingConfig: boolean }> = [];
+    const refScenario = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+    const sdkMock = vi.fn(async (params: { model: string; config?: Record<string, unknown> }) => {
+      attemptedModels.push({
+        model: params.model,
+        hasThinkingConfig: Boolean(params.config?.thinkingConfig),
+      });
+      if (attemptedModels.length === 1) {
+        const err = new Error(
+          '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+        ) as Error & { status: number };
+        err.status = 503;
+        throw err;
+      }
+      return {
+        text: JSON.stringify(refScenario),
+        usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 200 },
+      };
+    });
+
+    const gw = createGeminiGateway(
+      config,
+      new StructuredLogger(true),
+      new MetricsRegistry(),
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+
+    const generated = await gw.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(generated.title).toBe(refScenario.title);
+    expect(attemptedModels).toEqual([
+      { model: 'gemini-3.5-flash-lite', hasThinkingConfig: false },
+      { model: 'gemini-4-hydrogen', hasThinkingConfig: true },
+    ]);
+  });
+
+  it('recovers from multi-attempt transient 503 spikes by alternating between gemini-4-hydrogen and gemini-3.5-flash-lite', async () => {
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiModel: 'gemini-4-hydrogen',
+      geminiTimeoutMs: 2_000,
+      aiReviewMode: 'off',
+    });
+
+    const attemptedModels: string[] = [];
+    const refScenario = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+    const sdkMock = vi.fn(async (params: { model: string }) => {
+      attemptedModels.push(params.model);
+      if (attemptedModels.length <= 3) {
+        const err = new Error(
+          '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
+        ) as Error & { status: number };
+        err.status = 503;
+        throw err;
+      }
+      return {
+        text: JSON.stringify(refScenario),
+        usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 200 },
+      };
+    });
+
+    const gw = createGeminiGateway(
+      config,
+      new StructuredLogger(true),
+      new MetricsRegistry(),
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+
+    const generated = await gw.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(generated.title).toBe(refScenario.title);
+    expect(attemptedModels).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+    ]);
+  });
 });

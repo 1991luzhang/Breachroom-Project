@@ -183,15 +183,19 @@ describe('Unlimited Developer Access Entitlement & Security Guards', () => {
     return { app, config, store, gemini };
   }
 
-  it('parses DEVELOPER_EMAILS optionally without introducing mandatory environment variables', () => {
+  it('parses DEVELOPER_EMAILS optionally and defaults to an empty allowlist when missing or empty', () => {
     delete process.env.DEVELOPER_EMAILS;
     const defaultConfig = loadServerConfig({ nodeEnv: 'development' });
-    expect(defaultConfig.developerEmails).toEqual(['1991luzhang@gmail.com']);
+    expect(defaultConfig.developerEmails).toEqual([]);
     expect(() => validateStartupConfig(defaultConfig, {})).not.toThrow();
 
     process.env.DEVELOPER_EMAILS = '';
     const emptyConfig = loadServerConfig({ nodeEnv: 'development' });
     expect(emptyConfig.developerEmails).toEqual([]);
+
+    process.env.DEVELOPER_EMAILS = ' , ,   ';
+    const whitespaceConfig = loadServerConfig({ nodeEnv: 'development' });
+    expect(whitespaceConfig.developerEmails).toEqual([]);
 
     process.env.DEVELOPER_EMAILS = ' Dev.Lead@Breachroom.DEV , ops@breachroom.dev , dev.lead@breachroom.dev ';
     const parsedConfig = loadServerConfig({ nodeEnv: 'development' });
@@ -418,18 +422,80 @@ describe('Unlimited Developer Access Entitlement & Security Guards', () => {
   });
 
   it('grants developer access to nobody when DEVELOPER_EMAILS is unset or empty', async () => {
-    const { app } = await buildTestApp({
-      developerEmails: [],
+    // 1. Missing DEVELOPER_EMAILS environment variable with no config override
+    delete process.env.DEVELOPER_EMAILS;
+    const unsetDataDir = createTempDir();
+    tempDirs.push(unsetDataDir);
+    const unsetConfig = loadServerConfig({
+      dataDir: unsetDataDir,
       quotaFreeDaily: 1,
+      quotaFreeMonthly: 2,
+      rateLimitGenPerMin: 20,
+    });
+    expect(unsetConfig.developerEmails).toEqual([]);
+    const unsetAppRes = await createApp({
+      config: unsetConfig,
+      store: new LocalAtomicStore(unsetConfig),
+      gemini: makeFakeGemini(),
+      tokenVerifier: makeVerifier(),
+      logger: new StructuredLogger(true),
+      metrics: new MetricsRegistry(),
+      enableFrontendMiddleware: false,
     });
 
-    const entRes = await request(app)
+    const unsetEntRes = await request(unsetAppRes.app)
       .get('/api/account/entitlements')
       .set('Authorization', 'Bearer verified-dev-upper');
-    expect(entRes.status).toBe(200);
-    expect(entRes.body.tier).toBe('free');
-    expect(entRes.body.unlimitedQuota).toBe(false);
-    expect(entRes.body.dailyLimit).toBe(1);
+    expect(unsetEntRes.status).toBe(200);
+    expect(unsetEntRes.body).toMatchObject({
+      authenticated: true,
+      tier: 'free',
+      unlimitedQuota: false,
+      isDeveloper: false,
+      dailyLimit: 1,
+      monthlyLimit: 2,
+    });
+
+    const unsetGen1 = await request(unsetAppRes.app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer verified-dev-upper')
+      .send({ difficulty: 'Easy', domain: 'Identity & JWT' });
+    expect(unsetGen1.status).toBe(200);
+    expect(unsetGen1.body.unlimitedQuota).toBe(false);
+    expect(unsetGen1.body.quotaRemainingDaily).toBe(0);
+
+    const unsetGen2 = await request(unsetAppRes.app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer verified-dev-upper')
+      .send({ difficulty: 'Easy', domain: 'Identity & JWT' });
+    expect(unsetGen2.status).toBe(429);
+
+    // 2. Explicitly empty DEVELOPER_EMAILS
+    process.env.DEVELOPER_EMAILS = ' , ';
+    const emptyDataDir = createTempDir();
+    tempDirs.push(emptyDataDir);
+    const emptyConfig = loadServerConfig({
+      dataDir: emptyDataDir,
+      quotaFreeDaily: 1,
+    });
+    expect(emptyConfig.developerEmails).toEqual([]);
+    const emptyAppRes = await createApp({
+      config: emptyConfig,
+      store: new LocalAtomicStore(emptyConfig),
+      gemini: makeFakeGemini(),
+      tokenVerifier: makeVerifier(),
+      logger: new StructuredLogger(true),
+      metrics: new MetricsRegistry(),
+      enableFrontendMiddleware: false,
+    });
+
+    const emptyEntRes = await request(emptyAppRes.app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer verified-dev-upper');
+    expect(emptyEntRes.status).toBe(200);
+    expect(emptyEntRes.body.tier).toBe('free');
+    expect(emptyEntRes.body.unlimitedQuota).toBe(false);
+    expect(emptyEntRes.body.dailyLimit).toBe(1);
   });
 
   it('still enforces per-minute rate limiting for verified developer accounts', async () => {

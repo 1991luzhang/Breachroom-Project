@@ -866,12 +866,19 @@ export async function createApp(deps: AppDependencies = {}) {
           await store.refundGenerationQuota(actor.subjectKey, { countAsFailure }).catch(() => {});
         }
         const upstream = getUpstreamErrorDetails(err);
+        if (upstream.retryable) {
+          res.setHeader('Retry-After', '5');
+        }
         logger.error('dynamic_generate_route_error', {
           requestId: req.requestId,
           status: upstream.status,
           actorType: actor.ownerType,
+          reason: upstream.message,
         });
-        res.status(upstream.status).json({ error: upstream.message });
+        res.status(upstream.status).json({
+          error: upstream.message,
+          retryable: upstream.retryable,
+        });
       }
     })
   );
@@ -1252,7 +1259,35 @@ export async function createApp(deps: AppDependencies = {}) {
       }
     } else {
       const { createServer: createViteServer } = await import('vite');
+      // In middleware mode with hmr: false and ws: false, Vite 8 still serves /@vite/client
+      // (imported by dev CSS modules for style injection) and unconditionally attempts a
+      // WebSocket connection to port 24678, producing an unhandled rejection in the browser.
+      // Replace the WebSocket transport with a no-op while preserving all client exports.
+      const disableViteClientWsPlugin = {
+        name: 'breachroom:disable-vite-client-ws',
+        enforce: 'post' as const,
+        transform(code: string, id: string) {
+          const normalizedId = id.replace(/\\/g, '/');
+          if (
+            !normalizedId.includes('vite/dist/client/client.mjs') &&
+            !normalizedId.endsWith('/@vite/client')
+          ) {
+            return null;
+          }
+          const patched = code
+            .replace(
+              /const createWebSocketModuleRunnerTransport = \(options\) => \{[\s\S]*?\n\};\n/,
+              'const createWebSocketModuleRunnerTransport = () => ({ async connect() {}, async disconnect() {}, send() {} });\n'
+            )
+            .replace(
+              'transport.connect(createHMRHandler(handleMessage));',
+              'void transport.connect(createHMRHandler(handleMessage)).catch(() => {});'
+            );
+          return patched === code ? null : { code: patched, map: null };
+        },
+      };
       const vite = await createViteServer({
+        plugins: [disableViteClientWsPlugin],
         server: { middlewareMode: true, hmr: false, ws: false },
         appType: 'spa',
       });

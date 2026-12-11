@@ -4,7 +4,6 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
-const DEFAULT_DEVELOPER_EMAILS = ['1991luzhang@gmail.com'];
 
 export interface ServerConfig {
   port: number;
@@ -115,19 +114,17 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
   const adminEmails = rawAdmins
     ? rawAdmins.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
     : [];
-  const developerEmails =
-    process.env.DEVELOPER_EMAILS === undefined
-      ? [...DEFAULT_DEVELOPER_EMAILS]
-      : Array.from(
-          new Set(
-            process.env.DEVELOPER_EMAILS.split(',')
-              .map((e) => e.trim().toLowerCase())
-              .filter(Boolean)
-          )
-        );
+  const rawDevelopers = process.env.DEVELOPER_EMAILS?.trim() || '';
+  const developerEmails = Array.from(
+    new Set(
+      rawDevelopers
+        ? rawDevelopers.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
+        : []
+    )
+  );
 
   const defaultGeminiModel =
-    overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
+    overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
   const geminiModelGenerate =
     overrides?.geminiModelGenerate?.trim() ||
     process.env.GEMINI_MODEL_GENERATE?.trim() ||

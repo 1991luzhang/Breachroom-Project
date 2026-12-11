@@ -13,7 +13,7 @@ import {
   where,
 } from 'firebase/firestore';
 import type { RoomCompletionRecord } from '../types/game';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { db, handleFirestoreError, isFirestoreOfflineError, OperationType } from './firebase';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
 
@@ -56,6 +56,7 @@ export async function loadUserProgressFromFirestore(
       }
     }
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return null;
     handleFirestoreError(err, OperationType.GET, publicPath);
   }
 
@@ -81,6 +82,7 @@ export async function loadUserProgressFromFirestore(
       }
     }
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return null;
     handleFirestoreError(err, OperationType.GET, campaignPath);
   }
 
@@ -107,6 +109,7 @@ export async function loadUserProgressFromFirestore(
       };
     }
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return null;
     handleFirestoreError(err, OperationType.LIST, roomsPath);
   }
 
@@ -148,6 +151,7 @@ export async function syncUserProfileToFirestore(
       });
     }
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
     handleFirestoreError(err, OperationType.WRITE, publicPath);
   }
 
@@ -164,6 +168,7 @@ export async function syncUserProfileToFirestore(
       });
     }
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
     handleFirestoreError(err, OperationType.WRITE, privatePath);
   }
 }
@@ -200,6 +205,7 @@ export async function syncRoomCompletionToFirestore(
       });
     }
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -238,6 +244,7 @@ export async function syncCampaignSummaryToFirestore(
       });
     }
   } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }

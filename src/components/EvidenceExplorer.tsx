@@ -1,19 +1,41 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Bookmark,
   Check,
+  Code2,
   Copy,
   FileText,
   Filter,
-  Flag,
+  LayoutList,
   Maximize2,
   Minimize2,
+  RotateCcw,
   Search,
   Table as TableIcon,
+  WrapText,
   X,
 } from 'lucide-react';
 import type { DynamicEvidenceItem } from '../types/game';
+import {
+  getFormatDisplayLabel,
+  parseEvidenceArtifact,
+  type LogSeverityLevel,
+} from '../utils/evidenceParser';
 import { soundFX } from '../utils/sound';
+import {
+  ConfigRenderer,
+  FirewallRenderer,
+  GenericTableRenderer,
+  JsonRenderer,
+  PcapRenderer,
+  RawEvidenceRenderer,
+  SyslogRenderer,
+  YamlRenderer,
+  type EvidenceFontSize,
+} from './evidence/EvidenceRenderers';
 
 interface EvidenceExplorerProps {
   evidence: DynamicEvidenceItem[];
@@ -27,104 +49,8 @@ interface EvidenceExplorerProps {
   onToggleExpanded?: () => void;
 }
 
-interface ParsedTableData {
-  headers: string[];
-  rows: Array<{ lineNumber: number; cells: string[]; raw: string }>;
-}
-
-function tryParseStructuredTable(lines: string[]): ParsedTableData | null {
-  const nonEmpty = lines
-    .map((raw, idx) => ({ raw, trimmed: raw.trim(), lineNumber: idx + 1 }))
-    .filter((entry) => entry.trimmed.length > 0);
-  if (nonEmpty.length < 3) return null;
-
-  // Check pipe-delimited or tab-delimited or CSV-delimited rows
-  for (const delimiter of ['|', '\t', ',']) {
-    const splitCounts = nonEmpty.map((entry) =>
-      entry.trimmed
-        .split(delimiter)
-        .map((c) => c.trim())
-        .filter((c, i, arr) => !(delimiter === '|' && (i === 0 || i === arr.length - 1) && c === ''))
-    );
-    const colCount = splitCounts[0].length;
-    if (colCount >= 3 && colCount <= 8) {
-      const consistent = splitCounts.filter((cols) => cols.length === colCount).length;
-      if (consistent / splitCounts.length >= 0.8) {
-        const headers = splitCounts[0];
-        const rows = nonEmpty.slice(1).map((entry, idx) => ({
-          lineNumber: entry.lineNumber,
-          cells:
-            splitCounts[idx + 1].length === colCount
-              ? splitCounts[idx + 1]
-              : [...splitCounts[idx + 1], ...Array(Math.max(0, colCount - splitCounts[idx + 1].length)).fill('')].slice(0, colCount),
-          raw: entry.raw,
-        }));
-        if (rows.length >= 2) {
-          return { headers, rows };
-        }
-      }
-    }
-  }
-
-  // Check key=value structured log entries (e.g., syslog/CEF/firewall logs)
-  const kvRegex = /\b([a-zA-Z_][a-zA-Z0-9_.-]{1,20})=([^\s"']+|"[^"]*"|'[^']*')/g;
-  const parsedMaps = nonEmpty.map((entry) => {
-    const pairs: Record<string, string> = {};
-    let m: RegExpExecArray | null;
-    kvRegex.lastIndex = 0;
-    while ((m = kvRegex.exec(entry.trimmed)) !== null) {
-      pairs[m[1]] = m[2].replace(/^["']|["']$/g, '');
-    }
-    return { lineNumber: entry.lineNumber, raw: entry.raw, pairs };
-  });
-  const kvLines = parsedMaps.filter((item) => Object.keys(item.pairs).length >= 3);
-  if (kvLines.length >= 3 && kvLines.length / nonEmpty.length >= 0.7) {
-    const keyFreq = new Map<string, number>();
-    for (const item of kvLines) {
-      for (const key of Object.keys(item.pairs)) {
-        keyFreq.set(key, (keyFreq.get(key) ?? 0) + 1);
-      }
-    }
-    const headers = Array.from(keyFreq.entries())
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 6)
-      .map(([k]) => k);
-    if (headers.length >= 3) {
-      return {
-        headers,
-        rows: kvLines.map((item) => ({
-          lineNumber: item.lineNumber,
-          cells: headers.map((h) => item.pairs[h] ?? '—'),
-          raw: item.raw,
-        })),
-      };
-    }
-  }
-
-  return null;
-}
-
-function renderHighlightedText(text: string, query: string) {
-  const trimmed = query.trim();
-  if (!trimmed) return text;
-  const escaped = trimmed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const regex = new RegExp(`(${escaped})`, 'gi');
-  const parts = text.split(regex);
-  if (parts.length === 1) return text;
-
-  return parts.map((part, idx) =>
-    part.toLowerCase() === trimmed.toLowerCase() ? (
-      <mark
-        key={`hl-${idx}`}
-        className="bg-sky-500/30 text-sky-100 rounded-xs px-0.5"
-      >
-        {part}
-      </mark>
-    ) : (
-      <span key={`tx-${idx}`}>{part}</span>
-    )
-  );
-}
+type ViewMode = 'formatted' | 'raw';
+type SortOrder = 'original' | 'asc' | 'desc';
 
 export function EvidenceExplorer({
   evidence,
@@ -138,10 +64,48 @@ export function EvidenceExplorer({
   onToggleExpanded,
 }: EvidenceExplorerProps) {
   const [searchQuery, setSearchQuery] = useState('');
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [showMarkedOnly, setShowMarkedOnly] = useState(false);
   const [showBookmarkedOnly, setShowBookmarkedOnly] = useState(false);
-  const [viewMode, setViewMode] = useState<'raw' | 'table'>('raw');
-  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [viewModeByArtifact, setViewModeByArtifact] = useState<Record<string, ViewMode>>({});
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fontSize, setFontSize] = useState<EvidenceFontSize>(14);
+  const [wordWrap, setWordWrap] = useState(true);
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 767px)').matches
+      : false
+  );
+  const [layoutOverride, setLayoutOverride] = useState<'auto' | 'cards' | 'table'>('auto');
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 767px)');
+    const onChange = (e: MediaQueryListEvent) => setIsCompactViewport(e.matches);
+    setIsCompactViewport(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  const effectiveCardMode =
+    layoutOverride === 'cards'
+      ? true
+      : layoutOverride === 'table'
+        ? false
+        : isCompactViewport;
+
+  // Field-specific filters & sorting
+  const [hostnameFilter, setHostnameFilter] = useState('');
+  const [severityFilter, setSeverityFilter] = useState<LogSeverityLevel | ''>('');
+  const [facilityFilter, setFacilityFilter] = useState('');
+  const [protocolFilter, setProtocolFilter] = useState('');
+  const [actionFilter, setActionFilter] = useState('');
+  const [hostEndpointFilter, setHostEndpointFilter] = useState('');
+  const [sortOrder, setSortOrder] = useState<SortOrder>('original');
+
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollPositions = useRef<Record<string, number>>({});
 
   const visibleArtifacts = useMemo(() => {
     if (!showBookmarkedOnly) return evidence;
@@ -155,65 +119,270 @@ export function EvidenceExplorer({
     return visibleArtifacts[0] ?? evidence[0];
   }, [evidence, visibleArtifacts, activeArtifactId]);
 
-  useEffect(() => {
-    setViewMode('raw');
-    setShowMarkedOnly(false);
-  }, [activeArtifact?.id]);
-
-  const lines = useMemo(
-    () => (activeArtifact ? activeArtifact.content.split(/\r?\n/) : []),
+  const parsedEvidence = useMemo(
+    () => (activeArtifact ? parseEvidenceArtifact(activeArtifact) : null),
     [activeArtifact]
   );
 
-  const parsedTable = useMemo(() => tryParseStructuredTable(lines), [lines]);
+  const supportsFormatted = parsedEvidence !== null && parsedEvidence.format !== 'raw';
+
+  const activeViewMode: ViewMode = useMemo(() => {
+    if (!activeArtifact || !supportsFormatted) return 'raw';
+    return viewModeByArtifact[activeArtifact.id] ?? 'formatted';
+  }, [activeArtifact, supportsFormatted, viewModeByArtifact]);
+
+  const setActiveViewMode = useCallback(
+    (next: ViewMode) => {
+      if (!activeArtifact) return;
+      setViewModeByArtifact((prev) => ({ ...prev, [activeArtifact.id]: next }));
+    },
+    [activeArtifact]
+  );
+
+  // Reset per-artifact field filters when switching artifacts (bookmarks & markedLines are preserved)
+  useEffect(() => {
+    setHostnameFilter('');
+    setSeverityFilter('');
+    setFacilityFilter('');
+    setProtocolFilter('');
+    setActionFilter('');
+    setHostEndpointFilter('');
+    setSortOrder('original');
+    setActiveMatchIndex(0);
+    setShowMarkedOnly(false);
+
+    // Restore saved scroll position for this artifact
+    const id = activeArtifact?.id;
+    if (id && scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = savedScrollPositions.current[id] ?? 0;
+    }
+  }, [activeArtifact?.id]);
+
+  // Escape key exits fullscreen cleanly
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFullscreen]);
+
+  const rawLines = useMemo(
+    () => (activeArtifact ? activeArtifact.content.split(/\r?\n/) : []),
+    [activeArtifact]
+  );
 
   const activeMarkedSet = useMemo(() => {
     if (!activeArtifact) return new Set<number>();
     return new Set<number>(markedLines[activeArtifact.id] ?? []);
   }, [activeArtifact, markedLines]);
 
-  const filteredLines = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
-    return lines
-      .map((content, idx) => ({
-        lineNumber: idx + 1,
-        content,
-        isMarked: activeMarkedSet.has(idx + 1),
-      }))
-      .filter((entry) => {
-        if (showMarkedOnly && !entry.isMarked) return false;
-        if (q && !entry.content.toLowerCase().includes(q)) return false;
-        return true;
-      });
-  }, [lines, searchQuery, showMarkedOnly, activeMarkedSet]);
+  const qLower = searchQuery.trim().toLowerCase();
 
-  const filteredTableRows = useMemo(() => {
-    if (!parsedTable) return [];
-    const q = searchQuery.trim().toLowerCase();
-    return parsedTable.rows.filter((row) => {
-      if (showMarkedOnly && !activeMarkedSet.has(row.lineNumber)) return false;
-      if (q && !row.raw.toLowerCase().includes(q)) return false;
+  // Filtered datasets per view mode
+  const filteredRawLines = useMemo(
+    () =>
+      rawLines
+        .map((content, idx) => ({
+          lineNumber: idx + 1,
+          content,
+          isMarked: activeMarkedSet.has(idx + 1),
+        }))
+        .filter((entry) => {
+          if (showMarkedOnly && !entry.isMarked) return false;
+          if (qLower && !entry.content.toLowerCase().includes(qLower)) return false;
+          return true;
+        }),
+    [rawLines, qLower, showMarkedOnly, activeMarkedSet]
+  );
+
+  const filteredSyslogEntries = useMemo(() => {
+    if (!parsedEvidence || parsedEvidence.format !== 'syslog') return [];
+    const filtered = parsedEvidence.entries.filter((entry) => {
+      if (showMarkedOnly && !activeMarkedSet.has(entry.lineNumber)) return false;
+      if (hostnameFilter && entry.hostname !== hostnameFilter) return false;
+      if (severityFilter && entry.severity !== severityFilter) return false;
+      if (facilityFilter && entry.facility !== facilityFilter) return false;
+      if (qLower && !entry.raw.toLowerCase().includes(qLower)) return false;
       return true;
     });
-  }, [parsedTable, searchQuery, showMarkedOnly, activeMarkedSet]);
 
-  const handleCopy = async () => {
-    if (!activeArtifact) return;
+    if (sortOrder === 'original') return filtered;
+    return [...filtered].sort((a, b) => {
+      const aMs = a.timestampMs ?? a.lineNumber;
+      const bMs = b.timestampMs ?? b.lineNumber;
+      return sortOrder === 'asc' ? aMs - bMs : bMs - aMs;
+    });
+  }, [
+    parsedEvidence,
+    showMarkedOnly,
+    activeMarkedSet,
+    hostnameFilter,
+    severityFilter,
+    facilityFilter,
+    qLower,
+    sortOrder,
+  ]);
+
+  const filteredFirewallRules = useMemo(() => {
+    if (!parsedEvidence || parsedEvidence.format !== 'firewall') return [];
+    // Always preserve original rule order (first-match semantics)
+    return parsedEvidence.rules.filter((rule) => {
+      if (showMarkedOnly && !activeMarkedSet.has(rule.lineNumber)) return false;
+      if (actionFilter && rule.actionRaw !== actionFilter) return false;
+      if (protocolFilter && rule.protocol !== protocolFilter) return false;
+      if (qLower && !rule.raw.toLowerCase().includes(qLower)) return false;
+      return true;
+    });
+  }, [parsedEvidence, showMarkedOnly, activeMarkedSet, actionFilter, protocolFilter, qLower]);
+
+  const filteredPackets = useMemo(() => {
+    if (!parsedEvidence || parsedEvidence.format !== 'pcap') return [];
+    return parsedEvidence.packets.filter((pkt) => {
+      if (showMarkedOnly && !activeMarkedSet.has(pkt.lineNumber)) return false;
+      if (protocolFilter && pkt.protocol !== protocolFilter) return false;
+      if (
+        hostEndpointFilter &&
+        pkt.source !== hostEndpointFilter &&
+        pkt.destination !== hostEndpointFilter
+      ) {
+        return false;
+      }
+      if (qLower && !pkt.raw.toLowerCase().includes(qLower)) return false;
+      return true;
+    });
+  }, [parsedEvidence, showMarkedOnly, activeMarkedSet, protocolFilter, hostEndpointFilter, qLower]);
+
+  const filteredTableRows = useMemo(() => {
+    if (!parsedEvidence || parsedEvidence.format !== 'table') return [];
+    return parsedEvidence.rows.filter((row) => {
+      if (showMarkedOnly && !activeMarkedSet.has(row.lineNumber)) return false;
+      if (qLower && !row.raw.toLowerCase().includes(qLower)) return false;
+      return true;
+    });
+  }, [parsedEvidence, showMarkedOnly, activeMarkedSet, qLower]);
+
+  // Search match line numbers for Prev / Next match navigation
+  const matchingLines = useMemo<number[]>(() => {
+    if (!qLower || !parsedEvidence) return [];
+    if (activeViewMode === 'raw' || parsedEvidence.format === 'raw') {
+      return filteredRawLines.map((l) => l.lineNumber);
+    }
+    switch (parsedEvidence.format) {
+      case 'syslog':
+        return filteredSyslogEntries.map((e) => e.lineNumber);
+      case 'firewall':
+        return filteredFirewallRules.map((r) => r.lineNumber);
+      case 'pcap':
+        return filteredPackets.map((p) => p.lineNumber);
+      case 'table':
+        return filteredTableRows.map((r) => r.lineNumber);
+      case 'config':
+        return parsedEvidence.sections
+          .flatMap((s) => s.lines)
+          .filter(
+            (l) =>
+              (!showMarkedOnly || activeMarkedSet.has(l.lineNumber)) &&
+              l.raw.toLowerCase().includes(qLower)
+          )
+          .map((l) => l.lineNumber);
+      case 'yaml':
+      case 'json':
+        return rawLines
+          .map((raw, i) => ({ raw, lineNumber: i + 1 }))
+          .filter((l) => l.raw.toLowerCase().includes(qLower))
+          .map((l) => l.lineNumber);
+    }
+  }, [
+    qLower,
+    parsedEvidence,
+    activeViewMode,
+    filteredRawLines,
+    filteredSyslogEntries,
+    filteredFirewallRules,
+    filteredPackets,
+    filteredTableRows,
+    showMarkedOnly,
+    activeMarkedSet,
+    rawLines,
+  ]);
+
+  useEffect(() => {
+    setActiveMatchIndex(0);
+  }, [searchQuery, activeViewMode, activeArtifact?.id]);
+
+  const clampedMatchIndex =
+    matchingLines.length > 0 ? activeMatchIndex % matchingLines.length : 0;
+  const activeMatchLine =
+    matchingLines.length > 0 ? matchingLines[clampedMatchIndex] : null;
+
+  const navigateMatch = useCallback(
+    (direction: 'next' | 'prev') => {
+      if (matchingLines.length === 0) return;
+      soundFX.click();
+      setActiveMatchIndex((prev) => {
+        const nextIdx =
+          direction === 'next'
+            ? (prev + 1) % matchingLines.length
+            : (prev - 1 + matchingLines.length) % matchingLines.length;
+        const targetLine = matchingLines[nextIdx];
+        window.requestAnimationFrame(() => {
+          const el = scrollContainerRef.current?.querySelector<HTMLElement>(
+            `[data-evidence-line="${targetLine}"]`
+          );
+          el?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        });
+        return nextIdx;
+      });
+    },
+    [matchingLines]
+  );
+
+  const handleCopyText = useCallback(async (key: string, text: string) => {
     soundFX.click();
     try {
-      await navigator.clipboard?.writeText(activeArtifact.content);
-      setCopiedId(activeArtifact.id);
+      await navigator.clipboard?.writeText(text);
+      setCopiedKey(key);
       window.setTimeout(() => {
-        setCopiedId((prev) => (prev === activeArtifact.id ? null : prev));
+        setCopiedKey((prev) => (prev === key ? null : prev));
       }, 1800);
     } catch {
       // Clipboard may be unavailable in restricted frames
     }
+  }, []);
+
+  const hasActiveFilters = Boolean(
+    searchQuery.trim() ||
+      showMarkedOnly ||
+      hostnameFilter ||
+      severityFilter ||
+      facilityFilter ||
+      protocolFilter ||
+      actionFilter ||
+      hostEndpointFilter ||
+      sortOrder !== 'original'
+  );
+
+  const handleResetFilters = () => {
+    soundFX.click();
+    setSearchQuery('');
+    setShowMarkedOnly(false);
+    setHostnameFilter('');
+    setSeverityFilter('');
+    setFacilityFilter('');
+    setProtocolFilter('');
+    setActionFilter('');
+    setHostEndpointFilter('');
+    setSortOrder('original');
+    setActiveMatchIndex(0);
   };
 
   if (evidence.length === 0) {
     return (
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-6 text-xs text-slate-400">
+      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-6 text-sm text-slate-400">
         No forensic artifacts available for this scenario.
       </div>
     );
@@ -224,13 +393,60 @@ export function EvidenceExplorer({
     0
   );
 
+  const isTabularFormat =
+    activeViewMode === 'formatted' &&
+    parsedEvidence !== null &&
+    (parsedEvidence.format === 'syslog' ||
+      parsedEvidence.format === 'firewall' ||
+      parsedEvidence.format === 'pcap' ||
+      parsedEvidence.format === 'table');
+
+  const countSummary = (() => {
+    if (!parsedEvidence || activeViewMode === 'raw') {
+      return `${filteredRawLines.length} / ${rawLines.length} lines`;
+    }
+    switch (parsedEvidence.format) {
+      case 'syslog':
+        return `${filteredSyslogEntries.length} / ${parsedEvidence.entries.length} events`;
+      case 'firewall':
+        return `${filteredFirewallRules.length} / ${parsedEvidence.rules.length} rules`;
+      case 'pcap':
+        return `${filteredPackets.length} / ${parsedEvidence.packets.length} packets`;
+      case 'table':
+        return `${filteredTableRows.length} / ${parsedEvidence.rows.length} rows`;
+      case 'config':
+        return `${parsedEvidence.sections.length} sections · ${rawLines.length} lines`;
+      case 'json':
+        return `${rawLines.length} raw lines`;
+      case 'yaml':
+        return `${rawLines.length} lines`;
+      case 'raw':
+        return `${filteredRawLines.length} / ${rawLines.length} lines`;
+    }
+  })();
+
+  const formatLabel = parsedEvidence ? getFormatDisplayLabel(parsedEvidence) : 'Plain Text';
+  const isActiveBookmarked = activeArtifact ? bookmarkedIds.includes(activeArtifact.id) : false;
+
+  const explorerShellClass = isFullscreen
+    ? 'fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-hidden'
+    : 'bg-slate-900/95 border border-slate-800 rounded-xl overflow-hidden flex flex-col';
+
+  const viewerMaxHeightClass = isFullscreen
+    ? 'flex-1 min-h-0'
+    : expanded
+      ? 'max-h-[680px]'
+      : 'max-h-[540px]';
+
   return (
     <section
       aria-label="Evidence Explorer"
-      className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden flex flex-col"
+      role={isFullscreen ? 'dialog' : 'region'}
+      aria-modal={isFullscreen ? true : undefined}
+      className={explorerShellClass}
     >
-      {/* Top explorer header */}
-      <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/60">
+      {/* Top Explorer Header */}
+      <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/90 shrink-0">
         <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
           <h2 className="text-sm font-semibold text-slate-100">Evidence Explorer</h2>
           <span aria-hidden="true">·</span>
@@ -241,13 +457,13 @@ export function EvidenceExplorer({
             <>
               <span aria-hidden="true">·</span>
               <span className="font-mono tabular-nums text-amber-300">
-                {totalMarkedAcrossAll} flagged {totalMarkedAcrossAll === 1 ? 'line' : 'lines'}
+                {totalMarkedAcrossAll} marked {totalMarkedAcrossAll === 1 ? 'line' : 'lines'}
               </span>
             </>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => {
@@ -255,7 +471,7 @@ export function EvidenceExplorer({
               setShowBookmarkedOnly((v) => !v);
             }}
             aria-pressed={showBookmarkedOnly}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
               showBookmarkedOnly
                 ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
                 : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
@@ -265,7 +481,7 @@ export function EvidenceExplorer({
             Bookmarked ({bookmarkedIds.length})
           </button>
 
-          {onToggleExpanded && (
+          {onToggleExpanded && !isFullscreen && (
             <button
               type="button"
               onClick={() => {
@@ -273,7 +489,7 @@ export function EvidenceExplorer({
                 onToggleExpanded();
               }}
               aria-label={expanded ? 'Collapse evidence workspace' : 'Expand evidence workspace'}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors whitespace-nowrap"
+              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors whitespace-nowrap"
             >
               {expanded ? (
                 <>
@@ -288,19 +504,51 @@ export function EvidenceExplorer({
               )}
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setIsFullscreen((v) => !v);
+            }}
+            aria-label={isFullscreen ? 'Exit fullscreen view' : 'Open fullscreen view'}
+            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+              isFullscreen
+                ? 'bg-sky-500/20 border-sky-500/60 text-sky-200 hover:bg-sky-500/30'
+                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+            }`}
+          >
+            {isFullscreen ? (
+              <>
+                <Minimize2 className="w-3.5 h-3.5" />
+                Exit Fullscreen
+              </>
+            ) : (
+              <>
+                <Maximize2 className="w-3.5 h-3.5" />
+                Fullscreen
+              </>
+            )}
+          </button>
         </div>
       </div>
 
-      {/* Main split: artifact selector + active viewer */}
-      <div className="grid grid-cols-1 md:grid-cols-12 min-w-0">
-        {/* Artifact list */}
+      {/* Main Split: Artifact Selector + Active Viewer */}
+      <div
+        className={`grid grid-cols-1 md:grid-cols-12 min-w-0 ${
+          isFullscreen ? 'flex-1 min-h-0' : ''
+        }`}
+      >
+        {/* Artifact List */}
         <div
           role="tablist"
           aria-label="Forensic artifacts"
-          className="md:col-span-4 border-b md:border-b-0 md:border-r border-slate-800 bg-slate-950/40 p-2.5 space-y-1.5 max-h-[260px] md:max-h-[560px] overflow-y-auto"
+          className={`md:col-span-3 border-b md:border-b-0 md:border-r border-slate-800 bg-slate-950/60 p-2.5 space-y-1.5 overflow-y-auto ${
+            isFullscreen ? 'max-h-[160px] md:max-h-none md:h-full' : 'max-h-[220px] md:max-h-[680px]'
+          }`}
         >
           {visibleArtifacts.length === 0 ? (
-            <div className="p-4 text-center text-xs text-slate-500">
+            <div className="p-4 text-center text-xs text-slate-400">
               No bookmarked artifacts yet.
             </div>
           ) : (
@@ -321,7 +569,7 @@ export function EvidenceExplorer({
                   }}
                   className={`w-full text-left px-3 py-2.5 min-h-[44px] rounded-lg border transition-colors flex items-start justify-between gap-2 ${
                     isSelected
-                      ? 'bg-sky-500/15 border-sky-500/60 text-slate-100'
+                      ? 'bg-sky-500/15 border-sky-500/60 text-slate-50'
                       : 'bg-slate-900/50 border-slate-800/80 text-slate-300 hover:bg-slate-900 hover:text-slate-100'
                   }`}
                 >
@@ -330,8 +578,14 @@ export function EvidenceExplorer({
                       <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                       <span className="text-xs font-semibold truncate">{item.label}</span>
                     </div>
-                    <div className="flex items-center gap-1.5 text-[11px] font-mono text-slate-400">
+                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-400">
                       <span className="truncate">{item.category}</span>
+                      {item.sourceDevice && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate text-slate-300">{item.sourceDevice}</span>
+                        </>
+                      )}
                       {flaggedCount > 0 && (
                         <>
                           <span aria-hidden="true">·</span>
@@ -352,37 +606,77 @@ export function EvidenceExplorer({
           )}
         </div>
 
-        {/* Active artifact detail viewer */}
-        {activeArtifact && (
-          <div className="md:col-span-8 flex flex-col min-w-0">
-            {/* Artifact metadata & action bar */}
-            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2.5">
-              <div className="min-w-0">
+        {/* Active Artifact Detail Viewer */}
+        {activeArtifact && parsedEvidence && (
+          <div className={`md:col-span-9 flex flex-col min-w-0 ${isFullscreen ? 'min-h-0 h-full' : ''}`}>
+            {/* Artifact Metadata & View Mode Bar */}
+            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-900/60 shrink-0">
+              <div className="min-w-0 space-y-0.5">
                 <h3 className="text-sm font-semibold text-slate-100 truncate">
                   {activeArtifact.label}
                 </h3>
-                <p className="text-xs font-mono text-slate-400">
-                  {activeArtifact.category} · {lines.length} {lines.length === 1 ? 'line' : 'lines'} · Click any line flag to mark suspicious entries
+                <p className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5">
+                  <span className="font-mono text-slate-300">{activeArtifact.category}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{formatLabel}</span>
+                  {activeArtifact.sourceDevice && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono text-slate-300">{activeArtifact.sourceDevice}</span>
+                    </>
+                  )}
+                  {activeArtifact.timezone && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-mono">{activeArtifact.timezone}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">{rawLines.length} lines</span>
                 </p>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5">
-                {parsedTable && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setViewMode((m) => (m === 'raw' ? 'table' : 'raw'));
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                      viewMode === 'table'
-                        ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
-                        : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-slate-100'
-                    }`}
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Formatted vs Raw View segmented control */}
+                {supportsFormatted && (
+                  <div
+                    role="group"
+                    aria-label="Evidence viewing mode"
+                    className="inline-flex items-center p-0.5 bg-slate-950 border border-slate-800 rounded-lg"
                   >
-                    <TableIcon className="w-3.5 h-3.5" />
-                    {viewMode === 'table' ? 'Raw Log' : 'Table View'}
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFX.click();
+                        setActiveViewMode('formatted');
+                      }}
+                      aria-pressed={activeViewMode === 'formatted'}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                        activeViewMode === 'formatted'
+                          ? 'bg-sky-500/20 text-sky-200'
+                          : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      <TableIcon className="w-3.5 h-3.5" />
+                      Formatted View
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFX.click();
+                        setActiveViewMode('raw');
+                      }}
+                      aria-pressed={activeViewMode === 'raw'}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                        activeViewMode === 'raw'
+                          ? 'bg-sky-500/20 text-sky-200'
+                          : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      <Code2 className="w-3.5 h-3.5" />
+                      Raw View
+                    </button>
+                  </div>
                 )}
 
                 <button
@@ -391,29 +685,27 @@ export function EvidenceExplorer({
                     soundFX.click();
                     onToggleBookmark(activeArtifact.id);
                   }}
-                  aria-pressed={bookmarkedIds.includes(activeArtifact.id)}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                    bookmarkedIds.includes(activeArtifact.id)
+                  aria-pressed={isActiveBookmarked}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    isActiveBookmarked
                       ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
                       : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-slate-100'
                   }`}
                 >
                   <Bookmark
-                    className={`w-3.5 h-3.5 ${
-                      bookmarkedIds.includes(activeArtifact.id) ? 'fill-amber-400' : ''
-                    }`}
+                    className={`w-3.5 h-3.5 ${isActiveBookmarked ? 'fill-amber-400' : ''}`}
                   />
-                  {bookmarkedIds.includes(activeArtifact.id) ? 'Bookmarked' : 'Bookmark'}
+                  {isActiveBookmarked ? 'Bookmarked' : 'Bookmark'}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => {
-                    void handleCopy();
+                    void handleCopyText(`artifact-${activeArtifact.id}`, activeArtifact.content);
                   }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors whitespace-nowrap"
                 >
-                  {copiedId === activeArtifact.id ? (
+                  {copiedKey === `artifact-${activeArtifact.id}` ? (
                     <>
                       <Check className="w-3.5 h-3.5 text-emerald-400" />
                       Copied
@@ -421,181 +713,435 @@ export function EvidenceExplorer({
                   ) : (
                     <>
                       <Copy className="w-3.5 h-3.5" />
-                      Copy
+                      Copy Artifact
                     </>
                   )}
                 </button>
               </div>
             </div>
 
-            {/* Search & filter controls */}
-            <div className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-950/30 flex flex-wrap items-center gap-2.5">
-              <div className="relative flex-1 min-w-[180px]">
-                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="search"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search lines, IPs, ports, or indicators..."
-                  aria-label="Search evidence lines"
-                  className="w-full pl-8 pr-8 py-1.5 min-h-[36px] bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery('')}
-                    aria-label="Clear search"
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100 p-1"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setShowMarkedOnly((v) => !v);
-                }}
-                aria-pressed={showMarkedOnly}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                  showMarkedOnly
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-slate-100'
-                }`}
-              >
-                <Filter className="w-3.5 h-3.5" />
-                Marked ({activeMarkedSet.size})
-              </button>
-
-              <span className="text-[11px] font-mono text-slate-500 tabular-nums">
-                {viewMode === 'table' && parsedTable
-                  ? `${filteredTableRows.length} / ${parsedTable.rows.length} rows`
-                  : `${filteredLines.length} / ${lines.length} lines`}
-              </span>
-            </div>
-
-            {/* Viewer surface (strict horizontal overflow containment) */}
-            <div className="bg-slate-950 overflow-x-auto max-h-[440px] overflow-y-auto">
-              {viewMode === 'table' && parsedTable ? (
-                <table className="w-full text-left border-collapse text-xs font-mono">
-                  <thead className="sticky top-0 bg-slate-900 border-b border-slate-800 text-slate-300">
-                    <tr>
-                      <th className="py-2 px-2.5 w-10 text-center text-slate-500">Flag</th>
-                      <th className="py-2 px-2 w-10 text-right text-slate-500">#</th>
-                      {parsedTable.headers.map((header, idx) => (
-                        <th key={`th-${idx}-${header}`} className="py-2 px-3 font-semibold whitespace-nowrap">
-                          {header}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-900">
-                    {filteredTableRows.length === 0 ? (
-                      <tr>
-                        <td
-                          colSpan={parsedTable.headers.length + 2}
-                          className="py-6 px-4 text-center text-slate-500"
-                        >
-                          No rows match the current filter.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredTableRows.map((row) => {
-                        const isMarked = activeMarkedSet.has(row.lineNumber);
-                        return (
-                          <tr
-                            key={`row-${row.lineNumber}`}
-                            className={
-                              isMarked
-                                ? 'bg-amber-500/10 text-amber-100'
-                                : 'text-slate-200 hover:bg-slate-900/60'
-                            }
-                          >
-                            <td className="py-1.5 px-2 text-center">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  soundFX.click();
-                                  onToggleMarkLine(activeArtifact.id, row.lineNumber);
-                                }}
-                                aria-label={
-                                  isMarked
-                                    ? `Unmark line ${row.lineNumber}`
-                                    : `Mark line ${row.lineNumber} suspicious`
-                                }
-                                aria-pressed={isMarked}
-                                className={`p-1.5 rounded transition-colors ${
-                                  isMarked
-                                    ? 'text-amber-400 hover:text-amber-300'
-                                    : 'text-slate-600 hover:text-slate-300'
-                                }`}
-                              >
-                                <Flag className={`w-3.5 h-3.5 ${isMarked ? 'fill-amber-400/40' : ''}`} />
-                              </button>
-                            </td>
-                            <td className="py-1.5 px-2 text-right text-slate-500 tabular-nums select-none">
-                              {row.lineNumber}
-                            </td>
-                            {row.cells.map((cell, cIdx) => (
-                              <td key={`cell-${row.lineNumber}-${cIdx}`} className="py-1.5 px-3 whitespace-nowrap">
-                                {renderHighlightedText(cell, searchQuery)}
-                              </td>
-                            ))}
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              ) : (
-                <div className="divide-y divide-slate-900/60 font-mono text-xs">
-                  {filteredLines.length === 0 ? (
-                    <div className="py-8 px-4 text-center text-slate-500">
-                      No lines match the current filter.
-                    </div>
-                  ) : (
-                    filteredLines.map((entry) => (
-                      <div
-                        key={`line-${activeArtifact.id}-${entry.lineNumber}`}
-                        className={`flex items-start gap-2 px-2.5 py-1 leading-relaxed transition-colors ${
-                          entry.isMarked
-                            ? 'bg-amber-500/10 text-amber-100'
-                            : 'text-slate-200 hover:bg-slate-900/50'
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            soundFX.click();
-                            onToggleMarkLine(activeArtifact.id, entry.lineNumber);
-                          }}
-                          aria-label={
-                            entry.isMarked
-                              ? `Unmark line ${entry.lineNumber}`
-                              : `Mark line ${entry.lineNumber} suspicious`
-                          }
-                          aria-pressed={entry.isMarked}
-                          title={entry.isMarked ? 'Remove suspicious mark' : 'Mark line suspicious'}
-                          className={`mt-0.5 p-1 rounded shrink-0 transition-colors ${
-                            entry.isMarked
-                              ? 'text-amber-400 hover:text-amber-300'
-                              : 'text-slate-600 hover:text-slate-300'
-                          }`}
-                        >
-                          <Flag className={`w-3 h-3 ${entry.isMarked ? 'fill-amber-400/40' : ''}`} />
-                        </button>
-                        <span className="w-8 text-right text-slate-600 select-none shrink-0 tabular-nums">
-                          {entry.lineNumber}
-                        </span>
-                        <span className="whitespace-pre-wrap break-all flex-1 min-w-0">
-                          {renderHighlightedText(entry.content || ' ', searchQuery)}
-                        </span>
-                      </div>
-                    ))
+            {/* Search, Navigation & Typography Controls Bar */}
+            <div className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-950/60 space-y-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2">
+                {/* Search with Prev / Next navigation */}
+                <div className="relative flex-1 min-w-[200px]">
+                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="search"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && matchingLines.length > 0) {
+                        e.preventDefault();
+                        navigateMatch(e.shiftKey ? 'prev' : 'next');
+                      }
+                    }}
+                    placeholder="Search lines, IPs, ports, hostnames, or indicators..."
+                    aria-label="Search evidence lines"
+                    className="w-full pl-8 pr-8 py-1.5 min-h-[38px] bg-slate-900 border border-slate-700/80 rounded-lg text-xs text-slate-100 placeholder:text-slate-400 focus:border-sky-500"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Clear search"
+                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100 p-1"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
                   )}
                 </div>
+
+                {searchQuery.trim() && (
+                  <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 min-h-[38px]">
+                    <span className="text-xs font-mono text-slate-300 tabular-nums px-1">
+                      {matchingLines.length > 0
+                        ? `${clampedMatchIndex + 1} / ${matchingLines.length} matches`
+                        : '0 matches'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => navigateMatch('prev')}
+                      disabled={matchingLines.length === 0}
+                      aria-label="Previous search match"
+                      className="p-1 rounded text-slate-300 hover:text-white disabled:opacity-40"
+                    >
+                      <ArrowUp className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateMatch('next')}
+                      disabled={matchingLines.length === 0}
+                      aria-label="Next search match"
+                      className="p-1 rounded text-slate-300 hover:text-white disabled:opacity-40"
+                    >
+                      <ArrowDown className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
+
+                {/* Display controls: Font size, Wrap, Table/Cards */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <div
+                    role="group"
+                    aria-label="Evidence font size"
+                    className="inline-flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5"
+                  >
+                    {([14, 15, 16] as EvidenceFontSize[]).map((size) => (
+                      <button
+                        key={size}
+                        type="button"
+                        onClick={() => setFontSize(size)}
+                        aria-pressed={fontSize === size}
+                        aria-label={`Set font size to ${size}px`}
+                        className={`px-2 py-1 min-h-[32px] text-[11px] font-mono rounded-md transition-colors ${
+                          fontSize === size
+                            ? 'bg-slate-700 text-white'
+                            : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        {size}px
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setWordWrap((w) => !w)}
+                    aria-pressed={wordWrap}
+                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                      wordWrap
+                        ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
+                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                    }`}
+                  >
+                    <WrapText className="w-3.5 h-3.5" />
+                    Wrap
+                  </button>
+
+                  {isTabularFormat && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setLayoutOverride(effectiveCardMode ? 'table' : 'cards')
+                      }
+                      aria-pressed={effectiveCardMode}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                        effectiveCardMode
+                          ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
+                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                      }`}
+                    >
+                      <LayoutList className="w-3.5 h-3.5" />
+                      {effectiveCardMode ? 'Table Layout' : 'Card Layout'}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Field Filters, Sort, Marked Toggle & Reset Row */}
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setShowMarkedOnly((v) => !v);
+                  }}
+                  aria-pressed={showMarkedOnly}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    showMarkedOnly
+                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
+                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                  }`}
+                >
+                  <Filter className="w-3.5 h-3.5" />
+                  Marked ({activeMarkedSet.size})
+                </button>
+
+                {/* Syslog-specific filters & chronological sort */}
+                {activeViewMode === 'formatted' && parsedEvidence.format === 'syslog' && (
+                  <>
+                    {parsedEvidence.hostnames.length > 0 && (
+                      <select
+                        aria-label="Filter by hostname"
+                        value={hostnameFilter}
+                        onChange={(e) => setHostnameFilter(e.target.value)}
+                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      >
+                        <option value="">All Hostnames</option>
+                        {parsedEvidence.hostnames.map((host) => (
+                          <option key={host} value={host}>
+                            {host}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {parsedEvidence.severities.length > 0 && (
+                      <select
+                        aria-label="Filter by severity"
+                        value={severityFilter}
+                        onChange={(e) =>
+                          setSeverityFilter(e.target.value as LogSeverityLevel | '')
+                        }
+                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      >
+                        <option value="">All Severities</option>
+                        {parsedEvidence.severities.map((sev) => (
+                          <option key={sev} value={sev}>
+                            {sev.toUpperCase()}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {parsedEvidence.facilities.length > 1 && (
+                      <select
+                        aria-label="Filter by facility"
+                        value={facilityFilter}
+                        onChange={(e) => setFacilityFilter(e.target.value)}
+                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      >
+                        <option value="">All Facilities</option>
+                        {parsedEvidence.facilities.map((fac) => (
+                          <option key={fac} value={fac}>
+                            {fac}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {parsedEvidence.columns.hasTimestamp && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.click();
+                          setSortOrder((prev) =>
+                            prev === 'original' ? 'asc' : prev === 'asc' ? 'desc' : 'original'
+                          );
+                        }}
+                        aria-label="Sort logs chronologically"
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                          sortOrder !== 'original'
+                            ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
+                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                        }`}
+                      >
+                        <ArrowUpDown className="w-3.5 h-3.5" />
+                        {sortOrder === 'original'
+                          ? 'Order: Original'
+                          : sortOrder === 'asc'
+                            ? 'Time: Oldest First'
+                            : 'Time: Newest First'}
+                      </button>
+                    )}
+                  </>
+                )}
+
+                {/* Firewall-specific filters */}
+                {activeViewMode === 'formatted' && parsedEvidence.format === 'firewall' && (
+                  <>
+                    {parsedEvidence.actions.length > 1 && (
+                      <select
+                        aria-label="Filter by firewall action"
+                        value={actionFilter}
+                        onChange={(e) => setActionFilter(e.target.value)}
+                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      >
+                        <option value="">All Actions</option>
+                        {parsedEvidence.actions.map((act) => (
+                          <option key={act} value={act}>
+                            {act}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {parsedEvidence.protocols.length > 0 && (
+                      <select
+                        aria-label="Filter by protocol"
+                        value={protocolFilter}
+                        onChange={(e) => setProtocolFilter(e.target.value)}
+                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      >
+                        <option value="">All Protocols</option>
+                        {parsedEvidence.protocols.map((proto) => (
+                          <option key={proto} value={proto}>
+                            {proto}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </>
+                )}
+
+                {/* Packet capture-specific filters */}
+                {activeViewMode === 'formatted' && parsedEvidence.format === 'pcap' && (
+                  <>
+                    {parsedEvidence.protocols.length > 0 && (
+                      <select
+                        aria-label="Filter by protocol"
+                        value={protocolFilter}
+                        onChange={(e) => setProtocolFilter(e.target.value)}
+                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      >
+                        <option value="">All Protocols</option>
+                        {parsedEvidence.protocols.map((proto) => (
+                          <option key={proto} value={proto}>
+                            {proto}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {parsedEvidence.hosts.length > 0 && (
+                      <select
+                        aria-label="Filter by endpoint host"
+                        value={hostEndpointFilter}
+                        onChange={(e) => setHostEndpointFilter(e.target.value)}
+                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 max-w-[200px]"
+                      >
+                        <option value="">All Endpoints</option>
+                        {parsedEvidence.hosts.map((host) => (
+                          <option key={host} value={host}>
+                            {host}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                  </>
+                )}
+
+                {hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Reset Filters
+                  </button>
+                )}
+
+                <span className="ml-auto text-xs font-mono text-slate-400 tabular-nums">
+                  {countSummary}
+                </span>
+              </div>
+            </div>
+
+            {/* Evidence Viewer Surface (scroll position preserved per artifact) */}
+            <div
+              ref={scrollContainerRef}
+              onScroll={(e) => {
+                if (activeArtifact) {
+                  savedScrollPositions.current[activeArtifact.id] = e.currentTarget.scrollTop;
+                }
+              }}
+              className={`bg-slate-950 overflow-x-auto overflow-y-auto ${viewerMaxHeightClass}`}
+            >
+              {activeViewMode === 'raw' || parsedEvidence.format === 'raw' ? (
+                <RawEvidenceRenderer
+                  artifactId={activeArtifact.id}
+                  lines={filteredRawLines}
+                  searchQuery={searchQuery}
+                  activeMatchLine={activeMatchLine}
+                  fontSize={fontSize}
+                  wordWrap={wordWrap}
+                  copiedKey={copiedKey}
+                  onToggleMarkLine={onToggleMarkLine}
+                  onCopyText={handleCopyText}
+                />
+              ) : parsedEvidence.format === 'syslog' ? (
+                <SyslogRenderer
+                  artifactId={activeArtifact.id}
+                  data={parsedEvidence}
+                  entries={filteredSyslogEntries}
+                  markedSet={activeMarkedSet}
+                  searchQuery={searchQuery}
+                  activeMatchLine={activeMatchLine}
+                  fontSize={fontSize}
+                  wordWrap={wordWrap}
+                  cardMode={effectiveCardMode}
+                  copiedKey={copiedKey}
+                  onToggleMarkLine={onToggleMarkLine}
+                  onCopyText={handleCopyText}
+                />
+              ) : parsedEvidence.format === 'config' ? (
+                <ConfigRenderer
+                  artifactId={activeArtifact.id}
+                  data={parsedEvidence}
+                  markedSet={activeMarkedSet}
+                  showMarkedOnly={showMarkedOnly}
+                  searchQuery={searchQuery}
+                  activeMatchLine={activeMatchLine}
+                  fontSize={fontSize}
+                  wordWrap={wordWrap}
+                  copiedKey={copiedKey}
+                  onToggleMarkLine={onToggleMarkLine}
+                  onCopyText={handleCopyText}
+                />
+              ) : parsedEvidence.format === 'firewall' ? (
+                <FirewallRenderer
+                  artifactId={activeArtifact.id}
+                  data={parsedEvidence}
+                  rules={filteredFirewallRules}
+                  markedSet={activeMarkedSet}
+                  searchQuery={searchQuery}
+                  activeMatchLine={activeMatchLine}
+                  fontSize={fontSize}
+                  wordWrap={wordWrap}
+                  cardMode={effectiveCardMode}
+                  copiedKey={copiedKey}
+                  onToggleMarkLine={onToggleMarkLine}
+                  onCopyText={handleCopyText}
+                />
+              ) : parsedEvidence.format === 'pcap' ? (
+                <PcapRenderer
+                  artifactId={activeArtifact.id}
+                  packets={filteredPackets}
+                  markedSet={activeMarkedSet}
+                  searchQuery={searchQuery}
+                  activeMatchLine={activeMatchLine}
+                  fontSize={fontSize}
+                  wordWrap={wordWrap}
+                  cardMode={effectiveCardMode}
+                  copiedKey={copiedKey}
+                  onToggleMarkLine={onToggleMarkLine}
+                  onCopyText={handleCopyText}
+                />
+              ) : parsedEvidence.format === 'json' ? (
+                <JsonRenderer
+                  data={parsedEvidence}
+                  searchQuery={searchQuery}
+                  fontSize={fontSize}
+                />
+              ) : parsedEvidence.format === 'yaml' ? (
+                <YamlRenderer
+                  artifactId={activeArtifact.id}
+                  data={parsedEvidence}
+                  markedSet={activeMarkedSet}
+                  showMarkedOnly={showMarkedOnly}
+                  searchQuery={searchQuery}
+                  activeMatchLine={activeMatchLine}
+                  fontSize={fontSize}
+                  wordWrap={wordWrap}
+                  copiedKey={copiedKey}
+                  onToggleMarkLine={onToggleMarkLine}
+                  onCopyText={handleCopyText}
+                />
+              ) : (
+                <GenericTableRenderer
+                  artifactId={activeArtifact.id}
+                  headers={parsedEvidence.headers}
+                  rows={filteredTableRows}
+                  markedSet={activeMarkedSet}
+                  searchQuery={searchQuery}
+                  activeMatchLine={activeMatchLine}
+                  fontSize={fontSize}
+                  wordWrap={wordWrap}
+                  cardMode={effectiveCardMode}
+                  copiedKey={copiedKey}
+                  onToggleMarkLine={onToggleMarkLine}
+                  onCopyText={handleCopyText}
+                />
               )}
             </div>
           </div>

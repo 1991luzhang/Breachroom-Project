@@ -1,6 +1,12 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import appletConfig from '../../firebase-applet-config.json';
 
 const envConfig = {
@@ -23,10 +29,33 @@ const firebaseConfig = {
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
-export const db =
-  firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
-    ? getFirestore(app, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(app);
+
+function createFirestoreInstance(): Firestore {
+  const databaseId =
+    firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
+      ? firebaseConfig.firestoreDatabaseId
+      : undefined;
+
+  if (typeof window !== 'undefined' && import.meta.env.MODE !== 'test') {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: { timeoutSeconds: 20 },
+        },
+        databaseId
+      );
+    } catch {
+      // Fallback if Firestore was already initialized for this app/database
+      return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+    }
+  }
+
+  return databaseId ? getFirestore(app, databaseId) : getFirestore(app);
+}
+
+export const db = createFirestoreInstance();
 
 export enum OperationType {
   CREATE = 'create',
@@ -45,6 +74,21 @@ export interface FirestoreErrorInfo {
     authenticated: boolean;
     emailVerified: boolean | null;
   };
+}
+
+export function isFirestoreOfflineError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code) : '';
+  const message =
+    error instanceof Error
+      ? error.message
+      : 'message' in error
+      ? String((error as { message?: unknown }).message)
+      : '';
+  return (
+    code === 'unavailable' ||
+    /client is offline|could not reach cloud firestore backend/i.test(message)
+  );
 }
 
 export function handleFirestoreError(

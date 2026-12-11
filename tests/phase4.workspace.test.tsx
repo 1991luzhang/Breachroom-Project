@@ -215,16 +215,19 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
     fireEvent.click(screen.getByRole('button', { name: 'Timed Mode' }));
     expect(screen.getByLabelText('Elapsed challenge timer')).toBeInTheDocument();
 
-    // 2. EvidenceExplorer: zero lines auto-marked by default; user marks line 3 suspicious, bookmarks, searches, toggles Table View
+    // 2. EvidenceExplorer: defaults to Formatted View (table) for CSV, zero lines auto-marked; user marks line 3 suspicious, bookmarks, switches Raw View & back
     const evidenceSection = screen.getByRole('region', { name: 'Evidence Explorer' });
+    expect(within(evidenceSection).getByRole('table')).toBeInTheDocument();
     expect(within(evidenceSection).getByRole('button', { name: 'Marked (0)' })).toBeInTheDocument();
-    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Mark line 3 suspicious' }));
+    fireEvent.click(within(evidenceSection).getAllByRole('button', { name: 'Mark line 3 suspicious' })[0]);
     expect(within(evidenceSection).getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
 
     fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Bookmark' }));
     expect(within(evidenceSection).getByRole('button', { name: 'Bookmarked (1)' })).toBeInTheDocument();
 
-    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Table View' }));
+    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Raw View' }));
+    expect(within(evidenceSection).queryByRole('table')).not.toBeInTheDocument();
+    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Formatted View' }));
     expect(within(evidenceSection).getByRole('table')).toBeInTheDocument();
 
     // 3. NetworkTopologyViewer: neutral display & clicking Inspect switches active artifact in EvidenceExplorer

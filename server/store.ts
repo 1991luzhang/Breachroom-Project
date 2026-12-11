@@ -20,11 +20,24 @@ import type {
 export type DynamicSessionStatus = 'active' | 'grading' | 'completed' | 'failed';
 export type CampaignSessionStatus = 'active' | 'completed';
 
+export type EvidenceFormatHint =
+  | 'syslog'
+  | 'config'
+  | 'firewall'
+  | 'pcap'
+  | 'json'
+  | 'yaml'
+  | 'table'
+  | 'text';
+
 export interface DynamicEvidenceItem {
   id: string;
   label: string;
   category: string;
   content: string;
+  formatHint?: EvidenceFormatHint;
+  sourceDevice?: string;
+  timezone?: string;
 }
 
 export type EvaluationResultStatus = 'correct' | 'partially_correct' | 'incorrect';
