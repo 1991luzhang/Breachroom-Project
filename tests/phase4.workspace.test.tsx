@@ -1,0 +1,347 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import App from '../src/App';
+import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
+import { AuthProvider } from '../src/contexts/AuthContext';
+
+const SAMPLE_MEDIUM_CHALLENGE = {
+  sessionId: '33333333-3333-4333-8333-333333333333',
+  incidentId: 'INC-2026-4402',
+  environment: 'Enterprise Core & Campus AAA',
+  severity: 'High',
+  title: 'TACACS+ Authorization Fallback & Privilege Escalation',
+  domain: 'AAA, TACACS+ and RADIUS',
+  difficulty: 'Medium',
+  briefing: 'NetOps detected unauthorized configuration changes on core-sw-01.',
+  objective: 'Correlate AAA telemetry, identify root cause, and specify safe remediation.',
+  evidence: [
+    {
+      id: 'ev-1',
+      label: 'TACACS+ Accounting CSV',
+      category: 'AAA Log',
+      content:
+        'Timestamp,User,Device,Command\n2026-11-04T09:10:00Z,ops_read,core-sw-01,show running-config\n2026-11-04T09:14:22Z,ops_read,core-sw-01,configure terminal\n2026-11-04T09:15:01Z,ops_read,core-sw-01,username backdoor priv 15',
+    },
+    {
+      id: 'ev-2',
+      label: 'Core Switch AAA Config',
+      category: 'Switch Config',
+      content:
+        'aaa new-model\naaa authentication login VTY group tacacs+ local\naaa authorization exec default group tacacs+ if-authenticated',
+    },
+  ],
+  topology: {
+    summary: 'Campus management plane connecting NetOps jump host to core-sw-01 and TACACS+.',
+    nodes: [
+      {
+        id: 'node-jump',
+        label: 'NetOps Jump Host',
+        type: 'endpoint',
+        ipOrCidr: '198.51.100.20/32',
+        zone: 'Mgmt VLAN 99',
+        role: 'Bastion SSH workstation',
+        evidenceIds: ['ev-1'],
+      },
+      {
+        id: 'node-sw',
+        label: 'core-sw-01',
+        type: 'switch',
+        ipOrCidr: '10.99.0.10/24',
+        zone: 'Core Infra',
+        role: 'Distribution Layer 3 switch',
+        evidenceIds: ['ev-2'],
+      },
+    ],
+    links: [
+      {
+        from: 'node-jump',
+        to: 'node-sw',
+        protocol: 'SSH/22',
+        label: 'OOB Mgmt',
+      },
+    ],
+  },
+  recommendedReportSections: [
+    'rootCause',
+    'supportingEvidence',
+    'containment',
+    'remediation',
+    'verification',
+  ],
+  hintsTotal: 3,
+  hintsRevealed: 0,
+  revealedHints: [],
+  hintPenaltyPerHint: 75,
+  maxScore: 1500,
+  attemptsUsed: 0,
+  maxAttempts: 3,
+  attemptsRemaining: 3,
+};
+
+describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Learning/Timed Play Modes', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it('supports categorized 26-domain selection, EvidenceExplorer interactions without spoilers, Topology jump-to-evidence, Structured Report, Notebook, and Rubric Breakdown', async () => {
+    let lastSubmittedAnswer = '';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/account/entitlements')) {
+          return {
+            ok: true,
+            json: async () => ({
+              authenticated: false,
+              tier: 'guest',
+              status: 'active',
+              dailyUsed: 0,
+              dailyLimit: 5,
+              monthlyUsed: 0,
+              monthlyLimit: 10,
+              allowedDifficulties: ['Easy', 'Medium'],
+              currentPeriodEnd: null,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/stats')) {
+          return {
+            ok: true,
+            json: async () => ({
+              challengesAttempted: 0,
+              challengesSolved: 0,
+              totalPoints: 0,
+              averageScorePercent: 0,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/generate')) {
+          return {
+            ok: true,
+            json: async () => SAMPLE_MEDIUM_CHALLENGE,
+          };
+        }
+        if (url.includes('/submit')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { answer?: string };
+          lastSubmittedAnswer = body.answer ?? '';
+          return {
+            ok: true,
+            json: async () => ({
+              sessionId: SAMPLE_MEDIUM_CHALLENGE.sessionId,
+              resultStatus: 'partially_correct',
+              correct: false,
+              scorePercent: 68,
+              score: 1020,
+              pointsAwarded: 1020,
+              maxScore: 1500,
+              hintsUsed: 0,
+              hintPenalty: 0,
+              feedback: 'Solid root-cause analysis on TACACS+ authorization fallback.',
+              whatYouGotRight: ['Identified if-authenticated fallback bypass'],
+              whatYouMissed: ['Did not specify post-remediation verification command'],
+              unsupportedAssumptions: ['Assumed TACACS+ shared secret was leaked without log evidence'],
+              dangerousRecommendations: ['Removing local console fallback could risk admin lockout'],
+              rubricBreakdown: [
+                {
+                  category: 'Root Cause Identification',
+                  scorePercent: 90,
+                  maxWeight: 35,
+                  assessment: 'strong',
+                  rationale: 'Pinpointed the TACACS+ exec authorization fallback accurately.',
+                },
+                {
+                  category: 'Verification',
+                  scorePercent: 25,
+                  maxWeight: 20,
+                  assessment: 'partial',
+                  rationale: 'Add a non-privileged test session to confirm enforcement.',
+                },
+              ],
+              recommendedNextSteps: ['Add explicit verification steps before resubmitting.'],
+              attemptsUsed: 1,
+              maxAttempts: 3,
+              attemptsRemaining: 2,
+              canRetry: true,
+              completed: false,
+              gaveUp: false,
+              solutionBreakdown: null,
+              alreadySubmitted: false,
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+      })
+    );
+
+    render(
+      <AuthProvider>
+        <DynamicChallengeWorkspace
+          muted={true}
+          onToggleMute={vi.fn()}
+          onBackHome={vi.fn()}
+          onRequestSignIn={vi.fn()}
+        />
+      </AuthProvider>
+    );
+
+    // 1. Verify categorized domain selector + Random Domain button + Learning Mode default
+    expect(screen.getByRole('button', { name: 'Routing & Core' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Identity & PKI' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Identity & PKI' }));
+    const domainSelect = screen.getByLabelText('Cybersecurity Domain') as HTMLSelectElement;
+    const optionValues = Array.from(domainSelect.options).map((o) => o.value);
+    expect(optionValues).toContain('AAA, TACACS+ and RADIUS');
+    expect(optionValues).not.toContain('Routing Security and BGP');
+    fireEvent.change(domainSelect, { target: { value: 'AAA, TACACS+ and RADIUS' } });
+    expect(domainSelect.value).toBe('AAA, TACACS+ and RADIUS');
+    expect(screen.getByRole('button', { name: 'Random Domain' })).toBeInTheDocument();
+
+    // Generate challenge
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
+    expect(
+      await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
+    ).toBeInTheDocument();
+    expect(screen.getByText('INC-2026-4402')).toBeInTheDocument();
+
+    // Learning mode default hides elapsed timer
+    expect(screen.queryByLabelText('Elapsed challenge timer')).not.toBeInTheDocument();
+    // Switch to Timed Mode -> elapsed timer appears
+    fireEvent.click(screen.getByRole('button', { name: 'Timed Mode' }));
+    expect(screen.getByLabelText('Elapsed challenge timer')).toBeInTheDocument();
+
+    // 2. EvidenceExplorer: zero lines auto-marked by default; user marks line 3 suspicious, bookmarks, searches, toggles Table View
+    const evidenceSection = screen.getByRole('region', { name: 'Evidence Explorer' });
+    expect(within(evidenceSection).getByRole('button', { name: 'Marked (0)' })).toBeInTheDocument();
+    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Mark line 3 suspicious' }));
+    expect(within(evidenceSection).getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
+
+    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Bookmark' }));
+    expect(within(evidenceSection).getByRole('button', { name: 'Bookmarked (1)' })).toBeInTheDocument();
+
+    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Table View' }));
+    expect(within(evidenceSection).getByRole('table')).toBeInTheDocument();
+
+    // 3. NetworkTopologyViewer: neutral display & clicking Inspect switches active artifact in EvidenceExplorer
+    const topologySection = screen.getByRole('region', { name: 'Network Topology' });
+    expect(topologySection).toBeInTheDocument();
+    fireEvent.click(within(topologySection).getByRole('button', { name: 'core-sw-01' }));
+    fireEvent.click(
+      within(topologySection).getByRole('button', { name: 'Inspect: Core Switch AAA Config' })
+    );
+    expect(within(evidenceSection).getByText('aaa new-model')).toBeInTheDocument();
+
+    // 4. Structured Report mode + Private Notebook (notebook must NOT be submitted)
+    const notebookInput = screen.getAllByLabelText(/Investigation Notebook/i)[0] as HTMLTextAreaElement;
+    fireEvent.change(notebookInput, {
+      target: { value: 'PRIVATE_NOTE_DO_NOT_SUBMIT' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Structured Report' }));
+    fireEvent.change(screen.getByLabelText('Root Cause'), {
+      target: { value: 'if-authenticated fallback bypassed TACACS+ authorization' },
+    });
+    fireEvent.change(screen.getByLabelText('Remediation & Hardening'), {
+      target: { value: 'Enforce strict TACACS+ command authorization and retain console fallback' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
+
+    // 5. Verify composed structured payload excludes private notebook and rubric breakdown + callouts render
+    expect(await screen.findByText('Rubric Breakdown')).toBeInTheDocument();
+    expect(lastSubmittedAnswer).toContain('Root Cause:');
+    expect(lastSubmittedAnswer).toContain('Remediation & Hardening:');
+    expect(lastSubmittedAnswer).not.toContain('PRIVATE_NOTE_DO_NOT_SUBMIT');
+    expect(screen.getByText('Root Cause Identification')).toBeInTheDocument();
+    expect(screen.getByText('Unsupported Assumptions')).toBeInTheDocument();
+    expect(screen.getByText('Operational & Safety Warnings')).toBeInTheDocument();
+  });
+
+  it('defaults Campaign Mode to Learning Mode (no timer), supports switching to Timed Mode, and preserves Dynamic draft state when switching modes in App', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/account/entitlements')) {
+          return {
+            ok: true,
+            json: async () => ({
+              authenticated: false,
+              tier: 'guest',
+              status: 'active',
+              dailyUsed: 0,
+              dailyLimit: 5,
+              monthlyUsed: 0,
+              monthlyLimit: 10,
+              allowedDifficulties: ['Easy', 'Medium'],
+              currentPeriodEnd: null,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/stats')) {
+          return {
+            ok: true,
+            json: async () => ({
+              challengesAttempted: 0,
+              challengesSolved: 0,
+              totalPoints: 0,
+              averageScorePercent: 0,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/generate')) {
+          return {
+            ok: true,
+            json: async () => SAMPLE_MEDIUM_CHALLENGE,
+          };
+        }
+        return { ok: true, json: async () => ({ entries: [] }) };
+      })
+    );
+
+    render(
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    );
+
+    // Landing page still presents only the 2 primary modes
+    const modesSection = screen.getByRole('region', { name: 'Game Modes' });
+    expect(within(modesSection).getAllByRole('button')).toHaveLength(2);
+
+    // Campaign Mode defaults to Learning Mode -> no visible room elapsed timer
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
+    expect(screen.getByText('Learning Mode (Unranked)')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Room elapsed timer')).not.toBeInTheDocument();
+
+    // Switch Campaign Mode to Timed Mode -> visible room elapsed timer appears
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Timed Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
+    expect(screen.getByLabelText('Room elapsed timer')).toBeInTheDocument();
+
+    // Switch to Dynamic Challenge Mode, generate a challenge, mark a line + type draft answer, switch to Campaign & back -> state preserved!
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Dynamic Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
+    expect(
+      await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
+    ).toBeInTheDocument();
+
+    const answerInput = screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement;
+    fireEvent.change(answerInput, { target: { value: 'Preserved investigation draft' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Mark line 2 suspicious' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Campaign Mode' }));
+    expect(screen.getByText('Guided Incident Containment Campaign')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Dynamic Mode' }));
+    expect(
+      (screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement).value
+    ).toBe('Preserved investigation draft');
+    expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
+  });
+});

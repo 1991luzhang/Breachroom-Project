@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertOctagon,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
@@ -9,29 +10,42 @@ import {
   Compass,
   FileSearch,
   FileText,
+  GraduationCap,
+  HelpCircle,
   Lightbulb,
   ListChecks,
   Loader2,
   Lock,
   LogIn,
+  Network,
+  NotebookPen,
   RefreshCw,
-  Send,
   ShieldAlert,
   ShieldCheck,
+  Shuffle,
   Sparkles,
+  Timer,
   Volume2,
   VolumeX,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  DIFFICULTY_METADATA,
+  DYNAMIC_DOMAIN_CATEGORIES,
+  getCategoryForDomain,
+  pickRandomDynamicDomain,
+} from '../data/dynamicDomains';
 import type {
   AccountEntitlement,
   Difficulty,
   DynamicChallengeEvaluation,
-  DynamicChallengePublic,
   DynamicChallengeStats,
   DynamicSessionDraft,
   EvaluationResultStatus,
+  PlayMode,
+  RubricCategoryAssessment,
+  StructuredReportDraft,
 } from '../types/game';
 import {
   EMPTY_DYNAMIC_STATS,
@@ -45,45 +59,30 @@ import {
   submitDynamicChallengeAnswer,
 } from '../utils/dynamicChallenges';
 import { soundFX } from '../utils/sound';
+import { EvidenceExplorer } from './EvidenceExplorer';
+import {
+  composeStructuredReport,
+  EMPTY_STRUCTURED_REPORT,
+  InvestigationNotebook,
+  InvestigationReportForm,
+} from './InvestigationReportForm';
+import { NetworkTopologyViewer } from './NetworkTopologyViewer';
 
 const DIFFICULTIES: Difficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 
-const DOMAIN_OPTIONS = [
-  'Any Domain',
-  'Random Domain',
-  'AAA, TACACS+ and RADIUS',
-  'Network Device Hardening',
-  'Firewall and ACL Security',
-  'VLAN and VRF Segmentation',
-  'Routing Security and BGP',
-  'Layer 2 Security, ARP and DHCP',
-  'DNS and TLS Security',
-  'PKI and Certificate Management',
-  'Vulnerability and Patch Management',
-  'Security Logging, Syslog and SIEM',
-  'Configuration Compliance and Drift',
-  'Telecom and Broadband Network Security',
-  'Cloud Networking and IAM',
-  'Zero Trust and Microsegmentation',
-  'Kubernetes and Container Network Security',
-  'Incident Response and Digital Forensics',
-  'Phishing & Email Auth',
-  'Firewall & Network ACLs',
-  'Password Hashing & Crypto',
-  'Packet Forensics',
-  'SQL Injection & AppSec',
-  'DNS & TLS Trust',
-  'Identity & JWT',
-  'Ransomware Containment',
-  'Cloud SSRF & IAM',
-  'Supply Chain Security',
-];
+type MobileWorkspaceTab = 'evidence' | 'topology' | 'report' | 'notes';
 
 export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   difficulty: 'Easy',
   selectedDomain: 'Any Domain',
+  playMode: 'learning',
   challenge: null,
   answer: '',
+  answerFormat: 'freeform',
+  structuredReport: { ...EMPTY_STRUCTURED_REPORT },
+  notes: '',
+  bookmarkedEvidenceIds: [],
+  markedLines: {},
   evaluation: null,
   elapsedSeconds: 0,
 };
@@ -145,6 +144,36 @@ function getResultMeta(
   };
 }
 
+function getRubricAssessmentStyles(assessment: RubricCategoryAssessment['assessment']) {
+  switch (assessment) {
+    case 'strong':
+      return {
+        label: 'Strong',
+        textClass: 'text-emerald-400',
+        barClass: 'bg-emerald-500',
+      };
+    case 'partial':
+      return {
+        label: 'Partial',
+        textClass: 'text-amber-400',
+        barClass: 'bg-amber-500',
+      };
+    case 'incorrect':
+      return {
+        label: 'Incorrect',
+        textClass: 'text-rose-400',
+        barClass: 'bg-rose-500',
+      };
+    case 'missing':
+    default:
+      return {
+        label: 'Missing',
+        textClass: 'text-slate-400',
+        barClass: 'bg-slate-600',
+      };
+  }
+}
+
 export function DynamicChallengeWorkspace({
   muted,
   onToggleMute,
@@ -169,7 +198,31 @@ export function DynamicChallengeWorkspace({
   const dynamicStats = stats ?? uncontrolledStats;
   const setDynamicStats = onStatsChange ?? setUncontrolledStats;
 
-  const { difficulty, selectedDomain, challenge, answer, evaluation, elapsedSeconds } = activeDraft;
+  const {
+    difficulty,
+    selectedDomain,
+    challenge,
+    answer,
+    evaluation,
+    elapsedSeconds,
+  } = activeDraft;
+  const playMode: PlayMode = activeDraft.playMode ?? 'learning';
+  const answerFormat = activeDraft.answerFormat ?? 'freeform';
+  const structuredReport: StructuredReportDraft =
+    activeDraft.structuredReport ?? EMPTY_STRUCTURED_REPORT;
+  const notes = activeDraft.notes ?? '';
+  const bookmarkedEvidenceIds = activeDraft.bookmarkedEvidenceIds ?? [];
+  const markedLines = activeDraft.markedLines ?? {};
+
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>(() => {
+    const matched = getCategoryForDomain(selectedDomain);
+    return matched ? matched.id : 'all';
+  });
+  const [activeArtifactId, setActiveArtifactId] = useState<string | null>(
+    challenge?.evidence[0]?.id ?? null
+  );
+  const [evidenceExpanded, setEvidenceExpanded] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileWorkspaceTab>('evidence');
 
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
@@ -187,6 +240,27 @@ export function DynamicChallengeWorkspace({
     evaluation &&
       (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false)
   );
+
+  const hasTopology = Boolean(
+    challenge?.topology && challenge.topology.nodes.length >= 2
+  );
+
+  useEffect(() => {
+    if (!challenge) {
+      setActiveArtifactId(null);
+      return;
+    }
+    const exists = challenge.evidence.some((ev) => ev.id === activeArtifactId);
+    if (!exists) {
+      setActiveArtifactId(challenge.evidence[0]?.id ?? null);
+    }
+  }, [challenge?.sessionId, challenge?.evidence, activeArtifactId]);
+
+  useEffect(() => {
+    if (mobileTab === 'topology' && !hasTopology) {
+      setMobileTab('evidence');
+    }
+  }, [mobileTab, hasTopology]);
 
   const refreshDynamicMetadata = useCallback(async () => {
     try {
@@ -213,14 +287,14 @@ export function DynamicChallengeWorkspace({
   }, [refreshDynamicMetadata, user?.uid]);
 
   useEffect(() => {
-    if (!challenge || isCompleted) return;
+    if (!challenge || isCompleted || playMode !== 'timed') return;
     const timer = window.setInterval(() => {
       setActiveDraft((prev) =>
         prev.challenge ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 } : prev
       );
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [challenge?.sessionId, isCompleted, setActiveDraft]);
+  }, [challenge?.sessionId, isCompleted, playMode, setActiveDraft]);
 
   const scrollToEvaluation = () => {
     window.setTimeout(() => {
@@ -237,6 +311,27 @@ export function DynamicChallengeWorkspace({
   const isDifficultyAllowed =
     !entitlement || entitlement.allowedDifficulties.includes(difficulty);
 
+  const visibleDomainCategories = useMemo(() => {
+    if (selectedCategoryId === 'all') return DYNAMIC_DOMAIN_CATEGORIES;
+    return DYNAMIC_DOMAIN_CATEGORIES.filter((cat) => cat.id === selectedCategoryId);
+  }, [selectedCategoryId]);
+
+  const handleSelectCategory = (categoryId: string) => {
+    soundFX.click();
+    setSelectedCategoryId(categoryId);
+    if (categoryId !== 'all') {
+      const cat = DYNAMIC_DOMAIN_CATEGORIES.find((c) => c.id === categoryId);
+      if (
+        cat &&
+        selectedDomain !== 'Any Domain' &&
+        selectedDomain !== 'Random Domain' &&
+        !cat.domains.includes(selectedDomain)
+      ) {
+        setActiveDraft((prev) => ({ ...prev, selectedDomain: cat.domains[0] }));
+      }
+    }
+  };
+
   const handleGenerate = async () => {
     soundFX.click();
     setGenerating(true);
@@ -249,11 +344,13 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       let domainToRequest = selectedDomain === 'Any Domain' ? undefined : selectedDomain;
       if (selectedDomain === 'Random Domain') {
-        const actualDomains = DOMAIN_OPTIONS.filter(
-          (d) => d !== 'Any Domain' && d !== 'Random Domain'
+        domainToRequest = pickRandomDynamicDomain(
+          selectedCategoryId === 'all' ? undefined : selectedCategoryId
         );
-        domainToRequest = actualDomains[Math.floor(Math.random() * actualDomains.length)];
+      } else if (selectedDomain === 'Any Domain' && selectedCategoryId !== 'all') {
+        domainToRequest = pickRandomDynamicDomain(selectedCategoryId);
       }
+
       const next = await generateDynamicChallenge(
         {
           difficulty,
@@ -265,9 +362,16 @@ export function DynamicChallengeWorkspace({
         ...prev,
         challenge: next,
         answer: '',
+        structuredReport: { ...EMPTY_STRUCTURED_REPORT },
+        notes: '',
+        bookmarkedEvidenceIds: [],
+        markedLines: {},
         evaluation: null,
         elapsedSeconds: 0,
       }));
+      setActiveArtifactId(next.evidence[0]?.id ?? null);
+      setMobileTab('evidence');
+      setEvidenceExpanded(false);
       void refreshDynamicMetadata();
     } catch (err) {
       soundFX.error();
@@ -280,7 +384,12 @@ export function DynamicChallengeWorkspace({
   };
 
   const handleRevealHint = async () => {
-    if (!challenge || challenge.hintsRevealed >= challenge.hintsTotal || revealingHint || isCompleted) {
+    if (
+      !challenge ||
+      challenge.hintsRevealed >= challenge.hintsTotal ||
+      revealingHint ||
+      isCompleted
+    ) {
       return;
     }
     soundFX.click();
@@ -310,9 +419,14 @@ export function DynamicChallengeWorkspace({
     }
   };
 
+  const getEffectiveSubmissionAnswer = () =>
+    answerFormat === 'structured'
+      ? composeStructuredReport(structuredReport)
+      : answer.trim();
+
   const performSubmit = async () => {
     if (!challenge || isCompleted || submitting || viewingSolution) return;
-    const trimmed = answer.trim();
+    const trimmed = getEffectiveSubmissionAnswer();
     if (!trimmed) {
       soundFX.error();
       setSubmitError('Write your investigation findings before submitting.');
@@ -416,6 +530,38 @@ export function DynamicChallengeWorkspace({
     }
   };
 
+  const handleToggleBookmark = (evidenceId: string) => {
+    setActiveDraft((prev) => {
+      const current = prev.bookmarkedEvidenceIds ?? [];
+      const next = current.includes(evidenceId)
+        ? current.filter((id) => id !== evidenceId)
+        : [...current, evidenceId];
+      return { ...prev, bookmarkedEvidenceIds: next };
+    });
+  };
+
+  const handleToggleMarkLine = (artifactId: string, lineNumber: number) => {
+    setActiveDraft((prev) => {
+      const map = prev.markedLines ?? {};
+      const existing = map[artifactId] ?? [];
+      const nextList = existing.includes(lineNumber)
+        ? existing.filter((n) => n !== lineNumber)
+        : [...existing, lineNumber].sort((a, b) => a - b);
+      return {
+        ...prev,
+        markedLines: {
+          ...map,
+          [artifactId]: nextList,
+        },
+      };
+    });
+  };
+
+  const handleInspectEvidenceFromTopology = (evidenceId: string) => {
+    setActiveArtifactId(evidenceId);
+    setMobileTab('evidence');
+  };
+
   const maxAttempts = evaluation?.maxAttempts ?? challenge?.maxAttempts ?? 3;
   const attemptsUsed = evaluation?.attemptsUsed ?? challenge?.attemptsUsed ?? 0;
   const attemptsRemaining =
@@ -441,12 +587,16 @@ export function DynamicChallengeWorkspace({
     ? evaluation.whatYouMissed ?? evaluation.keyPointsMissed ?? []
     : [];
   const recommendedNextSteps = evaluation?.recommendedNextSteps ?? [];
+  const unsupportedAssumptions = evaluation?.unsupportedAssumptions ?? [];
+  const dangerousRecommendations = evaluation?.dangerousRecommendations ?? [];
+  const rubricBreakdown = evaluation?.rubricBreakdown ?? [];
   const solutionBreakdown = isCompleted ? evaluation?.solutionBreakdown ?? null : null;
 
   const safeStats = dynamicStats ?? EMPTY_DYNAMIC_STATS;
 
   return (
     <div className="space-y-6">
+      {/* Top Page Header */}
       <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-800">
         <div className="space-y-1.5 min-w-0">
           <div className="flex flex-wrap items-center gap-3">
@@ -482,16 +632,22 @@ export function DynamicChallengeWorkspace({
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span className="text-sky-400 font-semibold">Dynamic Challenge Mode</span>
+            <span aria-hidden="true">·</span>
+            <span className="text-slate-300">
+              {playMode === 'learning' ? 'Learning Mode (No Timer)' : 'Timed Mode'}
+            </span>
             {entitlement && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-300">
-                  {entitlement.tier.toUpperCase()} Quota: {Math.max(0, entitlement.dailyLimit - entitlement.dailyUsed)} / {entitlement.dailyLimit} available today
+                  {entitlement.tier.toUpperCase()} Quota:{' '}
+                  {Math.max(0, entitlement.dailyLimit - entitlement.dailyUsed)} /{' '}
+                  {entitlement.dailyLimit} available today
                 </span>
               </>
             )}
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-100">
+          <h1 className="text-2xl sm:text-3xl font-bold text-slate-100 break-words">
             {challenge ? challenge.title : 'AI-Generated Incident Lab'}
           </h1>
         </div>
@@ -499,10 +655,15 @@ export function DynamicChallengeWorkspace({
         <div className="flex flex-wrap items-center gap-2.5">
           {challenge && (
             <>
-              <div className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-slate-200 tabular-nums">
-                <Clock className="w-3.5 h-3.5 text-sky-400" />
-                <span>{formatDuration(elapsedSeconds)}</span>
-              </div>
+              {playMode === 'timed' && (
+                <div
+                  aria-label="Elapsed challenge timer"
+                  className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-slate-200 tabular-nums"
+                >
+                  <Clock className="w-3.5 h-3.5 text-sky-400" />
+                  <span>{formatDuration(elapsedSeconds)}</span>
+                </div>
+              )}
 
               <button
                 type="button"
@@ -512,7 +673,7 @@ export function DynamicChallengeWorkspace({
                   challenge.hintsRevealed >= challenge.hintsTotal ||
                   isCompleted
                 }
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Lightbulb className="w-3.5 h-3.5" />
                 {revealingHint
@@ -528,7 +689,7 @@ export function DynamicChallengeWorkspace({
             type="button"
             onClick={onToggleMute}
             aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-            className="p-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors"
+            className="p-2.5 min-h-[40px] min-w-[40px] flex items-center justify-center bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors"
           >
             {muted ? (
               <VolumeX className="w-4 h-4 text-slate-500" />
@@ -539,6 +700,7 @@ export function DynamicChallengeWorkspace({
         </div>
       </div>
 
+      {/* Dynamic Challenge Scorecard */}
       <section
         aria-label="Dynamic Challenge Mode Scorecard"
         className="grid grid-cols-2 lg:grid-cols-4 gap-4 bg-slate-900/80 border border-slate-800 rounded-xl p-5"
@@ -569,97 +731,229 @@ export function DynamicChallengeWorkspace({
         </div>
       </section>
 
-      <section className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-4">
-          <div className="space-y-1.5">
-            <span className="block text-xs font-medium text-slate-400">Difficulty</span>
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
-              {DIFFICULTIES.map((level) => {
-                const locked =
-                  entitlement && !entitlement.allowedDifficulties.includes(level);
-                return (
-                  <button
-                    key={level}
-                    type="button"
-                    disabled={generating}
-                    onClick={() => {
-                      soundFX.click();
-                      setActiveDraft((prev) => ({ ...prev, difficulty: level }));
-                    }}
-                    className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                      difficulty === level
-                        ? 'bg-sky-500 text-slate-950 font-semibold'
-                        : locked
-                        ? 'text-slate-500 hover:text-slate-300'
-                        : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                  >
-                    {locked && <Lock className="w-3 h-3" />}
-                    {level}
-                  </button>
-                );
-              })}
+      {/* Scenario Generator Controls: Difficulty, Play Mode, Categorized Domains */}
+      <section
+        aria-label="Challenge configuration"
+        className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-5"
+      >
+        <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
+          <div className="flex flex-wrap items-end gap-4">
+            {/* Difficulty selector */}
+            <div className="space-y-1.5">
+              <div className="flex items-center gap-2 text-xs">
+                <span className="font-medium text-slate-400">Difficulty</span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {DIFFICULTY_METADATA[difficulty].artifactsRange}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
+                {DIFFICULTIES.map((level) => {
+                  const locked =
+                    entitlement && !entitlement.allowedDifficulties.includes(level);
+                  return (
+                    <button
+                      key={level}
+                      type="button"
+                      disabled={generating}
+                      onClick={() => {
+                        soundFX.click();
+                        setActiveDraft((prev) => ({ ...prev, difficulty: level }));
+                      }}
+                      className={`inline-flex items-center gap-1 px-3 py-2 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                        difficulty === level
+                          ? 'bg-sky-500 text-slate-950 font-semibold'
+                          : locked
+                          ? 'text-slate-500 hover:text-slate-300'
+                          : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      {locked && <Lock className="w-3 h-3" />}
+                      {level}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Play Mode selector */}
+            <div className="space-y-1.5">
+              <span className="block text-xs font-medium text-slate-400">Session Mode</span>
+              <div
+                role="group"
+                aria-label="Dynamic session play mode"
+                className="inline-flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setActiveDraft((prev) => ({ ...prev, playMode: 'learning' }));
+                  }}
+                  aria-pressed={playMode === 'learning'}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    playMode === 'learning'
+                      ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-semibold'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <GraduationCap className="w-3.5 h-3.5" />
+                  Learning Mode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setActiveDraft((prev) => ({ ...prev, playMode: 'timed' }));
+                  }}
+                  aria-pressed={playMode === 'timed'}
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                    playMode === 'timed'
+                      ? 'bg-sky-500 text-slate-950 font-semibold'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <Timer className="w-3.5 h-3.5" />
+                  Timed Mode
+                </button>
+              </div>
             </div>
           </div>
 
-          <div className="space-y-1.5 min-w-[220px]">
-            <label htmlFor="dynamic-domain-select" className="block text-xs font-medium text-slate-400">
-              Cybersecurity Domain
-            </label>
-            <select
-              id="dynamic-domain-select"
-              value={selectedDomain}
-              disabled={generating}
-              onChange={(e) =>
-                setActiveDraft((prev) => ({ ...prev, selectedDomain: e.target.value }))
-              }
-              className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-200 focus:border-sky-500"
+          {/* Primary generate action */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            {!user && !isDifficultyAllowed && (
+              <button
+                type="button"
+                onClick={onRequestSignIn}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <LogIn className="w-3.5 h-3.5" />
+                Sign In for {difficulty}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleGenerate}
+              disabled={generating || !isDifficultyAllowed}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              {DOMAIN_OPTIONS.map((dom) => (
-                <option key={dom} value={dom}>
-                  {dom}
-                </option>
-              ))}
-            </select>
+              {generating ? (
+                <>
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Generating Challenge...
+                </>
+              ) : (
+                <>
+                  <RefreshCw className="w-4 h-4" />
+                  Generate Challenge
+                </>
+              )}
+            </button>
           </div>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          {!user && !isDifficultyAllowed && (
+        {/* Categorized Domain Picker */}
+        <div className="pt-4 border-t border-slate-800/80 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium text-slate-400">
+              Domain Category &amp; Specialization (26 domains)
+            </span>
+            <span className="text-xs text-slate-400">
+              {DIFFICULTY_METADATA[difficulty].summary}
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              onClick={onRequestSignIn}
-              className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              disabled={generating}
+              onClick={() => handleSelectCategory('all')}
+              className={`px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                selectedCategoryId === 'all'
+                  ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
+                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-100'
+              }`}
             >
-              <LogIn className="w-3.5 h-3.5" />
-              Sign In for {difficulty}
+              All Categories
             </button>
-          )}
-          <button
-            type="button"
-            onClick={handleGenerate}
-            disabled={generating || !isDifficultyAllowed}
-            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            {generating ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Generating Challenge...
-              </>
-            ) : (
-              <>
-                <RefreshCw className="w-4 h-4" />
-                Generate Challenge
-              </>
-            )}
-          </button>
+            {DYNAMIC_DOMAIN_CATEGORIES.map((category) => (
+              <button
+                key={category.id}
+                type="button"
+                disabled={generating}
+                onClick={() => handleSelectCategory(category.id)}
+                className={`px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  selectedCategoryId === category.id
+                    ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {category.shortLabel}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+            <div className="flex-1 min-w-0">
+              <label htmlFor="dynamic-domain-select" className="sr-only">
+                Cybersecurity Domain
+              </label>
+              <select
+                id="dynamic-domain-select"
+                value={selectedDomain}
+                disabled={generating}
+                onChange={(e) => {
+                  const nextDomain = e.target.value;
+                  setActiveDraft((prev) => ({ ...prev, selectedDomain: nextDomain }));
+                }}
+                className="w-full px-3 py-2.5 min-h-[42px] bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-100 focus:border-sky-500"
+              >
+                <option value="Any Domain">
+                  {selectedCategoryId === 'all'
+                    ? 'Any Domain (All Categories)'
+                    : `Any Domain in ${
+                        DYNAMIC_DOMAIN_CATEGORIES.find((c) => c.id === selectedCategoryId)
+                          ?.shortLabel ?? 'Category'
+                      }`}
+                </option>
+                <option value="Random Domain">Random Domain (Surprise Scenario)</option>
+                {visibleDomainCategories.map((category) => (
+                  <optgroup key={category.id} label={category.label}>
+                    {category.domains.map((dom) => (
+                      <option key={dom} value={dom}>
+                        {dom}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </div>
+
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => {
+                soundFX.click();
+                const picked = pickRandomDynamicDomain(
+                  selectedCategoryId === 'all' ? undefined : selectedCategoryId
+                );
+                setActiveDraft((prev) => ({ ...prev, selectedDomain: picked }));
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[42px] text-xs font-medium bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Shuffle className="w-3.5 h-3.5 text-sky-400" />
+              Random Domain
+            </button>
+          </div>
         </div>
       </section>
 
       {!user && (
         <div className="bg-slate-900/60 border border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
           <span>
-            Guest access includes Easy &amp; Medium dynamic scenarios ({entitlement?.dailyLimit ?? 2}/day). Sign in for Hard and Expert challenges with higher daily quotas.
+            Guest access includes Easy &amp; Medium dynamic scenarios ({entitlement?.dailyLimit ?? 2}
+            /day). Sign in for Hard and Expert challenges with higher daily quotas.
           </span>
           <button
             type="button"
@@ -676,7 +970,9 @@ export function DynamicChallengeWorkspace({
           <div className="flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
             <div className="space-y-1">
-              <p className="text-sm font-semibold text-rose-200">Challenge Generation Unavailable</p>
+              <p className="text-sm font-semibold text-rose-200">
+                Challenge Generation Unavailable
+              </p>
               <p className="text-xs text-rose-200/90 leading-relaxed">{genError}</p>
             </div>
           </div>
@@ -685,7 +981,7 @@ export function DynamicChallengeWorkspace({
               <button
                 type="button"
                 onClick={onRequestSignIn}
-                className="px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-4 py-2 min-h-[40px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Sign In
               </button>
@@ -694,7 +990,7 @@ export function DynamicChallengeWorkspace({
               type="button"
               onClick={handleGenerate}
               disabled={generating}
-              className="px-4 py-2 text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-4 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Try Again
             </button>
@@ -706,10 +1002,11 @@ export function DynamicChallengeWorkspace({
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-10 text-center space-y-3">
           <Loader2 className="w-8 h-8 text-sky-400 animate-spin mx-auto" />
           <p className="text-sm font-semibold text-slate-100">
-            Generating a fresh {difficulty} cybersecurity scenario...
+            Generating &amp; validating a fresh {difficulty} cybersecurity scenario...
           </p>
-          <p className="text-xs text-slate-400">
-            Synthesizing forensic logs, private investigation criteria, and progressive hints on the server.
+          <p className="text-xs text-slate-400 max-w-lg mx-auto">
+            Synthesizing multi-artifact telemetry, validating network addressing and technical
+            consistency, and preparing the server-side grading rubric.
           </p>
         </div>
       )}
@@ -717,19 +1014,55 @@ export function DynamicChallengeWorkspace({
       {!generating && !challenge && !genError && (
         <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-10 text-center space-y-3">
           <Sparkles className="w-8 h-8 text-sky-400 mx-auto" />
-          <h2 className="text-lg font-semibold text-slate-100">Ready for a Fresh Investigation</h2>
+          <h2 className="text-lg font-semibold text-slate-100">
+            Ready for a Fresh Investigation
+          </h2>
           <p className="text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
-            Every Dynamic Challenge creates a unique security incident with forensic artifacts and server-side evaluation. Select your difficulty and cybersecurity domain above, then click <span className="text-slate-200 font-medium">Generate Challenge</span> to begin.
+            Every Dynamic Challenge builds a quality-checked security incident with realistic
+            artifacts and evidence-grounded rubric grading. Choose your difficulty, play mode, and
+            domain above, then select{' '}
+            <span className="text-slate-200 font-medium">Generate Challenge</span> to begin.
           </p>
         </div>
       )}
 
       {challenge && (
         <div className={`space-y-6 ${generating ? 'opacity-60 pointer-events-none' : ''}`}>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+          {/* Investigation Metadata Header */}
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
+            {challenge.incidentId && (
+              <>
+                <span className="font-mono font-semibold text-sky-400">
+                  {challenge.incidentId}
+                </span>
+                <span aria-hidden="true">·</span>
+              </>
+            )}
             <span className="font-semibold text-slate-200">{challenge.difficulty}</span>
             <span aria-hidden="true">·</span>
             <span>{challenge.domain}</span>
+            {challenge.severity && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={
+                    challenge.severity === 'Critical'
+                      ? 'text-rose-400 font-semibold'
+                      : challenge.severity === 'High'
+                      ? 'text-amber-300 font-semibold'
+                      : 'text-slate-300'
+                  }
+                >
+                  Severity: {challenge.severity}
+                </span>
+              </>
+            )}
+            {challenge.environment && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span>{challenge.environment}</span>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
               Max {(challenge.maxScore ?? 1000).toLocaleString()} pts
@@ -742,14 +1075,19 @@ export function DynamicChallengeWorkspace({
             </span>
           </div>
 
+          {/* Incident Briefing & Objective */}
           <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
             <div className="lg:col-span-7 space-y-1.5">
               <h2 className="text-xs font-semibold text-slate-400">Incident Briefing</h2>
-              <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">{challenge.briefing}</p>
+              <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+                {challenge.briefing}
+              </p>
             </div>
             <div className="lg:col-span-5 space-y-1.5 lg:pl-5 lg:border-l border-slate-800">
               <h2 className="text-xs font-semibold text-sky-400">Investigation Objective</h2>
-              <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">{challenge.objective}</p>
+              <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+                {challenge.objective}
+              </p>
             </div>
           </div>
 
@@ -762,17 +1100,22 @@ export function DynamicChallengeWorkspace({
 
           {(challenge.revealedHints ?? []).length > 0 && (
             <div className="bg-amber-950/20 border border-amber-800/60 rounded-xl p-4 space-y-2.5">
-              <div className="flex items-center justify-between text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="font-semibold text-amber-300">
-                  Beginner Hints ({challenge.hintsRevealed ?? 0} of {challenge.hintsTotal ?? 3} unlocked)
+                  Investigation Hints ({challenge.hintsRevealed ?? 0} of {challenge.hintsTotal ?? 3}{' '}
+                  unlocked)
                 </span>
                 <span className="font-mono text-amber-400/80 tabular-nums">
-                  -{(challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)} pts server deduction
+                  -{(challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)} pts server
+                  deduction
                 </span>
               </div>
               <div className="space-y-2">
                 {(challenge.revealedHints ?? []).map((hint, i) => (
-                  <p key={`${challenge.sessionId}-hint-${i}`} className="text-sm text-slate-200 leading-relaxed">
+                  <p
+                    key={`${challenge.sessionId}-hint-${i}`}
+                    className="text-sm text-slate-200 leading-relaxed"
+                  >
                     <span className="font-mono text-xs text-amber-300 mr-2">Hint {i + 1}:</span>
                     {hint}
                   </p>
@@ -781,176 +1124,190 @@ export function DynamicChallengeWorkspace({
             </div>
           )}
 
-          <section className="space-y-3">
-            <div className="flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-200">Forensic Evidence</h2>
-              <span className="text-xs font-mono text-slate-400 tabular-nums">
-                {challenge.evidence.length} artifacts captured
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {challenge.evidence.map((item) => (
-                <div
-                  key={item.id}
-                  className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-2.5 flex flex-col"
-                >
-                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800/80">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <FileText className="w-4 h-4 text-sky-400 shrink-0" />
-                      <span className="text-sm font-semibold text-slate-100 truncate">{item.label}</span>
-                    </div>
-                    <span className="text-xs font-mono text-slate-400 shrink-0">{item.category}</span>
-                  </div>
-                  <pre className="flex-1 p-3 bg-slate-950 border border-slate-800 rounded-lg text-xs font-mono text-slate-200 whitespace-pre-wrap break-words overflow-x-auto leading-relaxed">
-                    {item.content}
-                  </pre>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          <form onSubmit={handleSubmit} className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <label htmlFor="dynamic-answer-input" className="text-sm font-semibold text-slate-100">
-                Your Investigation Answer &amp; Remediation Plan
-              </label>
-              <div className="flex items-center gap-3 text-xs font-mono text-slate-400 tabular-nums">
-                <span>
-                  Attempt {Math.min(maxAttempts, isCompleted ? attemptsUsed : attemptsUsed + 1)} / {maxAttempts}
-                </span>
-                <span aria-hidden="true">·</span>
-                <span>{answer.length} / 4000 chars</span>
-              </div>
-            </div>
-
-            <textarea
-              id="dynamic-answer-input"
-              rows={5}
-              maxLength={4000}
-              disabled={submitting || viewingSolution || isCompleted}
-              value={answer}
-              onChange={(e) => {
-                const nextValue = e.target.value;
-                setActiveDraft((prev) => ({ ...prev, answer: nextValue }));
-                if (submitError) setSubmitError(null);
+          {/* Mobile Workspace Tab Switcher (visible below lg) */}
+          <div
+            role="tablist"
+            aria-label="Investigation workspace panels"
+            className="flex lg:hidden items-center gap-1.5 p-1 bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === 'evidence'}
+              onClick={() => {
+                soundFX.click();
+                setMobileTab('evidence');
               }}
-              placeholder="Explain the root cause, cite specific indicators from the evidence above, and state the exact remediation steps..."
-              className="w-full p-3.5 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 disabled:opacity-60"
-            />
-
-            {submitError && (
-              <div
-                role="alert"
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-xs"
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                mobileTab === 'evidence'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Evidence ({challenge.evidence.length})
+            </button>
+            {hasTopology && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={mobileTab === 'topology'}
+                onClick={() => {
+                  soundFX.click();
+                  setMobileTab('topology');
+                }}
+                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                  mobileTab === 'topology'
+                    ? 'bg-sky-500 text-slate-950'
+                    : 'text-slate-300 hover:text-white'
+                }`}
               >
-                <div className="flex items-start gap-2.5">
-                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-                  <span className="leading-relaxed">{submitError}</span>
-                </div>
-                {!isCompleted && answer.trim().length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void performSubmit();
-                    }}
-                    disabled={submitting || viewingSolution}
-                    className="px-3 py-1.5 text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-end sm:self-center"
-                  >
-                    Retry Evaluation
-                  </button>
-                )}
-              </div>
+                <Network className="w-3.5 h-3.5" />
+                Topology
+              </button>
             )}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === 'report'}
+              onClick={() => {
+                soundFX.click();
+                setMobileTab('report');
+              }}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                mobileTab === 'report'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <ListChecks className="w-3.5 h-3.5" />
+              Report
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === 'notes'}
+              onClick={() => {
+                soundFX.click();
+                setMobileTab('notes');
+              }}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                mobileTab === 'notes'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <NotebookPen className="w-3.5 h-3.5" />
+              Notes
+            </button>
+          </div>
 
-            {confirmViewSolution && !isCompleted && (
-              <div
-                role="dialog"
-                aria-label="Confirm viewing solution"
-                className="p-4 rounded-lg border border-amber-700/70 bg-amber-950/25 space-y-3"
-              >
-                <p className="text-xs text-amber-100 leading-relaxed">
-                  Viewing the solution will end this challenge. You can review the full technical explanation and start a new challenge afterward.
-                </p>
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setConfirmViewSolution(false);
-                    }}
-                    disabled={viewingSolution}
-                    className="px-3.5 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Keep Investigating
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void handleConfirmViewSolution();
-                    }}
-                    disabled={viewingSolution}
-                    className="px-3.5 py-1.5 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Confirm &amp; View Solution
-                  </button>
-                </div>
+          {/* Primary Investigation Workstation Grid */}
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            {/* Evidence & Topology column */}
+            <div
+              className={`space-y-6 min-w-0 ${
+                evidenceExpanded ? 'lg:col-span-12' : 'lg:col-span-7'
+              }`}
+            >
+              <div className={mobileTab === 'evidence' ? 'block' : 'hidden lg:block'}>
+                <EvidenceExplorer
+                  evidence={challenge.evidence}
+                  activeArtifactId={activeArtifactId}
+                  onSelectArtifact={setActiveArtifactId}
+                  bookmarkedIds={bookmarkedEvidenceIds}
+                  onToggleBookmark={handleToggleBookmark}
+                  markedLines={markedLines}
+                  onToggleMarkLine={handleToggleMarkLine}
+                  expanded={evidenceExpanded}
+                  onToggleExpanded={() => setEvidenceExpanded((v) => !v)}
+                />
               </div>
-            )}
 
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <p className="text-xs text-slate-400">
-                {isCompleted
-                  ? 'Challenge review complete. Generate a new challenge whenever you are ready to continue practicing.'
-                  : 'Answers and hint deductions are evaluated strictly on the server against the original scenario rubric.'}
-              </p>
+              {hasTopology && challenge.topology && (
+                <div className={mobileTab === 'topology' ? 'block' : 'hidden lg:block'}>
+                  <NetworkTopologyViewer
+                    topology={challenge.topology}
+                    evidence={challenge.evidence}
+                    onInspectEvidence={handleInspectEvidenceFromTopology}
+                  />
+                </div>
+              )}
+            </div>
 
-              <div className="flex flex-wrap items-center gap-2.5">
-                {!isCompleted && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setConfirmViewSolution(true);
-                    }}
-                    disabled={submitting || viewingSolution || confirmViewSolution}
-                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    {viewingSolution ? (
-                      <>
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Loading Solution...
-                      </>
-                    ) : (
-                      <>
-                        <BookOpen className="w-3.5 h-3.5 text-amber-400" />
-                        View Solution
-                      </>
-                    )}
-                  </button>
-                )}
+            {/* Report & Notebook column */}
+            <div
+              className={`space-y-4 min-w-0 ${
+                evidenceExpanded ? 'lg:col-span-12' : 'lg:col-span-5'
+              }`}
+            >
+              <div className={mobileTab === 'report' ? 'block' : 'hidden lg:block'}>
+                <InvestigationReportForm
+                  answerFormat={answerFormat}
+                  onChangeAnswerFormat={(nextFormat) =>
+                    setActiveDraft((prev) => ({ ...prev, answerFormat: nextFormat }))
+                  }
+                  answer={answer}
+                  onChangeAnswer={(nextValue) => {
+                    setActiveDraft((prev) => ({ ...prev, answer: nextValue }));
+                    if (submitError) setSubmitError(null);
+                  }}
+                  structuredReport={structuredReport}
+                  onChangeStructuredField={(key, value) => {
+                    setActiveDraft((prev) => ({
+                      ...prev,
+                      structuredReport: {
+                        ...(prev.structuredReport ?? EMPTY_STRUCTURED_REPORT),
+                        [key]: value,
+                      },
+                    }));
+                    if (submitError) setSubmitError(null);
+                  }}
+                  recommendedSections={challenge.recommendedReportSections}
+                  notes={notes}
+                  onChangeNotes={(nextNotes) =>
+                    setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
+                  }
+                  showNotebookInline={true}
+                  attemptsUsed={attemptsUsed}
+                  maxAttempts={maxAttempts}
+                  isCompleted={isCompleted}
+                  canRetry={Boolean(evaluation?.canRetry)}
+                  submitting={submitting}
+                  viewingSolution={viewingSolution}
+                  confirmViewSolution={confirmViewSolution}
+                  onOpenConfirmViewSolution={() => {
+                    soundFX.click();
+                    setConfirmViewSolution(true);
+                  }}
+                  onCancelConfirmViewSolution={() => {
+                    soundFX.click();
+                    setConfirmViewSolution(false);
+                  }}
+                  onConfirmViewSolution={() => {
+                    void handleConfirmViewSolution();
+                  }}
+                  submitError={submitError}
+                  onSubmit={handleSubmit}
+                  onRetrySubmit={() => {
+                    void performSubmit();
+                  }}
+                />
+              </div>
 
-                <button
-                  type="submit"
-                  disabled={submitting || viewingSolution || isCompleted || answer.trim().length === 0}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Evaluating Answer...
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      {evaluation?.canRetry ? 'Revise & Resubmit' : 'Submit Answer'}
-                    </>
-                  )}
-                </button>
+              {/* Dedicated mobile Notes panel (below lg when Notes tab is active) */}
+              <div className={mobileTab === 'notes' ? 'block lg:hidden' : 'hidden'}>
+                <InvestigationNotebook
+                  notes={notes}
+                  onChangeNotes={(nextNotes) =>
+                    setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
+                  }
+                />
               </div>
             </div>
-          </form>
+          </div>
 
+          {/* Grading Loading State */}
           {(submitting || viewingSolution) && (
             <div
               role="status"
@@ -967,12 +1324,13 @@ export function DynamicChallengeWorkspace({
                 <p className="text-xs text-slate-400">
                   {viewingSolution
                     ? 'Retrieving the verified solution, key forensic evidence, and defensive guidance.'
-                    : 'Analyzing technical accuracy, missed evidence, score breakdown, and tailored next steps.'}
+                    : 'Analyzing technical accuracy, rubric categories, missed evidence, and tailored next steps.'}
                 </p>
               </div>
             </div>
           )}
 
+          {/* Evaluation & Technical Debrief Panel */}
           {evaluation && resultMeta && (
             <div
               ref={evaluationRef}
@@ -1033,11 +1391,51 @@ export function DynamicChallengeWorkspace({
 
               {evaluation.canRetry && (
                 <div className="bg-sky-950/30 border border-sky-800/60 rounded-lg p-3.5 text-xs text-sky-200 leading-relaxed">
-                  You have <span className="font-semibold font-mono">{attemptsRemaining}</span> attempt
-                  {attemptsRemaining === 1 ? '' : 's'} remaining. Use the feedback below to refine your answer above, or select <span className="font-semibold">View Solution</span> to study the full technical walkthrough.
+                  You have <span className="font-semibold font-mono">{attemptsRemaining}</span>{' '}
+                  attempt{attemptsRemaining === 1 ? '' : 's'} remaining. Use the rubric feedback
+                  below to refine your investigation, or select{' '}
+                  <span className="font-semibold">View Solution</span> to study the complete
+                  walkthrough.
                 </div>
               )}
 
+              {/* Per-category Rubric Breakdown */}
+              {rubricBreakdown.length > 0 && (
+                <section aria-label="Rubric Breakdown" className="space-y-3">
+                  <h4 className="text-xs font-semibold text-slate-300">Rubric Breakdown</h4>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {rubricBreakdown.map((item, idx) => {
+                      const style = getRubricAssessmentStyles(item.assessment);
+                      return (
+                        <div
+                          key={`rubric-${idx}-${item.category}`}
+                          className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="font-semibold text-slate-100">{item.category}</span>
+                            <span className={`font-mono tabular-nums font-semibold ${style.textClass}`}>
+                              {style.label} · {item.scorePercent}%
+                            </span>
+                          </div>
+                          <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                            <div
+                              className={`h-full rounded-full ${style.barClass}`}
+                              style={{ width: `${Math.max(4, Math.min(100, item.scorePercent))}%` }}
+                            />
+                          </div>
+                          {item.rationale && (
+                            <p className="text-xs text-slate-300 leading-relaxed">
+                              {item.rationale}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              )}
+
+              {/* Explanation */}
               <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-1.5">
                 <h4 className="text-xs font-semibold text-slate-300">Explanation</h4>
                 <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
@@ -1045,6 +1443,7 @@ export function DynamicChallengeWorkspace({
                 </p>
               </div>
 
+              {/* What You Got Right / What You Missed */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
                   <h4 className="text-xs font-semibold text-emerald-400">What You Got Right</h4>
@@ -1077,6 +1476,44 @@ export function DynamicChallengeWorkspace({
                 </div>
               </div>
 
+              {/* Unsupported Assumptions & Dangerous Recommendations Callouts */}
+              {(unsupportedAssumptions.length > 0 || dangerousRecommendations.length > 0) && (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {unsupportedAssumptions.length > 0 && (
+                    <div className="bg-amber-950/25 border border-amber-800/60 rounded-lg p-4 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <HelpCircle className="w-4 h-4 text-amber-400 shrink-0" />
+                        <h4 className="text-xs font-semibold text-amber-300">
+                          Unsupported Assumptions
+                        </h4>
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-amber-100/90 list-disc list-inside leading-relaxed">
+                        {unsupportedAssumptions.map((item, idx) => (
+                          <li key={`assume-${idx}-${item}`}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  {dangerousRecommendations.length > 0 && (
+                    <div className="bg-rose-950/30 border border-rose-800/70 rounded-lg p-4 space-y-2">
+                      <div className="flex items-center gap-2">
+                        <AlertOctagon className="w-4 h-4 text-rose-400 shrink-0" />
+                        <h4 className="text-xs font-semibold text-rose-300">
+                          Operational &amp; Safety Warnings
+                        </h4>
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-rose-100/90 list-disc list-inside leading-relaxed">
+                        {dangerousRecommendations.map((item, idx) => (
+                          <li key={`danger-${idx}-${item}`}>{item}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Recommended Next Steps */}
               <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2">
                 <div className="flex items-center gap-2">
                   <Compass className="w-4 h-4 text-sky-400 shrink-0" />
@@ -1090,11 +1527,13 @@ export function DynamicChallengeWorkspace({
                   </ul>
                 ) : (
                   <p className="text-xs text-slate-400">
-                    Compare your findings directly against the forensic artifacts above before finalizing your answer.
+                    Compare your findings directly against the forensic artifacts above before
+                    finalizing your answer.
                   </p>
                 )}
               </div>
 
+              {/* Official Technical Debrief */}
               {solutionBreakdown && (
                 <section className="pt-5 border-t border-slate-800 space-y-4">
                   <div className="flex items-center gap-2">
@@ -1180,7 +1619,7 @@ export function DynamicChallengeWorkspace({
                   type="button"
                   onClick={handleGenerate}
                   disabled={generating}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   <RefreshCw className="w-4 h-4" />
                   Start Another Challenge

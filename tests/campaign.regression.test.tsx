@@ -63,17 +63,18 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
   });
 
-  it('solves Room 02 (Password Hashing) cleanly', () => {
+  it('solves Room 02 (Password Hashing) cleanly with Argon2id independent parameters', () => {
     const onSolve = vi.fn();
-    const { container } = render(<Room02Hashing onSolve={onSolve} />);
+    render(<Room02Hashing onSolve={onSolve} />);
 
     fireEvent.change(screen.getByPlaceholderText('Enter cracked shared password...'), {
       target: { value: 'password' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'argon2id' }));
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
-    const slider = container.querySelector('input[type="range"]') as HTMLInputElement;
-    fireEvent.change(slider, { target: { value: '12' } });
+    fireEvent.change(screen.getByLabelText('Memory Cost (m)'), { target: { value: '64' } });
+    fireEvent.change(screen.getByLabelText('Iterations (t)'), { target: { value: '3' } });
+    fireEvent.change(screen.getByLabelText('Parallelism (p)'), { target: { value: '1' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Rotate Credentials & Unlock Door' }));
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
@@ -155,8 +156,9 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(revokeButtons[1]);
     fireEvent.click(revokeButtons[2]);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Strict HS256 Allowlist' }));
-    fireEvent.click(screen.getByRole('button', { name: 'FIDO2 / Number Match' }));
+    fireEvent.click(screen.getByRole('button', { name: /Strict RS256 \/ ES256 JWKS Allowlist/ }));
+    fireEvent.click(screen.getByRole('button', { name: /FIDO2 \/ WebAuthn Hardware Keys/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply Identity Lockdown' }));
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
   });
@@ -173,6 +175,8 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(isolateButtons[3]);
 
     fireEvent.click(screen.getByRole('button', { name: 'vssadmin.exe' }));
+    fireEvent.click(screen.getByRole('button', { name: /Preserve volatile memory/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Verify clean immutable Backup-NAS/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Execute Network Containment (4 hosts)' }));
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0, firstTryBonus: true });
   });
@@ -183,6 +187,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
 
     fireEvent.click(screen.getByRole('button', { name: 'Permitted' }));
     fireEvent.click(screen.getByRole('button', { name: 'IMDSv2 (HttpTokens: required)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Active' }));
     fireEvent.click(screen.getByRole('button', { name: '"*" (Admin Wildcard)' }));
     fireEvent.click(screen.getByRole('button', { name: '"*" (All Buckets)' }));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Cloud Hardening & Unlock' }));
@@ -194,6 +199,11 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     render(<Room10SupplyChain onSolve={onSolve} />);
 
     fireEvent.click(screen.getByText('auth-helper-2.4.1.tgz'));
+    fireEvent.click(screen.getByRole('button', { name: '3. Runtime & DNS' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Load into Decoder' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Decode Base64' }));
+    expect(screen.getByText(/exfil-vault\.badc2\.net/)).toBeInTheDocument();
+
     fireEvent.change(screen.getByPlaceholderText('e.g. 9f8e7d'), {
       target: { value: '9f8e7d' },
     });
@@ -201,6 +211,9 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       target: { value: 'exfil-vault.badc2.net' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Inactive' }));
+    const pendingButtons = screen.getAllByRole('button', { name: 'Pending' });
+    fireEvent.click(pendingButtons[0]);
+    fireEvent.click(pendingButtons[1]);
     fireEvent.click(screen.getByRole('button', { name: /Seal Core Vault & Escape/ }));
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
   });

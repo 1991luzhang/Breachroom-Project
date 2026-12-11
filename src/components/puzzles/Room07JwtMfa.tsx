@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -33,24 +33,48 @@ const SESSIONS: SessionItem[] = [
     id: 'sess-1',
     user: 'm.okafor@acme-corp.com',
     sourceIp: '10.8.0.14 (Corporate VPN)',
-    mfaEvents: '1 FIDO2 hardware key pass (08:04 UTC)',
-    token: `${toBase64Url({ alg: 'HS256', typ: 'JWT' })}.${toBase64Url({ sub: 'm.okafor', role: 'analyst', iat: 1796800000 })}.k8f2Qm9xLp3vR7tW`,
+    mfaEvents: '1 FIDO2/WebAuthn hardware key assertion (08:04 UTC)',
+    token: `${toBase64Url({ alg: 'RS256', typ: 'JWT', kid: 'idp-2026-rsa-01' })}.${toBase64Url({
+      sub: 'm.okafor',
+      role: 'analyst',
+      iss: 'https://idp.acme-corp.internal',
+      aud: 'breachroom-api',
+      iat: 1796800000,
+      exp: 1796803600,
+      jti: 'tok-8f12c9a1',
+    })}.k8f2Qm9xLp3vR7tW`,
     isMalicious: false,
   },
   {
     id: 'sess-2',
     user: 'd.kim@acme-corp.com',
     sourceIp: '198.51.100.89 (External VPS)',
-    mfaEvents: 'Token presented without MFA session log',
-    token: `${toBase64Url({ alg: 'none', typ: 'JWT' })}.${toBase64Url({ sub: 'd.kim', role: 'super_admin', iat: 1796811200 })}.`,
+    mfaEvents: 'Token presented without IdP MFA authentication event',
+    token: `${toBase64Url({ alg: 'none', typ: 'JWT' })}.${toBase64Url({
+      sub: 'd.kim',
+      role: 'super_admin',
+      iss: 'https://idp.acme-corp.internal',
+      aud: 'breachroom-api',
+      iat: 1796811200,
+      exp: 1796897600,
+      jti: 'tok-forged-001',
+    })}.`,
     isMalicious: true,
   },
   {
     id: 'sess-3',
     user: 'r.alvarez@acme-corp.com',
-    sourceIp: '185.220.44.91 (Foreign Residential Proxy)',
+    sourceIp: '203.0.113.91 (External Residential Proxy)',
     mfaEvents: '14 denied MFA pushes between 03:09–03:11 UTC -> 1 approved at 03:12 UTC',
-    token: `${toBase64Url({ alg: 'HS256', typ: 'JWT' })}.${toBase64Url({ sub: 'r.alvarez', role: 'ops_lead', iat: 1796812320 })}.p9N4vZ2cX1mQ8wL`,
+    token: `${toBase64Url({ alg: 'RS256', typ: 'JWT', kid: 'idp-2026-rsa-01' })}.${toBase64Url({
+      sub: 'r.alvarez',
+      role: 'ops_lead',
+      iss: 'https://idp.acme-corp.internal',
+      aud: 'breachroom-api',
+      iat: 1796812320,
+      exp: 1796815920,
+      jti: 'tok-9e44a7c2',
+    })}.p9N4vZ2cX1mQ8wL`,
     isMalicious: true,
   },
 ];
@@ -63,8 +87,10 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
   const [activeId, setActiveId] = useState<string>(SESSIONS[1].id);
   const [decodedIds, setDecodedIds] = useState<string[]>([]);
   const [revokedIds, setRevokedIds] = useState<string[]>([]);
-  const [jwtPolicy, setJwtPolicy] = useState<'honor_header' | 'strict_hs256'>('honor_header');
-  const [mfaPolicy, setMfaPolicy] = useState<'push_approve' | 'fido2_number'>('push_approve');
+  const [jwtPolicy, setJwtPolicy] = useState<'honor_header' | 'strict_hs256' | 'strict_rs256_es256'>('honor_header');
+  const [validateClaims, setValidateClaims] = useState(true);
+  const [mfaPolicy, setMfaPolicy] = useState<'push_approve' | 'number_match' | 'fido2_webauthn'>('push_approve');
+  const [rotateCredentials, setRotateCredentials] = useState(false);
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -96,23 +122,43 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Revoke ONLY the forged "alg: none" admin session and the MFA-bombed residential proxy session.');
+      setErrorMsg('Revoke ONLY the forged "alg: none" admin session (sess-2) and the push-bombed session (sess-3).');
       return;
     }
 
-    if (jwtPolicy !== 'strict_hs256') {
+    if (jwtPolicy === 'honor_header') {
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('JWT verifier is still trusting the token header algorithm. Enforce Strict HS256 Allowlist.');
+      setErrorMsg('Trusting the token header "alg" permits alg:none and algorithm-confusion attacks. Pin an explicit allowlist (RS256/ES256 JWKS or HS256).');
       return;
     }
 
-    if (mfaPolicy !== 'fido2_number') {
+    if (!validateClaims) {
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Simple Push Approve leaves staff vulnerable to MFA push bombing. Switch to FIDO2 / Number-Matching.');
+      setErrorMsg('Enable strict claim validation (iss, aud, exp, jti) alongside signature verification.');
+      return;
+    }
+
+    if (mfaPolicy !== 'fido2_webauthn') {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      onMistake?.();
+      setErrorMsg(
+        mfaPolicy === 'number_match'
+          ? 'Number-matching push mitigates push-fatigue bombing, but remains vulnerable to AiTM reverse-proxy phishing. Enforce phishing-resistant FIDO2/WebAuthn.'
+          : 'Simple Push Approve leaves staff vulnerable to MFA fatigue bombing. Enforce phishing-resistant FIDO2/WebAuthn.'
+      );
+      return;
+    }
+
+    if (!rotateCredentials) {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      onMistake?.();
+      setErrorMsg('Revoking access tokens alone is insufficient: also invalidate refresh tokens and rotate credentials for compromised accounts.');
       return;
     }
 
@@ -120,7 +166,10 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
     if (onVerifySolution) {
       setSubmitting(true);
       try {
-        const res = await onVerifySolution({ revokedIds, jwtPolicy, mfaPolicy }, payload);
+        const res = await onVerifySolution(
+          { revokedIds, jwtPolicy, validateClaims, mfaPolicy, rotateCredentials },
+          payload
+        );
         if (!res.ok) {
           soundFX.error();
           setMistakes((c) => c + 1);
@@ -182,7 +231,7 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
                     </button>
                   </div>
                   <p className="text-xs font-mono text-slate-400">{sess.sourceIp}</p>
-                  <p className="text-xs text-amber-300/90">{sess.mfaEvents}</p>
+                  <p className="text-xs text-slate-300">{sess.mfaEvents}</p>
                 </div>
               );
             })}
@@ -221,37 +270,59 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
                 </pre>
               </div>
               <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3">
-                <p className="text-xs font-semibold text-sky-300 mb-1.5">Decoded Claims Payload</p>
+                <p className="text-xs font-semibold text-sky-300 mb-1.5">Decoded Claims (iss / aud / exp / jti)</p>
                 <pre className="text-xs font-mono text-slate-200 whitespace-pre-wrap">
                   {decodeBase64Url(rawPayload)}
                 </pre>
               </div>
             </div>
           ) : (
-            <p className="text-xs text-slate-400">Click &quot;Decode Base64URL&quot; to inspect the token header algorithm and elevated role claims.</p>
+            <p className="text-xs text-slate-400">
+              Click &quot;Decode Base64URL&quot; to inspect the JWT header algorithm, key ID, and claims (<code className="text-slate-300">iss</code>, <code className="text-slate-300">aud</code>, <code className="text-slate-300">exp</code>, <code className="text-slate-300">jti</code>).
+            </p>
           )}
         </div>
       </div>
 
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
-        <h3 className="text-sm font-semibold text-slate-100">Identity Plane Hardening</h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-5">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-100">Identity Plane Hardening &amp; Containment</h3>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Architecture context: Distributed microservices verify IdP tokens via JWKS (asymmetric RS256/ES256 preferred; strict HS256 is also valid when confined to a single symmetric trust boundary).
+          </p>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="space-y-2">
-            <p className="text-xs text-slate-400">JWT Signature Verification Policy</p>
-            <div className="grid grid-cols-2 gap-2">
+            <p className="text-xs font-medium text-slate-300">JWT Signature Verification Policy</p>
+            <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
                 onClick={() => {
                   soundFX.click();
                   setJwtPolicy('honor_header');
                 }}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   jwtPolicy === 'honor_header'
                     ? 'bg-slate-800 border-slate-600 text-slate-100'
                     : 'bg-slate-950 border-slate-800 text-slate-400'
                 }`}
               >
-                Trust Header &quot;alg&quot;
+                Trust Header &quot;alg&quot; (Vulnerable)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setJwtPolicy('strict_rs256_es256');
+                }}
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                  jwtPolicy === 'strict_rs256_es256'
+                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                }`}
+              >
+                Strict RS256 / ES256 JWKS Allowlist (Recommended for distributed services)
               </button>
               <button
                 type="button"
@@ -259,49 +330,107 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
                   soundFX.click();
                   setJwtPolicy('strict_hs256');
                 }}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   jwtPolicy === 'strict_hs256'
                     ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
                     : 'bg-slate-950 border-slate-800 text-slate-400'
                 }`}
               >
-                Strict HS256 Allowlist
+                Strict HS256 Allowlist (Valid for single-service symmetric secret)
               </button>
             </div>
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs text-slate-400">Enterprise MFA Enforcement</p>
-            <div className="grid grid-cols-2 gap-2">
+            <p className="text-xs font-medium text-slate-300">Enterprise MFA Enforcement</p>
+            <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
                 onClick={() => {
                   soundFX.click();
                   setMfaPolicy('push_approve');
                 }}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   mfaPolicy === 'push_approve'
                     ? 'bg-slate-800 border-slate-600 text-slate-100'
                     : 'bg-slate-950 border-slate-800 text-slate-400'
                 }`}
               >
-                Simple Push Approve
+                Simple Push Approve (Vulnerable to MFA fatigue bombing)
               </button>
               <button
                 type="button"
                 onClick={() => {
                   soundFX.click();
-                  setMfaPolicy('fido2_number');
+                  setMfaPolicy('number_match');
                 }}
-                className={`px-3 py-2 text-xs font-medium rounded-lg border ${
-                  mfaPolicy === 'fido2_number'
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                  mfaPolicy === 'number_match'
+                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                }`}
+              >
+                Push with Number Matching (Stops fatigue, still phishable via AiTM)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setMfaPolicy('fido2_webauthn');
+                }}
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                  mfaPolicy === 'fido2_webauthn'
                     ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
                     : 'bg-slate-950 border-slate-800 text-slate-400'
                 }`}
               >
-                FIDO2 / Number Match
+                FIDO2 / WebAuthn Hardware Keys (Phishing-resistant, origin-bound)
               </button>
             </div>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+          <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+            <div>
+              <p className="text-xs font-semibold text-slate-200">Enforce Claim Validation (iss, aud, exp, jti)</p>
+              <p className="text-xs text-slate-400">Reject expired, wrong-audience, or replayed tokens</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setValidateClaims((v) => !v);
+              }}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                validateClaims
+                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              {validateClaims ? 'Enforced' : 'Disabled'}
+            </button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+            <div>
+              <p className="text-xs font-semibold text-slate-200">Invalidate Refresh Tokens &amp; Rotate Credentials</p>
+              <p className="text-xs text-slate-400">Contain compromised accounts beyond JWT expiry</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setRotateCredentials((v) => !v);
+              }}
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                rotateCredentials
+                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                  : 'bg-slate-800 border-slate-700 text-slate-400'
+              }`}
+            >
+              {rotateCredentials ? 'Enabled' : 'Disabled'}
+            </button>
           </div>
         </div>
 
@@ -327,7 +456,7 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
         revokedIds.length === 2 && (
           <div className="flex items-center gap-2 text-xs text-sky-300">
             <ShieldAlert className="w-4 h-4" />
-            <span>2 suspicious sessions marked for revocation. Verify your hardening policies and apply lockdown.</span>
+            <span>2 suspicious sessions marked for revocation. Verify your JWT, MFA, and rotation controls, then apply lockdown.</span>
           </div>
         )
       )}

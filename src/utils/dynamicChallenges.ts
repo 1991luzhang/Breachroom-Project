@@ -90,6 +90,22 @@ function normalizeEvaluationResponse(data: DynamicChallengeEvaluation): DynamicC
       : Boolean(data.correct || data.alreadySubmitted || data.gaveUp);
   const canRetry = typeof data.canRetry === 'boolean' ? data.canRetry : !completed;
 
+  const unsupportedAssumptions = Array.isArray(data.unsupportedAssumptions)
+    ? data.unsupportedAssumptions.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  const dangerousRecommendations = Array.isArray(data.dangerousRecommendations)
+    ? data.dangerousRecommendations.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  const rubricBreakdown = Array.isArray(data.rubricBreakdown)
+    ? data.rubricBreakdown.filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          typeof item.category === 'string' &&
+          typeof item.scorePercent === 'number'
+      )
+    : [];
+
   return {
     ...data,
     resultStatus,
@@ -102,6 +118,9 @@ function normalizeEvaluationResponse(data: DynamicChallengeEvaluation): DynamicC
     feedback: typeof data.feedback === 'string' ? data.feedback : '',
     whatYouGotRight,
     whatYouMissed,
+    unsupportedAssumptions,
+    dangerousRecommendations,
+    rubricBreakdown,
     keyPointsCovered: whatYouGotRight,
     keyPointsMissed: whatYouMissed,
     recommendedNextSteps,

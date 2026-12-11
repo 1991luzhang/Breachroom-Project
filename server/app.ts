@@ -758,6 +758,9 @@ export async function createApp(deps: AppDependencies = {}) {
 
         const session: DynamicChallengeSession = {
           sessionId,
+          incidentId: generated.incidentId,
+          environment: generated.environment,
+          severity: generated.severity,
           ownerType: actor.ownerType,
           ownerId: actor.ownerId,
           createdAt: now,
@@ -768,10 +771,13 @@ export async function createApp(deps: AppDependencies = {}) {
           briefing: generated.briefing,
           objective: generated.objective,
           evidence: generated.evidence,
+          topology: generated.topology ?? null,
+          recommendedReportSections: generated.recommendedReportSections,
           hints: generated.hints,
           hintsRevealed: 0,
           expectedAnswer: generated.expectedAnswer,
           evaluationCriteria: generated.evaluationCriteria,
+          rubric: generated.rubric,
           explanation: generated.explanation,
           stepByStepExplanation: generated.stepByStepExplanation,
           keyEvidenceSupportingSolution: generated.keyEvidenceSupportingSolution,
@@ -792,15 +798,20 @@ export async function createApp(deps: AppDependencies = {}) {
 
         await store.createDynamicSession(session);
 
-        // NEVER return expectedAnswer, evaluationCriteria, explanation, solution breakdowns, or unrevealed hints.
+        // NEVER return expectedAnswer, evaluationCriteria, rubric, explanation, solution breakdowns, or unrevealed hints.
         res.json({
           sessionId: session.sessionId,
+          incidentId: session.incidentId,
+          environment: session.environment,
+          severity: session.severity,
           title: session.title,
           domain: session.domain,
           difficulty: session.difficulty,
           briefing: session.briefing,
           objective: session.objective,
           evidence: session.evidence,
+          topology: session.topology ?? null,
+          recommendedReportSections: session.recommendedReportSections,
           hintsTotal: 3,
           hintsRevealed: 0,
           revealedHints: [],
@@ -985,6 +996,7 @@ export async function createApp(deps: AppDependencies = {}) {
         evidence: session.evidence,
         expectedAnswer: session.expectedAnswer,
         evaluationCriteria: session.evaluationCriteria,
+        rubric: session.rubric,
         playerAnswer: answer,
         attemptsRemainingAfterThis: attemptsRemaining,
       });
@@ -1034,6 +1046,26 @@ export async function createApp(deps: AppDependencies = {}) {
         session.evaluationCriteria,
         `Re-examine ${evidenceLabels} to identify the specific attack vector and required remediation step.`
       );
+      const unsupportedAssumptions = sanitizeScrubbedBullets(
+        graded.unsupportedAssumptions ?? [],
+        session.expectedAnswer,
+        session.evaluationCriteria,
+        'Ensure all claims cite observed evidence.'
+      );
+      const dangerousRecommendations = sanitizeScrubbedBullets(
+        graded.dangerousRecommendations ?? [],
+        session.expectedAnswer,
+        session.evaluationCriteria,
+        'Ensure containment preserves unaffected critical services.'
+      );
+      const rubricBreakdown = graded.rubricBreakdown?.map((item) => ({
+        ...item,
+        rationale: scrubPrivateCriteriaLeak(
+          item.rationale,
+          session.expectedAnswer,
+          session.evaluationCriteria
+        ),
+      }));
       const rawNextSteps =
         graded.recommendedNextSteps && graded.recommendedNextSteps.length > 0
           ? graded.recommendedNextSteps
@@ -1066,6 +1098,9 @@ export async function createApp(deps: AppDependencies = {}) {
         ),
         whatYouGotRight,
         whatYouMissed,
+        unsupportedAssumptions: unsupportedAssumptions.length > 0 ? unsupportedAssumptions : undefined,
+        dangerousRecommendations: dangerousRecommendations.length > 0 ? dangerousRecommendations : undefined,
+        rubricBreakdown: rubricBreakdown && rubricBreakdown.length > 0 ? rubricBreakdown : undefined,
         keyPointsCovered: whatYouGotRight,
         keyPointsMissed: whatYouMissed,
         recommendedNextSteps,

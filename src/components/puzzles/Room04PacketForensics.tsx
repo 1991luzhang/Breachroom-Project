@@ -9,6 +9,7 @@ interface PacketFrame {
   protocol: string;
   src: string;
   dst: string;
+  portsAndFlags: string;
   summary: string;
   layer2: string;
   layer3: string;
@@ -20,93 +21,100 @@ interface PacketFrame {
 const FRAMES: PacketFrame[] = [
   {
     id: 1,
-    timestamp: '00:00.104',
+    timestamp: '14:22:01.104',
     protocol: 'DNS',
     src: '10.10.1.42',
     dst: '10.10.1.10',
-    summary: 'Standard query A internal-api.acme.local',
-    layer2: 'Src MAC 00:50:56:AA:12:42 → Dst MAC 00:1A:2B:3C:4D:01',
-    layer3: 'IPv4 10.10.1.42 → 10.10.1.10 (TTL 64)',
-    layer4: 'UDP SrcPort 54112 → DstPort 53',
-    layer7Payload: 'Query: IN A internal-api.acme.local | Response: 10.10.1.15',
+    portsAndFlags: 'UDP 54112 → 53',
+    summary: 'Standard query 0x4b12 A internal-api.acme.internal',
+    layer2: 'Ethernet II · Src 00:50:56:aa:12:42 → Dst 00:1a:2b:3c:4d:01 (EtherType 0x0800)',
+    layer3: 'IPv4 10.10.1.42 → 10.10.1.10 · TTL 64 · Proto 17 (UDP)',
+    layer4: 'UDP SrcPort 54112 → DstPort 53 · Len 46',
+    layer7Payload: 'DNS Query: IN A internal-api.acme.internal (TxID 0x4b12) | Answer: 10.10.1.15 (TTL 300)',
     isMalicious: false,
   },
   {
     id: 2,
-    timestamp: '00:00.289',
+    timestamp: '14:22:01.289',
     protocol: 'ARP',
-    src: '00:1A:2B:3C:4D:01',
-    dst: 'Broadcast',
-    summary: 'Authentic Gateway 10.10.1.1 is at 00:1A:2B:3C:4D:01',
-    layer2: 'Src MAC 00:1A:2B:3C:4D:01 → ff:ff:ff:ff:ff:ff',
-    layer3: 'ARP Operation: Reply (2)',
-    layer4: 'N/A (Data Link Layer 2)',
-    layer7Payload: 'Sender IP 10.10.1.1 | Authentic Core Switch SVI MAC',
+    src: '00:1a:2b:3c:4d:01',
+    dst: '00:50:56:aa:12:42',
+    portsAndFlags: 'Opcode 2 (Reply)',
+    summary: '10.10.1.1 is at 00:1a:2b:3c:4d:01',
+    layer2: 'Ethernet II · Src 00:1a:2b:3c:4d:01 → Dst 00:50:56:aa:12:42 (EtherType 0x0806)',
+    layer3: 'ARP Reply (Opcode 2) · Sender IP 10.10.1.1 → Target IP 10.10.1.42',
+    layer4: 'N/A (Layer 2 Address Resolution)',
+    layer7Payload: 'Sender MAC 00:1a:2b:3c:4d:01 · Sender IP 10.10.1.1 (Core-SW-SVI10 inventory baseline)',
     isMalicious: false,
   },
   {
     id: 3,
-    timestamp: '00:00.412',
+    timestamp: '14:22:01.412',
     protocol: 'TCP',
     src: '10.10.1.42',
     dst: '10.10.1.15',
-    summary: '51920 → 443 [SYN] Seq=0 Win=64240',
-    layer2: 'Src MAC 00:50:56:AA:12:42 → Dst MAC 00:1A:2B:3C:4D:01',
-    layer3: 'IPv4 10.10.1.42 → 10.10.1.15',
-    layer4: 'TCP SrcPort 51920 → DstPort 443 [SYN]',
-    layer7Payload: 'Handshake initiation for encrypted TLS session',
+    portsAndFlags: 'TCP 51920 → 443 [SYN]',
+    summary: '51920 → 443 [SYN] Seq=0 Win=64240 MSS=1460 SACK_PERM',
+    layer2: 'Ethernet II · Src 00:50:56:aa:12:42 → Dst 00:1a:2b:3c:4d:01 (EtherType 0x0800)',
+    layer3: 'IPv4 10.10.1.42 → 10.10.1.15 · TTL 64 · DF · Proto 6 (TCP)',
+    layer4: 'TCP SrcPort 51920 → DstPort 443 · Flags [SYN] · Seq=0 · Win=64240',
+    layer7Payload: '(No application payload — TCP 3-way handshake SYN)',
     isMalicious: false,
   },
   {
     id: 4,
-    timestamp: '00:00.518',
+    timestamp: '14:22:01.518',
     protocol: 'TLSv1.3',
     src: '10.10.1.42',
     dst: '10.10.1.15',
-    summary: 'Application Data (Encrypted)',
-    layer2: 'Src MAC 00:50:56:AA:12:42 → Dst MAC 00:1A:2B:3C:4D:01',
-    layer3: 'IPv4 10.10.1.42 → 10.10.1.15',
-    layer4: 'TCP 51920 → 443 [PSH, ACK]',
-    layer7Payload: 'Ciphertext: 17 03 03 00 4a 8e d2 f4 91 b0 44 ... (TLS 1.3 protected)',
+    portsAndFlags: 'TCP 51920 → 443 [PSH, ACK]',
+    summary: 'Application Data · Len=218',
+    layer2: 'Ethernet II · Src 00:50:56:aa:12:42 → Dst 00:1a:2b:3c:4d:01 (EtherType 0x0800)',
+    layer3: 'IPv4 10.10.1.42 → 10.10.1.15 · TTL 64 · Proto 6 (TCP)',
+    layer4: 'TCP SrcPort 51920 → DstPort 443 · Flags [PSH, ACK] · Seq=518 · Ack=1421',
+    layer7Payload: 'TLS 1.3 Record (0x17 0x03 0x03 0x00 0xda): 8e d2 f4 91 b0 44 c9 11 ... (Encrypted Application Data)',
     isMalicious: false,
   },
   {
     id: 5,
-    timestamp: '00:00.790',
+    timestamp: '14:22:01.790',
     protocol: 'ARP',
-    src: 'DE:AD:BE:EF:99:02',
-    dst: '10.10.1.42',
-    summary: 'Gratuitous Reply: 10.10.1.1 is at DE:AD:BE:EF:99:02',
-    layer2: 'Src MAC DE:AD:BE:EF:99:02 → Dst MAC 00:50:56:AA:12:42',
-    layer3: 'ARP Operation: Unsolicited Spoofed Reply',
-    layer4: 'N/A (Data Link Layer 2)',
-    layer7Payload: 'ALERT: Conflicting MAC claims Gateway IP 10.10.1.1 (AiTM hijack)',
+    src: '02:42:ac:11:99:02',
+    dst: '00:50:56:aa:12:42',
+    portsAndFlags: 'Opcode 2 (Reply)',
+    summary: '10.10.1.1 is at 02:42:ac:11:99:02 (unsolicited)',
+    layer2: 'Ethernet II · Src 02:42:ac:11:99:02 → Dst 00:50:56:aa:12:42 (EtherType 0x0806)',
+    layer3: 'ARP Reply (Opcode 2) · Sender IP 10.10.1.1 → Target IP 10.10.1.42',
+    layer4: 'N/A (Layer 2 Address Resolution)',
+    layer7Payload: 'Sender MAC 02:42:ac:11:99:02 · Sender IP 10.10.1.1 · No preceding ARP Request observed',
     isMalicious: true,
   },
   {
     id: 6,
-    timestamp: '00:01.033',
+    timestamp: '14:22:02.033',
     protocol: 'HTTP',
     src: '10.10.1.42',
-    dst: '10.10.1.25',
-    summary: 'POST /api/v1/login HTTP/1.1 (Cleartext)',
-    layer2: 'Src MAC 00:50:56:AA:12:42 → Dst MAC DE:AD:BE:EF:99:02',
-    layer3: 'IPv4 10.10.1.42 → 10.10.1.25',
-    layer4: 'TCP SrcPort 52008 → DstPort 80 [PSH, ACK]',
-    layer7Payload: 'POST /api/v1/login | Body: {"user":"svc_finance","override_key":"GATE-7492"}',
+    dst: '10.10.2.25',
+    portsAndFlags: 'TCP 52008 → 80 [PSH, ACK]',
+    summary: 'POST /api/v1/login HTTP/1.1',
+    layer2: 'Ethernet II · Src 00:50:56:aa:12:42 → Dst 02:42:ac:11:99:02 (EtherType 0x0800)',
+    layer3: 'IPv4 10.10.1.42 → 10.10.2.25 · TTL 64 · Proto 6 (TCP)',
+    layer4: 'TCP SrcPort 52008 → DstPort 80 · Flags [PSH, ACK] · Seq=1 · Ack=1',
+    layer7Payload: 'POST /api/v1/login HTTP/1.1 | Host: legacy-fin.acme.internal | Body: {"user":"svc_finance","override_key":"GATE-7492"}',
     isMalicious: true,
   },
   {
     id: 7,
-    timestamp: '00:01.210',
+    timestamp: '14:22:02.210',
     protocol: 'ICMP',
     src: '10.10.1.42',
     dst: '10.10.1.1',
-    summary: 'Echo (ping) request id=0x0412 seq=1',
-    layer2: 'Src MAC 00:50:56:AA:12:42 → Dst MAC DE:AD:BE:EF:99:02',
-    layer3: 'IPv4 10.10.1.42 → 10.10.1.1 (ICMP Type 8)',
-    layer4: 'Network Layer Control Message',
-    layer7Payload: 'Standard reachability check payload (32 bytes)',
+    portsAndFlags: 'Type 8 Code 0',
+    summary: 'Echo (ping) request id=0x0412 seq=1/256 ttl=64',
+    layer2: 'Ethernet II · Src 00:50:56:aa:12:42 → Dst 02:42:ac:11:99:02 (EtherType 0x0800)',
+    layer3: 'IPv4 10.10.1.42 → 10.10.1.1 · TTL 64 · Proto 1 (ICMP Type 8)',
+    layer4: 'ICMP Control Message (No transport port)',
+    layer7Payload: 'Echo data: 32 bytes (0x61626364... standard reachability probe)',
     isMalicious: false,
   },
 ];
@@ -141,7 +149,9 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Flag exactly the 2 compromised frames (the rogue ARP spoof and the cleartext HTTP leak).');
+      setErrorMsg(
+        'Correlate Layer 2 MAC bindings across frames: flag the conflicting gratuitous ARP reply and the subsequent cleartext HTTP credential frame routed to that MAC.'
+      );
       return;
     }
 
@@ -149,7 +159,7 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Incorrect override key. Inspect the Layer 7 ASCII payload of the cleartext HTTP POST frame.');
+      setErrorMsg('Incorrect override key. Inspect the Layer 7 HTTP POST body in the redirected cleartext frame.');
       return;
     }
 
@@ -179,8 +189,13 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
   return (
     <div className="space-y-6">
       <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-          <span className="text-sm font-semibold text-slate-200">Captured PCAP Stream (VLAN-Finance)</span>
+        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-sm font-semibold text-slate-200">Captured PCAP Stream (VLAN-Finance · 10.10.1.0/24)</span>
+            <p className="text-xs text-slate-400">
+              Switch baseline: Default Gateway <code className="text-slate-300">10.10.1.1</code> · Inspect headers to correlate anomalies.
+            </p>
+          </div>
           <span className="text-xs font-mono text-slate-400 tabular-nums">{flagged.length} frames flagged</span>
         </div>
         <div className="divide-y divide-slate-800/70">
@@ -203,10 +218,11 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
                   isSelected ? 'bg-sky-950/35' : 'hover:bg-slate-800/40'
                 }`}
               >
-                <div className="flex items-center gap-3 min-w-0 font-mono text-xs">
+                <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 min-w-0 font-mono text-xs">
                   <span className="text-slate-500 tabular-nums shrink-0">#{frame.id}</span>
                   <span className="text-slate-400 tabular-nums shrink-0">{frame.timestamp}</span>
                   <span className="text-sky-300 font-semibold w-14 shrink-0">{frame.protocol}</span>
+                  <span className="text-slate-400 shrink-0 hidden md:inline">{frame.src} → {frame.dst}</span>
                   <span className="text-slate-200 truncate">{frame.summary}</span>
                 </div>
                 <button
@@ -231,11 +247,14 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-3">
-          <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
-            <Network className="w-4 h-4 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">
-              Frame #{selectedFrame.id} OSI Deep Inspection ({selectedFrame.protocol})
-            </h3>
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+            <div className="flex items-center gap-2">
+              <Network className="w-4 h-4 text-sky-400" />
+              <h3 className="text-sm font-semibold text-slate-100">
+                Frame #{selectedFrame.id} OSI Deep Inspection ({selectedFrame.protocol})
+              </h3>
+            </div>
+            <span className="text-xs font-mono text-slate-400">{selectedFrame.portsAndFlags}</span>
           </div>
           <div className="space-y-2 font-mono text-xs">
             <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
@@ -251,17 +270,20 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
               <span className="text-slate-200">{selectedFrame.layer4}</span>
             </div>
             <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
-              <span className="text-slate-500 block mb-0.5">Layer 7 · Decoded Payload</span>
-              <span className="text-amber-300 break-all">{selectedFrame.layer7Payload}</span>
+              <span className="text-slate-500 block mb-0.5">Layer 7 · Observed Payload</span>
+              <span className="text-slate-200 break-all">{selectedFrame.layer7Payload}</span>
             </div>
           </div>
+          <p className="text-xs text-slate-400 leading-relaxed pt-1">
+            Forensic discipline: Distinguish <strong className="text-slate-300">observed evidence</strong> (the changing Layer 2 MAC for <code className="text-slate-300">10.10.1.1</code> and unencrypted HTTP POST body) from <strong className="text-slate-300">inferred behavior</strong> (an on-path host poisoning the ARP cache to capture credentials).
+          </p>
         </div>
 
         <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
             <h3 className="text-sm font-semibold text-slate-100">Submit Forensic Findings</h3>
             <p className="text-xs text-slate-400 leading-relaxed">
-              Flag the 2 anomalous frames above and enter the exposed <code className="text-slate-200">override_key</code> leaked in cleartext.
+              Flag the 2 anomalous frames above (conflicting ARP update + redirected cleartext HTTP request) and enter the exposed <code className="text-slate-200">override_key</code>.
             </p>
             <div>
               <label htmlFor="override-key-input" className="block text-xs text-slate-300 mb-1.5">

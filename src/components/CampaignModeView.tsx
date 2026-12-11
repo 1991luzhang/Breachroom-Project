@@ -2,20 +2,24 @@ import {
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
+  GraduationCap,
   Lock,
   RotateCcw,
   Shield,
+  Timer,
   Trophy,
   Unlock,
 } from 'lucide-react';
 import { ROOMS } from '../data/levels';
-import type { Difficulty, PlayerProgress } from '../types/game';
+import type { Difficulty, PlayMode, PlayerProgress } from '../types/game';
 import { soundFX } from '../utils/sound';
 import { computeSummaryStats } from '../utils/storage';
 import { LeaderboardView } from './LeaderboardView';
 
 interface Props {
   progress: PlayerProgress;
+  playMode?: PlayMode;
+  onChangePlayMode?: (mode: PlayMode) => void;
   subView: 'rooms' | 'leaderboard';
   onChangeSubView: (view: 'rooms' | 'leaderboard') => void;
   difficultyFilter: 'All' | Difficulty;
@@ -33,6 +37,8 @@ interface Props {
 
 export function CampaignModeView({
   progress,
+  playMode = 'learning',
+  onChangePlayMode,
   subView,
   onChangeSubView,
   difficultyFilter,
@@ -185,6 +191,54 @@ export function CampaignModeView({
             Campaign Leaderboard
           </button>
         </div>
+
+        {onChangePlayMode && (
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              role="group"
+              aria-label="Campaign play mode"
+              className="inline-flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  onChangePlayMode('learning');
+                }}
+                aria-pressed={playMode === 'learning'}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  playMode === 'learning'
+                    ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-semibold'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                <GraduationCap className="w-3.5 h-3.5" />
+                Learning Mode
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  onChangePlayMode('timed');
+                }}
+                aria-pressed={playMode === 'timed'}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  playMode === 'timed'
+                    ? 'bg-sky-500 text-slate-950 font-semibold'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                <Timer className="w-3.5 h-3.5" />
+                Timed Mode
+              </button>
+            </div>
+            <span className="text-xs text-slate-400">
+              {playMode === 'learning'
+                ? 'No timer · unranked guided study'
+                : 'Live timer · speed bonuses & ranked leaderboard'}
+            </span>
+          </div>
+        )}
       </div>
 
       {subView === 'leaderboard' ? (

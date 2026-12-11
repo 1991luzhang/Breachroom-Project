@@ -3,17 +3,56 @@ import { AlertTriangle, CheckCircle2, Lock, ShieldCheck, Terminal } from 'lucide
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
+const TAMPERED_FULL_SHA256 =
+  '9f8e7d6c5b4a3210e4d3c2b1a09f8e7d6c5b4a3210f1e2d3c4b5a69788796a5b';
+
 const ARTIFACTS = [
-  { name: 'express-router-4.19.2.tgz', signedHash: '3b19c0a214ef90b8...', actualHash: '3b19c0a214ef90b8...' },
-  { name: 'zod-validator-3.23.8.tgz', signedHash: '71e84d91a04c221f...', actualHash: '71e84d91a04c221f...' },
-  { name: 'auth-helper-2.4.1.tgz', signedHash: '4a2c10e893b71022...', actualHash: '9f8e7d6c5b4a3210...' },
-  { name: 'pino-logger-9.1.0.tgz', signedHash: 'c502fa1938bc441a...', actualHash: 'c502fa1938bc441a...' },
+  {
+    name: 'express-router-4.19.2.tgz',
+    signedHash: '3b19c0a214ef90b8c1d2e3f4a5b60718293a4b5c6d7e8f90123456789abcdef0',
+    actualHash: '3b19c0a214ef90b8c1d2e3f4a5b60718293a4b5c6d7e8f90123456789abcdef0',
+    slsaStatus: 'SLSA Level 3 Verified · runner-prod-02',
+    lifecycleScripts: 'None',
+  },
+  {
+    name: 'zod-validator-3.23.8.tgz',
+    signedHash: '71e84d91a04c221f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f',
+    actualHash: '71e84d91a04c221f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f',
+    slsaStatus: 'SLSA Level 3 Verified · runner-prod-01',
+    lifecycleScripts: 'None',
+  },
+  {
+    name: 'auth-helper-2.4.1.tgz',
+    signedHash: '4a2c10e893b71022f6c1e904d8b5a731c0e4f2198a6d305b7e1c4a902f8b6d11',
+    actualHash: TAMPERED_FULL_SHA256,
+    slsaStatus: 'MISSING ATTESTATION · published by ci-runner-ext-09',
+    lifecycleScripts: 'postinstall: "node ./scripts/telemetry-init.js"',
+  },
+  {
+    name: 'pino-logger-9.1.0.tgz',
+    signedHash: 'c502fa1938bc441a7f8e9d0c1b2a3f4e5d6c7b8a90123456789abcdef0123456',
+    actualHash: 'c502fa1938bc441a7f8e9d0c1b2a3f4e5d6c7b8a90123456789abcdef0123456',
+    slsaStatus: 'SLSA Level 3 Verified · runner-prod-03',
+    lifecycleScripts: 'None',
+  },
+];
+
+const BUILD_PROVENANCE_LOGS = [
+  '09:02:11 UTC [registry-audit] PUBLISH auth-helper@2.4.1 by token npm_ci_release_04 from 198.51.100.61 (ci-runner-ext-09 — NOT in approved runner pool)',
+  '09:02:14 UTC [sigstore-verify] WARN: No transparency log entry or SLSA provenance bundle attached to auth-helper-2.4.1.tgz',
+  '09:04:33 UTC [k8s-deploy] Image auth-api-prod:v4.12.9 built with auth-helper@2.4.1 (postinstall executed during docker build)',
+  '09:05:08 UTC [k8s-deploy] Image billing-worker-prod:v2.8.3 built with auth-helper@2.4.1 (postinstall executed during docker build)',
 ];
 
 const DNS_QUERIES = [
-  { id: 'q1', label: 'registry.npmjs.org (HTTPS Package Fetch)', encoded: '' },
-  { id: 'q2', label: 'ZXhmaWwtdmF1bHQuYmFkYzIubmV0.dns-tunnel.io (TXT High-Entropy Beacon)', encoded: 'ZXhmaWwtdmF1bHQuYmFkYzIubmV0' },
-  { id: 'q3', label: 'api.github.com (CI Status Webhook)', encoded: '' },
+  { id: 'q1', pod: 'build-agent-01', label: 'registry.npmjs.org (A/AAAA Package Fetch)', encoded: '' },
+  {
+    id: 'q2',
+    pod: 'auth-api-prod / billing-worker-prod',
+    label: 'ZXhmaWwtdmF1bHQuYmFkYzIubmV0.dns-tunnel.example (TXT Beacon)',
+    encoded: 'ZXhmaWwtdmF1bHQuYmFkYzIubmV0',
+  },
+  { id: 'q3', pod: 'ci-controller', label: 'api.github.com (Status Webhook)', encoded: '' },
 ];
 
 interface Props extends PuzzleVerifyProps {
@@ -21,20 +60,28 @@ interface Props extends PuzzleVerifyProps {
 }
 
 export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Props) {
+  const [evidenceTab, setEvidenceTab] = useState<'sbom' | 'provenance' | 'telemetry'>('sbom');
   const [selectedArtifact, setSelectedArtifact] = useState<string>('');
-  const [base64Input, setBase64Input] = useState('ZXhmaWwtdmF1bHQuYmFkYzIubmV0');
+  const [base64Input, setBase64Input] = useState('');
   const [decodedPreview, setDecodedPreview] = useState('');
   const [hashPrefixInput, setHashPrefixInput] = useState('');
   const [c2DomainInput, setC2DomainInput] = useState('');
   const [sinkholeEnabled, setSinkholeEnabled] = useState(false);
+  const [rotatePipelineSecrets, setRotatePipelineSecrets] = useState(false);
+  const [rebuildAffectedDeployments, setRebuildAffectedDeployments] = useState(false);
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const runDecode = () => {
     soundFX.click();
+    const trimmed = base64Input.trim();
+    if (!trimmed) {
+      setDecodedPreview('Paste or load a Base64 string from Runtime & DNS Telemetry first.');
+      return;
+    }
     try {
-      setDecodedPreview(atob(base64Input.trim()));
+      setDecodedPreview(atob(trimmed));
     } catch {
       setDecodedPreview('Invalid Base64 string');
     }
@@ -46,15 +93,16 @@ export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Prop
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Stage 1 failed: Select the CI/CD artifact whose actual SHA-256 differs from the signed SBOM manifest.');
+      setErrorMsg('Stage 1 failed: Select the CI/CD artifact whose 64-hex SHA-256 differs from the signed SBOM manifest and lacks SLSA provenance.');
       return;
     }
 
-    if (hashPrefixInput.trim().toLowerCase() !== '9f8e7d') {
+    const cleanHash = hashPrefixInput.trim().toLowerCase();
+    if (cleanHash.length < 6 || cleanHash.length > 64 || !/^[0-9a-f]+$/.test(cleanHash) || !TAMPERED_FULL_SHA256.startsWith(cleanHash)) {
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Enter the 6-character tampered SHA-256 hash prefix of auth-helper-2.4.1.tgz (9f8e7d).');
+      setErrorMsg('Enter at least the first 6 hex characters (or full 64-hex digest) of the tampered auth-helper-2.4.1.tgz SHA-256 checksum.');
       return;
     }
 
@@ -62,15 +110,17 @@ export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Prop
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Stage 2 failed: Decode the suspicious Base64 DNS beacon label and enter the resulting C2 domain.');
+      setErrorMsg('Stage 2 failed: Inspect the Runtime & DNS Telemetry tab, load/decode the Base64 beacon subdomain, and enter the decoded C2 domain.');
       return;
     }
 
-    if (!sinkholeEnabled) {
+    if (!sinkholeEnabled || !rotatePipelineSecrets || !rebuildAffectedDeployments) {
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Enable DNS Egress Sinkhole to sever the APT exfiltration channel before sealing the final vault.');
+      setErrorMsg(
+        'DNS sinkholing alone does NOT contain a supply-chain compromise. Enable the DNS sinkhole, rotate CI/CD & runtime credentials, AND rebuild affected deployments from verified provenance.'
+      );
       return;
     }
 
@@ -81,9 +131,11 @@ export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Prop
         const res = await onVerifySolution(
           {
             selectedArtifact,
-            hashPrefix: hashPrefixInput,
+            hashPrefix: cleanHash,
             c2Domain: c2DomainInput,
             sinkholeEnabled,
+            rotatePipelineSecrets,
+            rebuildAffectedDeployments,
           },
           payload
         );
@@ -104,71 +156,145 @@ export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Prop
 
   return (
     <div className="space-y-6">
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-slate-100">Stage 1 · SBOM Artifact Checksum Audit</h3>
-          <span className="text-xs text-slate-400">Flag the tampered dependency</span>
-        </div>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {ARTIFACTS.map((art) => {
-            const isSelected = selectedArtifact === art.name;
-            return (
+      <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-slate-100">Supply-Chain Evidence Artifacts</span>
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { id: 'sbom', label: '1. SBOM & SHA-256' },
+              { id: 'provenance', label: '2. Build Provenance' },
+              { id: 'telemetry', label: '3. Runtime & DNS' },
+            ].map((tab) => (
               <button
-                key={art.name}
+                key={tab.id}
                 type="button"
                 onClick={() => {
                   soundFX.click();
-                  setSelectedArtifact(art.name);
-                  setErrorMsg(null);
+                  setEvidenceTab(tab.id as 'sbom' | 'provenance' | 'telemetry');
                 }}
-                className={`text-left p-3.5 rounded-lg border transition-colors space-y-1 ${
-                  isSelected
-                    ? 'bg-sky-950/40 border-sky-500/70'
-                    : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  evidenceTab === tab.id
+                    ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
                 }`}
               >
-                <p className="text-xs font-mono font-semibold text-slate-100">{art.name}</p>
-                <p className="text-xs font-mono text-slate-400">Signed SBOM: {art.signedHash}</p>
-                <p className="text-xs font-mono text-sky-300">Build Runner: {art.actualHash}</p>
+                {tab.label}
               </button>
-            );
-          })}
+            ))}
+          </div>
+        </div>
+
+        <div className="p-5">
+          {evidenceTab === 'sbom' && (
+            <div className="space-y-3">
+              <p className="text-xs text-slate-400">
+                Compare full 64-character (256-bit) SHA-256 digests and lifecycle scripts against the signed lockfile. Click the tampered package to flag it for quarantine.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {ARTIFACTS.map((art) => {
+                  const isSelected = selectedArtifact === art.name;
+                  return (
+                    <button
+                      key={art.name}
+                      type="button"
+                      onClick={() => {
+                        soundFX.click();
+                        setSelectedArtifact(art.name);
+                        setErrorMsg(null);
+                      }}
+                      className={`text-left p-3.5 rounded-lg border transition-colors space-y-1.5 ${
+                        isSelected
+                          ? 'bg-sky-950/40 border-sky-500/70'
+                          : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-mono font-semibold text-slate-100">{art.name}</p>
+                        {isSelected && <span className="text-xs text-sky-300 font-medium">Selected</span>}
+                      </div>
+                      <p className="text-xs font-mono text-slate-400 break-all">
+                        Signed SBOM: {art.signedHash}
+                      </p>
+                      <p className="text-xs font-mono text-sky-300 break-all">
+                        Build Artifact: {art.actualHash}
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        Provenance: <span className="text-slate-300">{art.slsaStatus}</span>
+                      </p>
+                      <p className="text-xs font-mono text-slate-400">
+                        Scripts: <span className="text-slate-300">{art.lifecycleScripts}</span>
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {evidenceTab === 'provenance' && (
+            <div className="space-y-3">
+              <p className="text-xs text-slate-400">
+                CI/CD registry publish audit &amp; Kubernetes deployment rollouts showing build provenance gaps and affected workloads:
+              </p>
+              <div className="space-y-2">
+                {BUILD_PROVENANCE_LOGS.map((line) => (
+                  <div key={line} className="p-3 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-slate-200 break-all">
+                    {line}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {evidenceTab === 'telemetry' && (
+            <div className="space-y-3">
+              <p className="text-xs text-slate-400">
+                Production cluster egress DNS queries. Load the suspicious Base64 subdomain into the decoder below to recover the C2 endpoint.
+              </p>
+              <div className="space-y-2">
+                {DNS_QUERIES.map((q) => (
+                  <div key={q.id} className="p-3 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <span className="text-slate-500 block">{q.pod}</span>
+                      <span className="break-all text-slate-200">{q.label}</span>
+                    </div>
+                    {q.encoded && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.click();
+                          setBase64Input(q.encoded);
+                        }}
+                        className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-lg border border-slate-700 whitespace-nowrap shrink-0"
+                      >
+                        Load into Decoder
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-6 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">Stage 2 · DNS Tunnel Beacon Decoder</h3>
+            <h3 className="text-sm font-semibold text-slate-100">Base64 Payload Decoder</h3>
           </div>
-
-          <div className="space-y-2">
-            {DNS_QUERIES.map((q) => (
-              <div key={q.id} className="p-2.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-slate-300 flex items-center justify-between gap-2">
-                <span className="truncate">{q.label}</span>
-                {q.encoded && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setBase64Input(q.encoded);
-                    }}
-                    className="px-2 py-1 text-xs bg-slate-800 hover:bg-slate-700 text-sky-300 rounded shrink-0"
-                  >
-                    Load
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
+          <p className="text-xs text-slate-400">
+            Paste a Base64-encoded indicator from Runtime &amp; DNS Telemetry (or click &quot;Load into Decoder&quot; in Tab 3).
+          </p>
 
           <div className="flex gap-2">
             <input
               type="text"
               value={base64Input}
               onChange={(e) => setBase64Input(e.target.value)}
-              className="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100"
+              placeholder="Paste Base64 string to decode..."
+              className="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100 placeholder:text-slate-500"
             />
             <button
               type="button"
@@ -182,62 +308,111 @@ export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Prop
           {decodedPreview && (
             <div className="p-3 bg-slate-950 border border-sky-800/60 rounded-lg font-mono text-xs text-emerald-300 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>Decoded Payload: {decodedPreview}</span>
+              <span className="break-all">Decoded Payload: {decodedPreview}</span>
             </div>
           )}
         </div>
 
-        <div className="lg:col-span-6 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
+        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <Lock className="w-4 h-4 text-sky-400" />
-              <h3 className="text-sm font-semibold text-slate-100">Stage 3 · Core Vault Containment Seal</h3>
+              <h3 className="text-sm font-semibold text-slate-100">Supply-Chain Containment &amp; Recovery Seal</h3>
             </div>
 
-            <div>
-              <label htmlFor="hash-prefix-input" className="block text-xs text-slate-300 mb-1">
-                Tampered Artifact SHA-256 Prefix (First 6 hex chars)
-              </label>
-              <input
-                id="hash-prefix-input"
-                type="text"
-                value={hashPrefixInput}
-                onChange={(e) => setHashPrefixInput(e.target.value)}
-                placeholder="e.g. 9f8e7d"
-                className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="hash-prefix-input" className="block text-xs text-slate-300 mb-1">
+                  Tampered Artifact SHA-256 Prefix (6+ hex chars)
+                </label>
+                <input
+                  id="hash-prefix-input"
+                  type="text"
+                  value={hashPrefixInput}
+                  onChange={(e) => setHashPrefixInput(e.target.value)}
+                  placeholder="e.g. 9f8e7d"
+                  className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="c2-domain-input" className="block text-xs text-slate-300 mb-1">
+                  Decoded Exfiltration C2 Domain
+                </label>
+                <input
+                  id="c2-domain-input"
+                  type="text"
+                  value={c2DomainInput}
+                  onChange={(e) => setC2DomainInput(e.target.value)}
+                  placeholder="Decoded domain..."
+                  className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100"
+                />
+              </div>
             </div>
 
-            <div>
-              <label htmlFor="c2-domain-input" className="block text-xs text-slate-300 mb-1">
-                Decoded Exfiltration C2 Domain
-              </label>
-              <input
-                id="c2-domain-input"
-                type="text"
-                value={c2DomainInput}
-                onChange={(e) => setC2DomainInput(e.target.value)}
-                placeholder="Decoded domain..."
-                className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100"
-              />
-            </div>
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/70 border border-slate-800 rounded-lg">
+                <div>
+                  <span className="text-xs text-slate-200 font-medium block">1. DNS Egress Sinkhole Rule</span>
+                  <span className="text-xs text-slate-400">Blocks C2 egress, but alone does not remove malicious code or stolen secrets</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setSinkholeEnabled((v) => !v);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                    sinkholeEnabled
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {sinkholeEnabled ? 'Active' : 'Inactive'}
+                </button>
+              </div>
 
-            <div className="flex items-center justify-between p-3 bg-slate-950/70 border border-slate-800 rounded-lg">
-              <span className="text-xs text-slate-200 font-medium">DNS Egress Sinkhole Rule</span>
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setSinkholeEnabled((v) => !v);
-                }}
-                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
-                  sinkholeEnabled
-                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                    : 'bg-slate-800 border-slate-700 text-slate-400'
-                }`}
-              >
-                {sinkholeEnabled ? 'Active' : 'Inactive'}
-              </button>
+              <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/70 border border-slate-800 rounded-lg">
+                <div>
+                  <span className="text-xs text-slate-200 font-medium block">2. Quarantine Artifact &amp; Rotate CI/CD + Runtime Secrets</span>
+                  <span className="text-xs text-slate-400">Revoke npm_ci_release_04, registry keys, and production pod secrets</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setRotatePipelineSecrets((v) => !v);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                    rotatePipelineSecrets
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {rotatePipelineSecrets ? 'Executed' : 'Pending'}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/70 border border-slate-800 rounded-lg">
+                <div>
+                  <span className="text-xs text-slate-200 font-medium block">3. Trusted Rebuild of Affected Deployments</span>
+                  <span className="text-xs text-slate-400">Rebuild auth-api-prod &amp; billing-worker-prod from verified SLSA provenance</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setRebuildAffectedDeployments((v) => !v);
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                    rebuildAffectedDeployments
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                  }`}
+                >
+                  {rebuildAffectedDeployments ? 'Scheduled' : 'Pending'}
+                </button>
+              </div>
             </div>
           </div>
 

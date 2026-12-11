@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, GlobeLock, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, GlobeLock, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -9,6 +9,7 @@ interface TunnelCapture {
   id: 'A' | 'B' | 'C';
   name: string;
   dnsRecord: string;
+  resolverNote: string;
   asn: string;
   dnssec: 'SIGNED (Valid)' | 'UNSIGNED';
   tlsVersion: string;
@@ -19,44 +20,50 @@ interface TunnelCapture {
   expectedAction: Exclude<TunnelAction, null>;
 }
 
+const TRUSTED_LEAF_SHA256 =
+  '7c4a8d09ca3762af61e59520943dc264e3b81f04d2a79c5601b4e8f239a6d0c1';
+
 const CAPTURES: TunnelCapture[] = [
   {
     id: 'A',
     name: 'Capture A · Edge Proxy Intercept',
-    dnsRecord: '10.20.4.15 (Internal RFC1918)',
+    dnsRecord: '10.20.4.15 (Internal RFC 1918)',
+    resolverNote: 'Authoritative split-horizon zone match (TTL 3600s)',
     asn: 'AS64512 · Corp Internal',
     dnssec: 'SIGNED (Valid)',
     tlsVersion: 'TLS 1.2 (RSA-CBC)',
     issuer: 'Self-Signed Untrusted Proxy CA',
-    san: '*.evil-proxy.net',
+    san: '*.evil-proxy.example',
     validity: 'Expired 2025-11-04',
-    sha256Fingerprint: 'd41d8cd98f00b204e9800998ecf8427e',
+    sha256Fingerprint: 'd41d8cd98f00b204e9800998ecf8427e91a4c0b872f61d5e3a8c904b7e2f11a0',
     expectedAction: 'reject_cert',
   },
   {
     id: 'B',
     name: 'Capture B · Recursive Resolver Anomaly',
-    dnsRecord: '185.220.101.4 (External IP)',
-    asn: 'AS205100 · Unknown Transit',
+    dnsRecord: '198.51.100.44 (External RFC 5737)',
+    resolverNote: 'Unsolicited cache overwrite from unauthorized forwarder 198.51.100.53 (TTL 30s vs policy 3600s) for internal-only .internal zone',
+    asn: 'AS64496 · External Transit',
     dnssec: 'UNSIGNED',
     tlsVersion: 'TLS 1.3',
-    issuer: 'ZeroSSL Automated DV',
+    issuer: 'Untrusted External CA (invalid for private .internal TLD)',
     san: 'vault.corp.internal',
-    validity: 'Valid (Issued 2 hours ago)',
-    sha256Fingerprint: '8b1a9953c4611296a827abf8c47804d7',
+    validity: 'Issued 2 hours ago',
+    sha256Fingerprint: '8b1a9953c4611296a827abf8c47804d7e204b19c63f8a5417d9e02c4b6a18f35',
     expectedAction: 'quarantine_dns',
   },
   {
     id: 'C',
     name: 'Capture C · Authoritative Vault Endpoint',
-    dnsRecord: '10.20.4.15 (Internal RFC1918)',
+    dnsRecord: '10.20.4.15 (Internal RFC 1918)',
+    resolverNote: 'Authoritative split-horizon zone match (TTL 3600s)',
     asn: 'AS64512 · Corp Internal',
     dnssec: 'SIGNED (Valid)',
     tlsVersion: 'TLS 1.3 (ECDHE-AES256-GCM)',
     issuer: 'Acme Corp Internal Root CA v3',
     san: 'vault.corp.internal',
     validity: 'Valid through 2027-08-19',
-    sha256Fingerprint: '7c4a8d09ca3762af61e59520943dc264',
+    sha256Fingerprint: TRUSTED_LEAF_SHA256,
     expectedAction: 'pin_trust',
   },
 ];
@@ -96,16 +103,16 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
       soundFX.error();
       setMistakes((m) => m + 1);
       onMistake?.();
-      setErrorMsg('Review DNSSEC, ASN ownership, SAN matching, and Issuer trust for each capture.');
+      setErrorMsg('Correlate split-horizon DNS policy, resolver anomaly logs, SAN match, validity, and issuer trust chain for each capture.');
       return;
     }
 
-    const cleanPin = pinPrefix.trim().toLowerCase();
-    if (!cleanPin || !'7c4a8d09ca3762af61e59520943dc264'.startsWith(cleanPin) || cleanPin.length < 8) {
+    const cleanPin = pinPrefix.trim().toLowerCase().replace(/:/g, '');
+    if (!cleanPin || cleanPin.length < 8 || cleanPin.length > 64 || !/^[0-9a-f]+$/.test(cleanPin) || !TRUSTED_LEAF_SHA256.startsWith(cleanPin)) {
       soundFX.error();
       setMistakes((m) => m + 1);
       onMistake?.();
-      setErrorMsg('Enter at least the first 8 hex characters of Capture C’s SHA-256 certificate fingerprint to pin it.');
+      setErrorMsg('Enter at least the first 8 hex characters (or full 64-hex digest) of Capture C’s SHA-256 fingerprint.');
       return;
     }
 
@@ -113,7 +120,7 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
     if (onVerifySolution) {
       setSubmitting(true);
       try {
-        const res = await onVerifySolution({ actions, pinPrefix }, payload);
+        const res = await onVerifySolution({ actions, pinPrefix: cleanPin }, payload);
         if (!res.ok) {
           soundFX.error();
           setMistakes((m) => m + 1);
@@ -146,8 +153,9 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
 
                 <dl className="space-y-2 text-xs">
                   <div>
-                    <dt className="text-slate-500">DNS Resolution</dt>
+                    <dt className="text-slate-500">DNS Resolution &amp; Resolver Context</dt>
                     <dd className="font-mono text-slate-200">{cap.dnsRecord}</dd>
+                    <dd className="text-slate-400 mt-0.5 leading-snug">{cap.resolverNote}</dd>
                   </div>
                   <div className="grid grid-cols-2 gap-2">
                     <div>
@@ -156,13 +164,11 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
                     </div>
                     <div>
                       <dt className="text-slate-500">DNSSEC</dt>
-                      <dd className={`font-mono ${cap.dnssec.startsWith('SIGNED') ? 'text-emerald-400' : 'text-rose-400'}`}>
-                        {cap.dnssec}
-                      </dd>
+                      <dd className="font-mono text-slate-300">{cap.dnssec}</dd>
                     </div>
                   </div>
                   <div>
-                    <dt className="text-slate-500">TLS & Issuer</dt>
+                    <dt className="text-slate-500">TLS &amp; Issuer</dt>
                     <dd className="text-slate-200">{cap.tlsVersion}</dd>
                     <dd className="text-slate-400">{cap.issuer}</dd>
                   </div>
@@ -177,7 +183,7 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
                     </div>
                   </div>
                   <div>
-                    <dt className="text-slate-500">Leaf SHA-256</dt>
+                    <dt className="text-slate-500">Leaf SHA-256 (64-hex / 256-bit)</dt>
                     <dd className="font-mono text-sky-300 break-all">{cap.sha256Fingerprint}</dd>
                   </div>
                 </dl>
@@ -223,10 +229,17 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
         })}
       </div>
 
+      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 text-xs text-slate-400 leading-relaxed space-y-1">
+        <p className="font-semibold text-slate-200">PKI, Split-Horizon DNS &amp; Pinning Trade-Offs</p>
+        <p>
+          Standard TLS security relies on <strong className="text-slate-300">certificate chain validation</strong>, exact <strong className="text-slate-300">SAN/hostname verification</strong>, and <strong className="text-slate-300">expiration checks</strong>. Unsigned DNS or an external IP alone does not prove poisoning—Capture B is confirmed poisoned by corroborating split-horizon policy violation, unauthorized forwarder cache injection, and invalid issuer chain. <strong className="text-slate-300">Pinning is optional</strong> (not universally required); where used for controlled internal tunnels, <strong className="text-slate-300">SPKI (public-key) pinning</strong> with backup pins is preferred over leaf pinning so routine certificate renewals do not break clients.
+        </p>
+      </div>
+
       <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="flex-1 space-y-1.5">
           <label htmlFor="cert-pin-input" className="block text-xs font-semibold text-slate-200">
-            Certificate Pinning Verification (First 8+ hex chars of Trusted Leaf SHA-256)
+            Verified Tunnel SHA-256 Digest Prefix (8+ hex chars or full 64-hex digest of Capture C)
           </label>
           <input
             id="cert-pin-input"
@@ -257,7 +270,7 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
         Object.values(actions).every(Boolean) && (
           <div className="flex items-center gap-2 text-xs text-sky-300">
             <CheckCircle2 className="w-4 h-4" />
-            <span>All 3 captures classified. Enter the trusted SHA-256 prefix to lock the tunnel.</span>
+            <span>All 3 captures classified. Enter at least the first 8 hex chars of Capture C&apos;s 64-hex SHA-256 digest to lock the tunnel.</span>
           </div>
         )
       )}

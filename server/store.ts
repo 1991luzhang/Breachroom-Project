@@ -11,6 +11,11 @@ import {
   getVerifiedCompletedRooms,
 } from './campaignSpecs';
 import type { ChallengeDifficulty, SubscriptionEntitlementRecord } from './entitlements';
+import type {
+  NetworkTopologyData,
+  RubricCategoryAssessment,
+  ScenarioRubricCategory,
+} from './scenarioQuality';
 
 export type DynamicSessionStatus = 'active' | 'grading' | 'completed' | 'failed';
 export type CampaignSessionStatus = 'active' | 'completed';
@@ -45,6 +50,9 @@ export interface DynamicEvaluationPayload {
   feedback: string;
   whatYouGotRight?: string[];
   whatYouMissed?: string[];
+  unsupportedAssumptions?: string[];
+  dangerousRecommendations?: string[];
+  rubricBreakdown?: RubricCategoryAssessment[];
   keyPointsCovered: string[];
   keyPointsMissed: string[];
   recommendedNextSteps?: string[];
@@ -70,6 +78,9 @@ export interface DynamicChallengeStats {
 
 export interface DynamicChallengeSession {
   sessionId: string;
+  incidentId?: string;
+  environment?: string;
+  severity?: 'Low' | 'Medium' | 'High' | 'Critical';
   ownerType: 'user' | 'guest';
   ownerId: string;
   createdAt: number;
@@ -80,10 +91,13 @@ export interface DynamicChallengeSession {
   briefing: string;
   objective: string;
   evidence: DynamicEvidenceItem[];
+  topology?: NetworkTopologyData | null;
+  recommendedReportSections?: string[];
   hints: [string, string, string];
   hintsRevealed: number;
   expectedAnswer: string;
   evaluationCriteria: string[];
+  rubric?: ScenarioRubricCategory[];
   explanation: string;
   stepByStepExplanation?: string[];
   keyEvidenceSupportingSolution?: string[];

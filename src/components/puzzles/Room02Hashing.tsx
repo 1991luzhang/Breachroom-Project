@@ -51,7 +51,13 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
   const [duplicatePasswordInput, setDuplicatePasswordInput] = useState('');
   const [selectedAlgo, setSelectedAlgo] = useState<'md5' | 'sha256' | 'bcrypt' | 'argon2id'>('md5');
   const [perUserSalt, setPerUserSalt] = useState(false);
-  const [workFactor, setWorkFactor] = useState(6);
+
+  // Separate algorithm-specific parameters (never apply bcrypt cost to Argon2id)
+  const [bcryptCost, setBcryptCost] = useState(8);
+  const [argon2MemoryMiB, setArgon2MemoryMiB] = useState(8);
+  const [argon2Iterations, setArgon2Iterations] = useState(1);
+  const [argon2Parallelism, setArgon2Parallelism] = useState(1);
+
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
@@ -67,7 +73,7 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
     } else {
       setFeedback({
         type: 'info',
-        text: `${record.user} uses salted bcrypt (cost 12): rainbow table lookup failed—precomputation defeated.`,
+        text: `${record.user} uses salted bcrypt ($2b$12): unique random salt defeats precomputed rainbow tables.`,
       });
     }
   };
@@ -92,7 +98,7 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'Legacy MD5 and raw SHA-256 are too fast on GPUs. Choose Argon2id or bcrypt.',
+        text: 'MD5 and raw SHA-256 are fast general-purpose hashes vulnerable to GPU cracking. Choose Argon2id or bcrypt.',
       });
       return;
     }
@@ -103,35 +109,60 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'Per-user cryptographic salting must be enabled so identical passwords never produce identical hashes.',
+        text: 'Unique per-user cryptographic salting must be enabled so identical passwords never produce identical hashes.',
       });
       return;
     }
 
-    if (workFactor < 12) {
+    if (selectedAlgo === 'bcrypt' && bcryptCost < 12) {
       soundFX.error();
       setMistakes((m) => m + 1);
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'Work factor is too weak against modern GPU rigs. Raise work factor to at least 12.',
+        text: 'bcrypt logarithmic cost factor is too low against modern GPUs. Raise bcrypt cost to at least 12 (2^12 iterations).',
       });
       return;
     }
 
+    if (selectedAlgo === 'argon2id') {
+      const meetsBaseline =
+        (argon2MemoryMiB >= 19 && argon2Iterations >= 2) ||
+        (argon2MemoryMiB >= 46 && argon2Iterations >= 1);
+      if (!meetsBaseline || argon2Parallelism < 1) {
+        soundFX.error();
+        setMistakes((m) => m + 1);
+        onMistake?.();
+        setFeedback({
+          type: 'error',
+          text: 'Argon2id configuration is below OWASP baseline: configure at least 19 MiB memory with >= 2 iterations (or >= 46 MiB with >= 1 iteration) and parallelism >= 1.',
+        });
+        return;
+      }
+    }
+
     const payload: PuzzleSolvePayload = { mistakes };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(
-          {
+    const solutionData =
+      selectedAlgo === 'argon2id'
+        ? {
             duplicatePassword: duplicatePasswordInput,
             algorithm: selectedAlgo,
             perUserSalt,
-            workFactor,
-          },
-          payload
-        );
+            argon2MemoryMiB,
+            argon2Iterations,
+            argon2Parallelism,
+          }
+        : {
+            duplicatePassword: duplicatePasswordInput,
+            algorithm: selectedAlgo,
+            perUserSalt,
+            bcryptCost,
+          };
+
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solutionData, payload);
         if (!res.ok) {
           soundFX.error();
           setMistakes((m) => m + 1);
@@ -207,7 +238,7 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
             <h3 className="text-sm font-semibold text-slate-100">1. Compromised Shared Password</h3>
           </div>
           <p className="text-xs text-slate-400 leading-relaxed">
-            Notice two accounts share an identical MD5 digest. Run the rainbow lookup and enter their leaked plaintext password to revoke it.
+            Notice two accounts share an identical MD5 digest because no per-user salt was applied. Run the rainbow lookup and enter their leaked plaintext password to revoke it.
           </p>
           <input
             type="text"
@@ -216,6 +247,19 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
             placeholder="Enter cracked shared password..."
             className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
           />
+
+          <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-2 text-xs text-slate-400 leading-relaxed">
+            <p className="font-semibold text-slate-200">Hashing vs. Encryption &amp; Algorithm Trade-Offs</p>
+            <p>
+              <strong className="text-slate-300">Password hashing</strong> is one-way (irreversible); encryption is two-way and unsuitable for password storage because compromised keys expose every password.
+            </p>
+            <p>
+              <strong className="text-slate-300">Argon2id</strong> is memory-hard (tunes RAM, iterations, and lanes independently), resisting GPU/ASIC cracking rigs better than CPU-bound hashes at the cost of higher server RAM per login.
+            </p>
+            <p>
+              <strong className="text-slate-300">bcrypt</strong> is widely supported with a logarithmic cost factor (<code className="text-slate-300">2^cost</code> rounds) and low RAM overhead, but silently truncates passwords beyond 72 bytes and offers weaker ASIC resistance than Argon2id.
+            </p>
+          </div>
         </div>
 
         <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
@@ -229,6 +273,7 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
                 onClick={() => {
                   soundFX.click();
                   setSelectedAlgo(algo);
+                  setFeedback(null);
                 }}
                 className={`px-3 py-2 text-xs font-mono rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                   selectedAlgo === algo
@@ -243,8 +288,8 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
 
           <div className="flex items-center justify-between gap-4 pt-1">
             <div>
-              <p className="text-xs font-medium text-slate-200">Per-User Cryptographic Salt</p>
-              <p className="text-xs text-slate-400">Prevents rainbow tables & duplicate digest leaks</p>
+              <p className="text-xs font-medium text-slate-200">Unique Per-User Cryptographic Salt</p>
+              <p className="text-xs text-slate-400">128-bit+ CSPRNG salt per account defeats rainbow tables &amp; duplicate hash exposure</p>
             </div>
             <button
               type="button"
@@ -262,20 +307,97 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
             </button>
           </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-300">Work Factor / Cost Parameter</span>
-              <span className="font-mono text-sky-300 tabular-nums">Cost: {workFactor}</span>
+          {selectedAlgo === 'bcrypt' && (
+            <div className="space-y-2 p-3.5 bg-slate-950/70 border border-slate-800 rounded-lg">
+              <div className="flex items-center justify-between text-xs">
+                <label htmlFor="bcrypt-cost-slider" className="text-slate-300 font-medium">
+                  bcrypt Logarithmic Cost Factor (2^cost rounds)
+                </label>
+                <span className="font-mono text-sky-300 tabular-nums">Cost: {bcryptCost}</span>
+              </div>
+              <input
+                id="bcrypt-cost-slider"
+                type="range"
+                min={6}
+                max={16}
+                value={bcryptCost}
+                onChange={(e) => setBcryptCost(Number(e.target.value))}
+                className="w-full accent-sky-400"
+              />
+              <p className="text-xs text-slate-400">
+                Recommended: cost 12–14 (each +1 doubles CPU work). Note: bcrypt truncates inputs at 72 bytes.
+              </p>
             </div>
-            <input
-              type="range"
-              min={4}
-              max={16}
-              value={workFactor}
-              onChange={(e) => setWorkFactor(Number(e.target.value))}
-              className="w-full accent-sky-400"
-            />
-          </div>
+          )}
+
+          {selectedAlgo === 'argon2id' && (
+            <div className="space-y-3 p-3.5 bg-slate-950/70 border border-slate-800 rounded-lg">
+              <p className="text-xs font-semibold text-slate-200">
+                Argon2id Independent Parameters (Memory-Hard KDF)
+              </p>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-xs">
+                  <label htmlFor="argon2-mem-slider" className="text-slate-300">Memory Cost (m)</label>
+                  <span className="font-mono text-sky-300 tabular-nums">{argon2MemoryMiB} MiB</span>
+                </div>
+                <input
+                  id="argon2-mem-slider"
+                  type="range"
+                  min={8}
+                  max={128}
+                  step={1}
+                  value={argon2MemoryMiB}
+                  onChange={(e) => setArgon2MemoryMiB(Number(e.target.value))}
+                  className="w-full accent-sky-400"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="argon2-iter-slider" className="text-slate-300">Iterations (t)</label>
+                    <span className="font-mono text-sky-300 tabular-nums">{argon2Iterations}</span>
+                  </div>
+                  <input
+                    id="argon2-iter-slider"
+                    type="range"
+                    min={1}
+                    max={6}
+                    value={argon2Iterations}
+                    onChange={(e) => setArgon2Iterations(Number(e.target.value))}
+                    className="w-full accent-sky-400"
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-xs">
+                    <label htmlFor="argon2-par-slider" className="text-slate-300">Parallelism (p)</label>
+                    <span className="font-mono text-sky-300 tabular-nums">{argon2Parallelism}</span>
+                  </div>
+                  <input
+                    id="argon2-par-slider"
+                    type="range"
+                    min={1}
+                    max={4}
+                    value={argon2Parallelism}
+                    onChange={(e) => setArgon2Parallelism(Number(e.target.value))}
+                    className="w-full accent-sky-400"
+                  />
+                </div>
+              </div>
+
+              <p className="text-xs text-slate-400">
+                OWASP baseline: &gt;= 19 MiB with t &gt;= 2 (or &gt;= 46 MiB with t &gt;= 1), p &gt;= 1. Argon2id does not use a bcrypt work factor.
+              </p>
+            </div>
+          )}
+
+          {(selectedAlgo === 'md5' || selectedAlgo === 'sha256') && (
+            <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-lg text-xs text-slate-400">
+              {selectedAlgo.toUpperCase()} has no tunable work factor or memory hardness—modern GPUs evaluate billions of guesses per second even when salted.
+            </div>
+          )}
 
           <button
             type="button"

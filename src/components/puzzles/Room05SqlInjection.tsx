@@ -11,7 +11,7 @@ const PATCH_OPTIONS = [
   },
   {
     id: 'escape-naive',
-    label: 'Naive Quote Strip Only',
+    label: 'Naive Quote Strip Only (Bypassable)',
     code: "db.query(\"SELECT id, role FROM users WHERE username = '\" + username.replace(\"'\", \"\") + \"'\")",
   },
   {
@@ -19,7 +19,80 @@ const PATCH_OPTIONS = [
     label: 'Parameterized Prepared Statement',
     code: "db.execute('SELECT id, role FROM users WHERE username = ? AND status = ?', [username, 'active'])",
   },
+  {
+    id: 'named_params',
+    label: 'Named Bound Parameters / ORM Query',
+    code: "db.query('SELECT id, role FROM users WHERE username = :username AND status = :status', { username, status: 'active' })",
+  },
 ];
+
+const ACTIVE_SANDBOX_USERS = new Set(['admin', 'j.miller', 's.patel', 'svc_audit']);
+
+function evaluateSqlSandbox(rawInput: string): { bypassed: boolean; summary: string } {
+  const input = rawInput.slice(0, 200).trim();
+  if (!input.includes("'")) {
+    return { bypassed: false, summary: 'Input stayed inside the single-quoted SQL string literal.' };
+  }
+  const quoteIdx = input.indexOf("'");
+  const beforeQuote = input.slice(0, quoteIdx).trim().toLowerCase();
+  const afterQuote = input.slice(quoteIdx + 1).trim();
+  if (!afterQuote) {
+    return { bypassed: false, summary: 'Closing quote caused a SQL syntax error without altering query logic.' };
+  }
+
+  if (ACTIVE_SANDBOX_USERS.has(beforeQuote) && /^(--|#|\/\*)/.test(afterQuote)) {
+    return {
+      bypassed: true,
+      summary: `Comment truncation bypassed the trailing AND status = 'active' check for account "${beforeQuote}".`,
+    };
+  }
+
+  const orMatch = /^(?:or|\|\|)\s+(.+)$/i.exec(afterQuote);
+  if (orMatch) {
+    const expr = orMatch[1].replace(/(--|#|\/\*).*$/, '').trim();
+    if (/^true\b/i.test(expr) || (/^1\b/.test(expr) && !/^1\s*=\s*0/i.test(expr)) || /^not\s+false\b/i.test(expr)) {
+      return {
+        bypassed: true,
+        summary: 'Boolean OR tautology forced the WHERE predicate to evaluate TRUE and returned privileged rows.',
+      };
+    }
+    const strEq = /^'([^']*)'\s*=\s*'([^']*)'?/.exec(expr);
+    if (strEq && strEq[1] === strEq[2]) {
+      return {
+        bypassed: true,
+        summary: 'String equality tautology forced the WHERE predicate to evaluate TRUE and returned privileged rows.',
+      };
+    }
+    const numCmp = /^(-?\d+)\s*(=|!=|<>|>|<|>=|<=)\s*(-?\d+)/.exec(expr);
+    if (numCmp) {
+      const a = Number(numCmp[1]);
+      const op = numCmp[2];
+      const b = Number(numCmp[3]);
+      const holds =
+        (op === '=' && a === b) ||
+        ((op === '!=' || op === '<>') && a !== b) ||
+        (op === '>' && a > b) ||
+        (op === '<' && a < b) ||
+        (op === '>=' && a >= b) ||
+        (op === '<=' && a <= b);
+      if (holds) {
+        return {
+          bypassed: true,
+          summary: 'Numeric comparison tautology forced the WHERE predicate to evaluate TRUE and returned privileged rows.',
+        };
+      }
+    }
+  }
+
+  if (/^union\s+(all\s+)?select\s+/i.test(afterQuote)) {
+    return {
+      bypassed: true,
+      summary: 'UNION SELECT appended a synthetic result row to the authentication query.',
+    };
+  }
+
+  return { bypassed: false, summary: 'SQL parser rejected or returned zero rows for this input.' };
+}
 
 interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
@@ -35,16 +108,16 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
 
-  const isTautology = /'\s*or\s*('1'\s*=\s*'1'?|1\s*=\s*1)/i.test(payloadInput);
+  const evalResult = evaluateSqlSandbox(payloadInput);
 
   const testVulnerableQuery = () => {
-    if (isTautology) {
+    if (evalResult.bypassed) {
       soundFX.click();
       setExploitConfirmed(true);
       setStage('patch');
       setFeedback({
         type: 'info',
-        text: 'Injection confirmed: WHERE clause evaluated to TRUE and leaked admin session row. Now ship the parameterized fix.',
+        text: `Injection confirmed: ${evalResult.summary} Now deploy a parameterized fix.`,
       });
     } else {
       soundFX.error();
@@ -52,30 +125,20 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: "Payload didn't break out of the single-quoted SQL string. Try closing the quote and adding an OR tautology (e.g. ' OR '1'='1).",
+        text: `${evalResult.summary} Try a tautology (' OR '1'='1, ' OR TRUE --, ' OR 2>1 --) or comment bypass (admin' --).`,
       });
     }
   };
 
   const verifyPatch = async () => {
     if (submitting) return;
-    if (selectedPatch !== 'prepared') {
+    if (selectedPatch !== 'prepared' && selectedPatch !== 'named_params') {
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'That implementation still mixes untrusted input with SQL syntax. Use parameterized placeholders (?).',
-      });
-      return;
-    }
-    if (!strictValidation) {
-      soundFX.error();
-      setMistakes((c) => c + 1);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'Enable strict input allowlist validation alongside prepared statements for defense-in-depth.',
+        text: 'That implementation still mixes untrusted input with SQL syntax. Choose Positional Prepared Statements or Named Bound Parameters.',
       });
       return;
     }
@@ -123,7 +186,7 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Code2 className="w-4 h-4 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">Live SQL Query Parser Sandbox</h3>
+            <h3 className="text-sm font-semibold text-slate-100">Fictional Staging SQL Query Sandbox</h3>
           </div>
           <span className="text-xs font-mono text-slate-400">
             {stage === 'exploit' ? 'Mode: Vulnerable Concatenation' : 'Mode: Patch Verification'}
@@ -133,7 +196,7 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
         <div className="bg-slate-950 border border-slate-800 rounded-lg p-4 font-mono text-xs leading-relaxed">
           <span className="text-sky-400">SELECT</span> id, role <span className="text-sky-400">FROM</span> users{' '}
           <span className="text-sky-400">WHERE</span> username ={' '}
-          <span className={isTautology && stage === 'exploit' ? 'text-rose-400 bg-rose-950/50 px-1 rounded' : 'text-emerald-300'}>
+          <span className={evalResult.bypassed && stage === 'exploit' ? 'text-rose-400 bg-rose-950/50 px-1 rounded' : 'text-emerald-300'}>
             &apos;{payloadInput}&apos;
           </span>{' '}
           <span className="text-sky-400">AND</span> status = &apos;active&apos;;
@@ -158,9 +221,9 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
                 Execute Sandbox Query
               </button>
             </div>
-            <div className="flex flex-wrap gap-2 text-xs">
-              <span className="text-slate-400">Quick test payloads:</span>
-              {['j.miller', "' OR '1'='1", "' OR 1=1 --"].map((preset) => (
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-slate-400">Sample test inputs:</span>
+              {['j.miller', "' OR '1'='1", "' OR 1=1 --", "admin' --", "' OR TRUE --"].map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -178,7 +241,7 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
         ) : (
           <div className="space-y-4 pt-2">
             <p className="text-xs text-slate-300">
-              Select the secure query implementation so the input <code className="text-amber-300">{payloadInput}</code> is treated strictly as literal data, never SQL code:
+              <strong className="text-slate-100">Primary Control:</strong> Choose a parameterized query implementation so <code className="text-amber-300">{payloadInput}</code> is bound strictly as literal data, never parsed as SQL syntax:
             </p>
             <div className="space-y-2.5">
               {PATCH_OPTIONS.map((opt) => (
@@ -203,8 +266,12 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
 
             <div className="flex items-center justify-between gap-4 pt-1 bg-slate-950/50 border border-slate-800 rounded-lg p-3.5">
               <div>
-                <p className="text-xs font-semibold text-slate-200">Strict Username Allowlist Regex</p>
-                <p className="text-xs font-mono text-slate-400">^[a-zA-Z0-9._-]&#123;3,32&#125;$</p>
+                <p className="text-xs font-semibold text-slate-200">
+                  Defense-in-Depth (Optional): Strict Username Allowlist Regex
+                </p>
+                <p className="text-xs font-mono text-slate-400">
+                  ^[a-zA-Z0-9._-]&#123;3,32&#125;$ · Validates format, but never replaces parameterization
+                </p>
               </div>
               <button
                 type="button"

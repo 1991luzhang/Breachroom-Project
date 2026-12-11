@@ -17,7 +17,10 @@ export interface ServerConfig {
   maxConcurrentGemini: number;
   geminiReserveTokensGenerate: number;
   geminiReserveTokensEvaluate: number;
+  geminiReserveTokensReview: number;
   geminiFailureTokenFloor: number;
+  aiReviewMode: 'off' | 'complex' | 'always';
+  maxScenarioQcAttempts: number;
   maxJsonBodySize: string;
   maxAnswerChars: number;
   maxGeminiOutputChars: number;
@@ -123,12 +126,19 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
       600_000
     ),
     maxConcurrentGemini: parsePositiveInt(process.env.MAX_CONCURRENT_GEMINI, 5, 1, 50),
-    geminiReserveTokensGenerate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_GENERATE, 2500, 100, 100_000),
-    geminiReserveTokensEvaluate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_EVALUATE, 1500, 100, 100_000),
+    geminiReserveTokensGenerate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_GENERATE, 3400, 100, 100_000),
+    geminiReserveTokensEvaluate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_EVALUATE, 2000, 100, 100_000),
+    geminiReserveTokensReview: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_REVIEW, 1500, 100, 100_000),
     geminiFailureTokenFloor: parsePositiveInt(process.env.GEMINI_FAILURE_TOKEN_FLOOR, 400, 50, 50_000),
+    aiReviewMode: (() => {
+      const raw = (process.env.AI_REVIEW_MODE || 'complex').trim().toLowerCase();
+      if (raw === 'off' || raw === 'always' || raw === 'complex') return raw;
+      return 'complex';
+    })(),
+    maxScenarioQcAttempts: parsePositiveInt(process.env.MAX_SCENARIO_QC_ATTEMPTS, 2, 1, 3),
     maxJsonBodySize: process.env.MAX_JSON_BODY_SIZE?.trim() || '64kb',
-    maxAnswerChars: parsePositiveInt(process.env.MAX_ANSWER_CHARS, 4000, 100, 16000),
-    maxGeminiOutputChars: parsePositiveInt(process.env.MAX_GEMINI_OUTPUT_CHARS, 24000, 1000, 100000),
+    maxAnswerChars: parsePositiveInt(process.env.MAX_ANSWER_CHARS, 6000, 100, 16000),
+    maxGeminiOutputChars: parsePositiveInt(process.env.MAX_GEMINI_OUTPUT_CHARS, 40000, 1000, 120000),
     dynamicSessionTtlMs: parsePositiveInt(process.env.DYNAMIC_SESSION_TTL_MS, 30 * 60 * 1000, 1000, 86_400_000),
     campaignSessionTtlMs: parsePositiveInt(process.env.CAMPAIGN_SESSION_TTL_MS, 2 * 60 * 60 * 1000, 1000, 86_400_000),
     maxDynamicSessions: parsePositiveInt(process.env.MAX_DYNAMIC_SESSIONS, 500, 10, 10000),

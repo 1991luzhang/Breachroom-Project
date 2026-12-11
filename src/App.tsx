@@ -22,6 +22,7 @@ import type {
   Difficulty,
   DynamicChallengeStats,
   DynamicSessionDraft,
+  PlayMode,
   PlayerProgress,
 } from './types/game';
 import {
@@ -63,6 +64,15 @@ export default function App() {
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
   const [practiceUnlockAll, setPracticeUnlockAll] = useState(false);
+  const [campaignPlayMode, setCampaignPlayMode] = useState<PlayMode>(() => {
+    if (typeof window === 'undefined') return 'learning';
+    try {
+      const saved = window.localStorage.getItem('breachroom_campaign_play_mode_v1');
+      return saved === 'timed' ? 'timed' : 'learning';
+    } catch {
+      return 'learning';
+    }
+  });
   const [dynamicDraft, setDynamicDraft] = useState<DynamicSessionDraft>(INITIAL_DYNAMIC_DRAFT);
   const [dynamicStats, setDynamicStats] = useState<DynamicChallengeStats>(() =>
     loadLocalDynamicStats()
@@ -75,6 +85,15 @@ export default function App() {
     soundFX.setMuted(progress.muted);
     saveProgress(progress);
   }, [progress]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.localStorage.setItem('breachroom_campaign_play_mode_v1', campaignPlayMode);
+    } catch {
+      // Ignore storage failures cleanly
+    }
+  }, [campaignPlayMode]);
 
   useEffect(() => {
     if (!authReady) return;
@@ -505,6 +524,7 @@ export default function App() {
         {activeRoom ? (
           <RoomWorkspace
             room={activeRoom}
+            playMode={campaignPlayMode}
             callsign={progress.callsign}
             muted={progress.muted}
             onToggleMute={() =>
@@ -522,6 +542,8 @@ export default function App() {
         ) : activeView === 'campaign' ? (
           <CampaignModeView
             progress={progress}
+            playMode={campaignPlayMode}
+            onChangePlayMode={setCampaignPlayMode}
             subView={campaignSubView}
             onChangeSubView={setCampaignSubView}
             difficultyFilter={difficultyFilter}

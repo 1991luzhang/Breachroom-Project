@@ -9,6 +9,8 @@ interface EmailItem {
   senderAddress: string;
   replyTo: string;
   returnPath: string;
+  sendingIp: string;
+  authNote: string;
   subject: string;
   receivedAt: string;
   spf: 'PASS' | 'FAIL' | 'SOFTFAIL';
@@ -29,6 +31,8 @@ const EMAILS: EmailItem[] = [
     senderAddress: 'support@rnicrosoft-sso.com',
     replyTo: 'helpdesk-relay@rnicrosoft-sso.com',
     returnPath: '<bounce-841@rnicrosoft-sso.com>',
+    sendingIp: '198.51.100.77 (unlisted relay — not in domain SPF record)',
+    authNote: 'SPF failed because the sending IP is unauthorized; From domain also uses "r"+"n" lookalike.',
     subject: 'Action Required: Corporate SSO Password Expiring in 2 Hours',
     receivedAt: '08:14 UTC',
     spf: 'FAIL',
@@ -47,6 +51,8 @@ const EMAILS: EmailItem[] = [
     senderAddress: 'payroll@acme-corp.com',
     replyTo: 'payroll@acme-corp.com',
     returnPath: '<bounces+2941@acme-corp.com>',
+    sendingIp: '192.0.2.25 (authorized acme-corp.com MTA)',
+    authNote: 'SPF, DKIM signature (d=acme-corp.com), and DMARC alignment all pass.',
     subject: 'Q4 Direct Deposit Statement Available',
     receivedAt: '07:50 UTC',
     spf: 'PASS',
@@ -61,8 +67,10 @@ const EMAILS: EmailItem[] = [
     id: 'mail-3',
     senderName: 'Cloud Vendor Billing',
     senderAddress: 'billing@acme-invoices.co',
-    replyTo: 'urgent-wire@proton-relay.net',
-    returnPath: '<mailer@bulk-smtp-49.biz>',
+    replyTo: 'urgent-wire@proton-relay.example',
+    returnPath: '<mailer@bulk-smtp-49.example>',
+    sendingIp: '203.0.113.49 (bulk relay outside sender domain)',
+    authNote: 'Return-Path domain does not align with From header; DKIM signature failed verification.',
     subject: 'OVERDUE: Final Wire Notice Invoice #88412',
     receivedAt: '08:02 UTC',
     spf: 'SOFTFAIL',
@@ -75,10 +83,12 @@ const EMAILS: EmailItem[] = [
   },
   {
     id: 'mail-4',
-    senderName: 'PayPal Account Protection',
+    senderName: 'Wallet Account Protection',
     senderAddress: 'alerts@paypa1-verify.org',
     replyTo: 'alerts@paypa1-verify.org',
-    returnPath: '<noreply@vps-192-node.xyz>',
+    returnPath: '<noreply@vps-192-node.example>',
+    sendingIp: '203.0.113.192 (unverified VPS)',
+    authNote: 'Return-Path misaligned with From header; numeral "1" replaces "l" in domain.',
     subject: 'Unrecognized Login Attempt From Unknown Device',
     receivedAt: '08:19 UTC',
     spf: 'FAIL',
@@ -144,7 +154,7 @@ export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) 
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'One or more email classifications are inaccurate. Check SPF/DKIM/DMARC headers and domain spelling.',
+        text: 'One or more email classifications are inaccurate. Check SPF/DKIM/DMARC alignment, sending IP, and domain spelling.',
       });
       return;
     }
@@ -244,7 +254,7 @@ export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) 
                 <button
                   type="button"
                   onClick={() => handleVerdict(selected.id, 'safe')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     verdicts[selected.id] === 'safe'
                       ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
                       : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
@@ -255,7 +265,7 @@ export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) 
                 <button
                   type="button"
                   onClick={() => handleVerdict(selected.id, 'phishing')}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     verdicts[selected.id] === 'phishing'
                       ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
                       : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
@@ -277,6 +287,9 @@ export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) 
               </div>
               <div className="text-slate-400">
                 Return-Path: <span className="text-slate-200">{selected.returnPath}</span>
+              </div>
+              <div className="text-slate-400">
+                Received-From: <span className="text-slate-300">{selected.sendingIp}</span>
               </div>
               <div className="pt-1 flex flex-wrap items-center gap-4">
                 <span className={selected.spf === 'PASS' ? 'text-emerald-400' : 'text-rose-400'}>
@@ -309,6 +322,10 @@ export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) 
                 Extract Domain IOC
               </button>
             </div>
+
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Analyst note: SPF checks whether the sending IP is authorized for the Return-Path domain; DMARC verifies alignment with the visible From header. Always inspect both authentication telemetry and lookalike domain spelling.
+            </p>
           </div>
 
           <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">

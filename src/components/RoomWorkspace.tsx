@@ -11,7 +11,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import type { PuzzleSolvePayload, RoomDefinition } from '../types/game';
+import type { PlayMode, PuzzleSolvePayload, RoomDefinition } from '../types/game';
 import { soundFX } from '../utils/sound';
 import {
   recordServerCampaignMistake,
@@ -33,6 +33,7 @@ import { Room10SupplyChain } from './puzzles/Room10SupplyChain';
 
 interface Props {
   room: RoomDefinition;
+  playMode?: PlayMode;
   callsign?: string;
   muted: boolean;
   onToggleMute: () => void;
@@ -53,6 +54,7 @@ interface Props {
 
 export function RoomWorkspace({
   room,
+  playMode = 'learning',
   callsign,
   muted,
   onToggleMute,
@@ -89,7 +91,7 @@ export function RoomWorkspace({
     setUnrankedPractice(false);
     verifiedResultRef.current = null;
 
-    if (!user) return;
+    if (!user || playMode !== 'timed') return;
     let cancelled = false;
     const initSession = async () => {
       try {
@@ -110,15 +112,15 @@ export function RoomWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [room.id, resetSeed, user?.uid, getFreshToken]);
+  }, [room.id, resetSeed, user?.uid, playMode, getFreshToken]);
 
   useEffect(() => {
-    if (solvedSummary) return;
+    if (solvedSummary || playMode !== 'timed') return;
     const timer = window.setInterval(() => {
       setElapsedSeconds((s) => s + 1);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [solvedSummary, room.id, resetSeed]);
+  }, [solvedSummary, room.id, resetSeed, playMode]);
 
   const formatDuration = (sec: number) => {
     const mins = Math.floor(sec / 60);
@@ -218,8 +220,9 @@ export function RoomWorkspace({
       return;
     }
 
-    const speedBonus = Math.max(0, (room.parSeconds - elapsedSeconds) * 2);
-    const hintPenalty = hintsRevealed * 75;
+    const speedBonus =
+      playMode === 'timed' ? Math.max(0, (room.parSeconds - elapsedSeconds) * 2) : 0;
+    const hintPenalty = playMode === 'timed' ? hintsRevealed * 75 : 0;
     const mistakePenalty = payload.mistakes * 40;
     const finalScore = Math.max(250, room.basePoints + speedBonus - hintPenalty - mistakePenalty);
 
@@ -298,7 +301,11 @@ export function RoomWorkspace({
             <span>{room.domain}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">{room.threatIntel.mitreId}</span>
-            {unrankedPractice && (
+            <span aria-hidden="true">·</span>
+            <span className={playMode === 'learning' ? 'text-emerald-400' : 'text-sky-300'}>
+              {playMode === 'learning' ? 'Learning Mode (Unranked)' : 'Timed Mode'}
+            </span>
+            {unrankedPractice && playMode === 'timed' && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-amber-300">Practice Mode (Unranked)</span>
@@ -309,10 +316,15 @@ export function RoomWorkspace({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <div className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-slate-200 tabular-nums">
-            <Clock className="w-3.5 h-3.5 text-sky-400" />
-            <span>{formatDuration(elapsedSeconds)}</span>
-          </div>
+          {playMode === 'timed' && (
+            <div
+              aria-label="Room elapsed timer"
+              className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-slate-200 tabular-nums"
+            >
+              <Clock className="w-3.5 h-3.5 text-sky-400" />
+              <span>{formatDuration(elapsedSeconds)}</span>
+            </div>
+          )}
 
           <button
             type="button"
@@ -401,7 +413,11 @@ export function RoomWorkspace({
         <div className="bg-amber-950/20 border border-amber-800/60 rounded-xl p-4 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-amber-300">Beginner Hints ({hintsRevealed} of 3 unlocked)</span>
-            <span className="font-mono text-amber-400/80 tabular-nums">-{hintsRevealed * 75} pts deduction</span>
+            <span className="font-mono text-amber-400/80 tabular-nums">
+              {playMode === 'learning'
+                ? 'No score deduction in Learning Mode'
+                : `-${hintsRevealed * 75} pts deduction`}
+            </span>
           </div>
           <div className="space-y-2">
             {room.hints.slice(0, hintsRevealed).map((hint, i) => (
@@ -431,15 +447,21 @@ export function RoomWorkspace({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
             <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
-              <p className="text-xs text-slate-400">Room Score</p>
+              <p className="text-xs text-slate-400">
+                {playMode === 'learning' ? 'Practice Score (Unranked)' : 'Room Score'}
+              </p>
               <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
                 {solvedSummary.score.toLocaleString()}
               </p>
             </div>
             <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
-              <p className="text-xs text-slate-400">Clear Time</p>
+              <p className="text-xs text-slate-400">
+                {playMode === 'learning' ? 'Session Mode' : 'Clear Time'}
+              </p>
               <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
-                {formatDuration(solvedSummary.elapsedSeconds)}
+                {playMode === 'learning'
+                  ? 'Learning'
+                  : formatDuration(solvedSummary.elapsedSeconds)}
               </p>
             </div>
             <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
@@ -449,6 +471,12 @@ export function RoomWorkspace({
               </p>
             </div>
           </div>
+
+          {playMode === 'learning' && (
+            <p className="text-xs text-slate-400">
+              Completed in Learning Mode (unranked practice). Switch to Timed Mode in Campaign Mode to earn speed bonuses and record ranked leaderboard scores.
+            </p>
+          )}
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
             <button

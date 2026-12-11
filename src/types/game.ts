@@ -107,6 +107,48 @@ export interface PuzzleVerifyProps {
   ) => Promise<{ ok: boolean; error?: string }>;
 }
 
+export type PlayMode = 'learning' | 'timed';
+
+export type TopologyNodeType =
+  | 'router'
+  | 'switch'
+  | 'firewall'
+  | 'server'
+  | 'endpoint'
+  | 'segment'
+  | 'cloud';
+
+export interface NetworkTopologyNode {
+  id: string;
+  label: string;
+  type: TopologyNodeType;
+  ipOrCidr?: string;
+  zone?: string;
+  role?: string;
+  evidenceIds?: string[];
+}
+
+export interface NetworkTopologyLink {
+  from: string;
+  to: string;
+  label?: string;
+  protocol?: string;
+}
+
+export interface NetworkTopologyData {
+  summary?: string;
+  nodes: NetworkTopologyNode[];
+  links: NetworkTopologyLink[];
+}
+
+export interface RubricCategoryAssessment {
+  category: string;
+  scorePercent: number;
+  maxWeight: number;
+  assessment: 'strong' | 'partial' | 'missing' | 'incorrect';
+  rationale: string;
+}
+
 export interface DynamicEvidenceItem {
   id: string;
   label: string;
@@ -126,12 +168,17 @@ export interface DynamicSolutionBreakdown {
 
 export interface DynamicChallengePublic {
   sessionId: string;
+  incidentId?: string;
+  environment?: string;
+  severity?: 'Low' | 'Medium' | 'High' | 'Critical';
   title: string;
   domain: string;
   difficulty: Difficulty;
   briefing: string;
   objective: string;
   evidence: DynamicEvidenceItem[];
+  topology?: NetworkTopologyData | null;
+  recommendedReportSections?: string[];
   hintsTotal: number;
   hintsRevealed: number;
   revealedHints: string[];
@@ -175,6 +222,9 @@ export interface DynamicChallengeEvaluation {
   feedback: string;
   whatYouGotRight?: string[];
   whatYouMissed?: string[];
+  unsupportedAssumptions?: string[];
+  dangerousRecommendations?: string[];
+  rubricBreakdown?: RubricCategoryAssessment[];
   keyPointsCovered: string[];
   keyPointsMissed: string[];
   recommendedNextSteps?: string[];
@@ -189,11 +239,26 @@ export interface DynamicChallengeEvaluation {
   dynamicStats?: DynamicChallengeStats;
 }
 
+export interface StructuredReportDraft {
+  rootCause: string;
+  supportingEvidence: string;
+  impactAssessment: string;
+  containment: string;
+  remediation: string;
+  verification: string;
+}
+
 export interface DynamicSessionDraft {
   difficulty: Difficulty;
   selectedDomain: string;
+  playMode?: PlayMode;
   challenge: DynamicChallengePublic | null;
   answer: string;
+  answerFormat?: 'freeform' | 'structured';
+  structuredReport?: StructuredReportDraft;
+  notes?: string;
+  bookmarkedEvidenceIds?: string[];
+  markedLines?: Record<string, number[]>;
   evaluation: DynamicChallengeEvaluation | null;
   elapsedSeconds: number;
 }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { AlertTriangle, CheckCircle2, Cpu, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Cpu, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -8,8 +8,10 @@ interface NetworkNode {
   hostname: string;
   ip: string;
   role: string;
-  edrAlert: string;
+  telemetrySummary: string;
+  impactNote: string;
   processes: string[];
+  networkConnections: string[];
   compromised: boolean;
 }
 
@@ -18,18 +20,36 @@ const NODES: NetworkNode[] = [
     id: 'ws04',
     hostname: 'Workstation-04',
     ip: '10.20.12.44',
-    role: 'Finance Endpoint (Patient Zero)',
-    edrAlert: 'CRITICAL · Encoded PowerShell C2 Beacon',
-    processes: ['outlook.exe -> invoice_88412.hta', 'powershell.exe -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0...'],
+    role: 'Finance Workstation',
+    telemetrySummary: '08:14 UTC · 3 process events · 2 outbound connections',
+    impactNote: 'Low business impact if isolated; single user endpoint.',
+    processes: [
+      '08:14:02 UTC · outlook.exe -> mshta.exe C:\\Users\\m.lee\\Downloads\\invoice_88412.hta',
+      '08:14:11 UTC · powershell.exe -NoP -W Hidden -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0...',
+    ],
+    networkConnections: [
+      'TCP 10.20.12.44:51822 -> 198.51.100.74:443 (ESTABLISHED)',
+      'TCP 10.20.12.44:51845 -> 10.20.10.12:445 (SMB auth as svc_admin)',
+    ],
     compromised: true,
   },
   {
     id: 'jump02',
     hostname: 'JumpHost-02',
     ip: '10.20.10.12',
-    role: 'Admin Bastion Pivot',
-    edrAlert: 'HIGH · Lateral Movement via PsExec',
-    processes: ['sshd.exe', 'psexec.exe \\\\FileShare-01 -s cmd.exe', 'wmic.exe /node:DC-Primary process call create'],
+    role: 'Admin Bastion Host',
+    telemetrySummary: '08:19 UTC · 3 process events · 3 lateral connections',
+    impactNote: 'Moderate impact; pauses administrative remote sessions.',
+    processes: [
+      '08:19:04 UTC · sshd.exe (baseline admin daemon)',
+      '08:19:41 UTC · psexec.exe \\\\10.20.20.10 -s cmd.exe',
+      '08:21:18 UTC · wmic.exe /node:10.20.1.5 process call create "cmd /c ntdsutil..."',
+    ],
+    networkConnections: [
+      'TCP 10.20.12.44:51845 -> 10.20.10.12:445 (Inbound SMB)',
+      'TCP 10.20.10.12:49210 -> 10.20.20.10:445 (Outbound SMB)',
+      'TCP 10.20.10.12:49302 -> 10.20.1.5:135 (Outbound WMI/DCOM)',
+    ],
     compromised: true,
   },
   {
@@ -37,8 +57,15 @@ const NODES: NetworkNode[] = [
     hostname: 'FileShare-01',
     ip: '10.20.20.10',
     role: 'Enterprise SMB Storage',
-    edrAlert: 'CRITICAL · Volume Shadow Copy Deletion',
-    processes: ['vssadmin.exe delete shadows /all /quiet', 'locker64.exe --threads 8 --ext .akira'],
+    telemetrySummary: '08:22 UTC · 2 process events · High disk I/O spike',
+    impactNote: 'High department impact; prevents encryption spreading across SMB shares.',
+    processes: [
+      '08:22:15 UTC · services.exe -> PSEXESVC.exe -> vssadmin.exe delete shadows /all /quiet',
+      '08:22:29 UTC · locker64.exe --threads 8 --ext .locked --path D:\\FinanceShares',
+    ],
+    networkConnections: [
+      'TCP 10.20.10.12:49210 -> 10.20.20.10:445 (Inbound SMB)',
+    ],
     compromised: true,
   },
   {
@@ -46,8 +73,15 @@ const NODES: NetworkNode[] = [
     hostname: 'DC-Primary',
     ip: '10.20.1.5',
     role: 'Active Directory Domain Controller',
-    edrAlert: 'HIGH · LSASS / NTDS Credential Extraction Attempt',
-    processes: ['lsass.exe (remote handle opened by JumpHost-02)', 'ntdsutil.exe "ac i ntds" "ifm"'],
+    telemetrySummary: '08:24 UTC · 2 process events · Directory service activity',
+    impactNote: 'Critical infrastructure trade-off: isolating disrupts Kerberos/LDAP unless DC-Secondary handles failover; plan krbtgt double-reset.',
+    processes: [
+      '08:24:03 UTC · wmiprvse.exe -> cmd.exe -> ntdsutil.exe "ac i ntds" "ifm" "create full C:\\Temp\\dump"',
+      '08:24:11 UTC · lsass.exe (PROCESS_VM_READ handle opened by remote session from 10.20.10.12)',
+    ],
+    networkConnections: [
+      'TCP 10.20.10.12:49302 -> 10.20.1.5:135 (Inbound WMI/DCOM)',
+    ],
     compromised: true,
   },
   {
@@ -55,8 +89,17 @@ const NODES: NetworkNode[] = [
     hostname: 'Web-DMZ',
     ip: '172.16.1.20',
     role: 'Public Customer Portal',
-    edrAlert: 'NOMINAL · Baseline Process Tree',
-    processes: ['nginx: master process', 'node /srv/portal/server.js'],
+    telemetrySummary: '08:21 UTC · 3 process events · Scheduled reload alert',
+    impactNote: 'Revenue-critical public portal — do not isolate unless compromise is confirmed.',
+    processes: [
+      '08:21:00 UTC · cron -> /usr/sbin/logrotate /etc/logrotate.d/nginx',
+      '08:21:02 UTC · nginx: master process reload (PID 1042, user www-data)',
+      '08:21:05 UTC · node /srv/portal/server.js (healthy worker uptime 14d)',
+    ],
+    networkConnections: [
+      'TCP 172.16.1.20:443 <- 198.51.100.14:52340 (Normal customer HTTPS)',
+      'No inbound connections from 10.20.12.44 or 10.20.10.12',
+    ],
     compromised: false,
   },
   {
@@ -64,8 +107,14 @@ const NODES: NetworkNode[] = [
     hostname: 'Backup-NAS',
     ip: '10.20.99.5',
     role: 'Immutable WORM Snapshot Vault',
-    edrAlert: 'NOMINAL · Air-Gapped Pull Replication',
-    processes: ['zfs-immutable-daemon --read-only-lock'],
+    telemetrySummary: '08:00 UTC · 1 scheduled process · Pull-only replication',
+    impactNote: 'Essential recovery anchor — keep online and protected for validated restoration.',
+    processes: [
+      '08:00:00 UTC · zfs-immutable-daemon --read-only-lock --verify-checksums',
+    ],
+    networkConnections: [
+      'Inbound SMB/WMI/SSH disabled by management VLAN firewall; pull-only replication',
+    ],
     compromised: false,
   },
 ];
@@ -78,6 +127,8 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
   const [selectedNodeId, setSelectedNodeId] = useState<string>('ws04');
   const [isolatedIds, setIsolatedIds] = useState<string[]>([]);
   const [shadowCmd, setShadowCmd] = useState('');
+  const [preserveEvidence, setPreserveEvidence] = useState(false);
+  const [validateBackups, setValidateBackups] = useState(false);
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -100,7 +151,9 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Isolate ONLY the 4 hosts in the active ransomware kill chain—keep Web-DMZ and Backup-NAS online.');
+      setErrorMsg(
+        'Inspect every host’s process tree and network peers: isolate only the 4 hosts in the active lateral movement chain, and keep unaffected Web-DMZ and Backup-NAS online.'
+      );
       return;
     }
 
@@ -112,11 +165,22 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
       return;
     }
 
+    if (!preserveEvidence || !validateBackups) {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      onMistake?.();
+      setErrorMsg('Confirm both forensic evidence preservation (memory/logs before wipe) and immutable backup validation before executing containment.');
+      return;
+    }
+
     const payload: PuzzleSolvePayload = { mistakes, firstTryBonus: mistakes === 0 };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
-        const res = await onVerifySolution({ isolatedIds, shadowCmd }, payload);
+        const res = await onVerifySolution(
+          { isolatedIds, shadowCmd, preserveEvidence, validateBackups },
+          payload
+        );
         if (!res.ok) {
           soundFX.error();
           setMistakes((c) => c + 1);
@@ -150,7 +214,7 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') setSelectedNodeId(node.id);
               }}
-              className={`p-4 rounded-xl border cursor-pointer transition-colors space-y-2.5 ${
+              className={`p-4 rounded-xl border cursor-pointer transition-colors space-y-2 ${
                 isSelected ? 'bg-sky-950/35 border-sky-500/70' : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
               }`}
             >
@@ -177,55 +241,99 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
               <p className="text-xs font-mono text-slate-400">
                 {node.ip} · {node.role}
               </p>
-              <p className={`text-xs font-medium ${node.compromised ? 'text-rose-400' : 'text-emerald-400'}`}>
-                {node.edrAlert}
-              </p>
+              <p className="text-xs text-slate-400">{node.telemetrySummary}</p>
             </div>
           );
         })}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-3">
+        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center justify-between pb-2 border-b border-slate-800">
             <h3 className="text-sm font-semibold text-slate-100">
-              Live EDR Process Telemetry — {selectedNode.hostname}
+              EDR Process &amp; Network Telemetry — {selectedNode.hostname}
             </h3>
             <span className="text-xs font-mono text-slate-400">{selectedNode.ip}</span>
           </div>
           <div className="space-y-2">
+            <p className="text-xs font-medium text-slate-400">Observed Processes</p>
             {selectedNode.processes.map((proc) => (
-              <div key={proc} className="p-3 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-amber-200 break-all">
+              <div key={proc} className="p-2.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-slate-200 break-all">
                 {proc}
               </div>
             ))}
           </div>
+          <div className="space-y-2">
+            <p className="text-xs font-medium text-slate-400">Observed Network Flows</p>
+            {selectedNode.networkConnections.map((conn) => (
+              <div key={conn} className="p-2.5 bg-slate-950/70 border border-slate-800 rounded-lg font-mono text-xs text-sky-300 break-all">
+                {conn}
+              </div>
+            ))}
+          </div>
+          <p className="text-xs text-slate-400 leading-relaxed">
+            <strong className="text-slate-300">Operational Impact Note:</strong> {selectedNode.impactNote}
+          </p>
         </div>
 
         <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
-          <div className="space-y-3">
-            <h3 className="text-sm font-semibold text-slate-100">Incident Containment Confirmation</h3>
-            <p className="text-xs text-slate-400">
-              Identify the Windows utility executing shadow-copy deletion on FileShare-01:
-            </p>
-            <div className="grid grid-cols-2 gap-2">
-              {['certutil', 'vssadmin', 'bitsadmin', 'arp'].map((tool) => (
-                <button
-                  key={tool}
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setShadowCmd(tool);
-                  }}
-                  className={`px-3 py-2 text-xs font-mono rounded-lg border ${
-                    shadowCmd === tool
-                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
-                  }`}
-                >
-                  {tool}.exe
-                </button>
-              ))}
+          <div className="space-y-4">
+            <h3 className="text-sm font-semibold text-slate-100">Incident Containment &amp; Recovery Controls</h3>
+            <div className="space-y-2">
+              <p className="text-xs text-slate-400">
+                1. Identify the Windows utility executing shadow-copy deletion on FileShare-01:
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                {['certutil', 'vssadmin', 'bitsadmin', 'arp'].map((tool) => (
+                  <button
+                    key={tool}
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setShadowCmd(tool);
+                    }}
+                    className={`px-3 py-2 text-xs font-mono rounded-lg border ${
+                      shadowCmd === tool
+                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tool}.exe
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs text-slate-400">2. Operational Response Safeguards:</p>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setPreserveEvidence((v) => !v);
+                }}
+                className={`w-full text-left px-3 py-2.5 text-xs rounded-lg border transition-colors ${
+                  preserveEvidence
+                    ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                }`}
+              >
+                {preserveEvidence ? '✓ ' : ''}Preserve volatile memory, EDR logs &amp; coordinate DC-Secondary failover before rebuild
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setValidateBackups((v) => !v);
+                }}
+                className={`w-full text-left px-3 py-2.5 text-xs rounded-lg border transition-colors ${
+                  validateBackups
+                    ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-200'
+                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                }`}
+              >
+                {validateBackups ? '✓ ' : ''}Verify clean immutable Backup-NAS snapshots &amp; scan before restoration
+              </button>
             </div>
           </div>
 
@@ -250,7 +358,7 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
         isolatedIds.length === 4 && (
           <div className="flex items-center gap-2 text-xs text-sky-300">
             <ShieldAlert className="w-4 h-4" />
-            <span>4 hosts selected for containment. Confirm the shadow-deletion binary and execute.</span>
+            <span>4 hosts selected for containment. Confirm the shadow-deletion binary and response safeguards, then execute.</span>
           </div>
         )
       )}

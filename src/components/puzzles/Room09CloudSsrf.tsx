@@ -10,6 +10,7 @@ interface Props extends PuzzleVerifyProps {
 export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props) {
   const [blockLinkLocal, setBlockLinkLocal] = useState(false);
   const [imdsVersion, setImdsVersion] = useState<'v1' | 'v2'>('v1');
+  const [revokeCompromisedCreds, setRevokeCompromisedCreds] = useState(false);
   const [iamAction, setIamAction] = useState<'wildcard' | 's3_get'>('wildcard');
   const [iamResource, setIamResource] = useState<'wildcard' | 'specific_bucket'>('wildcard');
   const [mistakes, setMistakes] = useState(0);
@@ -22,7 +23,7 @@ export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props)
       soundFX.error();
       setMistakes((c) => c + 1);
       onMistake?.();
-      setErrorMsg('Outbound URL fetcher still allows requests to link-local metadata CIDR 169.254.0.0/16.');
+      setErrorMsg('Outbound URL fetcher still lacks SSRF egress filtering (private/link-local CIDRs, redirect validation, and post-DNS IP checks).');
       return;
     }
 
@@ -31,6 +32,16 @@ export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props)
       setMistakes((c) => c + 1);
       onMistake?.();
       setErrorMsg('IMDSv1 accepts unauthenticated GET requests from SSRF payloads. Require IMDSv2 session tokens.');
+      return;
+    }
+
+    if (!revokeCompromisedCreds) {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      onMistake?.();
+      setErrorMsg(
+        'Enabling IMDSv2 prevents future metadata theft, but ASIA...LEAKED is already compromised! Revoke active role sessions (aws:TokenIssueTime) and audit CloudTrail.'
+      );
       return;
     }
 
@@ -47,7 +58,7 @@ export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props)
       setSubmitting(true);
       try {
         const res = await onVerifySolution(
-          { blockLinkLocal, imdsVersion, iamAction, iamResource },
+          { blockLinkLocal, imdsVersion, revokeCompromisedCreds, iamAction, iamResource },
           payload
         );
         if (!res.ok) {
@@ -71,19 +82,25 @@ export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props)
         <div className="lg:col-span-6 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
           <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
             <Cloud className="w-4 h-4 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">SSRF Attack Trace &amp; Metadata Defense</h3>
+            <h3 className="text-sm font-semibold text-slate-100">SSRF Trace, Metadata Defense &amp; Active Containment</h3>
           </div>
 
           <div className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 font-mono text-xs space-y-1.5">
-            <p className="text-rose-400">GET /api/preview?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/web-role</p>
-            <p className="text-slate-400">Response 200 OK (IMDSv1): &#123; &quot;AccessKeyId&quot;: &quot;ASIA...LEAKED&quot;, &quot;Token&quot;: &quot;IQoJb3JpZ2lu...&quot; &#125;</p>
+            <p className="text-rose-400 break-all">
+              GET /api/preview?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/web-role
+            </p>
+            <p className="text-slate-400 break-all">
+              Response 200 OK (IMDSv1): &#123; &quot;AccessKeyId&quot;: &quot;ASIA...LEAKED&quot;, &quot;Expiration&quot;: &quot;+6h&quot;, &quot;Token&quot;: &quot;IQoJb3JpZ2lu...&quot; &#125;
+            </p>
           </div>
 
           <div className="space-y-3 pt-1">
             <div className="flex items-center justify-between gap-4 p-3.5 bg-slate-950/60 border border-slate-800 rounded-lg">
               <div>
-                <p className="text-xs font-semibold text-slate-200">Block Link-Local &amp; Private CIDRs</p>
-                <p className="text-xs font-mono text-slate-400">Deny 169.254.0.0/16, 10.0.0.0/8, 127.0.0.0/8</p>
+                <p className="text-xs font-semibold text-slate-200">SSRF Egress Hardening (Allowlist + Post-DNS IP &amp; Redirect Checks)</p>
+                <p className="text-xs font-mono text-slate-400">
+                  Block 169.254.0.0/16, RFC 1918, loopback &amp; revalidate after DNS resolution and HTTP redirects
+                </p>
               </div>
               <button
                 type="button"
@@ -133,6 +150,32 @@ export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props)
                   IMDSv2 (HttpTokens: required)
                 </button>
               </div>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Note: IMDSv2 protects EC2 metadata from headerless GET SSRF, but does <strong className="text-slate-300">not</strong> stop general SSRF to internal VPC services or header-injection SSRF.
+              </p>
+            </div>
+
+            <div className="flex items-center justify-between gap-4 p-3.5 bg-slate-950/60 border border-slate-800 rounded-lg">
+              <div>
+                <p className="text-xs font-semibold text-slate-200">Revoke Already-Stolen STS Sessions &amp; Audit CloudTrail</p>
+                <p className="text-xs font-mono text-slate-400">
+                  Attach aws:TokenIssueTime deny policy for ASIA...LEAKED &amp; scope S3 access logs
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setRevokeCompromisedCreds((v) => !v);
+                }}
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                  revokeCompromisedCreds
+                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                {revokeCompromisedCreds ? 'Revoked' : 'Active'}
+              </button>
             </div>
           </div>
         </div>
@@ -146,11 +189,26 @@ export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props)
             <pre className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 font-mono text-xs text-sky-300 overflow-x-auto leading-relaxed">
 {`{
   "Version": "2012-10-17",
-  "Statement": [{
-    "Effect": "Allow",
-    "Action": "${iamAction === 'wildcard' ? '*' : 's3:GetObject'}",
-    "Resource": "${iamResource === 'wildcard' ? '*' : 'arn:aws:s3:::corp-public-assets/*'}"
-  }]
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "${iamAction === 'wildcard' ? '*' : 's3:GetObject'}",
+      "Resource": "${iamResource === 'wildcard' ? '*' : 'arn:aws:s3:::corp-public-assets/*'}"
+    }${
+      revokeCompromisedCreds
+        ? `,
+    {
+      "Sid": "RevokeCompromisedSessions",
+      "Effect": "Deny",
+      "Action": "*",
+      "Resource": "*",
+      "Condition": {
+        "DateLessThan": { "aws:TokenIssueTime": "2026-12-11T08:30:00Z" }
+      }
+    }`
+        : ''
+    }
+  ]
 }`}
             </pre>
 

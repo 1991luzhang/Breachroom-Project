@@ -41,7 +41,9 @@ const VALID_ROOM_SOLUTIONS: Record<number, Record<string, unknown>> = {
     duplicatePassword: 'password',
     algorithm: 'argon2id',
     perUserSalt: true,
-    workFactor: 12,
+    argon2MemoryMiB: 64,
+    argon2Iterations: 3,
+    argon2Parallelism: 1,
   },
   3: {
     rules: [
@@ -67,16 +69,21 @@ const VALID_ROOM_SOLUTIONS: Record<number, Record<string, unknown>> = {
   },
   7: {
     revokedIds: ['sess-2', 'sess-3'],
-    jwtPolicy: 'strict_hs256',
-    mfaPolicy: 'fido2_number',
+    jwtPolicy: 'strict_rs256_es256',
+    validateClaims: true,
+    mfaPolicy: 'fido2_webauthn',
+    rotateCredentials: true,
   },
   8: {
     isolatedIds: ['ws04', 'jump02', 'fs01', 'dc01'],
     shadowCmd: 'vssadmin',
+    preserveEvidence: true,
+    validateBackups: true,
   },
   9: {
     blockLinkLocal: true,
     imdsVersion: 'v2',
+    revokeCompromisedCreds: true,
     iamAction: 's3_get',
     iamResource: 'specific_bucket',
   },
@@ -85,6 +92,8 @@ const VALID_ROOM_SOLUTIONS: Record<number, Record<string, unknown>> = {
     hashPrefix: '9f8e7d',
     c2Domain: 'exfil-vault.badc2.net',
     sinkholeEnabled: true,
+    rotatePipelineSecrets: true,
+    rebuildAffectedDeployments: true,
   },
 };
 
