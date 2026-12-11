@@ -1,0 +1,700 @@
+import { useEffect, useState } from 'react';
+import {
+  ArrowRight,
+  Award,
+  CheckCircle2,
+  Lock,
+  RotateCcw,
+  Shield,
+  Sparkles,
+  Unlock,
+} from 'lucide-react';
+import { AchievementsView } from './components/AchievementsView';
+import { DynamicChallengeWorkspace } from './components/DynamicChallengeWorkspace';
+import { LeaderboardView } from './components/LeaderboardView';
+import { RoomWorkspace } from './components/RoomWorkspace';
+import { ThreatFeedView } from './components/ThreatFeedView';
+import { ACHIEVEMENTS, HERO_VAULT_IMAGE, ROOMS } from './data/levels';
+import type { Difficulty, PlayerProgress } from './types/game';
+import { soundFX } from './utils/sound';
+import {
+  computeSummaryStats,
+  loadProgress,
+  saveProgress,
+  submitLeaderboardScore,
+} from './utils/storage';
+
+type NavTab = 'rooms' | 'intel' | 'achievements' | 'leaderboard';
+
+export default function App() {
+  const [progress, setProgress] = useState<PlayerProgress>(() => loadProgress());
+  const [activeTab, setActiveTab] = useState<NavTab>('rooms');
+  const [gameMode, setGameMode] = useState<'campaign' | 'dynamic'>('campaign');
+  const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
+  const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
+  const [practiceUnlockAll, setPracticeUnlockAll] = useState(false);
+  const [heroImgFailed, setHeroImgFailed] = useState(false);
+  const [toastAchievement, setToastAchievement] = useState<string | null>(null);
+
+  useEffect(() => {
+    soundFX.setMuted(progress.muted);
+    saveProgress(progress);
+  }, [progress]);
+
+  useEffect(() => {
+    if (!toastAchievement) return;
+    const timer = window.setTimeout(() => setToastAchievement(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [toastAchievement]);
+
+  const stats = computeSummaryStats(progress);
+
+  const highestUnlockedRoom = (() => {
+    for (let i = 1; i <= ROOMS.length; i++) {
+      if (!progress.completedRooms[i]) return i;
+    }
+    return 10;
+  })();
+
+  const isRoomUnlocked = (roomId: number) => {
+    if (practiceUnlockAll || roomId === 1) return true;
+    return Boolean(progress.completedRooms[roomId - 1]) || Boolean(progress.completedRooms[roomId]);
+  };
+
+  const evaluateAchievements = (
+    nextProgress: PlayerProgress,
+    latestSolve?: { roomId: number; elapsedSeconds: number; hintsUsed: number; mistakes: number }
+  ): { updated: PlayerProgress; newlyUnlocked: string[] } => {
+    const currentSet = new Set(nextProgress.unlockedAchievements);
+    const newlyUnlockedTitles: string[] = [];
+
+    const unlock = (id: string) => {
+      if (!currentSet.has(id)) {
+        currentSet.add(id);
+        const def = ACHIEVEMENTS.find((a) => a.id === id);
+        if (def) newlyUnlockedTitles.push(def.title);
+      }
+    };
+
+    const completed = nextProgress.completedRooms;
+
+    if (completed[1]) unlock('first_breach');
+    if (completed[2] && completed[2].hintsUsed === 0) unlock('hash_whisperer');
+    if (completed[4]) unlock('packet_surgeon');
+    if ([1, 2, 3, 4, 5].every((id) => Boolean(completed[id]))) unlock('perimeter_architect');
+    if (completed[7]) unlock('shadowban_slayer');
+    if (latestSolve?.roomId === 8 && latestSolve.mistakes === 0) unlock('containment_commander');
+    if (completed[9]) unlock('least_privilege');
+    if (completed[10]) unlock('apt_hunter');
+
+    const zeroHintRooms = Object.values(completed).filter((r) => r.hintsUsed === 0).length;
+    if (zeroHintRooms >= 5) unlock('ghost_protocol');
+
+    if (latestSolve && latestSolve.elapsedSeconds < 45) unlock('speedrunner');
+    if (nextProgress.readIntelIds.length >= 5) unlock('threat_analyst');
+    if (Object.keys(completed).length === 10) unlock('grand_escape');
+
+    return {
+      updated: {
+        ...nextProgress,
+        unlockedAchievements: Array.from(currentSet),
+      },
+      newlyUnlocked: newlyUnlockedTitles,
+    };
+  };
+
+  const handleMarkIntelRead = (intelId: string) => {
+    setProgress((prev) => {
+      if (prev.readIntelIds.includes(intelId)) return prev;
+      const draft: PlayerProgress = {
+        ...prev,
+        readIntelIds: [...prev.readIntelIds, intelId],
+      };
+      const { updated, newlyUnlocked } = evaluateAchievements(draft);
+      if (newlyUnlocked.length > 0) {
+        soundFX.achievement();
+        setToastAchievement(newlyUnlocked[0]);
+      }
+      return updated;
+    });
+  };
+
+  const handleCompleteRoom = (result: {
+    roomId: number;
+    score: number;
+    elapsedSeconds: number;
+    hintsUsed: number;
+    mistakes: number;
+  }): string[] => {
+    let unlockedNow: string[] = [];
+
+    setProgress((prev) => {
+      const existing = prev.completedRooms[result.roomId];
+      const nextRecord = {
+        roomId: result.roomId,
+        bestScore: existing ? Math.max(existing.bestScore, result.score) : result.score,
+        bestTimeSeconds: existing ? Math.min(existing.bestTimeSeconds, result.elapsedSeconds) : result.elapsedSeconds,
+        hintsUsed: existing ? Math.min(existing.hintsUsed, result.hintsUsed) : result.hintsUsed,
+        attempts: (existing?.attempts ?? 0) + 1,
+        completedAt: new Date().toISOString(),
+      };
+
+      const draft: PlayerProgress = {
+        ...prev,
+        completedRooms: {
+          ...prev.completedRooms,
+          [result.roomId]: nextRecord,
+        },
+      };
+
+      const { updated, newlyUnlocked } = evaluateAchievements(draft, result);
+      unlockedNow = newlyUnlocked;
+
+      if (newlyUnlocked.length > 0) {
+        setToastAchievement(newlyUnlocked[0]);
+      }
+
+      if (updated.callsign.trim().length >= 2) {
+        submitLeaderboardScore(updated).catch(() => {});
+      }
+
+      return updated;
+    });
+
+    return unlockedNow;
+  };
+
+  const handleResetProgress = () => {
+    soundFX.click();
+    setProgress((prev) => ({
+      ...prev,
+      completedRooms: {},
+      unlockedAchievements: [],
+      readIntelIds: [],
+    }));
+    setActiveRoomId(null);
+  };
+
+  const activeRoom = activeRoomId ? ROOMS.find((r) => r.id === activeRoomId) ?? null : null;
+  const visibleRooms = ROOMS.filter((r) => difficultyFilter === 'All' || r.difficulty === difficultyFilter);
+
+  return (
+    <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col">
+      <header className="sticky top-0 z-30 bg-[#0B1120]/95 backdrop-blur border-b border-slate-800/90">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setActiveRoomId(null);
+              setActiveTab('rooms');
+              setGameMode('campaign');
+            }}
+            className="text-xl font-bold font-display tracking-tight text-slate-100 hover:text-sky-400 transition-colors whitespace-nowrap shrink-0"
+          >
+            Breachroom
+          </button>
+
+          <nav className="hidden md:flex items-center gap-7 text-sm font-medium">
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setActiveTab('rooms');
+                setGameMode('campaign');
+              }}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeRoomId === null && activeTab === 'rooms' && gameMode === 'campaign'
+                  ? 'border-sky-400 text-slate-100'
+                  : 'border-transparent text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Campaign
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setActiveTab('rooms');
+                setGameMode('dynamic');
+              }}
+              className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeRoomId === null && activeTab === 'rooms' && gameMode === 'dynamic'
+                  ? 'border-sky-400 text-slate-100'
+                  : 'border-transparent text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Dynamic Mode
+            </button>
+            {(
+              [
+                { id: 'intel', label: 'Threat Feed' },
+                { id: 'achievements', label: 'Achievements' },
+                { id: 'leaderboard', label: 'Leaderboard' },
+              ] as const
+            ).map((item) => {
+              const isActive = activeRoomId === null && activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setActiveRoomId(null);
+                    setActiveTab(item.id);
+                  }}
+                  className={`py-1 border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'border-sky-400 text-slate-100'
+                      : 'border-transparent text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setGameMode('campaign');
+              setActiveTab('rooms');
+              setActiveRoomId(highestUnlockedRoom);
+            }}
+            className="px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            {stats.roomsCleared === 0
+              ? 'Start Room 01'
+              : stats.roomsCleared < 10
+              ? `Continue Room ${String(highestUnlockedRoom).padStart(2, '0')}`
+              : 'Replay Room 10'}
+          </button>
+        </div>
+
+        <nav className="md:hidden border-t border-slate-800/80 px-4 py-2 flex items-center justify-between gap-3 overflow-x-auto text-xs font-medium">
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setActiveRoomId(null);
+              setActiveTab('rooms');
+              setGameMode('campaign');
+            }}
+            className={`py-1 px-1 whitespace-nowrap shrink-0 ${
+              activeRoomId === null && activeTab === 'rooms' && gameMode === 'campaign'
+                ? 'text-sky-400 font-semibold'
+                : 'text-slate-400'
+            }`}
+          >
+            Campaign
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setActiveRoomId(null);
+              setActiveTab('rooms');
+              setGameMode('dynamic');
+            }}
+            className={`py-1 px-1 whitespace-nowrap shrink-0 ${
+              activeRoomId === null && activeTab === 'rooms' && gameMode === 'dynamic'
+                ? 'text-sky-400 font-semibold'
+                : 'text-slate-400'
+            }`}
+          >
+            Dynamic Mode
+          </button>
+          {(
+            [
+              { id: 'intel', label: 'Threat Feed' },
+              { id: 'achievements', label: 'Achievements' },
+              { id: 'leaderboard', label: 'Leaderboard' },
+            ] as const
+          ).map((item) => {
+            const isActive = activeRoomId === null && activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setActiveRoomId(null);
+                  setActiveTab(item.id);
+                }}
+                className={`py-1 px-1 whitespace-nowrap shrink-0 ${
+                  isActive ? 'text-sky-400 font-semibold' : 'text-slate-400'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+        {activeRoom ? (
+          <RoomWorkspace
+            room={activeRoom}
+            muted={progress.muted}
+            onToggleMute={() =>
+              setProgress((prev) => ({ ...prev, muted: !prev.muted }))
+            }
+            onBack={() => setActiveRoomId(null)}
+            onReadIntel={handleMarkIntelRead}
+            onCompleteRoom={handleCompleteRoom}
+            onGoNextRoom={(nextId) => setActiveRoomId(nextId)}
+            onOpenLeaderboard={() => {
+              setActiveRoomId(null);
+              setActiveTab('leaderboard');
+            }}
+          />
+        ) : activeTab === 'intel' ? (
+          <ThreatFeedView
+            readIntelIds={progress.readIntelIds}
+            onMarkIntelRead={handleMarkIntelRead}
+            onLaunchRoom={(roomId) => {
+              setPracticeUnlockAll(true);
+              setActiveRoomId(roomId);
+            }}
+          />
+        ) : activeTab === 'achievements' ? (
+          <AchievementsView unlockedIds={progress.unlockedAchievements} />
+        ) : activeTab === 'leaderboard' ? (
+          <LeaderboardView
+            progress={progress}
+            onUpdateCallsign={(callsign) =>
+              setProgress((prev) => ({ ...prev, callsign }))
+            }
+          />
+        ) : gameMode === 'dynamic' ? (
+          <DynamicChallengeWorkspace
+            muted={progress.muted}
+            onToggleMute={() =>
+              setProgress((prev) => ({ ...prev, muted: !prev.muted }))
+            }
+            onBackHome={() => setGameMode('campaign')}
+          />
+        ) : (
+          <div className="space-y-10">
+            <section className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-stretch">
+              <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
+                <p className="text-xs font-medium text-sky-400">
+                  10-Room Cybersecurity &amp; Network Defense Challenge
+                </p>
+                <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-100 leading-[1.12]">
+                  Contain the breach before the vault locks down.
+                </h1>
+                <p className="text-base text-slate-300 leading-relaxed max-w-xl">
+                  Solve ten escalating interactive puzzles modeled on real-world attacker tactics—from lookalike phishing headers and unsalted MD5 hashes to firewall ACLs, JWT forgery, and supply-chain APT containment.
+                </p>
+
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setActiveRoomId(highestUnlockedRoom);
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {stats.roomsCleared === 0 ? 'Enter Room 01' : `Continue Room ${String(highestUnlockedRoom).padStart(2, '0')}`}
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setGameMode('dynamic');
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium bg-slate-900 hover:bg-slate-800 border border-sky-500/50 text-sky-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Sparkles className="w-4 h-4 text-sky-400" />
+                    Dynamic Challenge Mode
+                  </button>
+                </div>
+              </div>
+
+              <div className="lg:col-span-6 relative min-h-[260px] lg:min-h-[340px] rounded-xl overflow-hidden border border-slate-800 bg-slate-900">
+                {!heroImgFailed ? (
+                  <img
+                    src={HERO_VAULT_IMAGE}
+                    alt="Architectural security operations vault cutaway"
+                    referrerPolicy="no-referrer"
+                    onError={() => setHeroImgFailed(true)}
+                    className="w-full h-full lg:h-full object-cover"
+                  />
+                ) : (
+                  <div className="w-full h-full flex flex-col items-center justify-center p-8 bg-gradient-to-br from-slate-900 to-slate-950 text-center">
+                    <Shield className="w-12 h-12 text-sky-400 mb-3" />
+                    <p className="text-sm font-semibold text-slate-200">Breachroom Operations Vault</p>
+                  </div>
+                )}
+                <div className="absolute inset-0 bg-gradient-to-t from-[#0B1120]/85 via-transparent to-transparent" />
+                <div className="absolute bottom-4 left-5 right-5 flex items-center justify-between text-xs text-slate-200">
+                  <span>10 Progressive Labs · Easy to Expert</span>
+                  <span className="font-mono text-sky-300">MITRE ATT&amp;CK Grounded</span>
+                </div>
+              </div>
+            </section>
+
+            <section className="grid grid-cols-2 lg:grid-cols-4 gap-4 bg-slate-900/80 border border-slate-800 rounded-xl p-5">
+              <div className="space-y-1">
+                <p className="text-xs text-slate-400">Rooms Escaped</p>
+                <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
+                  {stats.roomsCleared} / 10
+                </p>
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs text-slate-400">Total Score</p>
+                <p className="text-2xl font-bold font-mono text-sky-400 tabular-nums">
+                  {stats.totalScore.toLocaleString()}
+                </p>
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs text-slate-400">Achievements</p>
+                <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
+                  {stats.achievementsUnlocked} / 12
+                </p>
+              </div>
+              <div className="space-y-1">
+                <p className="text-xs text-slate-400">Hints Used</p>
+                <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
+                  {stats.hintsUsed}
+                </p>
+              </div>
+            </section>
+
+            <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div className="bg-slate-900/90 border border-sky-500/60 rounded-xl p-5 flex flex-col justify-between gap-4">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Shield className="w-4 h-4 text-sky-400 shrink-0" />
+                      <h2 className="text-lg font-semibold text-slate-100">Campaign Mode</h2>
+                    </div>
+                    <span className="text-xs font-medium text-sky-300">Active View</span>
+                  </div>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Progress through all 10 curated interactive escape rooms—earning achievements, reading Threat Feed dossiers, and climbing the global leaderboard.
+                  </p>
+                </div>
+                <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-3">
+                  <span className="text-xs font-mono text-slate-400 tabular-nums">
+                    10 Fixed Labs · {stats.roomsCleared}/10 Cleared
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setActiveRoomId(highestUnlockedRoom);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Play Room {String(highestUnlockedRoom).padStart(2, '0')}
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <div className="bg-slate-900/90 border border-slate-800 hover:border-sky-500/60 rounded-xl p-5 flex flex-col justify-between gap-4 transition-colors">
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="w-4 h-4 text-sky-400 shrink-0" />
+                      <h2 className="text-lg font-semibold text-slate-100">Dynamic Challenge Mode</h2>
+                    </div>
+                    <span className="text-xs font-medium text-slate-400">AI-Generated</span>
+                  </div>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Generate a brand-new cybersecurity incident every run with fresh forensic evidence, progressive hints, and server-side answer evaluation.
+                  </p>
+                </div>
+                <div className="pt-2 border-t border-slate-800/80 flex items-center justify-between gap-3">
+                  <span className="text-xs font-mono text-slate-400">
+                    Easy to Expert · Unique Each Run
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setGameMode('dynamic');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Launch Dynamic Mode
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </section>
+
+            <section className="space-y-5">
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-3 border-b border-slate-800">
+                <div>
+                  <h2 className="text-2xl font-bold text-slate-100">Security Escape Rooms</h2>
+                  <p className="text-sm text-slate-400">
+                    Progress sequentially from foundational hygiene to multi-stage APT containment, or toggle Practice Mode to jump into any lab.
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-3 shrink-0">
+                  <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg">
+                    {(['All', 'Easy', 'Medium', 'Hard', 'Expert'] as const).map((level) => (
+                      <button
+                        key={level}
+                        type="button"
+                        onClick={() => {
+                          soundFX.click();
+                          setDifficultyFilter(level);
+                        }}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                          difficultyFilter === level
+                            ? 'bg-sky-500 text-slate-950 font-semibold'
+                            : 'text-slate-400 hover:text-slate-100'
+                        }`}
+                      >
+                        {level}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setPracticeUnlockAll((v) => !v);
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                      practiceUnlockAll
+                        ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {practiceUnlockAll ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+                    {practiceUnlockAll ? 'Practice Mode: All Open' : 'Unlock All (Practice)'}
+                  </button>
+
+                  {stats.roomsCleared > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleResetProgress}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset Run
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {visibleRooms.map((room) => {
+                  const record = progress.completedRooms[room.id];
+                  const unlocked = isRoomUnlocked(room.id);
+
+                  return (
+                    <div
+                      key={room.id}
+                      className={`p-5 rounded-xl border transition-colors flex flex-col justify-between gap-4 ${
+                        record
+                          ? 'bg-slate-900/90 border-emerald-800/50'
+                          : unlocked
+                          ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+                          : 'bg-slate-900/40 border-slate-800/60 opacity-75'
+                      }`}
+                    >
+                      <div className="space-y-2.5">
+                        <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                          <div className="flex items-center gap-2 truncate">
+                            <span className="font-mono font-semibold text-sky-400">
+                              Room {String(room.id).padStart(2, '0')}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>{room.difficulty}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="truncate">{room.domain}</span>
+                          </div>
+                          {record ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-emerald-400 shrink-0">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Escaped
+                            </span>
+                          ) : unlocked ? (
+                            <span className="text-sky-400 font-medium shrink-0">Ready</span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 text-slate-500 shrink-0">
+                              <Lock className="w-3.5 h-3.5" /> Locked
+                            </span>
+                          )}
+                        </div>
+
+                        <div>
+                          <h3 className="text-lg font-semibold text-slate-100">{room.title}</h3>
+                          <p className="text-xs text-slate-400 mt-0.5">{room.subtitle}</p>
+                        </div>
+
+                        <p className="text-sm text-slate-300 leading-relaxed line-clamp-2">
+                          {room.briefing}
+                        </p>
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-3">
+                        <div className="text-xs font-mono text-slate-400 tabular-nums">
+                          {record
+                            ? `Best: ${record.bestScore.toLocaleString()} pts · ${record.bestTimeSeconds}s`
+                            : `Base: ${room.basePoints.toLocaleString()} pts · ${room.threatIntel.mitreId}`}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!unlocked}
+                          onClick={() => {
+                            soundFX.click();
+                            setActiveRoomId(room.id);
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                            unlocked
+                              ? record
+                                ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                                : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                              : 'bg-slate-900 border border-slate-800 text-slate-500 cursor-not-allowed'
+                          }`}
+                        >
+                          {record ? 'Replay Room' : unlocked ? 'Enter Room' : 'Clear Previous'}
+                          {unlocked && <ArrowRight className="w-3.5 h-3.5" />}
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
+
+      <footer className="border-t border-slate-800/80 py-5 mt-10">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+          <span>Breachroom · Interactive Cybersecurity &amp; Network Defense Training</span>
+          <span>10 Progressive Rooms · Grounded in MITRE ATT&amp;CK &amp; Real Threat Feeds</span>
+        </div>
+      </footer>
+
+      {toastAchievement && (
+        <div className="fixed bottom-5 right-5 z-40 max-w-sm bg-slate-900 border border-sky-500/70 rounded-xl p-4 shadow-xl flex items-center gap-3">
+          <div className="w-9 h-9 rounded-lg bg-sky-500/20 border border-sky-500/40 flex items-center justify-center shrink-0">
+            <Award className="w-5 h-5 text-sky-400" />
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs font-semibold text-sky-400">Achievement Unlocked</p>
+            <p className="text-sm font-medium text-slate-100 truncate">{toastAchievement}</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,330 @@
+import { useState } from 'react';
+import { AlertTriangle, CheckCircle2, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
+import type { PuzzleSolvePayload } from '../../types/game';
+import { soundFX } from '../../utils/sound';
+
+interface EmailItem {
+  id: string;
+  senderName: string;
+  senderAddress: string;
+  replyTo: string;
+  returnPath: string;
+  subject: string;
+  receivedAt: string;
+  spf: 'PASS' | 'FAIL' | 'SOFTFAIL';
+  dkim: 'PASS' | 'FAIL' | 'NONE';
+  dmarc: 'PASS' | 'FAIL';
+  body: string;
+  linkLabel: string;
+  linkHref: string;
+  isPhishing: boolean;
+  isActiveLure?: boolean;
+  spoofedDomain?: string;
+}
+
+const EMAILS: EmailItem[] = [
+  {
+    id: 'mail-1',
+    senderName: 'IT Identity Support',
+    senderAddress: 'support@rnicrosoft-sso.com',
+    replyTo: 'helpdesk-relay@rnicrosoft-sso.com',
+    returnPath: '<bounce-841@rnicrosoft-sso.com>',
+    subject: 'Action Required: Corporate SSO Password Expiring in 2 Hours',
+    receivedAt: '08:14 UTC',
+    spf: 'FAIL',
+    dkim: 'NONE',
+    dmarc: 'FAIL',
+    body: 'Your single sign-on credential expires today at 10:00 UTC. Verify your active session immediately to avoid lockout from corporate VPN and email.',
+    linkLabel: 'Verify Corporate SSO Session',
+    linkHref: 'https://rnicrosoft-sso.com/oauth2/verify',
+    isPhishing: true,
+    isActiveLure: true,
+    spoofedDomain: 'rnicrosoft-sso.com',
+  },
+  {
+    id: 'mail-2',
+    senderName: 'Acme Payroll Operations',
+    senderAddress: 'payroll@acme-corp.com',
+    replyTo: 'payroll@acme-corp.com',
+    returnPath: '<bounces+2941@acme-corp.com>',
+    subject: 'Q4 Direct Deposit Statement Available',
+    receivedAt: '07:50 UTC',
+    spf: 'PASS',
+    dkim: 'PASS',
+    dmarc: 'PASS',
+    body: 'Your Q4 compensation and tax withholding statement is ready inside the internal HR portal. No action is required unless updating bank details.',
+    linkLabel: 'Open Internal HR Portal',
+    linkHref: 'https://portal.acme-corp.com/payroll/q4',
+    isPhishing: false,
+  },
+  {
+    id: 'mail-3',
+    senderName: 'Cloud Vendor Billing',
+    senderAddress: 'billing@acme-invoices.co',
+    replyTo: 'urgent-wire@proton-relay.net',
+    returnPath: '<mailer@bulk-smtp-49.biz>',
+    subject: 'OVERDUE: Final Wire Notice Invoice #88412',
+    receivedAt: '08:02 UTC',
+    spf: 'SOFTFAIL',
+    dkim: 'FAIL',
+    dmarc: 'FAIL',
+    body: 'Failure to settle invoice #88412 within 4 hours will suspend production cluster billing. Review the attached encrypted HTML remittance form.',
+    linkLabel: 'Download invoice_88412.html',
+    linkHref: 'https://acme-invoices.co/remit/88412.html',
+    isPhishing: true,
+  },
+  {
+    id: 'mail-4',
+    senderName: 'PayPal Account Protection',
+    senderAddress: 'alerts@paypa1-verify.org',
+    replyTo: 'alerts@paypa1-verify.org',
+    returnPath: '<noreply@vps-192-node.xyz>',
+    subject: 'Unrecognized Login Attempt From Unknown Device',
+    receivedAt: '08:19 UTC',
+    spf: 'FAIL',
+    dkim: 'NONE',
+    dmarc: 'FAIL',
+    body: 'We noticed a new sign-in to your corporate disbursement wallet. Confirm your card and security PIN to restore account access.',
+    linkLabel: 'Confirm Account Activity',
+    linkHref: 'https://paypa1-verify.org/session/restore',
+    isPhishing: true,
+  },
+];
+
+interface Props {
+  onSolve: (payload: PuzzleSolvePayload) => void;
+}
+
+export function Room01Phishing({ onSolve }: Props) {
+  const [selectedId, setSelectedId] = useState<string>(EMAILS[0].id);
+  const [verdicts, setVerdicts] = useState<Record<string, 'safe' | 'phishing' | null>>({
+    'mail-1': null,
+    'mail-2': null,
+    'mail-3': null,
+    'mail-4': null,
+  });
+  const [isolatedDomain, setIsolatedDomain] = useState<string>('');
+  const [mistakes, setMistakes] = useState(0);
+  const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
+
+  const selected = EMAILS.find((m) => m.id === selectedId) ?? EMAILS[0];
+
+  const handleVerdict = (mailId: string, verdict: 'safe' | 'phishing') => {
+    soundFX.click();
+    setVerdicts((prev) => ({ ...prev, [mailId]: verdict }));
+    setFeedback(null);
+  };
+
+  const handleInspectDomain = (domain: string) => {
+    soundFX.click();
+    setIsolatedDomain(domain);
+    setFeedback({
+      type: 'info',
+      text: `Captured suspicious domain indicator: ${domain}`,
+    });
+  };
+
+  const handleVerify = () => {
+    const allClassified = EMAILS.every((m) => verdicts[m.id] !== null);
+    if (!allClassified) {
+      soundFX.error();
+      setFeedback({ type: 'error', text: 'Classify all 4 emails as Safe or Phishing before locking the inbox.' });
+      return;
+    }
+
+    const correctClassification = EMAILS.every((m) =>
+      m.isPhishing ? verdicts[m.id] === 'phishing' : verdicts[m.id] === 'safe'
+    );
+
+    if (!correctClassification) {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      setFeedback({
+        type: 'error',
+        text: 'One or more email classifications are inaccurate. Check SPF/DKIM/DMARC headers and domain spelling.',
+      });
+      return;
+    }
+
+    if (isolatedDomain !== 'rnicrosoft-sso.com') {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      setFeedback({
+        type: 'error',
+        text: 'All lures are flagged, but you still need to extract the active SSO lookalike domain from Email #1.',
+      });
+      return;
+    }
+
+    soundFX.unlock();
+    onSolve({ mistakes });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
+            <span className="text-sm font-semibold text-slate-200">Quarantined Inbox</span>
+            <span className="text-xs text-slate-400 tabular-nums">
+              {Object.values(verdicts).filter(Boolean).length} / 4 reviewed
+            </span>
+          </div>
+          <div className="divide-y divide-slate-800/80">
+            {EMAILS.map((mail, idx) => {
+              const verdict = verdicts[mail.id];
+              const isSelected = mail.id === selectedId;
+              return (
+                <button
+                  key={mail.id}
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setSelectedId(mail.id);
+                  }}
+                  className={`w-full text-left p-4 transition-colors ${
+                    isSelected ? 'bg-sky-950/40' : 'hover:bg-slate-800/50'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2 mb-1">
+                    <span className="text-xs font-medium text-slate-400 tabular-nums">
+                      Message 0{idx + 1} · {mail.receivedAt}
+                    </span>
+                    {verdict === 'phishing' && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-400">
+                        <ShieldAlert className="w-3.5 h-3.5" /> Phishing
+                      </span>
+                    )}
+                    {verdict === 'safe' && (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
+                        <ShieldCheck className="w-3.5 h-3.5" /> Safe
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-sm font-semibold text-slate-100 truncate">{mail.subject}</p>
+                  <p className="text-xs font-mono text-slate-400 truncate mt-0.5">{mail.senderAddress}</p>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-5">
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-800">
+              <div className="space-y-1 min-w-0">
+                <div className="flex items-center gap-2 text-xs text-slate-400">
+                  <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span className="truncate">{selected.senderName}</span>
+                </div>
+                <h3 className="text-base font-semibold text-slate-100">{selected.subject}</h3>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => handleVerdict(selected.id, 'safe')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                    verdicts[selected.id] === 'safe'
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Mark Safe
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleVerdict(selected.id, 'phishing')}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                    verdicts[selected.id] === 'phishing'
+                      ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  Flag Phishing
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3.5 font-mono text-xs space-y-1.5">
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                <span className="text-slate-400">
+                  From: <span className="text-slate-200">{selected.senderAddress}</span>
+                </span>
+                <span className="text-slate-400">
+                  Reply-To: <span className="text-slate-200">{selected.replyTo}</span>
+                </span>
+              </div>
+              <div className="text-slate-400">
+                Return-Path: <span className="text-slate-200">{selected.returnPath}</span>
+              </div>
+              <div className="pt-1 flex flex-wrap items-center gap-4">
+                <span className={selected.spf === 'PASS' ? 'text-emerald-400' : 'text-rose-400'}>
+                  SPF={selected.spf}
+                </span>
+                <span className={selected.dkim === 'PASS' ? 'text-emerald-400' : 'text-amber-400'}>
+                  DKIM={selected.dkim}
+                </span>
+                <span className={selected.dmarc === 'PASS' ? 'text-emerald-400' : 'text-rose-400'}>
+                  DMARC={selected.dmarc}
+                </span>
+              </div>
+            </div>
+
+            <p className="text-sm leading-relaxed text-slate-300">{selected.body}</p>
+
+            <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs text-slate-400 mb-1">Embedded Link Target (Hover Inspection)</p>
+                <p className="font-mono text-xs text-sky-300 truncate">{selected.linkHref}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  const hostname = new URL(selected.linkHref).hostname;
+                  handleInspectDomain(hostname);
+                }}
+                className="px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Extract Domain IOC
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="text-xs text-slate-400">
+              Active SSO Spoof Domain:{' '}
+              <span className="font-mono text-slate-200">
+                {isolatedDomain || 'Not extracted yet'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={handleVerify}
+              className="px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              Verify & Unlock Door
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {feedback && (
+        <div
+          className={`flex items-center gap-2.5 p-3.5 rounded-lg border text-sm ${
+            feedback.type === 'error'
+              ? 'bg-rose-950/40 border-rose-800/80 text-rose-200'
+              : 'bg-sky-950/40 border-sky-800/80 text-sky-200'
+          }`}
+        >
+          {feedback.type === 'error' ? (
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          ) : (
+            <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
+          )}
+          <span>{feedback.text}</span>
+        </div>
+      )}
+    </div>
+  );
+}

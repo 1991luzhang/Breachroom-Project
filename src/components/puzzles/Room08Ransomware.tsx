@@ -1,0 +1,238 @@
+import { useState } from 'react';
+import { AlertTriangle, CheckCircle2, Cpu, ShieldAlert, ShieldCheck } from 'lucide-react';
+import type { PuzzleSolvePayload } from '../../types/game';
+import { soundFX } from '../../utils/sound';
+
+interface NetworkNode {
+  id: string;
+  hostname: string;
+  ip: string;
+  role: string;
+  edrAlert: string;
+  processes: string[];
+  compromised: boolean;
+}
+
+const NODES: NetworkNode[] = [
+  {
+    id: 'ws04',
+    hostname: 'Workstation-04',
+    ip: '10.20.12.44',
+    role: 'Finance Endpoint (Patient Zero)',
+    edrAlert: 'CRITICAL · Encoded PowerShell C2 Beacon',
+    processes: ['outlook.exe -> invoice_88412.hta', 'powershell.exe -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0...'],
+    compromised: true,
+  },
+  {
+    id: 'jump02',
+    hostname: 'JumpHost-02',
+    ip: '10.20.10.12',
+    role: 'Admin Bastion Pivot',
+    edrAlert: 'HIGH · Lateral Movement via PsExec',
+    processes: ['sshd.exe', 'psexec.exe \\\\FileShare-01 -s cmd.exe', 'wmic.exe /node:DC-Primary process call create'],
+    compromised: true,
+  },
+  {
+    id: 'fs01',
+    hostname: 'FileShare-01',
+    ip: '10.20.20.10',
+    role: 'Enterprise SMB Storage',
+    edrAlert: 'CRITICAL · Volume Shadow Copy Deletion',
+    processes: ['vssadmin.exe delete shadows /all /quiet', 'locker64.exe --threads 8 --ext .akira'],
+    compromised: true,
+  },
+  {
+    id: 'dc01',
+    hostname: 'DC-Primary',
+    ip: '10.20.1.5',
+    role: 'Active Directory Domain Controller',
+    edrAlert: 'HIGH · LSASS / NTDS Credential Extraction Attempt',
+    processes: ['lsass.exe (remote handle opened by JumpHost-02)', 'ntdsutil.exe "ac i ntds" "ifm"'],
+    compromised: true,
+  },
+  {
+    id: 'webdmz',
+    hostname: 'Web-DMZ',
+    ip: '172.16.1.20',
+    role: 'Public Customer Portal',
+    edrAlert: 'NOMINAL · Baseline Process Tree',
+    processes: ['nginx: master process', 'node /srv/portal/server.js'],
+    compromised: false,
+  },
+  {
+    id: 'backup',
+    hostname: 'Backup-NAS',
+    ip: '10.20.99.5',
+    role: 'Immutable WORM Snapshot Vault',
+    edrAlert: 'NOMINAL · Air-Gapped Pull Replication',
+    processes: ['zfs-immutable-daemon --read-only-lock'],
+    compromised: false,
+  },
+];
+
+interface Props {
+  onSolve: (payload: PuzzleSolvePayload) => void;
+}
+
+export function Room08Ransomware({ onSolve }: Props) {
+  const [selectedNodeId, setSelectedNodeId] = useState<string>('ws04');
+  const [isolatedIds, setIsolatedIds] = useState<string[]>([]);
+  const [shadowCmd, setShadowCmd] = useState('');
+  const [mistakes, setMistakes] = useState(0);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const selectedNode = NODES.find((n) => n.id === selectedNodeId) ?? NODES[0];
+
+  const toggleIsolate = (id: string) => {
+    soundFX.click();
+    setErrorMsg(null);
+    setIsolatedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+  };
+
+  const handleContain = () => {
+    const expectedIds = NODES.filter((n) => n.compromised).map((n) => n.id);
+    const exactMatch =
+      isolatedIds.length === expectedIds.length && expectedIds.every((id) => isolatedIds.includes(id));
+
+    if (!exactMatch) {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      setErrorMsg('Isolate ONLY the 4 hosts in the active ransomware kill chain—keep Web-DMZ and Backup-NAS online.');
+      return;
+    }
+
+    if (shadowCmd !== 'vssadmin') {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      setErrorMsg('Select the exact Windows binary spotted on FileShare-01 attempting to destroy Volume Shadow Copies.');
+      return;
+    }
+
+    soundFX.unlock();
+    onSolve({ mistakes, firstTryBonus: mistakes === 0 });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
+        {NODES.map((node) => {
+          const isSelected = node.id === selectedNodeId;
+          const isIsolated = isolatedIds.includes(node.id);
+          return (
+            <div
+              key={node.id}
+              onClick={() => {
+                soundFX.click();
+                setSelectedNodeId(node.id);
+              }}
+              role="button"
+              tabIndex={0}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') setSelectedNodeId(node.id);
+              }}
+              className={`p-4 rounded-xl border cursor-pointer transition-colors space-y-2.5 ${
+                isSelected ? 'bg-sky-950/35 border-sky-500/70' : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Cpu className="w-4 h-4 text-sky-400 shrink-0" />
+                  <span className="text-sm font-semibold text-slate-100 truncate">{node.hostname}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleIsolate(node.id);
+                  }}
+                  className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
+                    isIsolated
+                      ? 'bg-amber-500/20 border-amber-500/70 text-amber-200'
+                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                  }`}
+                >
+                  {isIsolated ? 'Isolated' : 'Isolate Host'}
+                </button>
+              </div>
+              <p className="text-xs font-mono text-slate-400">
+                {node.ip} · {node.role}
+              </p>
+              <p className={`text-xs font-medium ${node.compromised ? 'text-rose-400' : 'text-emerald-400'}`}>
+                {node.edrAlert}
+              </p>
+            </div>
+          );
+        })}
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-3">
+          <div className="flex items-center justify-between pb-2 border-b border-slate-800">
+            <h3 className="text-sm font-semibold text-slate-100">
+              Live EDR Process Telemetry — {selectedNode.hostname}
+            </h3>
+            <span className="text-xs font-mono text-slate-400">{selectedNode.ip}</span>
+          </div>
+          <div className="space-y-2">
+            {selectedNode.processes.map((proc) => (
+              <div key={proc} className="p-3 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-amber-200 break-all">
+                {proc}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-3">
+            <h3 className="text-sm font-semibold text-slate-100">Incident Containment Confirmation</h3>
+            <p className="text-xs text-slate-400">
+              Identify the Windows utility executing shadow-copy deletion on FileShare-01:
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              {['certutil', 'vssadmin', 'bitsadmin', 'arp'].map((tool) => (
+                <button
+                  key={tool}
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setShadowCmd(tool);
+                  }}
+                  className={`px-3 py-2 text-xs font-mono rounded-lg border ${
+                    shadowCmd === tool
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {tool}.exe
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleContain}
+            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            Execute Network Containment ({isolatedIds.length} hosts)
+          </button>
+        </div>
+      </div>
+
+      {errorMsg ? (
+        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      ) : (
+        isolatedIds.length === 4 && (
+          <div className="flex items-center gap-2 text-xs text-sky-300">
+            <ShieldAlert className="w-4 h-4" />
+            <span>4 hosts selected for containment. Confirm the shadow-deletion binary and execute.</span>
+          </div>
+        )
+      )}
+    </div>
+  );
+}

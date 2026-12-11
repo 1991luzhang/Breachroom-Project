@@ -1,0 +1,6 @@
+{
+  "name": "Breachroom",
+  "description": "A 10-level cybersecurity and network security escape room featuring interactive firewall, phishing, packet forensics, and password hashing puzzles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

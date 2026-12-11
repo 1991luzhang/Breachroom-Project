@@ -1,0 +1,191 @@
+import { useState } from 'react';
+import { AlertTriangle, Cloud, ShieldCheck } from 'lucide-react';
+import type { PuzzleSolvePayload } from '../../types/game';
+import { soundFX } from '../../utils/sound';
+
+interface Props {
+  onSolve: (payload: PuzzleSolvePayload) => void;
+}
+
+export function Room09CloudSsrf({ onSolve }: Props) {
+  const [blockLinkLocal, setBlockLinkLocal] = useState(false);
+  const [imdsVersion, setImdsVersion] = useState<'v1' | 'v2'>('v1');
+  const [iamAction, setIamAction] = useState<'wildcard' | 's3_get'>('wildcard');
+  const [iamResource, setIamResource] = useState<'wildcard' | 'specific_bucket'>('wildcard');
+  const [mistakes, setMistakes] = useState(0);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const handleDeploy = () => {
+    if (!blockLinkLocal) {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      setErrorMsg('Outbound URL fetcher still allows requests to link-local metadata CIDR 169.254.0.0/16.');
+      return;
+    }
+
+    if (imdsVersion !== 'v2') {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      setErrorMsg('IMDSv1 accepts unauthenticated GET requests from SSRF payloads. Require IMDSv2 session tokens.');
+      return;
+    }
+
+    if (iamAction !== 's3_get' || iamResource !== 'specific_bucket') {
+      soundFX.error();
+      setMistakes((c) => c + 1);
+      setErrorMsg('IAM role still contains wildcard permissions ("*"). Enforce least-privilege Action and Resource.');
+      return;
+    }
+
+    soundFX.unlock();
+    onSolve({ mistakes });
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-6 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
+          <div className="flex items-center gap-2 pb-2 border-b border-slate-800">
+            <Cloud className="w-4 h-4 text-sky-400" />
+            <h3 className="text-sm font-semibold text-slate-100">SSRF Attack Trace &amp; Metadata Defense</h3>
+          </div>
+
+          <div className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 font-mono text-xs space-y-1.5">
+            <p className="text-rose-400">GET /api/preview?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/web-role</p>
+            <p className="text-slate-400">Response 200 OK (IMDSv1): &#123; &quot;AccessKeyId&quot;: &quot;ASIA...LEAKED&quot;, &quot;Token&quot;: &quot;IQoJb3JpZ2lu...&quot; &#125;</p>
+          </div>
+
+          <div className="space-y-3 pt-1">
+            <div className="flex items-center justify-between gap-4 p-3.5 bg-slate-950/60 border border-slate-800 rounded-lg">
+              <div>
+                <p className="text-xs font-semibold text-slate-200">Block Link-Local &amp; Private CIDRs</p>
+                <p className="text-xs font-mono text-slate-400">Deny 169.254.0.0/16, 10.0.0.0/8, 127.0.0.0/8</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setBlockLinkLocal((v) => !v);
+                }}
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                  blockLinkLocal
+                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                    : 'bg-slate-800 border-slate-700 text-slate-400'
+                }`}
+              >
+                {blockLinkLocal ? 'Blocked' : 'Permitted'}
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <p className="text-xs font-medium text-slate-300">EC2 / Compute Instance Metadata Mode</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setImdsVersion('v1');
+                  }}
+                  className={`px-3 py-2 text-xs font-mono rounded-lg border ${
+                    imdsVersion === 'v1'
+                      ? 'bg-rose-500/15 border-rose-500/60 text-rose-200'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  IMDSv1 (Optional Tokens)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setImdsVersion('v2');
+                  }}
+                  className={`px-3 py-2 text-xs font-mono rounded-lg border ${
+                    imdsVersion === 'v2'
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                      : 'bg-slate-950 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  IMDSv2 (HttpTokens: required)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div className="lg:col-span-6 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
+          <div className="space-y-4">
+            <h3 className="text-sm font-semibold text-slate-100 pb-2 border-b border-slate-800">
+              IAM Role Policy Editor (web-app-role)
+            </h3>
+
+            <pre className="bg-slate-950 border border-slate-800 rounded-lg p-3.5 font-mono text-xs text-sky-300 overflow-x-auto leading-relaxed">
+{`{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "${iamAction === 'wildcard' ? '*' : 's3:GetObject'}",
+    "Resource": "${iamResource === 'wildcard' ? '*' : 'arn:aws:s3:::corp-public-assets/*'}"
+  }]
+}`}
+            </pre>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <span className="text-xs text-slate-400 block">Action Scope</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setIamAction((prev) => (prev === 'wildcard' ? 's3_get' : 'wildcard'));
+                  }}
+                  className={`w-full px-3 py-2 text-xs font-mono rounded-lg border ${
+                    iamAction === 's3_get'
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                      : 'bg-rose-500/15 border-rose-500/60 text-rose-200'
+                  }`}
+                >
+                  {iamAction === 'wildcard' ? '"*" (Admin Wildcard)' : '"s3:GetObject"'}
+                </button>
+              </div>
+
+              <div className="space-y-1.5">
+                <span className="text-xs text-slate-400 block">Resource Scope</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setIamResource((prev) => (prev === 'wildcard' ? 'specific_bucket' : 'wildcard'));
+                  }}
+                  className={`w-full px-3 py-2 text-xs font-mono rounded-lg border ${
+                    iamResource === 'specific_bucket'
+                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
+                      : 'bg-rose-500/15 border-rose-500/60 text-rose-200'
+                  }`}
+                >
+                  {iamResource === 'wildcard' ? '"*" (All Buckets)' : 'corp-public-assets/*'}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleDeploy}
+            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            Deploy Cloud Hardening &amp; Unlock
+          </button>
+        </div>
+      </div>
+
+      {errorMsg && (
+        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+    </div>
+  );
+}
