@@ -15,16 +15,38 @@ const SENSITIVE_KEYS = new Set([
   'secret',
   'stripesignature',
   'email',
+  'emailaddress',
+  'useremail',
+  'displayname',
+  'name',
+  'phone',
+  'ip',
+  'remoteaddress',
+  'x-forwarded-for',
+  'cookie',
+  'set-cookie',
+  'uid',
+  'ownerid',
 ]);
+
+const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
+const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g;
+
+function redactString(value: string): string {
+  if (value.startsWith('Bearer ') || value.startsWith('AIza') || value.startsWith('sk-')) {
+    return '[REDACTED]';
+  }
+  const scrubbed = value
+    .replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
+    .replace(JWT_PATTERN, '[REDACTED_TOKEN]');
+  return scrubbed.length > 500 ? `${scrubbed.slice(0, 500)}...` : scrubbed;
+}
 
 function redactObject(value: unknown, depth = 0): unknown {
   if (depth > 4) return '[TRUNCATED]';
   if (value === null || value === undefined) return value;
   if (typeof value === 'string') {
-    if (value.startsWith('Bearer ') || value.startsWith('AIza') || value.startsWith('sk-')) {
-      return '[REDACTED]';
-    }
-    return value.length > 500 ? `${value.slice(0, 500)}...` : value;
+    return redactString(value);
   }
   if (typeof value !== 'object') return value;
   if (Array.isArray(value)) {
@@ -127,7 +149,7 @@ export function attachRequestContext(logger: StructuredLogger, metrics: MetricsR
         path: req.path,
         status: res.statusCode,
         durationMs: Date.now() - start,
-        uid: req.authUser?.uid ?? 'anonymous',
+        authenticated: Boolean(req.authUser?.uid),
       });
     });
 

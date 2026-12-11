@@ -54,6 +54,8 @@ export interface DynamicChallengeSession {
   maxScore: number;
   status: DynamicSessionStatus;
   gradingStartedAt: number | null;
+  gradingLockExpiresAt: number | null;
+  gradingLockId: string | null;
   retryCount: number;
   cachedEvaluation: DynamicEvaluationPayload | null;
 }
@@ -62,8 +64,11 @@ export interface UsageQuotaRecord {
   subjectKey: string;
   dailyDate: string;
   dailyCount: number;
+  dailyFailedCount?: number;
+  dailyTokens?: number;
   monthlyDate: string;
   monthlyCount: number;
+  monthlyTokens?: number;
   totalTokens: number;
   updatedAt: string;
 }
@@ -99,6 +104,7 @@ export interface RevealHintResult {
 
 export interface BeginGradingResult {
   status: 'acquired' | 'not_found' | 'forbidden' | 'expired' | 'already_completed' | 'in_progress' | 'retry_exhausted';
+  lockId?: string;
   session?: DynamicChallengeSession;
   cachedEvaluation?: DynamicEvaluationPayload;
 }
@@ -112,6 +118,22 @@ export interface QuotaCheckResult {
   monthlyLimit: number;
 }
 
+export interface GlobalQuotaLimits {
+  dailyRequestLimit: number;
+  monthlyRequestLimit: number;
+  dailyTokenLimit: number;
+  monthlyTokenLimit: number;
+}
+
+export interface GlobalQuotaCheckResult {
+  allowed: boolean;
+  reason?: string;
+  dailyRequests: number;
+  monthlyRequests: number;
+  dailyTokens: number;
+  monthlyTokens: number;
+}
+
 export interface RateLimitResult {
   allowed: boolean;
   retryAfterSeconds: number;
@@ -123,9 +145,25 @@ export interface PersistenceStore {
   healthCheck(): Promise<{ ok: boolean; mode: string }>;
   consumeRateLimit(bucketKey: string, limit: number, windowMs: number): Promise<RateLimitResult>;
   getUsageQuota(subjectKey: string): Promise<UsageQuotaRecord>;
-  checkAndConsumeGenerationQuota(subjectKey: string, dailyLimit: number, monthlyLimit: number): Promise<QuotaCheckResult>;
-  refundGenerationQuota(subjectKey: string): Promise<void>;
+  checkAndConsumeGenerationQuota(
+    subjectKey: string,
+    dailyLimit: number,
+    monthlyLimit: number,
+    maxDailyFailed?: number
+  ): Promise<QuotaCheckResult>;
+  refundGenerationQuota(subjectKey: string, options?: { countAsFailure?: boolean }): Promise<void>;
   recordTokenUsage(subjectKey: string, tokens: number): Promise<void>;
+  checkAndConsumeGlobalGeminiQuota(limits: GlobalQuotaLimits): Promise<GlobalQuotaCheckResult>;
+  recordGlobalTokenUsage(tokens: number): Promise<void>;
+  getGlobalGeminiUsage(): Promise<{
+    dailyDate: string;
+    dailyRequests: number;
+    monthlyDate: string;
+    monthlyRequests: number;
+    dailyTokens: number;
+    monthlyTokens: number;
+    totalTokens: number;
+  }>;
   getEntitlement(uid: string): Promise<SubscriptionEntitlementRecord | null>;
   createDynamicSession(session: DynamicChallengeSession): Promise<void>;
   getRecentSessionTitles(limit?: number): Promise<string[]>;
@@ -134,10 +172,23 @@ export interface PersistenceStore {
     sessionId: string,
     ownerType: 'user' | 'guest',
     ownerId: string,
-    maxRetries: number
+    maxRetries: number,
+    lockTtlMs?: number,
+    nowMs?: number
   ): Promise<BeginGradingResult>;
-  completeSessionGrading(sessionId: string, evaluation: DynamicEvaluationPayload): Promise<void>;
-  failSessionGrading(sessionId: string): Promise<void>;
+  completeSessionGrading(
+    sessionId: string,
+    ownerType: 'user' | 'guest',
+    ownerId: string,
+    lockId: string,
+    evaluation: DynamicEvaluationPayload
+  ): Promise<boolean>;
+  failSessionGrading(
+    sessionId: string,
+    ownerType: 'user' | 'guest',
+    ownerId: string,
+    lockId: string
+  ): Promise<boolean>;
   getUserProgress(uid: string): Promise<UserServerProgress | null>;
   recordCampaignCompletion(params: {
     uid: string;
@@ -272,6 +323,11 @@ export class LocalAtomicStore implements PersistenceStore {
         if (s.status === 'grading') {
           s.status = 'failed';
           s.gradingStartedAt = null;
+          s.gradingLockExpiresAt = null;
+          s.gradingLockId = null;
+        } else {
+          s.gradingLockExpiresAt = s.gradingLockExpiresAt ?? null;
+          s.gradingLockId = s.gradingLockId ?? null;
         }
         this.sessions.set(s.sessionId, s);
       }
@@ -354,8 +410,25 @@ export class LocalAtomicStore implements PersistenceStore {
   }
 
   async healthCheck(): Promise<{ ok: boolean; mode: string }> {
-    this.ensureDir();
-    return { ok: true, mode: this.mode };
+    const probePath = path.join(this.config.dataDir, `.health-${crypto.randomUUID()}.tmp`);
+    try {
+      this.ensureDir();
+      fs.accessSync(this.config.dataDir, fs.constants.R_OK | fs.constants.W_OK);
+      fs.writeFileSync(probePath, 'ok', 'utf-8');
+      const readBack = fs.readFileSync(probePath, 'utf-8');
+      if (readBack !== 'ok') {
+        return { ok: false, mode: this.mode };
+      }
+      return { ok: true, mode: this.mode };
+    } catch {
+      return { ok: false, mode: this.mode };
+    } finally {
+      try {
+        if (fs.existsSync(probePath)) fs.unlinkSync(probePath);
+      } catch {
+        // Ignore probe cleanup failure
+      }
+    }
   }
 
   async consumeRateLimit(bucketKey: string, limit: number, windowMs: number): Promise<RateLimitResult> {
@@ -392,8 +465,11 @@ export class LocalAtomicStore implements PersistenceStore {
           subjectKey,
           dailyDate,
           dailyCount: 0,
+          dailyFailedCount: 0,
+          dailyTokens: 0,
           monthlyDate,
           monthlyCount: 0,
+          monthlyTokens: 0,
           totalTokens: 0,
           updatedAt: new Date().toISOString(),
         };
@@ -402,8 +478,11 @@ export class LocalAtomicStore implements PersistenceStore {
         ...existing,
         dailyDate,
         dailyCount: existing.dailyDate === dailyDate ? existing.dailyCount : 0,
+        dailyFailedCount: existing.dailyDate === dailyDate ? existing.dailyFailedCount ?? 0 : 0,
+        dailyTokens: existing.dailyDate === dailyDate ? existing.dailyTokens ?? 0 : 0,
         monthlyDate,
         monthlyCount: existing.monthlyDate === monthlyDate ? existing.monthlyCount : 0,
+        monthlyTokens: existing.monthlyDate === monthlyDate ? existing.monthlyTokens ?? 0 : 0,
       };
     });
   }
@@ -411,13 +490,26 @@ export class LocalAtomicStore implements PersistenceStore {
   async checkAndConsumeGenerationQuota(
     subjectKey: string,
     dailyLimit: number,
-    monthlyLimit: number
+    monthlyLimit: number,
+    maxDailyFailed = this.config.maxDailyFailedGenerations
   ): Promise<QuotaCheckResult> {
     return this.runWithLock(`quota:${subjectKey}`, () => {
       const { dailyDate, monthlyDate } = getDateKeys();
       const prev = this.quotas.get(subjectKey);
       const dailyUsed = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
+      const dailyFailed = prev && prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
       const monthlyUsed = prev && prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0;
+
+      if (dailyFailed >= maxDailyFailed) {
+        return {
+          allowed: false,
+          reason: `Too many failed challenge generation attempts today (${maxDailyFailed}/day). Please try again later.`,
+          dailyUsed,
+          dailyLimit,
+          monthlyUsed,
+          monthlyLimit,
+        };
+      }
 
       if (dailyUsed >= dailyLimit) {
         return {
@@ -445,8 +537,11 @@ export class LocalAtomicStore implements PersistenceStore {
         subjectKey,
         dailyDate,
         dailyCount: dailyUsed + 1,
+        dailyFailedCount: dailyFailed,
+        dailyTokens: prev && prev.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0,
         monthlyDate,
         monthlyCount: monthlyUsed + 1,
+        monthlyTokens: prev && prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
         totalTokens: prev?.totalTokens ?? 0,
         updatedAt: new Date().toISOString(),
       };
@@ -463,14 +558,22 @@ export class LocalAtomicStore implements PersistenceStore {
     });
   }
 
-  async refundGenerationQuota(subjectKey: string): Promise<void> {
+  async refundGenerationQuota(
+    subjectKey: string,
+    options: { countAsFailure?: boolean } = {}
+  ): Promise<void> {
+    const countAsFailure = options.countAsFailure !== false;
     await this.runWithLock(`quota:${subjectKey}`, () => {
       const { dailyDate, monthlyDate } = getDateKeys();
       const prev = this.quotas.get(subjectKey);
       if (!prev) return;
+      const prevFailed = prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
       const next: UsageQuotaRecord = {
         ...prev,
+        dailyDate,
         dailyCount: prev.dailyDate === dailyDate ? Math.max(0, prev.dailyCount - 1) : 0,
+        dailyFailedCount: countAsFailure ? prevFailed + 1 : prevFailed,
+        monthlyDate,
         monthlyCount: prev.monthlyDate === monthlyDate ? Math.max(0, prev.monthlyCount - 1) : 0,
         updatedAt: new Date().toISOString(),
       };
@@ -481,27 +584,131 @@ export class LocalAtomicStore implements PersistenceStore {
 
   async recordTokenUsage(subjectKey: string, tokens: number): Promise<void> {
     if (!Number.isFinite(tokens) || tokens <= 0) return;
+    const rounded = Math.round(tokens);
     await this.runWithLock(`quota:${subjectKey}`, () => {
       const { dailyDate, monthlyDate } = getDateKeys();
       const prev = this.quotas.get(subjectKey);
       const next: UsageQuotaRecord = prev
         ? {
             ...prev,
-            totalTokens: prev.totalTokens + Math.round(tokens),
+            dailyDate,
+            dailyCount: prev.dailyDate === dailyDate ? prev.dailyCount : 0,
+            dailyFailedCount: prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0,
+            dailyTokens: (prev.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0) + rounded,
+            monthlyDate,
+            monthlyCount: prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0,
+            monthlyTokens: (prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0) + rounded,
+            totalTokens: prev.totalTokens + rounded,
             updatedAt: new Date().toISOString(),
           }
         : {
             subjectKey,
             dailyDate,
             dailyCount: 0,
+            dailyFailedCount: 0,
+            dailyTokens: rounded,
             monthlyDate,
             monthlyCount: 0,
-            totalTokens: Math.round(tokens),
+            monthlyTokens: rounded,
+            totalTokens: rounded,
             updatedAt: new Date().toISOString(),
           };
       this.quotas.set(subjectKey, next);
       this.persistQuotas();
     });
+  }
+
+  async checkAndConsumeGlobalGeminiQuota(limits: GlobalQuotaLimits): Promise<GlobalQuotaCheckResult> {
+    const globalKey = '__global_gemini__';
+    return this.runWithLock(`quota:${globalKey}`, () => {
+      const { dailyDate, monthlyDate } = getDateKeys();
+      const prev = this.quotas.get(globalKey);
+      const dailyRequests = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
+      const monthlyRequests = prev && prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0;
+      const dailyTokens = prev && prev.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0;
+      const monthlyTokens = prev && prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0;
+
+      if (dailyRequests >= limits.dailyRequestLimit) {
+        return {
+          allowed: false,
+          reason: 'Application-wide daily AI request ceiling reached. Please try again tomorrow.',
+          dailyRequests,
+          monthlyRequests,
+          dailyTokens,
+          monthlyTokens,
+        };
+      }
+      if (monthlyRequests >= limits.monthlyRequestLimit) {
+        return {
+          allowed: false,
+          reason: 'Application-wide monthly AI request ceiling reached.',
+          dailyRequests,
+          monthlyRequests,
+          dailyTokens,
+          monthlyTokens,
+        };
+      }
+      if (dailyTokens >= limits.dailyTokenLimit) {
+        return {
+          allowed: false,
+          reason: 'Application-wide daily AI token ceiling reached. Please try again tomorrow.',
+          dailyRequests,
+          monthlyRequests,
+          dailyTokens,
+          monthlyTokens,
+        };
+      }
+      if (monthlyTokens >= limits.monthlyTokenLimit) {
+        return {
+          allowed: false,
+          reason: 'Application-wide monthly AI token ceiling reached.',
+          dailyRequests,
+          monthlyRequests,
+          dailyTokens,
+          monthlyTokens,
+        };
+      }
+
+      const next: UsageQuotaRecord = {
+        subjectKey: globalKey,
+        dailyDate,
+        dailyCount: dailyRequests + 1,
+        dailyFailedCount: 0,
+        dailyTokens,
+        monthlyDate,
+        monthlyCount: monthlyRequests + 1,
+        monthlyTokens,
+        totalTokens: prev?.totalTokens ?? 0,
+        updatedAt: new Date().toISOString(),
+      };
+      this.quotas.set(globalKey, next);
+      this.persistQuotas();
+
+      return {
+        allowed: true,
+        dailyRequests: next.dailyCount,
+        monthlyRequests: next.monthlyCount,
+        dailyTokens,
+        monthlyTokens,
+      };
+    });
+  }
+
+  async recordGlobalTokenUsage(tokens: number): Promise<void> {
+    await this.recordTokenUsage('__global_gemini__', tokens);
+  }
+
+  async getGlobalGeminiUsage() {
+    const rec = await this.getUsageQuota('__global_gemini__');
+    return {
+      dailyDate: rec.dailyDate,
+      dailyRequests: rec.dailyCount,
+      monthlyDate: rec.monthlyDate,
+      monthlyRequests: rec.monthlyCount,
+      dailyTokens: rec.dailyTokens ?? 0,
+      monthlyTokens: rec.monthlyTokens ?? 0,
+      totalTokens: rec.totalTokens,
+    };
   }
 
   async getEntitlement(uid: string): Promise<SubscriptionEntitlementRecord | null> {
@@ -574,7 +781,9 @@ export class LocalAtomicStore implements PersistenceStore {
     sessionId: string,
     ownerType: 'user' | 'guest',
     ownerId: string,
-    maxRetries: number
+    maxRetries: number,
+    lockTtlMs = this.config.gradingLockTtlMs,
+    nowMs = Date.now()
   ): Promise<BeginGradingResult> {
     return this.runWithLock(`session:${sessionId}`, () => {
       const session = this.sessions.get(sessionId);
@@ -582,7 +791,7 @@ export class LocalAtomicStore implements PersistenceStore {
         this.pruneSessions();
         return { status: 'not_found' };
       }
-      if (session.expiresAt <= Date.now()) {
+      if (session.expiresAt <= nowMs) {
         this.sessions.delete(sessionId);
         this.pruneSessions();
         this.persistSessions();
@@ -603,38 +812,88 @@ export class LocalAtomicStore implements PersistenceStore {
         };
       }
       if (session.status === 'grading') {
-        return { status: 'in_progress' };
-      }
-      if (session.status === 'failed' && session.retryCount >= maxRetries) {
+        const lockExpiresAt =
+          session.gradingLockExpiresAt ??
+          (session.gradingStartedAt ? session.gradingStartedAt + lockTtlMs : 0);
+        if (lockExpiresAt > nowMs) {
+          return { status: 'in_progress' };
+        }
+        // Stale grading lock recovery: count stalled attempt as a failure against retry ceiling.
+        if (session.retryCount >= maxRetries) {
+          session.status = 'failed';
+          session.gradingStartedAt = null;
+          session.gradingLockExpiresAt = null;
+          session.gradingLockId = null;
+          this.persistSessions();
+          return { status: 'retry_exhausted' };
+        }
+        session.retryCount += 1;
+      } else if (session.status === 'failed' && session.retryCount >= maxRetries) {
         return { status: 'retry_exhausted' };
       }
 
+      const lockId = crypto.randomUUID();
       session.status = 'grading';
-      session.gradingStartedAt = Date.now();
+      session.gradingStartedAt = nowMs;
+      session.gradingLockExpiresAt = nowMs + lockTtlMs;
+      session.gradingLockId = lockId;
       this.persistSessions();
-      return { status: 'acquired', session: { ...session } };
+      return { status: 'acquired', lockId, session: { ...session } };
     });
   }
 
-  async completeSessionGrading(sessionId: string, evaluation: DynamicEvaluationPayload): Promise<void> {
-    await this.runWithLock(`session:${sessionId}`, () => {
+  async completeSessionGrading(
+    sessionId: string,
+    ownerType: 'user' | 'guest',
+    ownerId: string,
+    lockId: string,
+    evaluation: DynamicEvaluationPayload
+  ): Promise<boolean> {
+    return this.runWithLock(`session:${sessionId}`, () => {
       const session = this.sessions.get(sessionId);
-      if (!session) return;
+      if (
+        !session ||
+        session.ownerType !== ownerType ||
+        session.ownerId !== ownerId ||
+        session.status !== 'grading' ||
+        session.gradingLockId !== lockId
+      ) {
+        return false;
+      }
       session.status = 'completed';
       session.gradingStartedAt = null;
+      session.gradingLockExpiresAt = null;
+      session.gradingLockId = null;
       session.cachedEvaluation = evaluation;
       this.persistSessions();
+      return true;
     });
   }
 
-  async failSessionGrading(sessionId: string): Promise<void> {
-    await this.runWithLock(`session:${sessionId}`, () => {
+  async failSessionGrading(
+    sessionId: string,
+    ownerType: 'user' | 'guest',
+    ownerId: string,
+    lockId: string
+  ): Promise<boolean> {
+    return this.runWithLock(`session:${sessionId}`, () => {
       const session = this.sessions.get(sessionId);
-      if (!session) return;
+      if (
+        !session ||
+        session.ownerType !== ownerType ||
+        session.ownerId !== ownerId ||
+        session.status !== 'grading' ||
+        session.gradingLockId !== lockId
+      ) {
+        return false;
+      }
       session.status = 'failed';
       session.gradingStartedAt = null;
+      session.gradingLockExpiresAt = null;
+      session.gradingLockId = null;
       session.retryCount += 1;
       this.persistSessions();
+      return true;
     });
   }
 
@@ -947,13 +1206,21 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         subjectKey,
         dailyDate,
         dailyCount: data?.dailyDate === dailyDate ? data.dailyCount ?? 0 : 0,
+        dailyFailedCount: data?.dailyDate === dailyDate ? data.dailyFailedCount ?? 0 : 0,
+        dailyTokens: data?.dailyDate === dailyDate ? data.dailyTokens ?? 0 : 0,
         monthlyDate,
         monthlyCount: data?.monthlyDate === monthlyDate ? data.monthlyCount ?? 0 : 0,
+        monthlyTokens: data?.monthlyDate === monthlyDate ? data.monthlyTokens ?? 0 : 0,
         totalTokens: data?.totalTokens ?? 0,
         updatedAt: data?.updatedAt ?? new Date().toISOString(),
       };
     },
-    async checkAndConsumeGenerationQuota(subjectKey, dailyLimit, monthlyLimit) {
+    async checkAndConsumeGenerationQuota(
+      subjectKey,
+      dailyLimit,
+      monthlyLimit,
+      maxDailyFailed = config.maxDailyFailedGenerations
+    ) {
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       return db.runTransaction(async (tx) => {
@@ -961,7 +1228,18 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
         const dailyUsed = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
+        const dailyFailed = prev?.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
         const monthlyUsed = prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0;
+        if (dailyFailed >= maxDailyFailed) {
+          return {
+            allowed: false,
+            reason: `Too many failed challenge generation attempts today (${maxDailyFailed}/day). Please try again later.`,
+            dailyUsed,
+            dailyLimit,
+            monthlyUsed,
+            monthlyLimit,
+          };
+        }
         if (dailyUsed >= dailyLimit) {
           return {
             allowed: false,
@@ -986,8 +1264,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           subjectKey,
           dailyDate,
           dailyCount: dailyUsed + 1,
+          dailyFailedCount: dailyFailed,
+          dailyTokens: prev?.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0,
           monthlyDate,
           monthlyCount: monthlyUsed + 1,
+          monthlyTokens: prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
           totalTokens: prev?.totalTokens ?? 0,
           updatedAt: new Date().toISOString(),
         });
@@ -1000,7 +1281,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         };
       });
     },
-    async refundGenerationQuota(subjectKey) {
+    async refundGenerationQuota(subjectKey, options = {}) {
+      const countAsFailure = options.countAsFailure !== false;
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       await db.runTransaction(async (tx) => {
@@ -1008,10 +1290,14 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         const snap = await tx.get(ref);
         if (!snap.exists) return;
         const prev = snap.data() as Partial<UsageQuotaRecord>;
+        const prevFailed = prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
         tx.set(
           ref,
           {
+            dailyDate,
             dailyCount: prev.dailyDate === dailyDate ? Math.max(0, (prev.dailyCount ?? 0) - 1) : 0,
+            dailyFailedCount: countAsFailure ? prevFailed + 1 : prevFailed,
+            monthlyDate,
             monthlyCount: prev.monthlyDate === monthlyDate ? Math.max(0, (prev.monthlyCount ?? 0) - 1) : 0,
             updatedAt: new Date().toISOString(),
           },
@@ -1021,6 +1307,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     },
     async recordTokenUsage(subjectKey, tokens) {
       if (!Number.isFinite(tokens) || tokens <= 0) return;
+      const rounded = Math.round(tokens);
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       await db.runTransaction(async (tx) => {
@@ -1031,16 +1318,109 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           ref,
           {
             subjectKey,
-            dailyDate: prev?.dailyDate ?? dailyDate,
-            dailyCount: prev?.dailyCount ?? 0,
-            monthlyDate: prev?.monthlyDate ?? monthlyDate,
-            monthlyCount: prev?.monthlyCount ?? 0,
-            totalTokens: (prev?.totalTokens ?? 0) + Math.round(tokens),
+            dailyDate,
+            dailyCount: prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0,
+            dailyFailedCount: prev?.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0,
+            dailyTokens: (prev?.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0) + rounded,
+            monthlyDate,
+            monthlyCount: prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0,
+            monthlyTokens: (prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0) + rounded,
+            totalTokens: (prev?.totalTokens ?? 0) + rounded,
             updatedAt: new Date().toISOString(),
           },
           { merge: true }
         );
       });
+    },
+    async checkAndConsumeGlobalGeminiQuota(limits) {
+      const globalKey = '__global_gemini__';
+      const docId = crypto.createHash('sha256').update(globalKey).digest('hex');
+      const ref = db.collection('usageQuotas').doc(docId);
+      return db.runTransaction(async (tx) => {
+        const { dailyDate, monthlyDate } = getDateKeys();
+        const snap = await tx.get(ref);
+        const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
+        const dailyRequests = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
+        const monthlyRequests = prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0;
+        const dailyTokens = prev?.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0;
+        const monthlyTokens = prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0;
+
+        if (dailyRequests >= limits.dailyRequestLimit) {
+          return {
+            allowed: false,
+            reason: 'Application-wide daily AI request ceiling reached. Please try again tomorrow.',
+            dailyRequests,
+            monthlyRequests,
+            dailyTokens,
+            monthlyTokens,
+          };
+        }
+        if (monthlyRequests >= limits.monthlyRequestLimit) {
+          return {
+            allowed: false,
+            reason: 'Application-wide monthly AI request ceiling reached.',
+            dailyRequests,
+            monthlyRequests,
+            dailyTokens,
+            monthlyTokens,
+          };
+        }
+        if (dailyTokens >= limits.dailyTokenLimit) {
+          return {
+            allowed: false,
+            reason: 'Application-wide daily AI token ceiling reached. Please try again tomorrow.',
+            dailyRequests,
+            monthlyRequests,
+            dailyTokens,
+            monthlyTokens,
+          };
+        }
+        if (monthlyTokens >= limits.monthlyTokenLimit) {
+          return {
+            allowed: false,
+            reason: 'Application-wide monthly AI token ceiling reached.',
+            dailyRequests,
+            monthlyRequests,
+            dailyTokens,
+            monthlyTokens,
+          };
+        }
+
+        tx.set(ref, {
+          subjectKey: globalKey,
+          dailyDate,
+          dailyCount: dailyRequests + 1,
+          dailyFailedCount: 0,
+          dailyTokens,
+          monthlyDate,
+          monthlyCount: monthlyRequests + 1,
+          monthlyTokens,
+          totalTokens: prev?.totalTokens ?? 0,
+          updatedAt: new Date().toISOString(),
+        });
+        return {
+          allowed: true,
+          dailyRequests: dailyRequests + 1,
+          monthlyRequests: monthlyRequests + 1,
+          dailyTokens,
+          monthlyTokens,
+        };
+      });
+    },
+    async recordGlobalTokenUsage(tokens) {
+      await firestoreStore.recordTokenUsage('__global_gemini__', tokens);
+    },
+    async getGlobalGeminiUsage() {
+      const rec = await firestoreStore.getUsageQuota('__global_gemini__');
+      return {
+        dailyDate: rec.dailyDate,
+        dailyRequests: rec.dailyCount,
+        monthlyDate: rec.monthlyDate,
+        monthlyRequests: rec.monthlyCount,
+        dailyTokens: rec.dailyTokens ?? 0,
+        monthlyTokens: rec.monthlyTokens ?? 0,
+        totalTokens: rec.totalTokens,
+      };
     },
     async getEntitlement(uid) {
       const snap = await db.collection('entitlements').doc(uid).get();
@@ -1100,13 +1480,20 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         };
       });
     },
-    async beginSessionGrading(sessionId, ownerType, ownerId, maxRetries) {
+    async beginSessionGrading(
+      sessionId,
+      ownerType,
+      ownerId,
+      maxRetries,
+      lockTtlMs = config.gradingLockTtlMs,
+      nowMs = Date.now()
+    ) {
       const ref = db.collection('dynamicSessions').doc(sessionId);
       return db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as DynamicChallengeSession;
-        if (session.expiresAt <= Date.now()) {
+        if (session.expiresAt <= nowMs) {
           tx.delete(ref);
           return { status: 'expired' };
         }
@@ -1123,34 +1510,95 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             },
           };
         }
+        let nextRetryCount = session.retryCount ?? 0;
         if (session.status === 'grading') {
-          return { status: 'in_progress' };
-        }
-        if (session.status === 'failed' && session.retryCount >= maxRetries) {
+          const lockExpiresAt =
+            session.gradingLockExpiresAt ??
+            (session.gradingStartedAt ? session.gradingStartedAt + lockTtlMs : 0);
+          if (lockExpiresAt > nowMs) {
+            return { status: 'in_progress' };
+          }
+          if (nextRetryCount >= maxRetries) {
+            tx.update(ref, {
+              status: 'failed',
+              gradingStartedAt: null,
+              gradingLockExpiresAt: null,
+              gradingLockId: null,
+            });
+            return { status: 'retry_exhausted' };
+          }
+          nextRetryCount += 1;
+        } else if (session.status === 'failed' && nextRetryCount >= maxRetries) {
           return { status: 'retry_exhausted' };
         }
-        tx.update(ref, { status: 'grading', gradingStartedAt: Date.now() });
-        return { status: 'acquired', session: { ...session, status: 'grading' } };
+        const lockId = crypto.randomUUID();
+        tx.update(ref, {
+          status: 'grading',
+          gradingStartedAt: nowMs,
+          gradingLockExpiresAt: nowMs + lockTtlMs,
+          gradingLockId: lockId,
+          retryCount: nextRetryCount,
+        });
+        return {
+          status: 'acquired',
+          lockId,
+          session: {
+            ...session,
+            status: 'grading',
+            gradingStartedAt: nowMs,
+            gradingLockExpiresAt: nowMs + lockTtlMs,
+            gradingLockId: lockId,
+            retryCount: nextRetryCount,
+          },
+        };
       });
     },
-    async completeSessionGrading(sessionId, evaluation) {
-      await db.collection('dynamicSessions').doc(sessionId).update({
-        status: 'completed',
-        gradingStartedAt: null,
-        cachedEvaluation: evaluation,
-      });
-    },
-    async failSessionGrading(sessionId) {
+    async completeSessionGrading(sessionId, ownerType, ownerId, lockId, evaluation) {
       const ref = db.collection('dynamicSessions').doc(sessionId);
-      await db.runTransaction(async (tx) => {
+      return db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
-        if (!snap.exists) return;
+        if (!snap.exists) return false;
         const session = snap.data() as DynamicChallengeSession;
+        if (
+          session.ownerType !== ownerType ||
+          session.ownerId !== ownerId ||
+          session.status !== 'grading' ||
+          session.gradingLockId !== lockId
+        ) {
+          return false;
+        }
+        tx.update(ref, {
+          status: 'completed',
+          gradingStartedAt: null,
+          gradingLockExpiresAt: null,
+          gradingLockId: null,
+          cachedEvaluation: evaluation,
+        });
+        return true;
+      });
+    },
+    async failSessionGrading(sessionId, ownerType, ownerId, lockId) {
+      const ref = db.collection('dynamicSessions').doc(sessionId);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return false;
+        const session = snap.data() as DynamicChallengeSession;
+        if (
+          session.ownerType !== ownerType ||
+          session.ownerId !== ownerId ||
+          session.status !== 'grading' ||
+          session.gradingLockId !== lockId
+        ) {
+          return false;
+        }
         tx.update(ref, {
           status: 'failed',
           gradingStartedAt: null,
+          gradingLockExpiresAt: null,
+          gradingLockId: null,
           retryCount: (session.retryCount ?? 0) + 1,
         });
+        return true;
       });
     },
     async getUserProgress(uid) {

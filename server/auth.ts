@@ -80,10 +80,9 @@ export function createAuthMiddleware(verifier: TokenVerifier, logger: Structured
     try {
       req.authUser = await verifier(token);
       next();
-    } catch (err) {
+    } catch {
       logger.warn('auth_token_rejected', {
         requestId: req.requestId,
-        reason: err instanceof Error ? err.message : 'Verification failed',
       });
       res.status(401).json({ error: 'Authentication token is invalid or expired.' });
     }
@@ -103,10 +102,9 @@ export function createAuthMiddleware(verifier: TokenVerifier, logger: Structured
     try {
       req.authUser = await verifier(token);
       next();
-    } catch (err) {
+    } catch {
       logger.warn('auth_required_rejected', {
         requestId: req.requestId,
-        reason: err instanceof Error ? err.message : 'Verification failed',
       });
       res.status(401).json({ error: 'Authentication token is invalid or expired.' });
     }

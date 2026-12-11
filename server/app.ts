@@ -61,6 +61,50 @@ function resolveActor(req: Request): {
   };
 }
 
+const asyncHandler =
+  (fn: (req: Request, res: Response, next: NextFunction) => Promise<void> | void) =>
+  (req: Request, res: Response, next: NextFunction): void => {
+    Promise.resolve(fn(req, res, next)).catch(next);
+  };
+
+function timingSafeTokenMatch(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function isAllowedOrigin(req: Request, originHeader: string, allowedOrigins: string[]): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(originHeader);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    return false;
+  }
+
+  const normalizedOrigin = parsed.origin;
+  const host = req.get('host');
+  if (host) {
+    const sameProtoOrigin = `${req.protocol}://${host}`;
+    if (normalizedOrigin === sameProtoOrigin) {
+      return true;
+    }
+  }
+  const forwardedHost = req.header('x-forwarded-host');
+  if (forwardedHost) {
+    const firstForwardedHost = forwardedHost.split(',')[0].trim();
+    if (firstForwardedHost && normalizedOrigin === `${req.protocol}://${firstForwardedHost}`) {
+      return true;
+    }
+  }
+
+  return allowedOrigins.includes(normalizedOrigin);
+}
+
 export interface AppDependencies {
   config?: ServerConfig;
   store?: PersistenceStore;
@@ -78,7 +122,9 @@ export async function createApp(deps: AppDependencies = {}) {
   const store = deps.store ?? new LocalAtomicStore(config);
   const gemini = deps.gemini ?? createGeminiGateway(config, logger, metrics);
   const tokenVerifier = deps.tokenVerifier ?? createFirebaseTokenVerifier(config);
-  const { optionalAuth, requireAuth } = createAuthMiddleware(tokenVerifier, logger);
+  const authMw = createAuthMiddleware(tokenVerifier, logger);
+  const optionalAuth = asyncHandler(authMw.optionalAuth);
+  const requireAuth = asyncHandler(authMw.requireAuth);
 
   const app = express();
   app.disable('x-powered-by');
@@ -93,69 +139,164 @@ export async function createApp(deps: AppDependencies = {}) {
   });
 
   app.use(attachRequestContext(logger, metrics));
+
+  // Enforce configured allowed browser origins on /api/* without using wildcard CORS.
+  // Never treats CORS as authentication; auth tokens & ownership are still enforced per route.
+  app.use('/api', (req, res, next) => {
+    const origin = req.header('origin');
+    if (!origin) {
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+      return;
+    }
+
+    if (!isAllowedOrigin(req, origin, config.allowedOrigins)) {
+      res.status(403).json({ error: 'Origin not allowed.' });
+      return;
+    }
+
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
+
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   app.use(express.json({ limit: config.maxJsonBodySize }));
 
-  // Health & Readiness check
-  app.get('/api/health', async (_req, res) => {
-    try {
-      const dbHealth = await store.healthCheck();
+  // Minimal public readiness check (no internal metrics or topology details)
+  app.get(
+    '/api/health',
+    asyncHandler(async (_req, res) => {
+      try {
+        const dbHealth = await store.healthCheck();
+        if (!dbHealth.ok) {
+          res.status(503).json({ ok: false, status: 'unavailable' });
+          return;
+        }
+        res.json({ ok: true, status: 'ready' });
+      } catch (err) {
+        logger.error('health_check_failed', {
+          error: err instanceof Error ? err.message : 'Unknown error',
+        });
+        res.status(503).json({ ok: false, status: 'unavailable' });
+      }
+    })
+  );
+
+  // Protected operational metrics endpoint (requires METRICS_TOKEN or verified admin email)
+  app.get(
+    '/api/metrics',
+    asyncHandler(async (req, res) => {
+      const bearerHeader = req.header('authorization');
+      const bearerToken = bearerHeader?.match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
+      const headerToken = req.header('x-metrics-token')?.trim() || '';
+
+      let authorized = false;
+      if (config.metricsToken) {
+        if (
+          timingSafeTokenMatch(headerToken, config.metricsToken) ||
+          timingSafeTokenMatch(bearerToken, config.metricsToken)
+        ) {
+          authorized = true;
+        }
+      }
+
+      if (!authorized) {
+        if (!bearerToken) {
+          res.status(401).json({ error: 'Authentication required to access operational metrics.' });
+          return;
+        }
+        let user;
+        try {
+          user = await tokenVerifier(bearerToken);
+        } catch {
+          res.status(401).json({ error: 'Authentication token is invalid or expired.' });
+          return;
+        }
+        const email = user.email?.toLowerCase() || '';
+        if (!user.emailVerified || !email || !config.adminEmails.includes(email)) {
+          res.status(403).json({ error: 'Forbidden: operator metrics access denied.' });
+          return;
+        }
+      }
+
+      const [dbHealth, globalGeminiUsage] = await Promise.all([
+        store.healthCheck(),
+        store.getGlobalGeminiUsage(),
+      ]);
       res.json({
         ok: dbHealth.ok,
         databaseMode: dbHealth.mode,
         uptimeSeconds: Math.round(process.uptime()),
         metrics: metrics.snapshot(),
+        globalGeminiUsage,
       });
-    } catch (err) {
-      logger.error('health_check_failed', {
-        error: err instanceof Error ? err.message : 'Unknown error',
-      });
-      res.status(503).json({ ok: false, error: 'Database unavailable.' });
-    }
-  });
+    })
+  );
 
   // Account entitlements & quota summary (server-derived)
-  app.get('/api/account/entitlements', optionalAuth, async (req, res) => {
-    const actor = resolveActor(req);
-    const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
-    const effective = resolveEffectiveEntitlement(actor.uid, entRecord, config);
-    const quota = await store.getUsageQuota(actor.subjectKey);
+  app.get(
+    '/api/account/entitlements',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
+      const effective = resolveEffectiveEntitlement(actor.uid, entRecord, config);
+      const quota = await store.getUsageQuota(actor.subjectKey);
 
-    res.json({
-      authenticated: Boolean(actor.uid),
-      tier: effective.tier,
-      status: effective.status,
-      dailyUsed: quota.dailyCount,
-      dailyLimit: effective.dailyLimit,
-      monthlyUsed: quota.monthlyCount,
-      monthlyLimit: effective.monthlyLimit,
-      allowedDifficulties: effective.allowedDifficulties,
-      currentPeriodEnd: effective.currentPeriodEnd,
-    });
-  });
+      res.json({
+        authenticated: Boolean(actor.uid),
+        tier: effective.tier,
+        status: effective.status,
+        dailyUsed: quota.dailyCount,
+        dailyLimit: effective.dailyLimit,
+        monthlyUsed: quota.monthlyCount,
+        monthlyLimit: effective.monthlyLimit,
+        allowedDifficulties: effective.allowedDifficulties,
+        currentPeriodEnd: effective.currentPeriodEnd,
+      });
+    })
+  );
 
   // Authenticated player progress retrieval
-  app.get('/api/account/progress', requireAuth, async (req, res) => {
-    const uid = req.authUser!.uid;
-    const progress = await store.getUserProgress(uid);
-    const entRecord = await store.getEntitlement(uid);
-    const entitlement = resolveEffectiveEntitlement(uid, entRecord, config);
+  app.get(
+    '/api/account/progress',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const progress = await store.getUserProgress(uid);
+      const entRecord = await store.getEntitlement(uid);
+      const entitlement = resolveEffectiveEntitlement(uid, entRecord, config);
 
-    res.json({
-      progress: progress ?? {
-        uid,
-        callsign: '',
-        completedRooms: {},
-        unlockedAchievements: [],
-        readIntelIds: [],
-        migratedLocalAt: null,
-        updatedAt: new Date().toISOString(),
-      },
-      entitlement,
-    });
-  });
+      res.json({
+        progress: progress ?? {
+          uid,
+          callsign: '',
+          completedRooms: {},
+          unlockedAchievements: [],
+          readIntelIds: [],
+          migratedLocalAt: null,
+          updatedAt: new Date().toISOString(),
+        },
+        entitlement,
+      });
+    })
+  );
 
   // Backward-compatible localStorage -> server progress migration (validated, non-destructive)
-  app.post('/api/account/migrate-progress', requireAuth, async (req, res) => {
+  app.post(
+    '/api/account/migrate-progress',
+    requireAuth,
+    asyncHandler(async (req, res) => {
     const uid = req.authUser!.uid;
     const rl = await store.consumeRateLimit(`migrate:${uid}`, 10, 60_000);
     if (!rl.allowed) {
@@ -201,10 +342,14 @@ export async function createApp(deps: AppDependencies = {}) {
     });
 
     res.json(result);
-  });
+    })
+  );
 
   // Authoritative Campaign room completion recording (ignores client-sent score/achievements)
-  app.post('/api/campaign/rooms/:roomId/complete', requireAuth, async (req, res) => {
+  app.post(
+    '/api/campaign/rooms/:roomId/complete',
+    requireAuth,
+    asyncHandler(async (req, res) => {
     const uid = req.authUser!.uid;
     const rl = await store.consumeRateLimit(`campaign:${uid}`, 30, 60_000);
     if (!rl.allowed) {
@@ -254,26 +399,37 @@ export async function createApp(deps: AppDependencies = {}) {
     });
 
     res.json(result);
-  });
+    })
+  );
 
-  app.post('/api/campaign/intel/:intelId/read', requireAuth, async (req, res) => {
-    const uid = req.authUser!.uid;
-    const intelId = sanitizeText(req.params.intelId, 32);
-    if (!VALID_INTEL_IDS.has(intelId)) {
-      res.status(400).json({ error: 'Invalid threat intelligence ID.' });
-      return;
-    }
-    const progress = await store.markIntelRead(uid, intelId);
-    res.json({ progress });
-  });
+  app.post(
+    '/api/campaign/intel/:intelId/read',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const intelId = sanitizeText(req.params.intelId, 32);
+      if (!VALID_INTEL_IDS.has(intelId)) {
+        res.status(400).json({ error: 'Invalid threat intelligence ID.' });
+        return;
+      }
+      const progress = await store.markIntelRead(uid, intelId);
+      res.json({ progress });
+    })
+  );
 
   // Verified Global Leaderboard (read public, write authenticated & server-computed only)
-  app.get('/api/leaderboard', async (_req, res) => {
-    const entries = await store.getLeaderboard(100);
-    res.json({ entries });
-  });
+  app.get(
+    '/api/leaderboard',
+    asyncHandler(async (_req, res) => {
+      const entries = await store.getLeaderboard(100);
+      res.json({ entries });
+    })
+  );
 
-  app.post('/api/leaderboard', requireAuth, async (req, res) => {
+  app.post(
+    '/api/leaderboard',
+    requireAuth,
+    asyncHandler(async (req, res) => {
     const uid = req.authUser!.uid;
     const rl = await store.consumeRateLimit(
       `leaderboard:${uid}`,
@@ -299,183 +455,214 @@ export async function createApp(deps: AppDependencies = {}) {
     // Never trust score/rooms/achievements/playerId from client payload.
     const result = await store.updateCallsignAndPublish(uid, rawCallsign);
     res.json(result);
-  });
+    })
+  );
 
   // Dynamic Challenge Mode: Generate scenario
-  app.post('/api/dynamic-challenges/generate', optionalAuth, async (req, res) => {
-    const actor = resolveActor(req);
+  app.post(
+    '/api/dynamic-challenges/generate',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
 
-    // Rate limit per account (or hashed IP for guest)
-    const rl = await store.consumeRateLimit(
-      `gen:${actor.subjectKey}`,
-      config.rateLimitGenPerMin,
-      60_000
-    );
-    if (!rl.allowed) {
-      metrics.rateLimitBlocked += 1;
-      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-      res.status(429).json({
-        error: `Rate limit exceeded. Wait ${rl.retryAfterSeconds}s before generating another challenge.`,
+      // Rate limit per account (or hashed IP for guest)
+      const rl = await store.consumeRateLimit(
+        `gen:${actor.subjectKey}`,
+        config.rateLimitGenPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({
+          error: `Rate limit exceeded. Wait ${rl.retryAfterSeconds}s before generating another challenge.`,
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const difficulty = body.difficulty;
+      if (typeof difficulty !== 'string' || !VALID_DIFFICULTIES.includes(difficulty as ChallengeDifficulty)) {
+        res.status(400).json({ error: 'Invalid difficulty. Must be Easy, Medium, Hard, or Expert.' });
+        return;
+      }
+      const typedDifficulty = difficulty as ChallengeDifficulty;
+
+      let validatedDomain;
+      try {
+        validatedDomain = validateRequestedDomain(body.domain);
+      } catch (err) {
+        const upstream = getUpstreamErrorDetails(err);
+        res.status(upstream.status).json({ error: upstream.message });
+        return;
+      }
+
+      // Check tier entitlement & daily/monthly usage quota before invoking Gemini
+      const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
+      const entitlement = resolveEffectiveEntitlement(actor.uid, entRecord, config);
+      if (!entitlement.allowedDifficulties.includes(typedDifficulty)) {
+        res.status(403).json({
+          error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
+        });
+        return;
+      }
+
+      const quota = await store.checkAndConsumeGenerationQuota(
+        actor.subjectKey,
+        entitlement.dailyLimit,
+        entitlement.monthlyLimit,
+        config.maxDailyFailedGenerations
+      );
+      if (!quota.allowed) {
+        res.status(429).json({
+          error: actor.uid
+            ? quota.reason
+            : `${quota.reason} Sign in for a higher daily and monthly quota.`,
+        });
+        return;
+      }
+
+      // Enforce application-wide daily/monthly Gemini request and token ceilings
+      const globalQuota = await store.checkAndConsumeGlobalGeminiQuota({
+        dailyRequestLimit: config.globalGeminiDailyRequests,
+        monthlyRequestLimit: config.globalGeminiMonthlyRequests,
+        dailyTokenLimit: config.globalGeminiDailyTokens,
+        monthlyTokenLimit: config.globalGeminiMonthlyTokens,
       });
-      return;
-    }
+      if (!globalQuota.allowed) {
+        await store.refundGenerationQuota(actor.subjectKey, { countAsFailure: false }).catch(() => {});
+        res.status(429).json({ error: globalQuota.reason });
+        return;
+      }
 
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const difficulty = body.difficulty;
-    if (typeof difficulty !== 'string' || !VALID_DIFFICULTIES.includes(difficulty as ChallengeDifficulty)) {
-      res.status(400).json({ error: 'Invalid difficulty. Must be Easy, Medium, Hard, or Expert.' });
-      return;
-    }
-    const typedDifficulty = difficulty as ChallengeDifficulty;
+      try {
+        const avoidTitles = await store.getRecentSessionTitles(6);
+        const generated = await gemini.generateScenario({
+          difficulty: typedDifficulty,
+          domain: validatedDomain,
+          avoidTitles,
+        });
 
-    let validatedDomain;
-    try {
-      validatedDomain = validateRequestedDomain(body.domain);
-    } catch (err) {
-      const upstream = getUpstreamErrorDetails(err);
-      res.status(upstream.status).json({ error: upstream.message });
-      return;
-    }
+        await Promise.all([
+          store.recordTokenUsage(actor.subjectKey, generated.tokensUsed),
+          store.recordGlobalTokenUsage(generated.tokensUsed),
+        ]);
 
-    // Check tier entitlement & daily/monthly usage quota before invoking Gemini
-    const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
-    const entitlement = resolveEffectiveEntitlement(actor.uid, entRecord, config);
-    if (!entitlement.allowedDifficulties.includes(typedDifficulty)) {
-      res.status(403).json({
-        error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
-      });
-      return;
-    }
+        const sessionId = crypto.randomUUID();
+        const now = Date.now();
+        const expiresAt = now + config.dynamicSessionTtlMs;
+        const maxScore = DIFFICULTY_MAX_SCORE[typedDifficulty];
 
-    const quota = await store.checkAndConsumeGenerationQuota(
-      actor.subjectKey,
-      entitlement.dailyLimit,
-      entitlement.monthlyLimit
-    );
-    if (!quota.allowed) {
-      res.status(429).json({
-        error: actor.uid
-          ? quota.reason
-          : `${quota.reason} Sign in for a higher daily and monthly quota.`,
-      });
-      return;
-    }
+        const session: DynamicChallengeSession = {
+          sessionId,
+          ownerType: actor.ownerType,
+          ownerId: actor.ownerId,
+          createdAt: now,
+          expiresAt,
+          difficulty: typedDifficulty,
+          domain: generated.domain,
+          title: generated.title,
+          briefing: generated.briefing,
+          objective: generated.objective,
+          evidence: generated.evidence,
+          hints: generated.hints,
+          hintsRevealed: 0,
+          expectedAnswer: generated.expectedAnswer,
+          evaluationCriteria: generated.evaluationCriteria,
+          explanation: generated.explanation,
+          maxScore,
+          status: 'active',
+          gradingStartedAt: null,
+          gradingLockExpiresAt: null,
+          gradingLockId: null,
+          retryCount: 0,
+          cachedEvaluation: null,
+        };
 
-    try {
-      const avoidTitles = await store.getRecentSessionTitles(6);
-      const generated = await gemini.generateScenario({
-        difficulty: typedDifficulty,
-        domain: validatedDomain,
-        avoidTitles,
-      });
+        await store.createDynamicSession(session);
 
-      await store.recordTokenUsage(actor.subjectKey, generated.tokensUsed);
-
-      const sessionId = crypto.randomUUID();
-      const now = Date.now();
-      const expiresAt = now + config.dynamicSessionTtlMs;
-      const maxScore = DIFFICULTY_MAX_SCORE[typedDifficulty];
-
-      const session: DynamicChallengeSession = {
-        sessionId,
-        ownerType: actor.ownerType,
-        ownerId: actor.ownerId,
-        createdAt: now,
-        expiresAt,
-        difficulty: typedDifficulty,
-        domain: generated.domain,
-        title: generated.title,
-        briefing: generated.briefing,
-        objective: generated.objective,
-        evidence: generated.evidence,
-        hints: generated.hints,
-        hintsRevealed: 0,
-        expectedAnswer: generated.expectedAnswer,
-        evaluationCriteria: generated.evaluationCriteria,
-        explanation: generated.explanation,
-        maxScore,
-        status: 'active',
-        gradingStartedAt: null,
-        retryCount: 0,
-        cachedEvaluation: null,
-      };
-
-      await store.createDynamicSession(session);
-
-      // NEVER return expectedAnswer, evaluationCriteria, explanation, or unrevealed hints.
-      res.json({
-        sessionId: session.sessionId,
-        title: session.title,
-        domain: session.domain,
-        difficulty: session.difficulty,
-        briefing: session.briefing,
-        objective: session.objective,
-        evidence: session.evidence,
-        hintsTotal: 3,
-        hintsRevealed: 0,
-        revealedHints: [],
-        hintPenaltyPerHint: HINT_PENALTY_POINTS,
-        expiresAt: new Date(session.expiresAt).toISOString(),
-        maxScore: session.maxScore,
-        quotaRemainingDaily: Math.max(0, quota.dailyLimit - quota.dailyUsed),
-      });
-    } catch (err) {
-      await store.refundGenerationQuota(actor.subjectKey).catch(() => {});
-      const upstream = getUpstreamErrorDetails(err);
-      logger.error('dynamic_generate_route_error', {
-        requestId: req.requestId,
-        status: upstream.status,
-        uid: actor.uid ?? 'guest',
-      });
-      res.status(upstream.status).json({ error: upstream.message });
-    }
-  });
+        // NEVER return expectedAnswer, evaluationCriteria, explanation, or unrevealed hints.
+        res.json({
+          sessionId: session.sessionId,
+          title: session.title,
+          domain: session.domain,
+          difficulty: session.difficulty,
+          briefing: session.briefing,
+          objective: session.objective,
+          evidence: session.evidence,
+          hintsTotal: 3,
+          hintsRevealed: 0,
+          revealedHints: [],
+          hintPenaltyPerHint: HINT_PENALTY_POINTS,
+          expiresAt: new Date(session.expiresAt).toISOString(),
+          maxScore: session.maxScore,
+          quotaRemainingDaily: Math.max(0, quota.dailyLimit - quota.dailyUsed),
+        });
+      } catch (err) {
+        await store.refundGenerationQuota(actor.subjectKey, { countAsFailure: true }).catch(() => {});
+        const upstream = getUpstreamErrorDetails(err);
+        logger.error('dynamic_generate_route_error', {
+          requestId: req.requestId,
+          status: upstream.status,
+          actorType: actor.ownerType,
+        });
+        res.status(upstream.status).json({ error: upstream.message });
+      }
+    })
+  );
 
   // Dynamic Challenge Mode: Server-authoritative progressive hint reveal
-  app.post('/api/dynamic-challenges/:sessionId/hints', optionalAuth, async (req, res) => {
-    const actor = resolveActor(req);
-    const rl = await store.consumeRateLimit(
-      `hint:${actor.subjectKey}`,
-      config.rateLimitHintPerMin,
-      60_000
-    );
-    if (!rl.allowed) {
-      metrics.rateLimitBlocked += 1;
-      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-      res.status(429).json({ error: 'Too many hint requests. Please wait a moment.' });
-      return;
-    }
+  app.post(
+    '/api/dynamic-challenges/:sessionId/hints',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(
+        `hint:${actor.subjectKey}`,
+        config.rateLimitHintPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many hint requests. Please wait a moment.' });
+        return;
+      }
 
-    const sessionId = sanitizeText(req.params.sessionId, 64);
-    if (!UUID_REGEX.test(sessionId)) {
-      res.status(400).json({ error: 'Invalid challenge session ID format.' });
-      return;
-    }
+      const sessionId = sanitizeText(req.params.sessionId, 64);
+      if (!UUID_REGEX.test(sessionId)) {
+        res.status(400).json({ error: 'Invalid challenge session ID format.' });
+        return;
+      }
 
-    const result = await store.revealDynamicHint(sessionId, actor.ownerType, actor.ownerId);
-    if (result.status === 'not_found' || result.status === 'expired') {
-      res.status(result.status === 'expired' ? 410 : 404).json({
-        error: 'Challenge session has expired or does not exist. Start a new challenge.',
+      const result = await store.revealDynamicHint(sessionId, actor.ownerType, actor.ownerId);
+      if (result.status === 'not_found' || result.status === 'expired') {
+        res.status(result.status === 'expired' ? 410 : 404).json({
+          error: 'Challenge session has expired or does not exist. Start a new challenge.',
+        });
+        return;
+      }
+      if (result.status === 'forbidden') {
+        res.status(403).json({ error: 'You do not have access to this challenge session.' });
+        return;
+      }
+
+      res.json({
+        sessionId,
+        hintsTotal: 3,
+        hintsRevealed: result.hintsRevealed ?? 0,
+        revealedHints: result.revealedHints ?? [],
+        hintPenalty: result.hintPenalty ?? 0,
+        locked: result.status === 'locked',
       });
-      return;
-    }
-    if (result.status === 'forbidden') {
-      res.status(403).json({ error: 'You do not have access to this challenge session.' });
-      return;
-    }
-
-    res.json({
-      sessionId,
-      hintsTotal: 3,
-      hintsRevealed: result.hintsRevealed ?? 0,
-      revealedHints: result.revealedHints ?? [],
-      hintPenalty: result.hintPenalty ?? 0,
-      locked: result.status === 'locked',
-    });
-  });
+    })
+  );
 
   // Dynamic Challenge Mode: Atomic answer submission & evaluation
-  app.post('/api/dynamic-challenges/:sessionId/submit', optionalAuth, async (req, res) => {
+  app.post(
+    '/api/dynamic-challenges/:sessionId/submit',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
     const actor = resolveActor(req);
     const rl = await store.consumeRateLimit(
       `eval:${actor.subjectKey}`,
@@ -504,12 +691,13 @@ export async function createApp(deps: AppDependencies = {}) {
       return;
     }
 
-    // Atomic state transition: active|failed -> grading
+    // Atomic state transition: active|failed|stale-grading -> grading (with lockId)
     const lockResult = await store.beginSessionGrading(
       sessionId,
       actor.ownerType,
       actor.ownerId,
-      config.maxGradingRetries
+      config.maxGradingRetries,
+      config.gradingLockTtlMs
     );
 
     if (lockResult.status === 'not_found') {
@@ -540,6 +728,19 @@ export async function createApp(deps: AppDependencies = {}) {
     }
 
     const session = lockResult.session!;
+    const lockId = lockResult.lockId!;
+
+    const globalQuota = await store.checkAndConsumeGlobalGeminiQuota({
+      dailyRequestLimit: config.globalGeminiDailyRequests,
+      monthlyRequestLimit: config.globalGeminiMonthlyRequests,
+      dailyTokenLimit: config.globalGeminiDailyTokens,
+      monthlyTokenLimit: config.globalGeminiMonthlyTokens,
+    });
+    if (!globalQuota.allowed) {
+      await store.failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId).catch(() => {});
+      res.status(429).json({ error: globalQuota.reason });
+      return;
+    }
 
     try {
       const graded = await gemini.evaluateSubmission({
@@ -552,7 +753,10 @@ export async function createApp(deps: AppDependencies = {}) {
         playerAnswer: answer,
       });
 
-      await store.recordTokenUsage(actor.subjectKey, graded.tokensUsed);
+      await Promise.all([
+        store.recordTokenUsage(actor.subjectKey, graded.tokensUsed),
+        store.recordGlobalTokenUsage(graded.tokensUsed),
+      ]);
 
       // Authoritative server-only scoring using server-tracked hintsRevealed (ignores client hintsUsed/score)
       const grossScore = Math.round((graded.scorePercent / 100) * session.maxScore);
@@ -581,20 +785,31 @@ export async function createApp(deps: AppDependencies = {}) {
         alreadySubmitted: false,
       };
 
-      await store.completeSessionGrading(session.sessionId, evaluation);
+      const committed = await store.completeSessionGrading(
+        session.sessionId,
+        actor.ownerType,
+        actor.ownerId,
+        lockId,
+        evaluation
+      );
+      if (!committed) {
+        res.status(409).json({ error: 'Submission grading lock expired before completion. Please retry.' });
+        return;
+      }
       res.json(evaluation);
     } catch (err) {
-      await store.failSessionGrading(session.sessionId);
+      await store.failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId).catch(() => {});
       const upstream = getUpstreamErrorDetails(err);
       logger.error('dynamic_submit_route_error', {
         requestId: req.requestId,
         status: upstream.status,
         sessionId,
-        uid: actor.uid ?? 'guest',
+        actorType: actor.ownerType,
       });
       res.status(upstream.status).json({ error: upstream.message });
     }
-  });
+    })
+  );
 
   // Never let SPA fallback intercept unknown /api/* routes
   app.use('/api', (_req, res) => {
