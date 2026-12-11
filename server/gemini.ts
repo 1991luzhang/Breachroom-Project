@@ -6,6 +6,22 @@ import type { MetricsRegistry, StructuredLogger } from './logger';
 import type { DynamicEvidenceItem } from './store';
 
 export const ALLOWED_DYNAMIC_DOMAINS = [
+  'AAA, TACACS+ and RADIUS',
+  'Network Device Hardening',
+  'Firewall and ACL Security',
+  'VLAN and VRF Segmentation',
+  'Routing Security and BGP',
+  'Layer 2 Security, ARP and DHCP',
+  'DNS and TLS Security',
+  'PKI and Certificate Management',
+  'Vulnerability and Patch Management',
+  'Security Logging, Syslog and SIEM',
+  'Configuration Compliance and Drift',
+  'Telecom and Broadband Network Security',
+  'Cloud Networking and IAM',
+  'Zero Trust and Microsegmentation',
+  'Kubernetes and Container Network Security',
+  'Incident Response and Digital Forensics',
   'Phishing & Email Auth',
   'Firewall & Network ACLs',
   'Password Hashing & Crypto',
