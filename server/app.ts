@@ -20,6 +20,7 @@ import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logge
 import {
   buildSessionSolutionBreakdown,
   type DynamicChallengeSession,
+  type DynamicChallengeStats,
   type DynamicEvaluationPayload,
   type EvaluationResultStatus,
   isValidCallsign,
@@ -305,6 +306,17 @@ export async function createApp(deps: AppDependencies = {}) {
         allowedDifficulties: effective.allowedDifficulties,
         currentPeriodEnd: effective.currentPeriodEnd,
       });
+    })
+  );
+
+  // Dynamic Challenge Mode persistent player statistics
+  app.get(
+    '/api/dynamic-challenges/stats',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const stats: DynamicChallengeStats = await store.getDynamicStats(actor.subjectKey);
+      res.json(stats);
     })
   );
 
@@ -925,7 +937,8 @@ export async function createApp(deps: AppDependencies = {}) {
       return;
     }
     if (lockResult.status === 'already_completed' && lockResult.cachedEvaluation) {
-      res.json(lockResult.cachedEvaluation);
+      const dynamicStats = await store.getDynamicStats(actor.subjectKey);
+      res.json({ ...lockResult.cachedEvaluation, dynamicStats });
       return;
     }
     if (lockResult.status === 'in_progress') {
@@ -1077,7 +1090,8 @@ export async function createApp(deps: AppDependencies = {}) {
         res.status(409).json({ error: 'Submission grading lock expired before completion. Please retry.' });
         return;
       }
-      res.json(evaluation);
+      const dynamicStats = await store.getDynamicStats(actor.subjectKey);
+      res.json({ ...evaluation, dynamicStats });
     } catch (err) {
       if (manualReservation) {
         metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
@@ -1109,7 +1123,7 @@ export async function createApp(deps: AppDependencies = {}) {
       const actor = resolveActor(req);
       const rl = await store.consumeRateLimit(
         `giveup:${actor.subjectKey}`,
-        config.rateLimitHintPerMin,
+        30,
         60_000
       );
       if (!rl.allowed) {
@@ -1143,7 +1157,8 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      res.json(result.evaluation);
+      const dynamicStats = await store.getDynamicStats(actor.subjectKey);
+      res.json({ ...result.evaluation, dynamicStats });
     })
   );
 

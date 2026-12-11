@@ -58,6 +58,16 @@ export interface DynamicEvaluationPayload {
   alreadySubmitted: boolean;
 }
 
+export interface DynamicChallengeStats {
+  challengesAttempted: number;
+  challengesSolved: number;
+  totalPoints: number;
+  averageScorePercent: number;
+  evaluatedSessionsCount: number;
+  totalScorePercentSum: number;
+  updatedAt: string;
+}
+
 export interface DynamicChallengeSession {
   sessionId: string;
   ownerType: 'user' | 'guest';
@@ -83,6 +93,9 @@ export interface DynamicChallengeSession {
   attemptsUsed?: number;
   maxAttempts?: number;
   bestPointsAwarded?: number;
+  bestScorePercent?: number;
+  statsAttemptRecorded?: boolean;
+  statsSolvedRecorded?: boolean;
   gaveUp?: boolean;
   status: DynamicSessionStatus;
   gradingStartedAt: number | null;
@@ -280,6 +293,7 @@ export interface PersistenceStore {
     totalTokens: number;
   }>;
   getEntitlement(uid: string): Promise<SubscriptionEntitlementRecord | null>;
+  getDynamicStats(subjectKey: string): Promise<DynamicChallengeStats>;
   createDynamicSession(session: DynamicChallengeSession): Promise<void>;
   getRecentSessionTitles(limit?: number): Promise<string[]>;
   revealDynamicHint(sessionId: string, ownerType: 'user' | 'guest', ownerId: string): Promise<RevealHintResult>;
@@ -433,6 +447,82 @@ export function buildSessionSolutionBreakdown(
   };
 }
 
+function emptyDynamicStats(nowMs = Date.now()): DynamicChallengeStats {
+  return {
+    challengesAttempted: 0,
+    challengesSolved: 0,
+    totalPoints: 0,
+    averageScorePercent: 0,
+    evaluatedSessionsCount: 0,
+    totalScorePercentSum: 0,
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+}
+
+function applyDynamicStatsForEvaluation(
+  prevStats: DynamicChallengeStats | undefined,
+  session: DynamicChallengeSession,
+  evaluation: DynamicEvaluationPayload,
+  nowMs = Date.now()
+): {
+  nextStats: DynamicChallengeStats;
+  nextBestScorePercent: number;
+} {
+  const base = prevStats ?? emptyDynamicStats(nowMs);
+  const deltaAttempted = session.statsAttemptRecorded ? 0 : 1;
+  const isSolvedNow = Boolean(evaluation.correct);
+  const deltaSolved = !session.statsSolvedRecorded && isSolvedNow ? 1 : 0;
+
+  const prevBestPoints = session.bestPointsAwarded ?? 0;
+  const nextBestPoints = Math.max(prevBestPoints, evaluation.score);
+  const deltaPoints = Math.max(0, nextBestPoints - prevBestPoints);
+
+  const evalPercent =
+    typeof evaluation.scorePercent === 'number'
+      ? Math.min(100, Math.max(0, Math.round(evaluation.scorePercent)))
+      : evaluation.correct
+      ? 100
+      : 0;
+  const hadEvaluation = typeof session.bestScorePercent === 'number';
+  const prevBestPercent = session.bestScorePercent ?? 0;
+  const nextBestPercent = hadEvaluation ? Math.max(prevBestPercent, evalPercent) : evalPercent;
+  const deltaEvaluatedCount = hadEvaluation ? 0 : 1;
+  const deltaScorePercent = hadEvaluation
+    ? Math.max(0, nextBestPercent - prevBestPercent)
+    : nextBestPercent;
+
+  const evaluatedSessionsCount = base.evaluatedSessionsCount + deltaEvaluatedCount;
+  const totalScorePercentSum = base.totalScorePercentSum + deltaScorePercent;
+
+  return {
+    nextBestScorePercent: nextBestPercent,
+    nextStats: {
+      challengesAttempted: base.challengesAttempted + deltaAttempted,
+      challengesSolved: base.challengesSolved + deltaSolved,
+      totalPoints: base.totalPoints + deltaPoints,
+      evaluatedSessionsCount,
+      totalScorePercentSum,
+      averageScorePercent:
+        evaluatedSessionsCount > 0 ? Math.round(totalScorePercentSum / evaluatedSessionsCount) : 0,
+      updatedAt: new Date(nowMs).toISOString(),
+    },
+  };
+}
+
+function applyDynamicStatsForSolutionView(
+  prevStats: DynamicChallengeStats | undefined,
+  session: DynamicChallengeSession,
+  nowMs = Date.now()
+): DynamicChallengeStats {
+  const base = prevStats ?? emptyDynamicStats(nowMs);
+  const deltaAttempted = session.statsAttemptRecorded ? 0 : 1;
+  return {
+    ...base,
+    challengesAttempted: base.challengesAttempted + deltaAttempted,
+    updatedAt: new Date(nowMs).toISOString(),
+  };
+}
+
 function buildGiveUpEvaluation(session: DynamicChallengeSession): DynamicEvaluationPayload {
   const prev = session.cachedEvaluation;
   const breakdown = buildSessionSolutionBreakdown(session);
@@ -450,7 +540,7 @@ function buildGiveUpEvaluation(session: DynamicChallengeSession): DynamicEvaluat
     hintPenalty: session.hintsRevealed * 75,
     feedback:
       prev?.feedback ??
-      'Challenge ended before completion. Review the official solution breakdown, supporting evidence, and defensive recommendations below.',
+      'Solution guide opened for learning review. Examine the technical walkthrough, key evidence, and defensive controls below.',
     whatYouGotRight: prev?.whatYouGotRight ?? prev?.keyPointsCovered ?? [],
     whatYouMissed: prev?.whatYouMissed ?? prev?.keyPointsMissed ?? [],
     keyPointsCovered: prev?.keyPointsCovered ?? [],
@@ -459,7 +549,7 @@ function buildGiveUpEvaluation(session: DynamicChallengeSession): DynamicEvaluat
       prev?.recommendedNextSteps && prev.recommendedNextSteps.length > 0
         ? prev.recommendedNextSteps
         : [
-            'Walk through the official step-by-step analysis below and map each point back to the forensic evidence artifacts.',
+            'Walk through the step-by-step technical explanation below and map each point back to the forensic evidence artifacts.',
           ],
     attemptsUsed,
     maxAttempts,
@@ -479,6 +569,7 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly campaignSessions = new Map<string, CampaignSession>();
   private readonly rateLimits = new Map<string, { count: number; windowStart: number; expiresAt: number }>();
   private readonly quotas = new Map<string, UsageQuotaRecord>();
+  private readonly dynamicStats = new Map<string, DynamicChallengeStats>();
   private readonly entitlements = new Map<string, SubscriptionEntitlementRecord>();
   private readonly users = new Map<string, UserServerProgress>();
   private readonly leaderboard = new Map<string, VerifiedLeaderboardEntry>();
@@ -488,6 +579,7 @@ export class LocalAtomicStore implements PersistenceStore {
     sessions: string;
     campaignSessions: string;
     quotas: string;
+    dynamicStats: string;
     entitlements: string;
     users: string;
     leaderboard: string;
@@ -498,6 +590,7 @@ export class LocalAtomicStore implements PersistenceStore {
       sessions: path.join(config.dataDir, 'dynamic-sessions.json'),
       campaignSessions: path.join(config.dataDir, 'campaign-sessions.json'),
       quotas: path.join(config.dataDir, 'usage-quotas.json'),
+      dynamicStats: path.join(config.dataDir, 'dynamic-stats.json'),
       entitlements: path.join(config.dataDir, 'entitlements.json'),
       users: path.join(config.dataDir, 'users-progress.json'),
       leaderboard: path.join(config.dataDir, 'verified-leaderboard.json'),
@@ -566,6 +659,18 @@ export class LocalAtomicStore implements PersistenceStore {
       }
     }
 
+    const rawDynamicStats = this.readJsonFile<Record<string, DynamicChallengeStats>>(
+      this.files.dynamicStats,
+      {}
+    );
+    if (rawDynamicStats && typeof rawDynamicStats === 'object') {
+      for (const [key, st] of Object.entries(rawDynamicStats)) {
+        if (st && typeof st.challengesAttempted === 'number') {
+          this.dynamicStats.set(key, st);
+        }
+      }
+    }
+
     const rawEnts = this.readJsonFile<SubscriptionEntitlementRecord[]>(this.files.entitlements, []);
     for (const e of rawEnts) {
       if (e && typeof e.uid === 'string') this.entitlements.set(e.uid, e);
@@ -594,6 +699,13 @@ export class LocalAtomicStore implements PersistenceStore {
 
   private persistQuotas(): void {
     this.writeJsonAtomic(this.files.quotas, Array.from(this.quotas.values()));
+  }
+
+  private persistDynamicStats(): void {
+    this.writeJsonAtomic(
+      this.files.dynamicStats,
+      Object.fromEntries(this.dynamicStats.entries())
+    );
   }
 
   private persistUsers(): void {
@@ -1085,6 +1197,10 @@ export class LocalAtomicStore implements PersistenceStore {
     return this.entitlements.get(uid) ?? null;
   }
 
+  async getDynamicStats(subjectKey: string): Promise<DynamicChallengeStats> {
+    return this.dynamicStats.get(subjectKey) ?? emptyDynamicStats();
+  }
+
   async createDynamicSession(session: DynamicChallengeSession): Promise<void> {
     await this.runWithLock('sessions:global', () => {
       this.pruneSessions();
@@ -1238,10 +1354,19 @@ export class LocalAtomicStore implements PersistenceStore {
       const maxAttempts = session.maxAttempts ?? 3;
       const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
       const isFinal = Boolean(evaluation.correct) || attemptsRemaining === 0;
+      const subjectKey = `${ownerType}:${ownerId}`;
+      const { nextStats, nextBestScorePercent } = applyDynamicStatsForEvaluation(
+        this.dynamicStats.get(subjectKey),
+        session,
+        evaluation
+      );
 
       session.attemptsUsed = attemptsUsed;
       session.maxAttempts = maxAttempts;
       session.bestPointsAwarded = Math.max(session.bestPointsAwarded ?? 0, evaluation.score);
+      session.bestScorePercent = nextBestScorePercent;
+      session.statsAttemptRecorded = true;
+      session.statsSolvedRecorded = Boolean(session.statsSolvedRecorded || evaluation.correct);
       session.status = isFinal ? 'completed' : 'active';
       session.gradingStartedAt = null;
       session.gradingLockExpiresAt = null;
@@ -1258,7 +1383,9 @@ export class LocalAtomicStore implements PersistenceStore {
           ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
           : null,
       };
+      this.dynamicStats.set(subjectKey, nextStats);
       this.persistSessions();
+      this.persistDynamicStats();
       return true;
     });
   }
@@ -1333,14 +1460,23 @@ export class LocalAtomicStore implements PersistenceStore {
         };
       }
 
+      const subjectKey = `${ownerType}:${ownerId}`;
+      const nextStats = applyDynamicStatsForSolutionView(
+        this.dynamicStats.get(subjectKey),
+        session,
+        nowMs
+      );
       session.status = 'completed';
       session.gaveUp = true;
+      session.statsAttemptRecorded = true;
       session.gradingStartedAt = null;
       session.gradingLockExpiresAt = null;
       session.gradingLockId = null;
       const evaluation = buildGiveUpEvaluation(session);
       session.cachedEvaluation = evaluation;
+      this.dynamicStats.set(subjectKey, nextStats);
       this.persistSessions();
+      this.persistDynamicStats();
       return { status: 'ok', evaluation };
     });
   }
@@ -1801,6 +1937,7 @@ export class LocalAtomicStore implements PersistenceStore {
     this.persistSessions();
     this.persistCampaignSessions();
     this.persistQuotas();
+    this.persistDynamicStats();
     this.persistUsers();
     this.persistLeaderboard();
   }
@@ -2209,6 +2346,24 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const snap = await db.collection('entitlements').doc(uid).get();
       return snap.exists ? (snap.data() as SubscriptionEntitlementRecord) : null;
     },
+    async getDynamicStats(subjectKey) {
+      const statsDocId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const snap = await db.collection('dynamicStats').doc(statsDocId).get();
+      if (!snap.exists) return emptyDynamicStats();
+      const data = snap.data() as Partial<DynamicChallengeStats>;
+      const evaluatedSessionsCount = data.evaluatedSessionsCount ?? 0;
+      const totalScorePercentSum = data.totalScorePercentSum ?? 0;
+      return {
+        challengesAttempted: data.challengesAttempted ?? 0,
+        challengesSolved: data.challengesSolved ?? 0,
+        totalPoints: data.totalPoints ?? 0,
+        evaluatedSessionsCount,
+        totalScorePercentSum,
+        averageScorePercent:
+          evaluatedSessionsCount > 0 ? Math.round(totalScorePercentSum / evaluatedSessionsCount) : 0,
+        updatedAt: data.updatedAt ?? new Date().toISOString(),
+      };
+    },
     async createDynamicSession(session) {
       const ref = db.collection('dynamicSessions').doc(session.sessionId);
       await ref.set({
@@ -2348,8 +2503,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     },
     async completeSessionGrading(sessionId, ownerType, ownerId, lockId, evaluation) {
       const ref = db.collection('dynamicSessions').doc(sessionId);
+      const subjectKey = `${ownerType}:${ownerId}`;
+      const statsDocId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const statsRef = db.collection('dynamicStats').doc(statsDocId);
       return db.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
+        const [snap, statsSnap] = await Promise.all([tx.get(ref), tx.get(statsRef)]);
         if (!snap.exists) return false;
         const session = snap.data() as DynamicChallengeSession;
         if (
@@ -2360,6 +2518,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ) {
           return false;
         }
+        const prevStats = statsSnap.exists ? (statsSnap.data() as DynamicChallengeStats) : undefined;
+        const { nextStats, nextBestScorePercent } = applyDynamicStatsForEvaluation(
+          prevStats,
+          session,
+          evaluation
+        );
         const attemptsUsed = (session.attemptsUsed ?? 0) + 1;
         const maxAttempts = session.maxAttempts ?? 3;
         const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
@@ -2382,11 +2546,15 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           attemptsUsed,
           maxAttempts,
           bestPointsAwarded,
+          bestScorePercent: nextBestScorePercent,
+          statsAttemptRecorded: true,
+          statsSolvedRecorded: Boolean(session.statsSolvedRecorded || evaluation.correct),
           gradingStartedAt: null,
           gradingLockExpiresAt: null,
           gradingLockId: null,
           cachedEvaluation,
         });
+        tx.set(statsRef, nextStats);
         return true;
       });
     },
@@ -2416,8 +2584,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     },
     async giveUpDynamicSession(sessionId, ownerType, ownerId, nowMs = Date.now()) {
       const ref = db.collection('dynamicSessions').doc(sessionId);
+      const subjectKey = `${ownerType}:${ownerId}`;
+      const statsDocId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const statsRef = db.collection('dynamicStats').doc(statsDocId);
       return db.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
+        const [snap, statsSnap] = await Promise.all([tx.get(ref), tx.get(statsRef)]);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as DynamicChallengeSession;
         if (session.expiresAt <= nowMs) {
@@ -2445,15 +2616,19 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             },
           };
         }
+        const prevStats = statsSnap.exists ? (statsSnap.data() as DynamicChallengeStats) : undefined;
+        const nextStats = applyDynamicStatsForSolutionView(prevStats, session, nowMs);
         const evaluation = buildGiveUpEvaluation(session);
         tx.update(ref, {
           status: 'completed',
           gaveUp: true,
+          statsAttemptRecorded: true,
           gradingStartedAt: null,
           gradingLockExpiresAt: null,
           gradingLockId: null,
           cachedEvaluation: evaluation,
         });
+        tx.set(statsRef, nextStats);
         return { status: 'ok', evaluation };
       });
     },

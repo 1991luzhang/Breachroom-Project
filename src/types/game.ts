@@ -153,6 +153,15 @@ export interface DynamicHintRevealResponse {
   locked: boolean;
 }
 
+export interface DynamicChallengeStats {
+  challengesAttempted: number;
+  challengesSolved: number;
+  totalPoints: number;
+  averageScorePercent: number;
+  evaluatedSessionsCount?: number;
+  updatedAt?: string;
+}
+
 export interface DynamicChallengeEvaluation {
   sessionId: string;
   resultStatus?: EvaluationResultStatus;
@@ -177,6 +186,16 @@ export interface DynamicChallengeEvaluation {
   gaveUp?: boolean;
   solutionBreakdown?: DynamicSolutionBreakdown | null;
   alreadySubmitted: boolean;
+  dynamicStats?: DynamicChallengeStats;
+}
+
+export interface DynamicSessionDraft {
+  difficulty: Difficulty;
+  selectedDomain: string;
+  challenge: DynamicChallengePublic | null;
+  answer: string;
+  evaluation: DynamicChallengeEvaluation | null;
+  elapsedSeconds: number;
 }
 
 export interface GenerateDynamicChallengeRequest {

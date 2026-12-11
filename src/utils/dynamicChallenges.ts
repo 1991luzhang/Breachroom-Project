@@ -2,6 +2,7 @@ import type {
   AccountEntitlement,
   DynamicChallengeEvaluation,
   DynamicChallengePublic,
+  DynamicChallengeStats,
   DynamicHintRevealResponse,
   DynamicSolutionBreakdown,
   EvaluationResultStatus,
@@ -112,7 +113,136 @@ function normalizeEvaluationResponse(data: DynamicChallengeEvaluation): DynamicC
     gaveUp: Boolean(data.gaveUp),
     solutionBreakdown: normalizeSolutionBreakdown(data.solutionBreakdown),
     alreadySubmitted: Boolean(data.alreadySubmitted),
+    dynamicStats: normalizeDynamicStats(data.dynamicStats),
   };
+}
+
+function normalizeDynamicStats(raw: unknown): DynamicChallengeStats | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const obj = raw as Partial<DynamicChallengeStats>;
+  if (typeof obj.challengesAttempted !== 'number') return undefined;
+  return {
+    challengesAttempted: Math.max(0, Math.round(obj.challengesAttempted)),
+    challengesSolved: Math.max(0, Math.round(obj.challengesSolved ?? 0)),
+    totalPoints: Math.max(0, Math.round(obj.totalPoints ?? 0)),
+    averageScorePercent: Math.max(0, Math.min(100, Math.round(obj.averageScorePercent ?? 0))),
+    evaluatedSessionsCount:
+      typeof obj.evaluatedSessionsCount === 'number'
+        ? Math.max(0, Math.round(obj.evaluatedSessionsCount))
+        : undefined,
+    updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : undefined,
+  };
+}
+
+export const EMPTY_DYNAMIC_STATS: DynamicChallengeStats = {
+  challengesAttempted: 0,
+  challengesSolved: 0,
+  totalPoints: 0,
+  averageScorePercent: 0,
+  evaluatedSessionsCount: 0,
+};
+
+const DYNAMIC_LEDGER_STORAGE_KEY = 'breachroom_dynamic_ledger_v1';
+
+interface LocalSessionLedgerEntry {
+  attempted: boolean;
+  solved: boolean;
+  evaluated: boolean;
+  bestScorePercent: number;
+  bestScore: number;
+}
+
+function readDynamicLedger(): Record<string, LocalSessionLedgerEntry> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(DYNAMIC_LEDGER_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, LocalSessionLedgerEntry>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+function summarizeDynamicLedger(ledger: Record<string, LocalSessionLedgerEntry>): DynamicChallengeStats {
+  const entries = Object.values(ledger);
+  let challengesAttempted = 0;
+  let challengesSolved = 0;
+  let totalPoints = 0;
+  let evaluatedSessionsCount = 0;
+  let scorePercentSum = 0;
+
+  for (const item of entries) {
+    if (item.attempted) challengesAttempted += 1;
+    if (item.solved) challengesSolved += 1;
+    totalPoints += Math.max(0, Math.round(item.bestScore || 0));
+    if (item.evaluated) {
+      evaluatedSessionsCount += 1;
+      scorePercentSum += Math.max(0, Math.min(100, Math.round(item.bestScorePercent || 0)));
+    }
+  }
+
+  return {
+    challengesAttempted,
+    challengesSolved,
+    totalPoints,
+    averageScorePercent:
+      evaluatedSessionsCount > 0 ? Math.round(scorePercentSum / evaluatedSessionsCount) : 0,
+    evaluatedSessionsCount,
+  };
+}
+
+export function loadLocalDynamicStats(): DynamicChallengeStats {
+  return summarizeDynamicLedger(readDynamicLedger());
+}
+
+export function recordLocalDynamicStats(
+  evaluation: DynamicChallengeEvaluation
+): DynamicChallengeStats {
+  const ledger = readDynamicLedger();
+  const prev = ledger[evaluation.sessionId] ?? {
+    attempted: false,
+    solved: false,
+    evaluated: false,
+    bestScorePercent: 0,
+    bestScore: 0,
+  };
+  const next: LocalSessionLedgerEntry = {
+    attempted: true,
+    solved: prev.solved || Boolean(evaluation.correct),
+    evaluated: prev.evaluated || !evaluation.gaveUp,
+    bestScorePercent: Math.max(
+      prev.bestScorePercent,
+      typeof evaluation.scorePercent === 'number' ? evaluation.scorePercent : 0
+    ),
+    bestScore: Math.max(prev.bestScore, typeof evaluation.score === 'number' ? evaluation.score : 0),
+  };
+  ledger[evaluation.sessionId] = next;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(DYNAMIC_LEDGER_STORAGE_KEY, JSON.stringify(ledger));
+    } catch {
+      // Ignore storage quota issues cleanly
+    }
+  }
+  return summarizeDynamicLedger(ledger);
+}
+
+export async function fetchDynamicStats(
+  idToken?: string | null
+): Promise<DynamicChallengeStats> {
+  const response = await fetch('/api/dynamic-challenges/stats', {
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+  });
+  const data = (await response.json().catch(() => ({}))) as Partial<DynamicChallengeStats> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || 'Unable to load dynamic challenge statistics.');
+  }
+  return normalizeDynamicStats(data) ?? EMPTY_DYNAMIC_STATS;
 }
 
 export async function fetchAccountEntitlements(

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowRight,
   BookOpen,
   CheckCircle2,
   Clock,
   Compass,
   FileSearch,
   FileText,
-  Flag,
   Lightbulb,
   ListChecks,
   Loader2,
@@ -29,12 +29,18 @@ import type {
   Difficulty,
   DynamicChallengeEvaluation,
   DynamicChallengePublic,
+  DynamicChallengeStats,
+  DynamicSessionDraft,
   EvaluationResultStatus,
 } from '../types/game';
 import {
+  EMPTY_DYNAMIC_STATS,
   fetchAccountEntitlements,
+  fetchDynamicStats,
   generateDynamicChallenge,
   giveUpDynamicChallenge,
+  loadLocalDynamicStats,
+  recordLocalDynamicStats,
   revealDynamicChallengeHint,
   submitDynamicChallengeAnswer,
 } from '../utils/dynamicChallenges';
@@ -56,16 +62,30 @@ const DOMAIN_OPTIONS = [
   'Supply Chain Security',
 ];
 
+export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
+  difficulty: 'Easy',
+  selectedDomain: 'Any Domain',
+  challenge: null,
+  answer: '',
+  evaluation: null,
+  elapsedSeconds: 0,
+};
+
 interface Props {
   muted: boolean;
   onToggleMute: () => void;
   onBackHome: () => void;
+  onSwitchToCampaign?: () => void;
   onRequestSignIn: () => void;
+  draft?: DynamicSessionDraft;
+  onDraftChange?: React.Dispatch<React.SetStateAction<DynamicSessionDraft>>;
+  stats?: DynamicChallengeStats;
+  onStatsChange?: (stats: DynamicChallengeStats) => void;
 }
 
 function getResultMeta(
   status: EvaluationResultStatus,
-  gaveUp: boolean
+  solutionViewed: boolean
 ): {
   label: string;
   headline: string;
@@ -87,7 +107,9 @@ function getResultMeta(
   if (status === 'partially_correct') {
     return {
       label: 'Partially Correct',
-      headline: gaveUp ? 'Challenge Ended — Partial Progress' : 'Partial Assessment — Revision Available',
+      headline: solutionViewed
+        ? 'Partial Credit — Solution Guide Reviewed'
+        : 'Partial Assessment — Revision Available',
       borderClass: 'border-amber-700/70',
       badgeClass: 'bg-amber-500/20 border-amber-500/50 text-amber-300',
       iconBoxClass: 'bg-amber-500/20 border-amber-500/50 text-amber-400',
@@ -96,7 +118,9 @@ function getResultMeta(
   }
   return {
     label: 'Incorrect',
-    headline: gaveUp ? 'Challenge Ended — Solution Revealed' : 'Incorrect Assessment — Review & Retry',
+    headline: solutionViewed
+      ? 'Solution Guide Reviewed'
+      : 'Needs Further Investigation — Review & Retry',
     borderClass: 'border-rose-700/70',
     badgeClass: 'bg-rose-500/20 border-rose-500/50 text-rose-300',
     iconBoxClass: 'bg-rose-500/20 border-rose-500/50 text-rose-400',
@@ -108,26 +132,36 @@ export function DynamicChallengeWorkspace({
   muted,
   onToggleMute,
   onBackHome,
+  onSwitchToCampaign,
   onRequestSignIn,
+  draft,
+  onDraftChange,
+  stats,
+  onStatsChange,
 }: Props) {
   const { user, getFreshToken } = useAuth();
-  const [difficulty, setDifficulty] = useState<Difficulty>('Easy');
-  const [selectedDomain, setSelectedDomain] = useState<string>('Any Domain');
-  const [challenge, setChallenge] = useState<DynamicChallengePublic | null>(null);
+  const [uncontrolledDraft, setUncontrolledDraft] = useState<DynamicSessionDraft>(
+    INITIAL_DYNAMIC_DRAFT
+  );
+  const [uncontrolledStats, setUncontrolledStats] = useState<DynamicChallengeStats>(() =>
+    loadLocalDynamicStats()
+  );
+
+  const activeDraft = draft ?? uncontrolledDraft;
+  const setActiveDraft = onDraftChange ?? setUncontrolledDraft;
+  const dynamicStats = stats ?? uncontrolledStats;
+  const setDynamicStats = onStatsChange ?? setUncontrolledStats;
+
+  const { difficulty, selectedDomain, challenge, answer, evaluation, elapsedSeconds } = activeDraft;
+
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
-
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [revealingHint, setRevealingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
-  const [answer, setAnswer] = useState('');
   const [submitting, setSubmitting] = useState(false);
-  const [givingUp, setGivingUp] = useState(false);
+  const [viewingSolution, setViewingSolution] = useState(false);
+  const [confirmViewSolution, setConfirmViewSolution] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [evaluation, setEvaluation] = useState<DynamicChallengeEvaluation | null>(null);
-  const [solvedCurrentSession, setSolvedCurrentSession] = useState(false);
-  const [sessionPointsTotal, setSessionPointsTotal] = useState(0);
-  const [challengesCompleted, setChallengesCompleted] = useState(0);
   const [entitlement, setEntitlement] = useState<AccountEntitlement | null>(null);
 
   const evaluationRef = useRef<HTMLDivElement | null>(null);
@@ -137,27 +171,39 @@ export function DynamicChallengeWorkspace({
       (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false)
   );
 
-  const refreshEntitlements = useCallback(async () => {
+  const refreshDynamicMetadata = useCallback(async () => {
     try {
       const token = await getFreshToken();
-      const info = await fetchAccountEntitlements(token);
-      setEntitlement(info);
+      const [entResult, statsResult] = await Promise.allSettled([
+        fetchAccountEntitlements(token),
+        fetchDynamicStats(token),
+      ]);
+      if (entResult.status === 'fulfilled') {
+        setEntitlement(entResult.value);
+      }
+      if (statsResult.status === 'fulfilled') {
+        setDynamicStats(statsResult.value);
+      } else {
+        setDynamicStats(loadLocalDynamicStats());
+      }
     } catch {
-      // Non-blocking quota preview
+      // Non-blocking quota & stats fetch
     }
-  }, [getFreshToken]);
+  }, [getFreshToken, setDynamicStats]);
 
   useEffect(() => {
-    void refreshEntitlements();
-  }, [refreshEntitlements, user?.uid]);
+    void refreshDynamicMetadata();
+  }, [refreshDynamicMetadata, user?.uid]);
 
   useEffect(() => {
     if (!challenge || isCompleted) return;
     const timer = window.setInterval(() => {
-      setElapsedSeconds((s) => s + 1);
+      setActiveDraft((prev) =>
+        prev.challenge ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 } : prev
+      );
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [challenge, isCompleted]);
+  }, [challenge?.sessionId, isCompleted, setActiveDraft]);
 
   const scrollToEvaluation = () => {
     window.setTimeout(() => {
@@ -180,10 +226,7 @@ export function DynamicChallengeWorkspace({
     setGenError(null);
     setHintError(null);
     setSubmitError(null);
-    setEvaluation(null);
-    setSolvedCurrentSession(false);
-    setAnswer('');
-    setElapsedSeconds(0);
+    setConfirmViewSolution(false);
 
     try {
       const token = await getFreshToken();
@@ -194,8 +237,14 @@ export function DynamicChallengeWorkspace({
         },
         token
       );
-      setChallenge(next);
-      void refreshEntitlements();
+      setActiveDraft((prev) => ({
+        ...prev,
+        challenge: next,
+        answer: '',
+        evaluation: null,
+        elapsedSeconds: 0,
+      }));
+      void refreshDynamicMetadata();
     } catch (err) {
       soundFX.error();
       setGenError(
@@ -217,12 +266,15 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       const res = await revealDynamicChallengeHint(challenge.sessionId, token);
       soundFX.hint();
-      setChallenge((prev) =>
-        prev
+      setActiveDraft((prev) =>
+        prev.challenge
           ? {
               ...prev,
-              hintsRevealed: res.hintsRevealed,
-              revealedHints: res.revealedHints,
+              challenge: {
+                ...prev.challenge,
+                hintsRevealed: res.hintsRevealed,
+                revealedHints: res.revealedHints,
+              },
             }
           : prev
       );
@@ -235,7 +287,7 @@ export function DynamicChallengeWorkspace({
   };
 
   const performSubmit = async () => {
-    if (!challenge || isCompleted || submitting || givingUp) return;
+    if (!challenge || isCompleted || submitting || viewingSolution) return;
     const trimmed = answer.trim();
     if (!trimmed) {
       soundFX.error();
@@ -246,6 +298,7 @@ export function DynamicChallengeWorkspace({
     soundFX.click();
     setSubmitting(true);
     setSubmitError(null);
+    setConfirmViewSolution(false);
 
     try {
       const token = await getFreshToken();
@@ -254,24 +307,25 @@ export function DynamicChallengeWorkspace({
         { answer: trimmed },
         token
       );
-      setEvaluation(result);
-      setChallenge((prev) =>
-        prev
+      setActiveDraft((prev) => ({
+        ...prev,
+        evaluation: result,
+        challenge: prev.challenge
           ? {
-              ...prev,
-              attemptsUsed: result.attemptsUsed ?? (prev.attemptsUsed ?? 0) + 1,
-              maxAttempts: result.maxAttempts ?? prev.maxAttempts ?? 3,
+              ...prev.challenge,
+              attemptsUsed: result.attemptsUsed ?? (prev.challenge.attemptsUsed ?? 0) + 1,
+              maxAttempts: result.maxAttempts ?? prev.challenge.maxAttempts ?? 3,
               attemptsRemaining: result.attemptsRemaining ?? 0,
             }
-          : prev
-      );
-      if (!result.alreadySubmitted && result.pointsAwarded > 0) {
-        setSessionPointsTotal((prev) => prev + result.pointsAwarded);
+          : prev.challenge,
+      }));
+
+      if (result.dynamicStats) {
+        setDynamicStats(result.dynamicStats);
+      } else {
+        setDynamicStats(recordLocalDynamicStats(result));
       }
-      if (!solvedCurrentSession && (result.correct || (!result.alreadySubmitted && result.pointsAwarded > 0 && result.completed))) {
-        setSolvedCurrentSession(true);
-        setChallengesCompleted((prev) => prev + 1);
-      }
+
       if (result.correct) {
         soundFX.unlock();
       } else {
@@ -295,26 +349,35 @@ export function DynamicChallengeWorkspace({
     await performSubmit();
   };
 
-  const handleGiveUp = async () => {
-    if (!challenge || isCompleted || submitting || givingUp) return;
+  const handleConfirmViewSolution = async () => {
+    if (!challenge || isCompleted || submitting || viewingSolution) return;
     soundFX.click();
-    setGivingUp(true);
+    setConfirmViewSolution(false);
+    setViewingSolution(true);
     setSubmitError(null);
 
     try {
       const token = await getFreshToken();
       const result = await giveUpDynamicChallenge(challenge.sessionId, token);
-      setEvaluation(result);
-      setChallenge((prev) =>
-        prev
+      setActiveDraft((prev) => ({
+        ...prev,
+        evaluation: result,
+        challenge: prev.challenge
           ? {
-              ...prev,
-              attemptsUsed: result.attemptsUsed ?? prev.attemptsUsed ?? 0,
-              maxAttempts: result.maxAttempts ?? prev.maxAttempts ?? 3,
+              ...prev.challenge,
+              attemptsUsed: result.attemptsUsed ?? prev.challenge.attemptsUsed ?? 0,
+              maxAttempts: result.maxAttempts ?? prev.challenge.maxAttempts ?? 3,
               attemptsRemaining: 0,
             }
-          : prev
-      );
+          : prev.challenge,
+      }));
+
+      if (result.dynamicStats) {
+        setDynamicStats(result.dynamicStats);
+      } else {
+        setDynamicStats(recordLocalDynamicStats(result));
+      }
+
       soundFX.hint();
       scrollToEvaluation();
     } catch (err) {
@@ -322,10 +385,10 @@ export function DynamicChallengeWorkspace({
       setSubmitError(
         err instanceof Error
           ? err.message
-          : 'Unable to end the challenge and load the official solution right now. Please try again.'
+          : 'Unable to load the technical solution right now. Please try again.'
       );
     } finally {
-      setGivingUp(false);
+      setViewingSolution(false);
     }
   };
 
@@ -356,32 +419,50 @@ export function DynamicChallengeWorkspace({
   const recommendedNextSteps = evaluation?.recommendedNextSteps ?? [];
   const solutionBreakdown = isCompleted ? evaluation?.solutionBreakdown ?? null : null;
 
+  const safeStats = dynamicStats ?? EMPTY_DYNAMIC_STATS;
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-800">
-        <div className="space-y-1">
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              onBackHome();
-            }}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors mb-1"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Mode Selection
-          </button>
+        <div className="space-y-1.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                onBackHome();
+              }}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Home
+            </button>
+
+            {onSwitchToCampaign && (
+              <>
+                <span className="text-slate-700" aria-hidden="true">|</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    onSwitchToCampaign();
+                  }}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors"
+                >
+                  Switch to Campaign Mode
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span className="text-sky-400 font-semibold">Dynamic Challenge Mode</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              {challengesCompleted} solved · {(sessionPointsTotal ?? 0).toLocaleString()} session pts
-            </span>
             {entitlement && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-300">
-                  {entitlement.tier.toUpperCase()} ({Math.max(0, entitlement.dailyLimit - entitlement.dailyUsed)}/{entitlement.dailyLimit} left today)
+                  {entitlement.tier.toUpperCase()} Quota: {Math.max(0, entitlement.dailyLimit - entitlement.dailyUsed)} / {entitlement.dailyLimit} available today
                 </span>
               </>
             )}
@@ -434,11 +515,41 @@ export function DynamicChallengeWorkspace({
         </div>
       </div>
 
+      <section
+        aria-label="Dynamic Challenge Mode Scorecard"
+        className="grid grid-cols-2 lg:grid-cols-4 gap-4 bg-slate-900/80 border border-slate-800 rounded-xl p-5"
+      >
+        <div className="space-y-1">
+          <p className="text-xs text-slate-400">Challenges Attempted</p>
+          <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
+            {safeStats.challengesAttempted}
+          </p>
+        </div>
+        <div className="space-y-1">
+          <p className="text-xs text-slate-400">Challenges Solved</p>
+          <p className="text-2xl font-bold font-mono text-emerald-400 tabular-nums">
+            {safeStats.challengesSolved}
+          </p>
+        </div>
+        <div className="space-y-1">
+          <p className="text-xs text-slate-400">Dynamic Challenge Points</p>
+          <p className="text-2xl font-bold font-mono text-sky-400 tabular-nums">
+            {safeStats.totalPoints.toLocaleString()}
+          </p>
+        </div>
+        <div className="space-y-1">
+          <p className="text-xs text-slate-400">Average Evaluation Score</p>
+          <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
+            {safeStats.averageScorePercent}%
+          </p>
+        </div>
+      </section>
+
       <section className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-4">
           <div className="space-y-1.5">
             <span className="block text-xs font-medium text-slate-400">Difficulty</span>
-            <div className="flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
               {DIFFICULTIES.map((level) => {
                 const locked =
                   entitlement && !entitlement.allowedDifficulties.includes(level);
@@ -449,7 +560,7 @@ export function DynamicChallengeWorkspace({
                     disabled={generating}
                     onClick={() => {
                       soundFX.click();
-                      setDifficulty(level);
+                      setActiveDraft((prev) => ({ ...prev, difficulty: level }));
                     }}
                     className={`inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                       difficulty === level
@@ -469,13 +580,15 @@ export function DynamicChallengeWorkspace({
 
           <div className="space-y-1.5 min-w-[220px]">
             <label htmlFor="dynamic-domain-select" className="block text-xs font-medium text-slate-400">
-              Focus Domain
+              Cybersecurity Domain
             </label>
             <select
               id="dynamic-domain-select"
               value={selectedDomain}
               disabled={generating}
-              onChange={(e) => setSelectedDomain(e.target.value)}
+              onChange={(e) =>
+                setActiveDraft((prev) => ({ ...prev, selectedDomain: e.target.value }))
+              }
               className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-200 focus:border-sky-500"
             >
               {DOMAIN_OPTIONS.map((dom) => (
@@ -507,12 +620,12 @@ export function DynamicChallengeWorkspace({
             {generating ? (
               <>
                 <Loader2 className="w-4 h-4 animate-spin" />
-                Generating Scenario...
+                Generating Challenge...
               </>
             ) : (
               <>
                 <RefreshCw className="w-4 h-4" />
-                {challenge ? 'Start Another Challenge' : 'Generate Scenario'}
+                Generate Challenge
               </>
             )}
           </button>
@@ -522,7 +635,7 @@ export function DynamicChallengeWorkspace({
       {!user && (
         <div className="bg-slate-900/60 border border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
           <span>
-            Guest preview includes Easy &amp; Medium dynamic scenarios ({entitlement?.dailyLimit ?? 2}/day). Sign in for Hard/Expert labs and higher quotas.
+            Guest access includes Easy &amp; Medium dynamic scenarios ({entitlement?.dailyLimit ?? 2}/day). Sign in for Hard and Expert challenges with higher daily quotas.
           </span>
           <button
             type="button"
@@ -582,7 +695,7 @@ export function DynamicChallengeWorkspace({
           <Sparkles className="w-8 h-8 text-sky-400 mx-auto" />
           <h2 className="text-lg font-semibold text-slate-100">Ready for a Fresh Investigation</h2>
           <p className="text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
-            Every Dynamic Challenge creates a unique security incident with forensic artifacts and server-side evaluation. Select your difficulty above and click <span className="text-slate-200 font-medium">Generate Scenario</span> to begin.
+            Every Dynamic Challenge creates a unique security incident with forensic artifacts and server-side evaluation. Select your difficulty and cybersecurity domain above, then click <span className="text-slate-200 font-medium">Generate Challenge</span> to begin.
           </p>
         </div>
       )}
@@ -600,8 +713,8 @@ export function DynamicChallengeWorkspace({
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums text-slate-300">
               {isCompleted
-                ? `Attempts: ${attemptsUsed}/${maxAttempts} (Ended)`
-                : `Attempts left: ${attemptsRemaining}/${maxAttempts}`}
+                ? `Attempts used: ${attemptsUsed}/${maxAttempts} · Completed`
+                : `Attempts remaining: ${attemptsRemaining}/${maxAttempts}`}
             </span>
           </div>
 
@@ -691,10 +804,11 @@ export function DynamicChallengeWorkspace({
               id="dynamic-answer-input"
               rows={5}
               maxLength={4000}
-              disabled={submitting || givingUp || isCompleted}
+              disabled={submitting || viewingSolution || isCompleted}
               value={answer}
               onChange={(e) => {
-                setAnswer(e.target.value);
+                const nextValue = e.target.value;
+                setActiveDraft((prev) => ({ ...prev, answer: nextValue }));
                 if (submitError) setSubmitError(null);
               }}
               placeholder="Explain the root cause, cite specific indicators from the evidence above, and state the exact remediation steps..."
@@ -716,7 +830,7 @@ export function DynamicChallengeWorkspace({
                     onClick={() => {
                       void performSubmit();
                     }}
-                    disabled={submitting || givingUp}
+                    disabled={submitting || viewingSolution}
                     className="px-3 py-1.5 text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-end sm:self-center"
                   >
                     Retry Evaluation
@@ -725,10 +839,45 @@ export function DynamicChallengeWorkspace({
               </div>
             )}
 
+            {confirmViewSolution && !isCompleted && (
+              <div
+                role="dialog"
+                aria-label="Confirm viewing solution"
+                className="p-4 rounded-lg border border-amber-700/70 bg-amber-950/25 space-y-3"
+              >
+                <p className="text-xs text-amber-100 leading-relaxed">
+                  Viewing the solution will end this challenge. You can review the full technical explanation and start a new challenge afterward.
+                </p>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setConfirmViewSolution(false);
+                    }}
+                    disabled={viewingSolution}
+                    className="px-3.5 py-1.5 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Keep Investigating
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void handleConfirmViewSolution();
+                    }}
+                    disabled={viewingSolution}
+                    className="px-3.5 py-1.5 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Confirm &amp; View Solution
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-slate-400">
                 {isCompleted
-                  ? 'Challenge session completed. Generate another challenge to keep practicing.'
+                  ? 'Challenge review complete. Generate a new challenge whenever you are ready to continue practicing.'
                   : 'Answers and hint deductions are evaluated strictly on the server against the original scenario rubric.'}
               </p>
 
@@ -736,19 +885,22 @@ export function DynamicChallengeWorkspace({
                 {!isCompleted && (
                   <button
                     type="button"
-                    onClick={handleGiveUp}
-                    disabled={submitting || givingUp}
+                    onClick={() => {
+                      soundFX.click();
+                      setConfirmViewSolution(true);
+                    }}
+                    disabled={submitting || viewingSolution || confirmViewSolution}
                     className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
-                    {givingUp ? (
+                    {viewingSolution ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                        Revealing Solution...
+                        Loading Solution...
                       </>
                     ) : (
                       <>
-                        <Flag className="w-3.5 h-3.5 text-amber-400" />
-                        Give Up &amp; View Solution
+                        <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+                        View Solution
                       </>
                     )}
                   </button>
@@ -756,7 +908,7 @@ export function DynamicChallengeWorkspace({
 
                 <button
                   type="submit"
-                  disabled={submitting || givingUp || isCompleted || answer.trim().length === 0}
+                  disabled={submitting || viewingSolution || isCompleted || answer.trim().length === 0}
                   className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   {submitting ? (
@@ -775,7 +927,7 @@ export function DynamicChallengeWorkspace({
             </div>
           </form>
 
-          {(submitting || givingUp) && (
+          {(submitting || viewingSolution) && (
             <div
               role="status"
               aria-live="polite"
@@ -784,12 +936,12 @@ export function DynamicChallengeWorkspace({
               <Loader2 className="w-6 h-6 text-sky-400 animate-spin shrink-0" />
               <div className="space-y-1">
                 <p className="text-sm font-semibold text-slate-100">
-                  {givingUp
-                    ? 'Closing active attempt and loading the official technical debrief...'
+                  {viewingSolution
+                    ? 'Loading the official solution guide and technical explanation...'
                     : 'Grading your submission against the original scenario rubric...'}
                 </p>
                 <p className="text-xs text-slate-400">
-                  {givingUp
+                  {viewingSolution
                     ? 'Retrieving the verified solution, key forensic evidence, and defensive guidance.'
                     : 'Analyzing technical accuracy, missed evidence, score breakdown, and tailored next steps.'}
                 </p>
@@ -833,7 +985,7 @@ export function DynamicChallengeWorkspace({
                 <div className="text-left sm:text-right space-y-0.5">
                   <p className="text-xs text-slate-400">
                     {evaluation.alreadySubmitted
-                      ? 'Final Recorded Score (Repeat Blocked)'
+                      ? 'Final Recorded Score'
                       : evaluation.hintPenalty > 0
                       ? `Score (-${evaluation.hintPenalty} hint penalty)`
                       : 'Score'}
@@ -858,7 +1010,7 @@ export function DynamicChallengeWorkspace({
               {evaluation.canRetry && (
                 <div className="bg-sky-950/30 border border-sky-800/60 rounded-lg p-3.5 text-xs text-sky-200 leading-relaxed">
                   You have <span className="font-semibold font-mono">{attemptsRemaining}</span> attempt
-                  {attemptsRemaining === 1 ? '' : 's'} remaining. Use the feedback below to refine your answer above without spoiling the full solution, or click <span className="font-semibold">Give Up &amp; View Solution</span> to end early.
+                  {attemptsRemaining === 1 ? '' : 's'} remaining. Use the feedback below to refine your answer above, or select <span className="font-semibold">View Solution</span> to study the full technical walkthrough.
                 </div>
               )}
 

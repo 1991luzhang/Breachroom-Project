@@ -228,6 +228,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /dynamicStats/{subjectId} {
+      allow read, write: if false;
+    }
+
     match /campaignSessions/{sessionId} {
       allow read, write: if false;
     }

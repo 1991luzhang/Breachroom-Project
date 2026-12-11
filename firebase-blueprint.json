@@ -134,6 +134,21 @@
       },
       "required": ["sessionId", "ownerId", "status", "hintsRevealed", "expiresAt"]
     },
+    "DynamicChallengeStats": {
+      "title": "DynamicChallengeStats",
+      "description": "Server-only aggregate Dynamic Challenge Mode statistics per actor.",
+      "type": "object",
+      "properties": {
+        "challengesAttempted": { "type": "integer" },
+        "challengesSolved": { "type": "integer" },
+        "totalPoints": { "type": "integer" },
+        "averageScorePercent": { "type": "integer" },
+        "evaluatedSessionsCount": { "type": "integer" },
+        "totalScorePercentSum": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["challengesAttempted", "challengesSolved", "totalPoints", "averageScorePercent", "updatedAt"]
+    },
     "CampaignSession": {
       "title": "CampaignSession",
       "description": "Server-only campaign puzzle session tracking authoritative start time, hints, mistakes, and single-use completion state.",
@@ -227,6 +242,10 @@
     "/dynamicSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/DynamicChallengeSession" },
       "description": "Server-only dynamic challenge sessions (no client access)."
+    },
+    "/dynamicStats/{subjectId}": {
+      "schema": { "$ref": "#/entities/DynamicChallengeStats" },
+      "description": "Server-only Dynamic Challenge Mode statistics (no client access)."
     },
     "/campaignSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/CampaignSession" },

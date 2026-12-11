@@ -104,9 +104,9 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
             <ShieldCheck className="w-3.5 h-3.5" />
             <span>Server-Verified Campaign Rankings</span>
           </div>
-          <h1 className="text-3xl font-bold text-slate-100">Global Leaderboard</h1>
+          <h2 className="text-2xl sm:text-3xl font-bold text-slate-100">Campaign Leaderboard</h2>
           <p className="text-sm text-slate-400">
-            Rankings are calculated server-side from verified account completions—sorted by rooms cleared, cumulative score, and fastest total escape time.
+            Rankings are calculated server-side from verified campaign completions—sorted by rooms cleared, cumulative score, and fastest total escape time.
           </p>
         </div>
 
@@ -141,8 +141,8 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
             <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{formatTime(stats.totalTimeSeconds)}</p>
           </div>
           <div>
-            <p className="text-xs text-slate-400">Achievements</p>
-            <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{stats.achievementsUnlocked} / 12</p>
+            <p className="text-xs text-slate-400">Hints Used</p>
+            <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{stats.hintsUsed}</p>
           </div>
         </div>
 
@@ -218,7 +218,6 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
                   <th className="py-3 px-4 font-medium">Score</th>
                   <th className="py-3 px-4 font-medium">Time</th>
                   <th className="py-3 px-4 font-medium">Hints</th>
-                  <th className="py-3 px-4 font-medium">Badges</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -248,9 +247,6 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
                         {formatTime(entry.totalTimeSeconds)}
                       </td>
                       <td className="py-3 px-4 font-mono text-slate-400 tabular-nums">{entry.hintsUsed}</td>
-                      <td className="py-3 px-4 font-mono text-slate-300 tabular-nums">
-                        {entry.achievementsUnlocked} / 12
-                      </td>
                     </tr>
                   );
                 })}

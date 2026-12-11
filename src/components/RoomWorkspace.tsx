@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  Award,
   CheckCircle2,
   Clock,
   Lightbulb,
@@ -289,7 +288,7 @@ export function RoomWorkspace({
             className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors mb-1"
           >
             <ArrowLeft className="w-3.5 h-3.5" />
-            All Escape Rooms
+            Back to Campaign
           </button>
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span className="text-sky-400 font-semibold">Room {String(room.id).padStart(2, '0')}</span>
@@ -451,16 +450,6 @@ export function RoomWorkspace({
             </div>
           </div>
 
-          {solvedSummary.newAchievements.length > 0 && (
-            <div className="p-4 bg-sky-950/30 border border-sky-800/60 rounded-lg flex items-center gap-3">
-              <Award className="w-5 h-5 text-sky-400 shrink-0" />
-              <div className="text-sm text-sky-100">
-                <span className="font-semibold">Achievement Unlocked: </span>
-                <span>{solvedSummary.newAchievements.join(', ')}</span>
-              </div>
-            </div>
-          )}
-
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
             <button
               type="button"
@@ -476,7 +465,7 @@ export function RoomWorkspace({
                 onClick={onOpenLeaderboard}
                 className="px-4 py-2.5 text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Global Leaderboard
+                Campaign Leaderboard
               </button>
               {room.id < 10 && (
                 <button

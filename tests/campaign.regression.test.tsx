@@ -238,12 +238,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
+    expect(screen.getByText('Choose your training mode.')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
     expect(screen.getAllByText('Dynamic Challenge Mode').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByRole('button', { name: 'Clear Previous' }).length).toBeGreaterThanOrEqual(8);
+    expect(screen.getByRole('button', { name: 'Enter Campaign Mode' })).toBeInTheDocument();
 
-    // Solve Room 01 inside App and verify Room 02 unlocks & achievement awards
-    fireEvent.click(screen.getByRole('button', { name: 'Enter Room 01' }));
+    // Enter Campaign Mode, solve Room 01 inside App and verify Room 02 unlocks
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
     fireEvent.click(screen.getByText('Q4 Direct Deposit Statement Available'));
@@ -258,9 +260,9 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.getByRole('button', { name: /Next Room/ })).toBeInTheDocument();
 
     // Switch cleanly to Dynamic Mode without affecting Campaign progress
-    fireEvent.click(screen.getByRole('button', { name: 'All Escape Rooms' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
     expect(screen.getByText('1 / 10')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Launch Dynamic Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Switch to Dynamic Mode' }));
     expect(screen.getByText('AI-Generated Incident Lab')).toBeInTheDocument();
   });
 
@@ -316,60 +318,36 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate Scenario' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
     expect(await screen.findByText('Resilient Payload Test')).toBeInTheDocument();
     expect(screen.getByText(/Max 1,000 pts/)).toBeInTheDocument();
   });
 
-  it('reconciles achievements from pre-existing localStorage progress so Dashboard displays the unlocked count instead of 0', () => {
-    window.localStorage.setItem(
-      'breachroom_progress_v1',
-      JSON.stringify({
-        playerId: 'op_test_legacy',
-        callsign: 'TestAnalyst',
-        completedRooms: {
-          1: {
-            roomId: 1,
-            bestScore: 1180,
-            bestTimeSeconds: 30,
-            hintsUsed: 0,
-            attempts: 1,
-            completedAt: '2026-12-10T00:00:00.000Z',
-            verified: false,
-          },
-        },
-        unlockedAchievements: [],
-        readIntelIds: [],
-        muted: true,
-      })
-    );
-
+  it('renders the redesigned Landing Page with only Campaign Mode and Dynamic Challenge Mode options', () => {
     render(
       <AuthProvider>
         <App />
       </AuthProvider>
     );
 
-    const achievementsCard = screen.getByText('Achievements', { selector: 'p' }).parentElement;
-    expect(achievementsCard).toHaveTextContent(/^Achievements2$/);
-    expect(screen.queryByText('2 / 12')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getAllByRole('button', { name: 'Achievements' })[0]);
-    expect(screen.getByText('2 / 12 Unlocked (17%)')).toBeInTheDocument();
+    expect(screen.getByText('Choose your training mode.')).toBeInTheDocument();
+    expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
+    expect(screen.getByText('Dynamic Challenge Mode')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enter Campaign Mode' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enter Dynamic Challenge Mode' })).toBeInTheDocument();
   });
 
-  it('updates Dashboard Achievements counter dynamically from 0 after solving Room 01', () => {
+  it('updates Campaign Mode scorecard rooms completed dynamically after solving Room 01', () => {
     render(
       <AuthProvider>
         <App />
       </AuthProvider>
     );
 
-    const initialCard = screen.getByText('Achievements', { selector: 'p' }).parentElement;
-    expect(initialCard).toHaveTextContent(/^Achievements0$/);
-    expect(screen.queryByText('0 / 12')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign Mode' }));
+    expect(screen.getByText('0 / 10')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Enter Room 01' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
     fireEvent.click(screen.getByText('Q4 Direct Deposit Statement Available'));
@@ -380,10 +358,8 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'All Escape Rooms' }));
-    const updatedCard = screen.getByText('Achievements', { selector: 'p' }).parentElement;
-    // Sub-45s clear + Room 1 clear unlocks both first_breach and speedrunner
-    expect(updatedCard).toHaveTextContent(/^Achievements2$/);
+    fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
+    expect(screen.getByText('1 / 10')).toBeInTheDocument();
   });
 
   it('reconcilePlayerAchievements normalizes legacy titles and unlocks milestone, stealth, intel, and grand_escape badges', async () => {
@@ -546,7 +522,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate Scenario' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
     expect(await screen.findByText('IAM Metadata Leak')).toBeInTheDocument();
 
     const textarea = screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement;
@@ -594,7 +570,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     });
 
     expect(await screen.findByText('Result: Partially Correct')).toBeInTheDocument();
-    expect(screen.getByText('55%')).toBeInTheDocument();
+    expect(screen.getAllByText('55%')[0]).toBeInTheDocument();
     expect(screen.getByText('+550 pts earned')).toBeInTheDocument();
     expect(screen.getByText('What You Got Right')).toBeInTheDocument();
     expect(screen.getByText('Identified SSRF to 169.254.169.254')).toBeInTheDocument();
@@ -605,8 +581,13 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.queryByText(/Official Solution & Technical Debrief/)).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Revise & Resubmit' })).toBeEnabled();
 
-    // 3. Click Give Up & View Solution -> reveals full 5-part technical debrief
-    fireEvent.click(screen.getByRole('button', { name: /Give Up & View Solution/ }));
+    // 3. Click View Solution -> verify confirmation box appears, then click Confirm & View Solution
+    fireEvent.click(screen.getByRole('button', { name: /^View Solution$/ }));
+    expect(
+      screen.getByText(/Viewing the solution will end this challenge\. You can review the full technical explanation/)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm & View Solution' }));
     expect(await screen.findByText(/Official Solution & Technical Debrief/)).toBeInTheDocument();
     expect(
       screen.getByText('Block metadata IP in proxy allowlist and require IMDSv2 session tokens.')
