@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
+  ALL_DYNAMIC_DOMAINS,
   DIFFICULTY_METADATA,
   DYNAMIC_DOMAIN_CATEGORIES,
   getCategoryForDomain,
@@ -640,9 +641,18 @@ export function DynamicChallengeWorkspace({
               <>
                 <span aria-hidden="true">·</span>
                 <span className="font-mono tabular-nums text-slate-300">
-                  {entitlement.tier.toUpperCase()} Quota:{' '}
-                  {Math.max(0, entitlement.dailyLimit - entitlement.dailyUsed)} /{' '}
-                  {entitlement.dailyLimit} available today
+                  {entitlement.unlimitedQuota || entitlement.tier === 'developer' ? (
+                    <>
+                      {entitlement.tier.toUpperCase()} Quota:{' '}
+                      <span className="text-emerald-300 font-semibold">Unlimited</span>
+                    </>
+                  ) : (
+                    <>
+                      {entitlement.tier.toUpperCase()} Quota:{' '}
+                      {Math.max(0, (entitlement.dailyLimit ?? 0) - entitlement.dailyUsed)} /{' '}
+                      {entitlement.dailyLimit ?? 0} available today
+                    </>
+                  )}
                 </span>
               </>
             )}
@@ -857,7 +867,7 @@ export function DynamicChallengeWorkspace({
         <div className="pt-4 border-t border-slate-800/80 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium text-slate-400">
-              Domain Category &amp; Specialization (26 domains)
+              Domain Category &amp; Specialization ({ALL_DYNAMIC_DOMAINS.length} domains)
             </span>
             <span className="text-xs text-slate-400">
               {DIFFICULTY_METADATA[difficulty].summary}

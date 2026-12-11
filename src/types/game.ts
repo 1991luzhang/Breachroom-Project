@@ -188,7 +188,8 @@ export interface DynamicChallengePublic {
   attemptsUsed?: number;
   maxAttempts?: number;
   attemptsRemaining?: number;
-  quotaRemainingDaily?: number;
+  quotaRemainingDaily?: number | null;
+  unlimitedQuota?: boolean;
 }
 
 export interface DynamicHintRevealResponse {
@@ -274,12 +275,14 @@ export interface SubmitDynamicChallengeRequest {
 
 export interface AccountEntitlement {
   authenticated: boolean;
-  tier: 'guest' | 'free' | 'pro';
+  tier: 'guest' | 'free' | 'pro' | 'developer';
   status: 'active' | 'trialing' | 'past_due' | 'canceled' | 'expired';
+  unlimitedQuota?: boolean;
+  isDeveloper?: boolean;
   dailyUsed: number;
-  dailyLimit: number;
+  dailyLimit: number | null;
   monthlyUsed: number;
-  monthlyLimit: number;
+  monthlyLimit: number | null;
   allowedDifficulties: Difficulty[];
   currentPeriodEnd: string | null;
 }

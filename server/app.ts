@@ -9,6 +9,7 @@ import { type ChallengeDifficulty, resolveEffectiveEntitlement } from './entitle
 import {
   createGeminiGateway,
   type GeminiGateway,
+  GeminiValidationError,
   getUpstreamErrorDetails,
   type GlobalBudgetGuard,
   GlobalBudgetExceededError,
@@ -17,6 +18,7 @@ import {
   validateRequestedDomain,
 } from './gemini';
 import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logger';
+import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
 import {
   buildSessionSolutionBreakdown,
   type DynamicChallengeSession,
@@ -292,13 +294,20 @@ export async function createApp(deps: AppDependencies = {}) {
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
-      const effective = resolveEffectiveEntitlement(actor.uid, entRecord, config);
+      const effective = resolveEffectiveEntitlement(
+        actor.uid,
+        entRecord,
+        config,
+        req.authUser ?? null
+      );
       const quota = await store.getUsageQuota(actor.subjectKey);
 
       res.json({
         authenticated: Boolean(actor.uid),
         tier: effective.tier,
         status: effective.status,
+        unlimitedQuota: effective.unlimitedQuota,
+        isDeveloper: effective.isDeveloper,
         dailyUsed: quota.dailyCount,
         dailyLimit: effective.dailyLimit,
         monthlyUsed: quota.monthlyCount,
@@ -328,7 +337,7 @@ export async function createApp(deps: AppDependencies = {}) {
       const uid = req.authUser!.uid;
       const progress = await store.getUserProgress(uid);
       const entRecord = await store.getEntitlement(uid);
-      const entitlement = resolveEffectiveEntitlement(uid, entRecord, config);
+      const entitlement = resolveEffectiveEntitlement(uid, entRecord, config, req.authUser ?? null);
 
       res.json({
         progress: progress ?? {
@@ -697,7 +706,12 @@ export async function createApp(deps: AppDependencies = {}) {
 
       // Check tier entitlement & daily/monthly usage quota before invoking Gemini
       const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
-      const entitlement = resolveEffectiveEntitlement(actor.uid, entRecord, config);
+      const entitlement = resolveEffectiveEntitlement(
+        actor.uid,
+        entRecord,
+        config,
+        req.authUser ?? null
+      );
       if (!entitlement.allowedDifficulties.includes(typedDifficulty)) {
         res.status(403).json({
           error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
@@ -705,19 +719,27 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const quota = await store.checkAndConsumeGenerationQuota(
-        actor.subjectKey,
-        entitlement.dailyLimit,
-        entitlement.monthlyLimit,
-        config.maxDailyFailedGenerations
-      );
-      if (!quota.allowed) {
-        res.status(429).json({
-          error: actor.uid
-            ? quota.reason
-            : `${quota.reason} Sign in for a higher daily and monthly quota.`,
-        });
-        return;
+      let quota: { dailyUsed: number; dailyLimit: number } | null = null;
+      let consumedUserQuota = false;
+      if (!entitlement.unlimitedQuota) {
+        const dailyLimit = entitlement.dailyLimit ?? config.quotaFreeDaily;
+        const monthlyLimit = entitlement.monthlyLimit ?? config.quotaFreeMonthly;
+        const quotaResult = await store.checkAndConsumeGenerationQuota(
+          actor.subjectKey,
+          dailyLimit,
+          monthlyLimit,
+          config.maxDailyFailedGenerations
+        );
+        if (!quotaResult.allowed) {
+          res.status(429).json({
+            error: actor.uid
+              ? quotaResult.reason
+              : `${quotaResult.reason} Sign in for a higher daily and monthly quota.`,
+          });
+          return;
+        }
+        quota = { dailyUsed: quotaResult.dailyUsed, dailyLimit: quotaResult.dailyLimit };
+        consumedUserQuota = true;
       }
 
       let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
@@ -725,7 +747,9 @@ export async function createApp(deps: AppDependencies = {}) {
       if (!usingBuiltinGemini) {
         const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensGenerate);
         if (!globalQuota.allowed) {
-          await store.refundGenerationQuota(actor.subjectKey, { countAsFailure: false }).catch(() => {});
+          if (consumedUserQuota) {
+            await store.refundGenerationQuota(actor.subjectKey, { countAsFailure: false }).catch(() => {});
+          }
           res.status(429).json({ error: globalQuota.reason });
           return;
         }
@@ -821,7 +845,11 @@ export async function createApp(deps: AppDependencies = {}) {
           attemptsUsed: 0,
           maxAttempts: config.maxDynamicAttempts,
           attemptsRemaining: config.maxDynamicAttempts,
-          quotaRemainingDaily: Math.max(0, quota.dailyLimit - quota.dailyUsed),
+          quotaRemainingDaily:
+            entitlement.unlimitedQuota || !quota
+              ? null
+              : Math.max(0, quota.dailyLimit - quota.dailyUsed),
+          unlimitedQuota: entitlement.unlimitedQuota,
         });
       } catch (err) {
         if (manualReservation) {
@@ -833,8 +861,10 @@ export async function createApp(deps: AppDependencies = {}) {
             })
             .catch(() => {});
         }
-        const countAsFailure = !(err instanceof GlobalBudgetExceededError);
-        await store.refundGenerationQuota(actor.subjectKey, { countAsFailure }).catch(() => {});
+        if (consumedUserQuota) {
+          const countAsFailure = !(err instanceof GlobalBudgetExceededError);
+          await store.refundGenerationQuota(actor.subjectKey, { countAsFailure }).catch(() => {});
+        }
         const upstream = getUpstreamErrorDetails(err);
         logger.error('dynamic_generate_route_error', {
           requestId: req.requestId,
@@ -1009,16 +1039,26 @@ export async function createApp(deps: AppDependencies = {}) {
         });
       }
 
-      // Authoritative server-only scoring using server-tracked hintsRevealed (ignores client hintsUsed/score)
-      const clampedPercent = Number.isFinite(graded.scorePercent)
+      // Authoritative server-only rubric validation & scoring (ignores client hintsUsed/score and AI overall score contradictions)
+      const fallbackPercent = Number.isFinite(graded.scorePercent)
         ? Math.min(100, Math.max(0, Math.round(graded.scorePercent)))
         : graded.correct
         ? 100
         : 0;
-      const resultStatus: EvaluationResultStatus =
-        graded.resultStatus ??
-        (graded.correct ? 'correct' : clampedPercent >= 25 ? 'partially_correct' : 'incorrect');
-      const isCorrect = resultStatus === 'correct' || (graded.correct && resultStatus !== 'incorrect');
+      const authoritativeEval = computeAuthoritativeRubricEvaluation({
+        storedRubric: session.rubric,
+        rawBreakdown: graded.rubricBreakdown,
+        fallbackScorePercent: fallbackPercent,
+      });
+      if (!authoritativeEval.valid) {
+        throw new GeminiValidationError(
+          'Evaluator response did not match the stored grading rubric. Please try submitting again.'
+        );
+      }
+
+      const clampedPercent = authoritativeEval.scorePercent;
+      const resultStatus: EvaluationResultStatus = authoritativeEval.resultStatus;
+      const isCorrect = authoritativeEval.correct;
 
       const grossScore = Math.round((clampedPercent / 100) * session.maxScore);
       const hintPenalty = session.hintsRevealed * HINT_PENALTY_POINTS;
@@ -1058,7 +1098,7 @@ export async function createApp(deps: AppDependencies = {}) {
         session.evaluationCriteria,
         'Ensure containment preserves unaffected critical services.'
       );
-      const rubricBreakdown = graded.rubricBreakdown?.map((item) => ({
+      const rubricBreakdown = authoritativeEval.rubricBreakdown?.map((item) => ({
         ...item,
         rationale: scrubPrivateCriteriaLeak(
           item.rationale,

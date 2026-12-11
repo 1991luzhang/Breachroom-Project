@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
+const DEFAULT_DEVELOPER_EMAILS = ['1991luzhang@gmail.com'];
 
 export interface ServerConfig {
   port: number;
@@ -12,6 +13,9 @@ export interface ServerConfig {
   isProduction: boolean;
   geminiApiKey: string;
   geminiModel: string;
+  geminiModelGenerate: string;
+  geminiModelReview: string;
+  geminiModelEvaluate: string;
   geminiTimeoutMs: number;
   gradingLockTtlMs: number;
   maxConcurrentGemini: number;
@@ -49,6 +53,7 @@ export interface ServerConfig {
   multiInstance: boolean;
   metricsToken: string;
   adminEmails: string[];
+  developerEmails: string[];
   firebaseProjectId: string;
   firebaseDatabaseId: string;
   firestoreAdminEnabled: boolean;
@@ -110,6 +115,31 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
   const adminEmails = rawAdmins
     ? rawAdmins.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
     : [];
+  const developerEmails =
+    process.env.DEVELOPER_EMAILS === undefined
+      ? [...DEFAULT_DEVELOPER_EMAILS]
+      : Array.from(
+          new Set(
+            process.env.DEVELOPER_EMAILS.split(',')
+              .map((e) => e.trim().toLowerCase())
+              .filter(Boolean)
+          )
+        );
+
+  const defaultGeminiModel =
+    overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
+  const geminiModelGenerate =
+    overrides?.geminiModelGenerate?.trim() ||
+    process.env.GEMINI_MODEL_GENERATE?.trim() ||
+    defaultGeminiModel;
+  const geminiModelReview =
+    overrides?.geminiModelReview?.trim() ||
+    process.env.GEMINI_MODEL_REVIEW?.trim() ||
+    defaultGeminiModel;
+  const geminiModelEvaluate =
+    overrides?.geminiModelEvaluate?.trim() ||
+    process.env.GEMINI_MODEL_EVALUATE?.trim() ||
+    defaultGeminiModel;
 
   const base: ServerConfig = {
     port: parsePositiveInt(process.env.PORT, 3000, 1, 65535),
@@ -117,7 +147,10 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     nodeEnv,
     isProduction: nodeEnv === 'production',
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() || '',
-    geminiModel: process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite',
+    geminiModel: defaultGeminiModel,
+    geminiModelGenerate,
+    geminiModelReview,
+    geminiModelEvaluate,
     geminiTimeoutMs,
     gradingLockTtlMs: parsePositiveInt(
       process.env.GRADING_LOCK_TTL_MS,
@@ -165,6 +198,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
       process.env.MULTI_INSTANCE === 'true' || process.env.REQUIRE_DISTRIBUTED_STORE === 'true',
     metricsToken: process.env.METRICS_TOKEN?.trim() || '',
     adminEmails,
+    developerEmails,
     firebaseProjectId: process.env.FIREBASE_PROJECT_ID?.trim() || fbFallback.projectId,
     firebaseDatabaseId: process.env.FIREBASE_DATABASE_ID?.trim() || fbFallback.firestoreDatabaseId,
     firestoreAdminEnabled: process.env.FIRESTORE_ADMIN_ENABLED === 'true',
@@ -173,7 +207,26 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     allowedOrigins: Array.from(new Set(allowedOrigins)),
   };
 
-  return { ...base, ...overrides };
+  const normalizedOverrideDeveloperEmails = Array.isArray(overrides?.developerEmails)
+    ? Array.from(
+        new Set(
+          overrides.developerEmails
+            .filter((e): e is string => typeof e === 'string')
+            .map((e) => e.trim().toLowerCase())
+            .filter(Boolean)
+        )
+      )
+    : developerEmails;
+
+  return {
+    ...base,
+    ...overrides,
+    developerEmails: normalizedOverrideDeveloperEmails,
+    geminiModel: defaultGeminiModel,
+    geminiModelGenerate,
+    geminiModelReview,
+    geminiModelEvaluate,
+  };
 }
 
 export function validateStartupConfig(

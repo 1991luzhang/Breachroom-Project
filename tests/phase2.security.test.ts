@@ -262,6 +262,10 @@ describe('Phase 2 Security & Reliability Hardening', () => {
           hints: ['H1', 'H2', 'H3'],
           expectedAnswer: 'Answer',
           evaluationCriteria: ['C1', 'C2'],
+          rubric: [
+            { category: 'Root Cause', weight: 50, criteria: 'Identify issue', evidenceRefs: ['1'] },
+            { category: 'Remediation', weight: 50, criteria: 'Specify safe fix', evidenceRefs: ['2'] },
+          ],
           explanation: 'Explanation',
         }),
         usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10 },

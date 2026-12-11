@@ -348,15 +348,18 @@ export default function App() {
     }
 
     const existing = progress.completedRooms[result.roomId];
-    const nextRecord = {
-      roomId: result.roomId,
-      bestScore: existing ? Math.max(existing.bestScore, result.score) : result.score,
-      bestTimeSeconds: existing ? Math.min(existing.bestTimeSeconds, result.elapsedSeconds) : result.elapsedSeconds,
-      hintsUsed: existing ? Math.min(existing.hintsUsed, result.hintsUsed) : result.hintsUsed,
-      attempts: (existing?.attempts ?? 0) + 1,
-      completedAt: new Date().toISOString(),
-      verified: existing?.verified ?? false,
-    };
+    const preserveVerified = existing?.verified === true;
+    const nextRecord = preserveVerified
+      ? existing
+      : {
+          roomId: result.roomId,
+          bestScore: existing ? Math.max(existing.bestScore, result.score) : result.score,
+          bestTimeSeconds: existing ? Math.min(existing.bestTimeSeconds, result.elapsedSeconds) : result.elapsedSeconds,
+          hintsUsed: existing ? Math.min(existing.hintsUsed, result.hintsUsed) : result.hintsUsed,
+          attempts: (existing?.attempts ?? 0) + 1,
+          completedAt: new Date().toISOString(),
+          verified: false,
+        };
 
     const previewDraft: PlayerProgress = {
       ...progress,
@@ -372,15 +375,18 @@ export default function App() {
 
     setProgress((prev) => {
       const prevRec = prev.completedRooms[result.roomId];
-      const mergedRec = {
-        roomId: result.roomId,
-        bestScore: prevRec ? Math.max(prevRec.bestScore, result.score) : result.score,
-        bestTimeSeconds: prevRec ? Math.min(prevRec.bestTimeSeconds, result.elapsedSeconds) : result.elapsedSeconds,
-        hintsUsed: prevRec ? Math.min(prevRec.hintsUsed, result.hintsUsed) : result.hintsUsed,
-        attempts: (prevRec?.attempts ?? 0) + 1,
-        completedAt: new Date().toISOString(),
-        verified: prevRec?.verified ?? false,
-      };
+      const mergedRec =
+        prevRec?.verified === true
+          ? prevRec
+          : {
+              roomId: result.roomId,
+              bestScore: prevRec ? Math.max(prevRec.bestScore, result.score) : result.score,
+              bestTimeSeconds: prevRec ? Math.min(prevRec.bestTimeSeconds, result.elapsedSeconds) : result.elapsedSeconds,
+              hintsUsed: prevRec ? Math.min(prevRec.hintsUsed, result.hintsUsed) : result.hintsUsed,
+              attempts: (prevRec?.attempts ?? 0) + 1,
+              completedAt: new Date().toISOString(),
+              verified: false,
+            };
       return reconcilePlayerAchievements(
         {
           ...prev,
@@ -393,7 +399,7 @@ export default function App() {
       ).updated;
     });
 
-    if (user) {
+    if (user && !preserveVerified) {
       void (async () => {
         await syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
         await syncCampaignSummaryToFirestore(user, {

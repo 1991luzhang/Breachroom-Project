@@ -30,7 +30,19 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
     setCallsignInput(progress.callsign);
   }, [progress.callsign]);
 
-  const stats = computeSummaryStats(progress);
+  const verifiedRooms: PlayerProgress['completedRooms'] = {};
+  let unrankedRoomsCount = 0;
+  for (const [idStr, rec] of Object.entries(progress.completedRooms)) {
+    if (rec?.verified === true) {
+      verifiedRooms[Number(idStr)] = rec;
+    } else if (rec) {
+      unrankedRoomsCount += 1;
+    }
+  }
+  const rankedStats = computeSummaryStats({
+    ...progress,
+    completedRooms: verifiedRooms,
+  });
 
   const loadEntries = async () => {
     setLoading(true);
@@ -85,7 +97,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
       setStatusMessage(
         result.rank
           ? `Verified callsign published. Current Global Rank: #${result.rank}`
-          : 'Verified callsign saved. Complete a room to claim a global rank.'
+          : 'Verified callsign saved. Complete a room in Timed Mode to claim a global rank.'
       );
       soundFX.achievement();
     } catch (err) {
@@ -127,23 +139,30 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
         onSubmit={handleSubmitRun}
         className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4"
       >
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 flex-1">
-          <div>
-            <p className="text-xs text-slate-400">Your Rooms</p>
-            <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{stats.roomsCleared} / 10</p>
+        <div className="space-y-2 flex-1">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+            <div>
+              <p className="text-xs text-slate-400">Ranked Rooms</p>
+              <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{rankedStats.roomsCleared} / 10</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-400">Ranked Score</p>
+              <p className="text-lg font-bold font-mono text-sky-400 tabular-nums">{rankedStats.totalScore.toLocaleString()}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-400">Elapsed Time</p>
+              <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{formatTime(rankedStats.totalTimeSeconds)}</p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-400">Hints Used</p>
+              <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{rankedStats.hintsUsed}</p>
+            </div>
           </div>
-          <div>
-            <p className="text-xs text-slate-400">Total Score</p>
-            <p className="text-lg font-bold font-mono text-sky-400 tabular-nums">{stats.totalScore.toLocaleString()}</p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-400">Elapsed Time</p>
-            <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{formatTime(stats.totalTimeSeconds)}</p>
-          </div>
-          <div>
-            <p className="text-xs text-slate-400">Hints Used</p>
-            <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{stats.hintsUsed}</p>
-          </div>
+          {unrankedRoomsCount > 0 && (
+            <p className="text-xs text-slate-400">
+              {unrankedRoomsCount} Learning Mode / unranked completion{unrankedRoomsCount > 1 ? 's are' : ' is'} excluded from ranked totals. Switch to Timed Mode while signed in to record verified leaderboard scores.
+            </p>
+          )}
         </div>
 
         {user ? (

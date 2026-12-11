@@ -2,8 +2,11 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
+import { CampaignModeView } from '../src/components/CampaignModeView';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
+import { LeaderboardView } from '../src/components/LeaderboardView';
 import { AuthProvider } from '../src/contexts/AuthContext';
+import type { PlayerProgress } from '../src/types/game';
 
 const SAMPLE_MEDIUM_CHALLENGE = {
   sessionId: '33333333-3333-4333-8333-333333333333',
@@ -343,5 +346,89 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
       (screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement).value
     ).toBe('Preserved investigation draft');
     expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
+  });
+
+  it('keeps Learning Mode completions unranked on Campaign Leaderboard while preserving sequential room progression', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => ({
+        ok: true,
+        json: async () => ({ entries: [] }),
+      }))
+    );
+
+    const mixedProgress: PlayerProgress = {
+      playerId: 'p-test',
+      callsign: 'Analyst_01',
+      completedRooms: {
+        1: {
+          roomId: 1,
+          bestScore: 1120,
+          bestTimeSeconds: 60,
+          hintsUsed: 0,
+          attempts: 1,
+          completedAt: '2026-12-10T10:00:00Z',
+          verified: true,
+        },
+        2: {
+          roomId: 2,
+          bestScore: 1100,
+          bestTimeSeconds: 0,
+          hintsUsed: 0,
+          attempts: 1,
+          completedAt: '2026-12-10T10:15:00Z',
+          verified: false, // Learning Mode completion
+        },
+      },
+      unlockedAchievements: ['first_breach'],
+      readIntelIds: [],
+      muted: true,
+    };
+
+    const { unmount } = render(
+      <AuthProvider>
+        <LeaderboardView
+          progress={mixedProgress}
+          onUpdateCallsign={vi.fn()}
+          onRequestSignIn={vi.fn()}
+        />
+      </AuthProvider>
+    );
+
+    // Ranked summary counts ONLY verified Timed Mode Room 1 (1 / 10, 1,120 pts) and excludes unranked Room 2
+    expect(await screen.findByText('1 / 10')).toBeInTheDocument();
+    expect(screen.getByText('1,120')).toBeInTheDocument();
+    expect(screen.getByText(/1 Learning Mode \/ unranked completion is excluded/i)).toBeInTheDocument();
+    unmount();
+
+    // Sequential Campaign progression: Room 2 unranked Learning completion still unlocks Room 3!
+    const onLaunchRoom = vi.fn();
+    render(
+      <AuthProvider>
+        <CampaignModeView
+          progress={mixedProgress}
+          playMode="learning"
+          onChangePlayMode={vi.fn()}
+          subView="rooms"
+          onChangeSubView={vi.fn()}
+          difficultyFilter="All"
+          onChangeDifficultyFilter={vi.fn()}
+          practiceUnlockAll={false}
+          onTogglePracticeUnlockAll={vi.fn()}
+          highestUnlockedRoom={3}
+          onLaunchRoom={onLaunchRoom}
+          onResetProgress={vi.fn()}
+          onUpdateCallsign={vi.fn()}
+          onBackHome={vi.fn()}
+          onSwitchToDynamic={vi.fn()}
+          onRequestSignIn={vi.fn()}
+        />
+      </AuthProvider>
+    );
+
+    const enterRoomButtons = screen.getAllByRole('button', { name: 'Enter Room' });
+    expect(enterRoomButtons).toHaveLength(1);
+    fireEvent.click(enterRoomButtons[0]);
+    expect(onLaunchRoom).toHaveBeenCalledWith(3);
   });
 });

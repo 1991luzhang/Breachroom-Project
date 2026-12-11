@@ -319,13 +319,13 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
     }
   });
 
-  it('organizes all 26 domains into 5 logical categories and validates all 4 deterministic reference scenarios (Easy–Expert)', () => {
+  it('organizes all 23 consolidated canonical domains into 5 logical categories and validates all 4 deterministic reference scenarios (Easy–Expert)', () => {
     expect(DYNAMIC_DOMAIN_CATEGORIES.length).toBe(5);
     const totalDomains = DYNAMIC_DOMAIN_CATEGORIES.reduce(
       (sum, cat) => sum + cat.domains.length,
       0
     );
-    expect(totalDomains).toBe(26);
+    expect(totalDomains).toBe(23);
 
     for (const difficulty of ['Easy', 'Medium', 'Hard', 'Expert'] as const) {
       const ref = DETERMINISTIC_REFERENCE_SCENARIOS[difficulty];
@@ -399,9 +399,15 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
       rubric: [
         {
           category: 'Root Cause',
-          weight: 100,
+          weight: 50,
           criteria: 'Identify cause',
           evidenceRefs: ['ev-nonexistent'],
+        },
+        {
+          category: 'Remediation',
+          weight: 50,
+          criteria: 'Fix issue',
+          evidenceRefs: ['ev-1'],
         },
       ],
     };
@@ -562,19 +568,33 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
             ],
             rubricBreakdown: [
               {
-                category: 'Root Cause Identification',
+                category: 'Root-cause identification',
                 scorePercent: 85,
-                maxWeight: 35,
+                maxWeight: 30,
                 assessment: 'strong',
-                rationale: 'Correctly identified the misconfigured TACACS+ authorization fallback.',
+                rationale: 'Correctly identified missing outbound eBGP route filtering.',
               },
               {
-                category: 'Remediation & Operational Safety',
-                scorePercent: 45,
+                category: 'Evidence interpretation',
+                scorePercent: 70,
+                maxWeight: 20,
+                assessment: 'partial',
+                rationale: 'Cited advertised routes but omitted interface utilization correlation.',
+              },
+              {
+                category: 'Remediation',
+                scorePercent: 50,
                 maxWeight: 35,
                 assessment: 'partial',
                 rationale:
                   'Valid vendor-equivalent syntax proposed, but removal of break-glass console access is risky.',
+              },
+              {
+                category: 'Verification & prevention',
+                scorePercent: 30,
+                maxWeight: 15,
+                assessment: 'partial',
+                rationale: 'Mentioned verification without concrete post-change check.',
               },
             ],
             recommendedNextSteps: [
@@ -621,10 +641,11 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
 
     expect(submitRes.status).toBe(200);
     expect(submitRes.body.resultStatus).toBe('partially_correct');
+    // Server-authoritative weighted score: (85*30 + 70*20 + 50*35 + 30*15) / 100 = (2550+1400+1750+450)/100 = 61.5 -> 62
     expect(submitRes.body.scorePercent).toBe(62);
     expect(submitRes.body.canRetry).toBe(true);
     expect(submitRes.body.solutionBreakdown).toBeNull();
-    expect(submitRes.body.rubricBreakdown).toHaveLength(2);
+    expect(submitRes.body.rubricBreakdown).toHaveLength(4);
     expect(submitRes.body.unsupportedAssumptions).toContain(
       'Assumed SSH key compromise without evidence in logs'
     );

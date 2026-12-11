@@ -522,6 +522,10 @@ describe('Phase 3 Production Hardening: Campaign Integrity, AI Budgets, Persiste
             hints: ['H1', 'H2', 'H3'],
             expectedAnswer: 'Answer',
             evaluationCriteria: ['C1', 'C2'],
+            rubric: [
+              { category: 'Root Cause', weight: 50, criteria: 'Identify issue', evidenceRefs: ['1'] },
+              { category: 'Remediation', weight: 50, criteria: 'Specify safe fix', evidenceRefs: ['2'] },
+            ],
             explanation: 'Exp',
           }),
           usageMetadata: { promptTokenCount: 250, candidatesTokenCount: 250 },

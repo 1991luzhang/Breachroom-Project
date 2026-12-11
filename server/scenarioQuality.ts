@@ -1,76 +1,20 @@
 import type { ChallengeDifficulty } from './entitlements';
 import type { DynamicEvidenceItem } from './store';
+import {
+  ALL_DYNAMIC_DOMAINS,
+  DYNAMIC_DOMAIN_CATEGORIES,
+  LEGACY_DOMAIN_ALIASES,
+  resolveCanonicalDynamicDomain,
+  type DynamicDomainCategory,
+} from '../shared/dynamicDomains';
 
-export interface DomainCategoryGroup {
-  id: string;
-  label: string;
-  description: string;
-  domains: readonly string[];
-}
-
-export const DYNAMIC_DOMAIN_CATEGORIES: readonly DomainCategoryGroup[] = [
-  {
-    id: 'network-infra',
-    label: 'Network Infrastructure & Routing',
-    description: 'BGP, Layer 2 switching, VLAN/VRF isolation, router hardening, and telecom cores.',
-    domains: [
-      'Routing Security and BGP',
-      'Layer 2 Security, ARP and DHCP',
-      'VLAN and VRF Segmentation',
-      'Network Device Hardening',
-      'Telecom and Broadband Network Security',
-    ],
-  },
-  {
-    id: 'perimeter-transport',
-    label: 'Perimeter, Firewall & Transport',
-    description: 'Stateful/stateless ACLs, DNS/TLS trust, and deep packet forensics.',
-    domains: [
-      'Firewall and ACL Security',
-      'DNS and TLS Security',
-      'Firewall & Network ACLs',
-      'DNS & TLS Trust',
-      'Packet Forensics',
-    ],
-  },
-  {
-    id: 'identity-pki',
-    label: 'Identity, Access & PKI',
-    description: 'AAA (TACACS+/RADIUS), X.509 PKI, JWT/OAuth, password storage, and email auth.',
-    domains: [
-      'AAA, TACACS+ and RADIUS',
-      'PKI and Certificate Management',
-      'Identity & JWT',
-      'Password Hashing & Crypto',
-      'Phishing & Email Auth',
-    ],
-  },
-  {
-    id: 'cloud-zero-trust',
-    label: 'Cloud, Containers & Zero Trust',
-    description: 'Cloud VPC/IAM, SSRF/IMDS, microsegmentation, and Kubernetes networking.',
-    domains: [
-      'Cloud Networking and IAM',
-      'Zero Trust and Microsegmentation',
-      'Kubernetes and Container Network Security',
-      'Cloud SSRF & IAM',
-    ],
-  },
-  {
-    id: 'soc-appsec',
-    label: 'SOC, Forensics & AppSec',
-    description: 'IR forensics, SIEM/Syslog correlation, compliance drift, patching, AppSec, and supply chain.',
-    domains: [
-      'Incident Response and Digital Forensics',
-      'Security Logging, Syslog and SIEM',
-      'Vulnerability and Patch Management',
-      'Configuration Compliance and Drift',
-      'Ransomware Containment',
-      'SQL Injection & AppSec',
-      'Supply Chain Security',
-    ],
-  },
-] as const;
+export type DomainCategoryGroup = DynamicDomainCategory;
+export {
+  ALL_DYNAMIC_DOMAINS,
+  DYNAMIC_DOMAIN_CATEGORIES,
+  LEGACY_DOMAIN_ALIASES,
+  resolveCanonicalDynamicDomain,
+};
 
 export interface DifficultyStandard {
   difficulty: ChallengeDifficulty;
@@ -472,9 +416,10 @@ export function validateScenarioQuality(
     errors.push('Exactly 3 non-empty progressive hints are required.');
   }
 
-  // 2. Evidence artifact count & uniqueness
+  // 2. Evidence artifact count & uniqueness (enforced consistently for all difficulties)
   const evidence = Array.isArray(candidate.evidence) ? candidate.evidence : [];
-  const minArtifacts = opts?.enforceDifficultyArtifactBounds ? spec.minArtifacts : 2;
+  const enforceBounds = opts?.enforceDifficultyArtifactBounds ?? true;
+  const minArtifacts = enforceBounds ? spec.minArtifacts : 2;
   const maxArtifacts = spec.maxArtifacts;
 
   if (evidence.length < minArtifacts || evidence.length > maxArtifacts) {
@@ -520,30 +465,55 @@ export function validateScenarioQuality(
     errors.push('Private expectedAnswer appears verbatim inside public scenario briefing or evidence.');
   }
 
-  // 4. Structured rubric grounding check
-  if (Array.isArray(candidate.rubric) && candidate.rubric.length > 0) {
+  // 4. Structured rubric grounding check (mandatory for all newly generated scenarios)
+  if (!Array.isArray(candidate.rubric) || candidate.rubric.length < 2 || candidate.rubric.length > 6) {
+    errors.push(
+      `A complete structured rubric with 2 to 6 categories is required (received ${
+        Array.isArray(candidate.rubric) ? candidate.rubric.length : 0
+      }).`
+    );
+  } else {
     let totalWeight = 0;
-    for (const item of candidate.rubric) {
-      if (!item.category.trim() || !item.criteria.trim()) {
-        errors.push('Rubric contains an entry missing category or criteria.');
+    const seenCategories = new Set<string>();
+    for (let idx = 0; idx < candidate.rubric.length; idx++) {
+      const item = candidate.rubric[idx];
+      const catName = typeof item.category === 'string' ? item.category.trim() : '';
+      const catKey = catName.toLowerCase();
+      const criteriaText = typeof item.criteria === 'string' ? item.criteria.trim() : '';
+
+      if (!catName || !criteriaText) {
+        errors.push(`Rubric entry #${idx + 1} is missing a valid category or criteria.`);
+      } else if (seenCategories.has(catKey)) {
+        errors.push(`Duplicate rubric category "${catName}".`);
+      } else {
+        seenCategories.add(catKey);
       }
-      if (!Number.isFinite(item.weight) || item.weight <= 0 || item.weight > 100) {
-        errors.push(`Rubric category "${item.category}" has invalid weight (${item.weight}).`);
+
+      if (!Number.isInteger(item.weight) || item.weight <= 0 || item.weight > 100) {
+        errors.push(`Rubric category "${catName || `#${idx + 1}`}" must have a positive integer weight (1-100).`);
       } else {
         totalWeight += item.weight;
       }
-      if (Array.isArray(item.evidenceRefs)) {
-        for (const refId of item.evidenceRefs) {
+
+      const refs = Array.isArray(item.evidenceRefs)
+        ? item.evidenceRefs.map((ref) => (typeof ref === 'string' ? ref.trim() : '')).filter(Boolean)
+        : [];
+      if (refs.length === 0) {
+        errors.push(
+          `Rubric category "${catName || `#${idx + 1}`}" must reference at least one evidence artifact ID.`
+        );
+      } else {
+        for (const refId of refs) {
           if (!evidenceIdSet.has(refId)) {
             errors.push(
-              `Rubric category "${item.category}" references unknown evidence ID "${refId}".`
+              `Rubric category "${catName || `#${idx + 1}`}" references unknown evidence ID "${refId}".`
             );
           }
         }
       }
     }
-    if (totalWeight < 80 || totalWeight > 120) {
-      warnings.push(`Rubric category weights sum to ${totalWeight} (recommended ~100).`);
+    if (totalWeight !== 100) {
+      errors.push(`Rubric category weights must total exactly 100% (received ${totalWeight}%).`);
     }
   }
 
@@ -560,6 +530,175 @@ export function validateScenarioQuality(
     errors,
     warnings,
     sanitizedTopology,
+  };
+}
+
+export type AuthoritativeResultStatus = 'correct' | 'partially_correct' | 'incorrect';
+
+export function deriveStatusFromScorePercent(scorePercent: number): {
+  scorePercent: number;
+  resultStatus: AuthoritativeResultStatus;
+  correct: boolean;
+} {
+  const clamped = Number.isFinite(scorePercent)
+    ? Math.min(100, Math.max(0, Math.round(scorePercent)))
+    : 0;
+  const resultStatus: AuthoritativeResultStatus =
+    clamped >= 80 ? 'correct' : clamped >= 25 ? 'partially_correct' : 'incorrect';
+  return {
+    scorePercent: clamped,
+    resultStatus,
+    correct: resultStatus === 'correct',
+  };
+}
+
+export function isValidStoredRubric(rubric: ScenarioRubricCategory[] | undefined): rubric is ScenarioRubricCategory[] {
+  if (!Array.isArray(rubric) || rubric.length === 0) return false;
+  const seen = new Set<string>();
+  let totalWeight = 0;
+  for (const item of rubric) {
+    const key = typeof item.category === 'string' ? item.category.trim().toLowerCase() : '';
+    if (!key || seen.has(key)) return false;
+    if (!Number.isInteger(item.weight) || item.weight <= 0 || item.weight > 100) return false;
+    seen.add(key);
+    totalWeight += item.weight;
+  }
+  return totalWeight === 100;
+}
+
+export interface AuthoritativeRubricEvalResult {
+  valid: boolean;
+  errors: string[];
+  scorePercent: number;
+  resultStatus: AuthoritativeResultStatus;
+  correct: boolean;
+  rubricBreakdown?: RubricCategoryAssessment[];
+  usedStoredRubric: boolean;
+}
+
+/**
+ * Validates evaluator category assessments against the stored scenario rubric
+ * and computes the server-authoritative weighted score, status, and breakdown.
+ * Maintains backward compatibility for legacy sessions that predate stored rubrics.
+ */
+export function computeAuthoritativeRubricEvaluation(params: {
+  storedRubric?: ScenarioRubricCategory[];
+  rawBreakdown?: RubricCategoryAssessment[];
+  fallbackScorePercent: number;
+}): AuthoritativeRubricEvalResult {
+  const { storedRubric, rawBreakdown, fallbackScorePercent } = params;
+
+  // Backward-compatible path for legacy sessions stored without a structured 100%-weight rubric
+  if (!isValidStoredRubric(storedRubric)) {
+    const derived = deriveStatusFromScorePercent(fallbackScorePercent);
+    const cleanedBreakdown =
+      Array.isArray(rawBreakdown) && rawBreakdown.length > 0 ? rawBreakdown : undefined;
+    return {
+      valid: true,
+      errors: [],
+      scorePercent: derived.scorePercent,
+      resultStatus: derived.resultStatus,
+      correct: derived.correct,
+      rubricBreakdown: cleanedBreakdown,
+      usedStoredRubric: false,
+    };
+  }
+
+  const errors: string[] = [];
+  if (!Array.isArray(rawBreakdown) || rawBreakdown.length === 0) {
+    return {
+      valid: false,
+      errors: ['Evaluator response omitted required rubricBreakdown assessments for the stored rubric.'],
+      scorePercent: 0,
+      resultStatus: 'incorrect',
+      correct: false,
+      usedStoredRubric: true,
+    };
+  }
+
+  const storedByKey = new Map<string, ScenarioRubricCategory>();
+  for (const cat of storedRubric) {
+    storedByKey.set(cat.category.trim().toLowerCase(), cat);
+  }
+
+  const matchedByKey = new Map<string, RubricCategoryAssessment>();
+  for (const item of rawBreakdown) {
+    const rawCategory = typeof item.category === 'string' ? item.category.trim() : '';
+    const key = rawCategory.toLowerCase();
+    const stored = storedByKey.get(key);
+    if (!stored) {
+      errors.push(`Evaluator returned unknown rubric category "${rawCategory || '(empty)'}".`);
+      continue;
+    }
+    if (matchedByKey.has(key)) {
+      errors.push(`Evaluator returned duplicate assessment for rubric category "${stored.category}".`);
+      continue;
+    }
+    const rawCatScore = Number(item.scorePercent);
+    if (!Number.isFinite(rawCatScore)) {
+      errors.push(`Evaluator returned invalid scorePercent for rubric category "${stored.category}".`);
+      continue;
+    }
+    const clampedCatScore = Math.min(100, Math.max(0, Math.round(rawCatScore)));
+    const rationale = typeof item.rationale === 'string' ? item.rationale.trim() : '';
+    if (!rationale) {
+      errors.push(`Evaluator omitted rationale for rubric category "${stored.category}".`);
+      continue;
+    }
+
+    const assessment: RubricCategoryAssessment['assessment'] =
+      clampedCatScore >= 80
+        ? 'strong'
+        : clampedCatScore >= 25
+        ? 'partial'
+        : item.assessment === 'incorrect'
+        ? 'incorrect'
+        : 'missing';
+
+    matchedByKey.set(key, {
+      category: stored.category,
+      scorePercent: clampedCatScore,
+      maxWeight: stored.weight,
+      assessment,
+      rationale,
+    });
+  }
+
+  for (const stored of storedRubric) {
+    const key = stored.category.trim().toLowerCase();
+    if (!matchedByKey.has(key)) {
+      errors.push(`Evaluator omitted required rubric category "${stored.category}".`);
+    }
+  }
+
+  if (errors.length > 0) {
+    return {
+      valid: false,
+      errors,
+      scorePercent: 0,
+      resultStatus: 'incorrect',
+      correct: false,
+      usedStoredRubric: true,
+    };
+  }
+
+  const orderedBreakdown: RubricCategoryAssessment[] = storedRubric.map(
+    (stored) => matchedByKey.get(stored.category.trim().toLowerCase())!
+  );
+  const weightedSum = orderedBreakdown.reduce(
+    (sum, item) => sum + item.scorePercent * item.maxWeight,
+    0
+  );
+  const derived = deriveStatusFromScorePercent(weightedSum / 100);
+
+  return {
+    valid: true,
+    errors: [],
+    scorePercent: derived.scorePercent,
+    resultStatus: derived.resultStatus,
+    correct: derived.correct,
+    rubricBreakdown: orderedBreakdown,
+    usedStoredRubric: true,
   };
 }
 

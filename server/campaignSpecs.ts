@@ -419,19 +419,19 @@ export function verifyCampaignRoomSolution(
           reason: 'An explicit JWT algorithm allowlist (RS256/ES256 JWKS or strict HS256) with claim validation is required.',
         };
       }
-      if (sol.validateClaims === false) {
-        return { valid: false, reason: 'JWT claim validation (iss, aud, exp) must be enforced.' };
+      if (sol.validateClaims !== true) {
+        return { valid: false, reason: 'JWT claim validation (iss, aud, exp) must be explicitly enforced.' };
       }
-      if (sol.mfaPolicy !== 'fido2_webauthn' && sol.mfaPolicy !== 'fido2_number') {
+      if (sol.mfaPolicy !== 'fido2_webauthn') {
         return {
           valid: false,
           reason: 'Phishing-resistant FIDO2/WebAuthn MFA is required (number-matching push mitigates fatigue but remains phishable via AiTM).',
         };
       }
-      if (sol.rotateCredentials === false) {
+      if (sol.rotateCredentials !== true) {
         return {
           valid: false,
-          reason: 'Refresh token invalidation and credential rotation for compromised accounts must be enabled.',
+          reason: 'Refresh token invalidation and credential rotation for compromised accounts must be explicitly enabled.',
         };
       }
       return { valid: true };
@@ -447,10 +447,10 @@ export function verifyCampaignRoomSolution(
       if (sol.shadowCmd !== 'vssadmin') {
         return { valid: false, reason: 'Selected shadow-copy deletion binary is incorrect.' };
       }
-      if (sol.preserveEvidence === false || sol.validateBackups === false) {
+      if (sol.preserveEvidence !== true || sol.validateBackups !== true) {
         return {
           valid: false,
-          reason: 'Forensic evidence preservation and immutable backup validation are required before recovery.',
+          reason: 'Forensic evidence preservation and immutable backup validation must both be explicitly enabled before recovery.',
         };
       }
       return { valid: true };
@@ -465,10 +465,10 @@ export function verifyCampaignRoomSolution(
       ) {
         return { valid: false, reason: 'SSRF egress hardening, IMDSv2, and least-privilege IAM checks failed.' };
       }
-      if (sol.revokeCompromisedCreds === false) {
+      if (sol.revokeCompromisedCreds !== true) {
         return {
           valid: false,
-          reason: 'Active temporary IAM credentials (ASIA...LEAKED) must be revoked and CloudTrail audited.',
+          reason: 'Active temporary IAM credentials (ASIA...LEAKED) must be explicitly revoked and CloudTrail audited.',
         };
       }
       return { valid: true };
@@ -491,10 +491,10 @@ export function verifyCampaignRoomSolution(
       ) {
         return { valid: false, reason: 'Supply-chain artifact, SHA-256 prefix, C2 domain, or DNS sinkhole verification failed.' };
       }
-      if (sol.rotatePipelineSecrets === false || sol.rebuildAffectedDeployments === false) {
+      if (sol.rotatePipelineSecrets !== true || sol.rebuildAffectedDeployments !== true) {
         return {
           valid: false,
-          reason: 'DNS sinkholing alone is insufficient: rotate compromised CI/CD & runtime credentials and rebuild affected deployments from verified provenance.',
+          reason: 'DNS sinkholing alone is insufficient: explicitly rotate compromised CI/CD & runtime credentials and rebuild affected deployments from verified provenance.',
         };
       }
       return { valid: true };
