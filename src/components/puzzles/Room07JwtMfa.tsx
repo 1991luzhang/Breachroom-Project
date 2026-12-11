@@ -200,38 +200,34 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
               return (
                 <div
                   key={sess.id}
-                  onClick={() => {
-                    soundFX.click();
-                    setActiveId(sess.id);
-                  }}
-                  role="button"
-                  tabIndex={0}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' || e.key === ' ') setActiveId(sess.id);
-                  }}
-                  className={`p-4 cursor-pointer transition-colors space-y-2 ${
+                  className={`p-4 transition-colors flex items-start justify-between gap-3 ${
                     isSelected ? 'bg-sky-950/35' : 'hover:bg-slate-800/40'
                   }`}
                 >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-slate-100 truncate">{sess.user}</span>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleRevoke(sess.id);
-                      }}
-                      className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
-                        isRevoked
-                          ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
-                          : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
-                      }`}
-                    >
-                      {isRevoked ? 'Revoked' : 'Revoke'}
-                    </button>
-                  </div>
-                  <p className="text-xs font-mono text-slate-400">{sess.sourceIp}</p>
-                  <p className="text-xs text-slate-300">{sess.mfaEvents}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setActiveId(sess.id);
+                    }}
+                    aria-pressed={isSelected}
+                    className="flex-1 min-w-0 text-left space-y-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
+                  >
+                    <span className="block text-sm font-semibold text-slate-100 truncate">{sess.user}</span>
+                    <p className="text-xs font-mono text-slate-400">{sess.sourceIp}</p>
+                    <p className="text-xs text-slate-300">{sess.mfaEvents}</p>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => toggleRevoke(sess.id)}
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
+                      isRevoked
+                        ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
+                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    {isRevoked ? 'Revoked' : 'Revoke'}
+                  </button>
                 </div>
               );
             })}

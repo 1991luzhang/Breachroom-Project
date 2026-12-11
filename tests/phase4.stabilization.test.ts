@@ -741,7 +741,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     ]);
   });
 
-  it('recovers from multi-attempt transient 503 spikes by alternating between gemini-4-hydrogen and gemini-3.5-flash-lite', async () => {
+  it('recovers from multi-attempt transient 503 spikes by failing over from gemini-4-hydrogen to gemini-3.5-flash-lite without re-hitting the cooled-down primary', async () => {
     const dataDir = createTempDir();
     tempDirs.push(dataDir);
     const config = loadServerConfig({
@@ -780,7 +780,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     expect(attemptedModels).toEqual([
       'gemini-4-hydrogen',
       'gemini-3.5-flash-lite',
-      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
       'gemini-3.5-flash-lite',
     ]);
   });

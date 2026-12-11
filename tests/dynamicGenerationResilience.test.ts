@@ -1,0 +1,520 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import request from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../server/app';
+import { loadServerConfig } from '../server/config';
+import {
+  normalizeScenarioKey,
+  SEED_FALLBACK_POOL_SCENARIOS,
+  selectBestFallbackScenario,
+} from '../server/fallbackPool';
+import {
+  classifyGeminiError,
+  computeBackoffDelayMs,
+  createGeminiGateway,
+  CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+  type GeminiGateway,
+  GlobalBudgetExceededError,
+  MissingApiKeyError,
+  redactSensitiveData,
+  TimeoutError,
+} from '../server/gemini';
+import { MetricsRegistry, StructuredLogger } from '../server/logger';
+import {
+  DETERMINISTIC_REFERENCE_SCENARIOS,
+  validateScenarioQuality,
+} from '../server/scenarioQuality';
+import { LocalAtomicStore } from '../server/store';
+
+function makeDailyQuotaError(): Error {
+  const err = new Error(
+    JSON.stringify({
+      error: {
+        code: 429,
+        message:
+          'You exceeded your current quota, please check your plan and billing details. Quota exceeded for metric: generativelanguage.googleapis.com/generate_content_free_tier_requests, limit: 20, model: gemini-2.5-flash. Please retry in 12h46m29s.',
+        status: 'RESOURCE_EXHAUSTED',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+            violations: [
+              {
+                quotaMetric:
+                  'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+                quotaDimensions: { location: 'global', model: 'gemini-2.5-flash' },
+                quotaValue: '20',
+              },
+            ],
+          },
+          {
+            '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+            retryDelay: '45989s',
+          },
+        ],
+      },
+    })
+  ) as Error & { status?: number };
+  err.status = 429;
+  return err;
+}
+
+function makeRpmRateLimitError(): Error {
+  const err = new Error(
+    JSON.stringify({
+      error: {
+        code: 429,
+        message:
+          'Resource exhausted: GenerateRequestsPerMinutePerProjectPerModel-FreeTier exceeded.',
+        status: 'RESOURCE_EXHAUSTED',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+            violations: [
+              {
+                quotaMetric:
+                  'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+                quotaDimensions: { location: 'global', model: 'gemini-2.5-flash' },
+                quotaValue: '5',
+              },
+            ],
+          },
+          {
+            '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+            retryDelay: '2s',
+          },
+        ],
+      },
+    })
+  ) as Error & { status?: number };
+  err.status = 429;
+  return err;
+}
+
+function makeTokenLimitError(): Error {
+  const err = new Error(
+    JSON.stringify({
+      error: {
+        code: 429,
+        message: 'Quota exceeded for GenerateContentInputTokensPerModelPerMinute.',
+        status: 'RESOURCE_EXHAUSTED',
+        details: [
+          {
+            '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+            violations: [
+              {
+                quotaMetric:
+                  'generativelanguage.googleapis.com/generate_content_free_tier_input_token_count',
+                quotaId: 'GenerateContentInputTokensPerModelPerMinute-FreeTier',
+                quotaDimensions: { location: 'global', model: 'gemini-2.5-flash' },
+                quotaValue: '250000',
+              },
+            ],
+          },
+          {
+            '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+            retryDelay: '4s',
+          },
+        ],
+      },
+    })
+  ) as Error & { status?: number };
+  err.status = 429;
+  return err;
+}
+
+function makeValidLiveScenarioJson(title: string) {
+  const ref = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+  return JSON.stringify({
+    incidentId: 'INC-LIVE-901',
+    environment: ref.environment,
+    severity: ref.severity,
+    title,
+    domain: ref.domain,
+    briefing: ref.briefing,
+    objective: ref.objective,
+    evidence: ref.evidence,
+    hints: ref.hints,
+    expectedAnswer: ref.expectedAnswer,
+    evaluationCriteria: ref.evaluationCriteria,
+    rubric: ref.rubric,
+    explanation: ref.explanation,
+    stepByStepExplanation: ['Step 1: Inspect ev-1 AAA fallback', 'Step 2: Correlate ev-2 syslog'],
+    keyEvidenceSupportingSolution: ['ev-1: group tacacs+ none', 'ev-2: method: none login'],
+    cybersecurityConcepts: ['AAA Fail-Open'],
+    defensiveRecommendations: ['Replace none with local break-glass secret'],
+  });
+}
+
+describe('Dynamic Challenge generation resilience, classification, backoff, fallback pool & quota safety (mocked Gemini)', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  function mkTempDir() {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-resilience-'));
+    tempDirs.push(dir);
+    return dir;
+  }
+
+  it('accurately distinguishes provider daily quota, RPM limit, token limit, app quota, auth failure, and service outage', () => {
+    const daily = classifyGeminiError(makeDailyQuotaError());
+    expect(daily.category).toBe('provider_daily_quota');
+    expect(daily.retryable).toBe(false);
+    expect(daily.quotaId).toBe('GenerateRequestsPerDayPerProjectPerModel-FreeTier');
+    expect(daily.quotaLimit).toBe('20');
+    expect(daily.quotaModel).toBe('gemini-2.5-flash');
+    expect(daily.retryAfterSeconds).toBe(45989);
+    expect(daily.publicMessage).toBe(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
+
+    const rpm = classifyGeminiError(makeRpmRateLimitError());
+    expect(rpm.category).toBe('provider_rpm_limit');
+    expect(rpm.retryable).toBe(true);
+    expect(rpm.retryAfterSeconds).toBe(2);
+    expect(rpm.publicMessage).toBe(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
+
+    const tokenLimit = classifyGeminiError(makeTokenLimitError());
+    expect(tokenLimit.category).toBe('provider_token_limit');
+    expect(tokenLimit.retryable).toBe(true);
+    expect(tokenLimit.publicMessage).toBe(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
+
+    const appQuota = classifyGeminiError(new GlobalBudgetExceededError());
+    expect(appQuota.category).toBe('app_quota');
+    expect(appQuota.retryable).toBe(false);
+
+    const missingAuth = classifyGeminiError(new MissingApiKeyError());
+    expect(missingAuth.category).toBe('auth_error');
+    expect(missingAuth.status).toBe(503);
+    expect(missingAuth.retryable).toBe(false);
+    expect(missingAuth.publicMessage).toBe(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
+
+    const badKey = Object.assign(new Error('API_KEY_INVALID: key=AIzaSySecret1234567890123456789012345'), {
+      status: 401,
+    });
+    const authErr = classifyGeminiError(badKey, ['AIzaSySecret1234567890123456789012345']);
+    expect(authErr.category).toBe('auth_error');
+    expect(authErr.message).not.toContain('AIzaSySecret');
+    expect(authErr.publicMessage).toBe(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
+
+    const outage = classifyGeminiError(
+      Object.assign(new Error('503 UNAVAILABLE: model overloaded'), { status: 503 })
+    );
+    expect(outage.category).toBe('service_outage');
+    expect(outage.retryable).toBe(true);
+    expect(outage.isTimeout).toBe(false);
+
+    const timeout = classifyGeminiError(new TimeoutError());
+    expect(timeout.category).toBe('service_outage');
+    expect(timeout.status).toBe(504);
+    expect(timeout.isTimeout).toBe(true);
+  });
+
+  it('redacts API keys, Bearer tokens, and query secrets from log strings', () => {
+    const raw =
+      'Request failed with key=AIzaSyAbCdEfGhIjKlMnOpQrStUvWxYz12345 and Authorization: Bearer eyJhbGciOi.secret.token api_key=my-secret';
+    const cleaned = redactSensitiveData(raw, ['my-secret']);
+    expect(cleaned).not.toContain('AIzaSy');
+    expect(cleaned).not.toContain('eyJhbGciOi');
+    expect(cleaned).not.toContain('my-secret');
+    expect(cleaned).toContain('[REDACTED]');
+  });
+
+  it('retries transient RPM rate limits with bounded exponential backoff + jitter and does NOT retry exhausted daily quotas', async () => {
+    const delay1 = computeBackoffDelayMs(1, { baseMs: 100, maxMs: 500, randomFn: () => 0.5 });
+    const delay2 = computeBackoffDelayMs(2, { baseMs: 100, maxMs: 500, randomFn: () => 1.0 });
+    expect(delay1).toBeGreaterThanOrEqual(50);
+    expect(delay1).toBeLessThanOrEqual(500);
+    expect(delay2).toBeLessThanOrEqual(500);
+
+    const config = loadServerConfig({
+      geminiApiKey: 'AIzaSyFakeTestKey123456789012345678901234',
+      geminiFallbackModels: [],
+      geminiTimeoutMs: 2500,
+      aiReviewMode: 'off',
+    });
+
+    // 1) Daily quota exhaustion must execute strictly ONCE (0 retries)
+    let dailyCalls = 0;
+    const dailyMockGenerate = (async () => {
+      dailyCalls += 1;
+      throw makeDailyQuotaError();
+    }) as never;
+
+    const dailyLogger = new StructuredLogger();
+    const errorSpy = vi.spyOn(dailyLogger, 'error').mockImplementation(() => {});
+    const dailyGateway = createGeminiGateway(
+      config,
+      dailyLogger,
+      new MetricsRegistry(),
+      dailyMockGenerate
+    );
+
+    await expect(
+      dailyGateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] })
+    ).rejects.toThrow();
+    expect(dailyCalls).toBe(1);
+    expect(errorSpy).toHaveBeenCalledWith(
+      'gemini_generate_failed',
+      expect.objectContaining({
+        category: 'provider_daily_quota',
+        quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+        retryable: false,
+      })
+    );
+    // Ensure API key never appears in logged metadata
+    const loggedJson = JSON.stringify(errorSpy.mock.calls);
+    expect(loggedJson).not.toContain('AIzaSyFakeTestKey');
+
+    // 2) Transient RPM 429 retries and recovers on attempt 2
+    let rpmCalls = 0;
+    const rpmMockGenerate = (async () => {
+      rpmCalls += 1;
+      if (rpmCalls === 1) {
+        throw makeRpmRateLimitError();
+      }
+      return {
+        text: makeValidLiveScenarioJson('Recovered After Transient RPM Backoff'),
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 210 },
+      };
+    }) as never;
+
+    const rpmLogger = new StructuredLogger();
+    const warnSpy = vi.spyOn(rpmLogger, 'warn').mockImplementation(() => {});
+    const rpmGateway = createGeminiGateway(
+      config,
+      rpmLogger,
+      new MetricsRegistry(),
+      rpmMockGenerate
+    );
+
+    const recovered = await rpmGateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(rpmCalls).toBe(2);
+    expect(recovered.title).toBe('Recovered After Transient RPM Backoff');
+    expect(warnSpy).toHaveBeenCalledWith(
+      'gemini_transient_retry',
+      expect.objectContaining({
+        category: 'provider_rpm_limit',
+      })
+    );
+  });
+
+  it('validates every seed fallback pool scenario against strict difficulty quality standards', () => {
+    expect(SEED_FALLBACK_POOL_SCENARIOS.length).toBeGreaterThanOrEqual(8);
+    for (const scenario of SEED_FALLBACK_POOL_SCENARIOS) {
+      const qc = validateScenarioQuality(scenario, { enforceDifficultyArtifactBounds: true });
+      expect(qc.valid, `Scenario "${scenario.title}" failed QC: ${qc.errors.join('; ')}`).toBe(true);
+    }
+  });
+
+  it('automatically serves validated fallback scenarios on provider daily quota exhaustion, persists live scenarios, and avoids completed challenges', async () => {
+    const dir = mkTempDir();
+    const config = loadServerConfig({
+      dataDir: dir,
+      quotaFreeDaily: 10,
+      quotaFreeMonthly: 50,
+      rateLimitGenPerMin: 30,
+      fallbackChallengePoolEnabled: true,
+    });
+    const store = new LocalAtomicStore(config);
+
+    let failWithDailyQuota = false;
+    const fakeGemini: GeminiGateway = {
+      async generateScenario({ difficulty }) {
+        if (failWithDailyQuota) {
+          throw makeDailyQuotaError();
+        }
+        const ref = DETERMINISTIC_REFERENCE_SCENARIOS[difficulty];
+        return {
+          ...ref,
+          title: 'Live Validated BGP Hijack Cached Into Pool',
+          domain: 'Routing Security and BGP',
+          tokensUsed: 320,
+        };
+      },
+      async evaluateSubmission({ rubric }) {
+        return {
+          resultStatus: 'correct',
+          correct: true,
+          scorePercent: 100,
+          feedback: 'Complete analysis.',
+          rubricBreakdown: (rubric ?? []).map((r) => ({
+            category: r.category,
+            scorePercent: 100,
+            maxWeight: r.weight,
+            assessment: 'strong' as const,
+            rationale: 'Fully addressed.',
+          })),
+          keyPointsCovered: ['Root cause', 'Remediation'],
+          keyPointsMissed: [],
+          tokensUsed: 150,
+        };
+      },
+    };
+
+    const { app } = await createApp({
+      config,
+      store,
+      gemini: fakeGemini,
+      enableFrontendMiddleware: false,
+      tokenVerifier: async (tok) => {
+        if (tok === 'user-tok') {
+          return { uid: 'uid-pool-1', email: 'player@example.com', name: 'Player', emailVerified: true };
+        }
+        throw new Error('Unauthorized');
+      },
+    });
+
+    // 1) First call succeeds live and persists into fallback pool
+    const liveRes = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer user-tok')
+      .send({ difficulty: 'Easy' });
+    expect(liveRes.status).toBe(200);
+    expect(liveRes.body.servedFromFallbackPool).toBe(false);
+    expect(liveRes.body.title).toBe('Live Validated BGP Hijack Cached Into Pool');
+
+    // Mark that live scenario completed by solving it
+    const solveLive = await request(app)
+      .post(`/api/dynamic-challenges/${liveRes.body.sessionId}/submit`)
+      .set('Authorization', 'Bearer user-tok')
+      .send({ answer: 'Complete remediation applied and verified.' });
+    expect(solveLive.status).toBe(200);
+    expect(solveLive.body.correct).toBe(true);
+
+    // 2) Now upstream hits provider daily quota exhaustion -> auto-fallback serves an UNCOMPLETED scenario
+    failWithDailyQuota = true;
+    const fb1 = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer user-tok')
+      .send({ difficulty: 'Easy' });
+    expect(fb1.status).toBe(200);
+    expect(fb1.body.servedFromFallbackPool).toBe(true);
+    expect(fb1.body.title).not.toBe('Live Validated BGP Hijack Cached Into Pool');
+
+    // Mark fb1 completed via give-up
+    const giveUpFb1 = await request(app)
+      .post(`/api/dynamic-challenges/${fb1.body.sessionId}/give-up`)
+      .set('Authorization', 'Bearer user-tok');
+    expect(giveUpFb1.status).toBe(200);
+
+    // 3) Next fallback generation avoids both completed scenarios and serves a 3rd distinct Easy scenario
+    const fb2 = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer user-tok')
+      .send({ difficulty: 'Easy' });
+    expect(fb2.status).toBe(200);
+    expect(fb2.body.servedFromFallbackPool).toBe(true);
+    expect(fb2.body.title).not.toBe('Live Validated BGP Hijack Cached Into Pool');
+    expect(fb2.body.title).not.toBe(fb1.body.title);
+
+    // Selector unit check: prefers uncompleted matching domain first
+    const pool = await store.getValidatedPoolScenarios('Easy');
+    const selected = selectBestFallbackScenario({
+      pool,
+      difficulty: 'Easy',
+      domain: 'Firewall and ACL Security',
+      completedKeys: [
+        normalizeScenarioKey('Easy', DETERMINISTIC_REFERENCE_SCENARIOS.Easy.title),
+      ],
+    });
+    expect(selected?.domain).toBe('Firewall and ACL Security');
+  });
+
+  it('prevents duplicate concurrent generation requests and preserves user quota & scorecards when generation fails', async () => {
+    const dir = mkTempDir();
+    const config = loadServerConfig({
+      dataDir: dir,
+      quotaFreeDaily: 3,
+      quotaFreeMonthly: 10,
+      rateLimitGenPerMin: 20,
+      fallbackChallengePoolEnabled: false,
+    });
+    const store = new LocalAtomicStore(config);
+
+    let mode: 'slow_ok' | 'daily_quota_fail' = 'slow_ok';
+    let generateInvocations = 0;
+
+    const fakeGemini: GeminiGateway = {
+      async generateScenario({ difficulty }) {
+        generateInvocations += 1;
+        if (mode === 'slow_ok') {
+          await new Promise((r) => setTimeout(r, 120));
+          return {
+            ...DETERMINISTIC_REFERENCE_SCENARIOS[difficulty],
+            tokensUsed: 250,
+          };
+        }
+        throw makeDailyQuotaError();
+      },
+      async evaluateSubmission() {
+        throw new Error('Unused');
+      },
+    };
+
+    const { app } = await createApp({
+      config,
+      store,
+      gemini: fakeGemini,
+      enableFrontendMiddleware: false,
+      tokenVerifier: async () => ({
+        uid: 'uid-dedupe-1',
+        email: 'dedupe@example.com',
+        name: 'Dedupe Tester',
+        emailVerified: true,
+      }),
+    });
+
+    // 1) Fire two concurrent requests from the same user -> one succeeds (200), duplicate is blocked (409)
+    const [r1, r2] = await Promise.all([
+      request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('Authorization', 'Bearer tok')
+        .send({ difficulty: 'Easy' }),
+      request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('Authorization', 'Bearer tok')
+        .send({ difficulty: 'Easy' }),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 409]);
+    expect(generateInvocations).toBe(1);
+
+    const entAfterSingle = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer tok');
+    expect(entAfterSingle.body.dailyUsed).toBe(1);
+
+    // 2) Now force generation failure with fallback disabled -> customer-safe message, quota NOT deducted, scorecard unchanged
+    mode = 'daily_quota_fail';
+    const failRes = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer tok')
+      .send({ difficulty: 'Easy' });
+    expect(failRes.status).toBe(503);
+    expect(failRes.body.error).toBe(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
+    expect(failRes.body.errorCode).toBe('provider_daily_quota');
+    expect(failRes.body.error).not.toMatch(/gemini|quota|429|resource_exhausted/i);
+
+    const entAfterFailure = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer tok');
+    expect(entAfterFailure.body.dailyUsed).toBe(1);
+
+    const statsAfterFailure = await request(app)
+      .get('/api/dynamic-challenges/stats')
+      .set('Authorization', 'Bearer tok');
+    expect(statsAfterFailure.status).toBe(200);
+    expect(statsAfterFailure.body.challengesAttempted).toBe(0);
+    expect(statsAfterFailure.body.challengesSolved).toBe(0);
+    expect(statsAfterFailure.body.totalPoints).toBe(0);
+  });
+});

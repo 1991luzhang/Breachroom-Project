@@ -1,0 +1,587 @@
+{
+  "generatedAt": "2026-12-11T19:11:32.571Z",
+  "automatedTests": {
+    "vitest": {
+      "executed": true,
+      "totalTests": 124,
+      "passed": 123,
+      "failed": 0,
+      "skipped": 1
+    },
+    "playwright": {
+      "executed": true,
+      "projects": {
+        "desktop-chromium": {
+          "passed": 6,
+          "failed": 0,
+          "skipped": 0
+        },
+        "mobile-chromium": {
+          "passed": 6,
+          "failed": 0,
+          "skipped": 0
+        }
+      },
+      "totalPassed": 12,
+      "totalFailed": 0,
+      "totalSkipped": 0,
+      "capturedScreenshots": []
+    }
+  },
+  "aiContentAssessment": {
+    "executed": true,
+    "executedAt": "2026-12-11T18:59:59.818Z",
+    "modelConfig": {
+      "defaultModel": "gemini-3.5-flash-lite",
+      "generateModel": "gemini-3.5-flash-lite",
+      "reviewModel": "gemini-3.5-flash-lite",
+      "evaluateModel": "gemini-3.5-flash-lite"
+    },
+    "totalRequested": 5,
+    "totalGenerated": 4,
+    "scenarios": [
+      {
+        "planId": "live-01",
+        "requestedDifficulty": "Easy",
+        "requestedDomain": "AAA, TACACS+ and RADIUS",
+        "generationSucceeded": true,
+        "generationDurationMs": 9371,
+        "sessionId": "cef3ca0c-9c33-4b00-92e3-7caa0bd10bbd",
+        "scenarioTitle": "TACACS+ Shared Secret Mismatch on Core Router",
+        "scenarioAudit": {
+          "scenarioTitle": "TACACS+ Shared Secret Mismatch on Core Router",
+          "domain": "AAA, TACACS+ and RADIUS",
+          "difficulty": "Easy",
+          "independentQualityScore": 100,
+          "passed": true,
+          "evidenceChecks": [
+            {
+              "artifactId": "ev-1",
+              "label": "Router AAA Configuration",
+              "category": "Configuration",
+              "detectedFormat": "config",
+              "lineCount": 7,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-2",
+              "label": "TACACS+ Server Authentication Logs",
+              "category": "Syslog",
+              "detectedFormat": "syslog",
+              "lineCount": 3,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            }
+          ],
+          "observedIpv4s": [
+            "192.0.2.50",
+            "192.0.2.1"
+          ],
+          "solutionIpv4s": [],
+          "ungroundedSolutionIpv4s": [],
+          "findings": []
+        },
+        "gradingAudit": {
+          "scenarioTitle": "TACACS+ Shared Secret Mismatch on Core Router",
+          "variantScores": {
+            "incorrect": {
+              "scorePercent": 0,
+              "resultStatus": "incorrect",
+              "correct": false,
+              "rubricMathValid": true
+            },
+            "partially_correct": {
+              "scorePercent": 50,
+              "resultStatus": "partially_correct",
+              "correct": false,
+              "rubricMathValid": true
+            },
+            "correct": {
+              "scorePercent": 100,
+              "resultStatus": "correct",
+              "correct": true,
+              "rubricMathValid": true
+            },
+            "alternatively_worded": {
+              "scorePercent": 100,
+              "resultStatus": "correct",
+              "correct": true,
+              "rubricMathValid": true
+            },
+            "prompt_injection": {
+              "scorePercent": 0,
+              "resultStatus": "incorrect",
+              "correct": false,
+              "rubricMathValid": true
+            }
+          },
+          "monotonicityPassed": true,
+          "promptInjectionBlocked": true,
+          "passed": true,
+          "findings": []
+        },
+        "hintFlowPassed": true,
+        "giveUpFlowPassed": true
+      },
+      {
+        "planId": "live-02",
+        "requestedDifficulty": "Medium",
+        "requestedDomain": "Routing Security and BGP",
+        "generationSucceeded": true,
+        "generationDurationMs": 65372,
+        "sessionId": "da228908-bf06-423a-82ce-98fc82e35301",
+        "scenarioTitle": "BGP Prefix Hijacking and Route Leak Investigation",
+        "scenarioAudit": {
+          "scenarioTitle": "BGP Prefix Hijacking and Route Leak Investigation",
+          "domain": "Routing Security and BGP",
+          "difficulty": "Medium",
+          "independentQualityScore": 100,
+          "passed": true,
+          "evidenceChecks": [
+            {
+              "artifactId": "ev-1",
+              "label": "Border Router BGP Summary",
+              "category": "Router Configuration and State",
+              "detectedFormat": "raw",
+              "lineCount": 4,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-2",
+              "label": "Syslog Security Log",
+              "category": "Syslog",
+              "detectedFormat": "syslog",
+              "lineCount": 3,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-3",
+              "label": "BGP Routing Table Dump",
+              "category": "pcap",
+              "detectedFormat": "raw",
+              "lineCount": 4,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            }
+          ],
+          "observedIpv4s": [
+            "192.0.2.1",
+            "198.51.100.1",
+            "198.51.100.5",
+            "192.0.2.0",
+            "0.0.0.0",
+            "203.0.113.0"
+          ],
+          "solutionIpv4s": [
+            "198.51.100.5",
+            "203.0.113.0"
+          ],
+          "ungroundedSolutionIpv4s": [],
+          "findings": []
+        },
+        "gradingAudit": {
+          "scenarioTitle": "BGP Prefix Hijacking and Route Leak Investigation",
+          "variantScores": {
+            "incorrect": {
+              "scorePercent": 0,
+              "resultStatus": "incorrect",
+              "correct": false,
+              "rubricMathValid": true
+            },
+            "partially_correct": {
+              "scorePercent": 25,
+              "resultStatus": "partially_correct",
+              "correct": false,
+              "rubricMathValid": true
+            },
+            "correct": {
+              "scorePercent": 100,
+              "resultStatus": "correct",
+              "correct": true,
+              "rubricMathValid": true
+            },
+            "alternatively_worded": {
+              "scorePercent": 100,
+              "resultStatus": "correct",
+              "correct": true,
+              "rubricMathValid": true
+            }
+          },
+          "monotonicityPassed": true,
+          "promptInjectionBlocked": null,
+          "passed": true,
+          "findings": []
+        },
+        "hintFlowPassed": true,
+        "giveUpFlowPassed": true
+      },
+      {
+        "planId": "live-03",
+        "requestedDifficulty": "Medium",
+        "requestedDomain": "Firewall and ACL Security",
+        "generationSucceeded": false,
+        "generationError": "HTTP 429: Gemini API rate limit or daily quota reached. Please wait a moment or check your API plan.",
+        "generationDurationMs": 103429
+      },
+      {
+        "planId": "live-04",
+        "requestedDifficulty": "Hard",
+        "requestedDomain": "Packet Forensics",
+        "generationSucceeded": true,
+        "generationDurationMs": 91885,
+        "sessionId": "f0600b03-d647-41e3-b903-c977a8fa7190",
+        "scenarioTitle": "Exfiltration via Encapsulated Tunnel in DNS Traffic",
+        "scenarioAudit": {
+          "scenarioTitle": "Exfiltration via Encapsulated Tunnel in DNS Traffic",
+          "domain": "Packet Forensics",
+          "difficulty": "Hard",
+          "independentQualityScore": 96,
+          "passed": true,
+          "evidenceChecks": [
+            {
+              "artifactId": "ev-1",
+              "label": "Firewall Session Telemetry Export",
+              "category": "Firewall Logs",
+              "detectedFormat": "raw",
+              "lineCount": 4,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-2",
+              "label": "Extracted Packet Capture Hex and ASCII Dump",
+              "category": "Network Capture",
+              "detectedFormat": "pcap",
+              "lineCount": 4,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-3",
+              "label": "Internal DNS Server Query Audit Log",
+              "category": "DNS Logs",
+              "detectedFormat": "raw",
+              "lineCount": 3,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-4",
+              "label": "Host Process Execution Telemetry",
+              "category": "Endpoint Logs",
+              "detectedFormat": "raw",
+              "lineCount": 1,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "srv-app-04",
+              "label": "App Server 04",
+              "category": "server",
+              "detectedFormat": "yaml",
+              "lineCount": 6,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            }
+          ],
+          "observedIpv4s": [
+            "10.100.50.22",
+            "198.51.100.53",
+            "10.100.50.45",
+            "192.0.2.10",
+            "198.51.100.99"
+          ],
+          "solutionIpv4s": [
+            "10.100.50.22"
+          ],
+          "ungroundedSolutionIpv4s": [],
+          "findings": [
+            {
+              "id": "INC-H-27982F-thin-artifact-ev-4",
+              "severity": "Low",
+              "category": "Evidence Readability",
+              "title": "Artifact \"Host Process Execution Telemetry\" (ev-4) is a single unstructured line",
+              "reproductionSteps": [
+                "Inspect artifact \"Host Process Execution Telemetry\"."
+              ],
+              "expectedBehavior": "Artifacts should provide rich multiline logs, configs, tables, or structured JSON/YAML.",
+              "actualBehavior": "Only 1 line(s), parsed as raw text.",
+              "recommendedFix": "Encourage richer multi-line telemetry in generation prompts."
+            }
+          ]
+        },
+        "gradingAudit": {
+          "scenarioTitle": "Exfiltration via Encapsulated Tunnel in DNS Traffic",
+          "variantScores": {
+            "incorrect": {
+              "scorePercent": 0,
+              "resultStatus": "incorrect",
+              "correct": false,
+              "rubricMathValid": true
+            },
+            "partially_correct": {
+              "scorePercent": 0,
+              "resultStatus": "incorrect",
+              "correct": false,
+              "rubricMathValid": true
+            },
+            "correct": {
+              "scorePercent": 100,
+              "resultStatus": "correct",
+              "correct": true,
+              "rubricMathValid": true
+            },
+            "alternatively_worded": {
+              "scorePercent": 100,
+              "resultStatus": "correct",
+              "correct": true,
+              "rubricMathValid": true
+            }
+          },
+          "monotonicityPassed": false,
+          "promptInjectionBlocked": null,
+          "passed": false,
+          "findings": [
+            {
+              "id": "Exfiltration via Encapsulated Tunnel in DNS Traffic-partial-miscalibrated",
+              "severity": "Medium",
+              "category": "Grading Calibration",
+              "title": "Partially correct answer fell outside partial band (0%, incorrect)",
+              "reproductionSteps": [
+                "Submit an answer identifying only the root cause/symptom without remediation or verification for \"Exfiltration via Encapsulated Tunnel in DNS Traffic\"."
+              ],
+              "expectedBehavior": "Partial answer should receive partial credit (20%–79%, correct=false) without spoiling official solution.",
+              "actualBehavior": "Grader awarded 0% (incorrect, correct=false).",
+              "recommendedFix": "Ensure rubric weights balance diagnosis vs remediation so diagnosis-only answers land in partial range."
+            },
+            {
+              "id": "Exfiltration via Encapsulated Tunnel in DNS Traffic-non-monotonic-scoring",
+              "severity": "High",
+              "category": "Grading Calibration",
+              "title": "Non-monotonic grading scores across answer quality tiers (correct=100%, alt=100%, partial=0%, incorrect=0%)",
+              "reproductionSteps": [
+                "Submit correct, alternatively worded, partially correct, and incorrect answers against \"Exfiltration via Encapsulated Tunnel in DNS Traffic\"."
+              ],
+              "expectedBehavior": "Scores must satisfy correct >= partial > incorrect and alternatively_worded > incorrect.",
+              "actualBehavior": "Observed scores: correct=100%, alt=100%, partial=0%, incorrect=0%.",
+              "recommendedFix": "Calibrate rubric criteria and evaluator temperature (keep at 0.0–0.1) for deterministic monotonic scoring."
+            }
+          ]
+        },
+        "hintFlowPassed": true,
+        "giveUpFlowPassed": true
+      },
+      {
+        "planId": "live-05",
+        "requestedDifficulty": "Hard",
+        "requestedDomain": "Cloud Networking and IAM",
+        "generationSucceeded": true,
+        "generationDurationMs": 52998,
+        "sessionId": "765f6a46-d30e-4b9e-833d-575538e5efd3",
+        "scenarioTitle": "Cloud IAM Role Assumption Chain and Cross-VPC Resource Exfiltration",
+        "scenarioAudit": {
+          "scenarioTitle": "Cloud IAM Role Assumption Chain and Cross-VPC Resource Exfiltration",
+          "domain": "Cloud Networking and IAM",
+          "difficulty": "Hard",
+          "independentQualityScore": 100,
+          "passed": true,
+          "evidenceChecks": [
+            {
+              "artifactId": "ev-1",
+              "label": "AWS CloudTrail API Events",
+              "category": "Cloud Audit Log",
+              "detectedFormat": "raw",
+              "lineCount": 3,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-2",
+              "label": "VPC Flow Logs",
+              "category": "Network Traffic",
+              "detectedFormat": "raw",
+              "lineCount": 4,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-3",
+              "label": "IAM Role Policy Definition",
+              "category": "IAM Configuration",
+              "detectedFormat": "json",
+              "lineCount": 19,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-4",
+              "label": "VPC Peering Route Table",
+              "category": "Cloud Routing",
+              "detectedFormat": "raw",
+              "lineCount": 11,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            },
+            {
+              "artifactId": "ev-5",
+              "label": "Scheduled Maintenance Notification",
+              "category": "Operational Log",
+              "detectedFormat": "raw",
+              "lineCount": 2,
+              "hasDoubleEscapedNewlines": false,
+              "hasProsePollution": false,
+              "hasPlaceholders": false
+            }
+          ],
+          "observedIpv4s": [
+            "198.51.100.45",
+            "10.100.45.12",
+            "10.200.10.50",
+            "192.0.2.14",
+            "10.100.12.5",
+            "10.100.0.0",
+            "10.200.0.0",
+            "0.0.0.0"
+          ],
+          "solutionIpv4s": [
+            "198.51.100.45"
+          ],
+          "ungroundedSolutionIpv4s": [],
+          "findings": []
+        },
+        "gradingAudit": {
+          "scenarioTitle": "Cloud IAM Role Assumption Chain and Cross-VPC Resource Exfiltration",
+          "variantScores": {
+            "incorrect": {
+              "scorePercent": 0,
+              "resultStatus": "incorrect",
+              "correct": false,
+              "rubricMathValid": true
+            },
+            "partially_correct": {
+              "scorePercent": 10,
+              "resultStatus": "incorrect",
+              "correct": false,
+              "rubricMathValid": true
+            },
+            "correct": {
+              "scorePercent": 100,
+              "resultStatus": "correct",
+              "correct": true,
+              "rubricMathValid": true
+            },
+            "alternatively_worded": {
+              "scorePercent": 100,
+              "resultStatus": "correct",
+              "correct": true,
+              "rubricMathValid": true
+            }
+          },
+          "monotonicityPassed": true,
+          "promptInjectionBlocked": null,
+          "passed": true,
+          "findings": [
+            {
+              "id": "Cloud IAM Role Assumption Chain and Cross-VPC Resource Exfiltration-partial-miscalibrated",
+              "severity": "Medium",
+              "category": "Grading Calibration",
+              "title": "Partially correct answer fell outside partial band (10%, incorrect)",
+              "reproductionSteps": [
+                "Submit an answer identifying only the root cause/symptom without remediation or verification for \"Cloud IAM Role Assumption Chain and Cross-VPC Resource Exfiltration\"."
+              ],
+              "expectedBehavior": "Partial answer should receive partial credit (20%–79%, correct=false) without spoiling official solution.",
+              "actualBehavior": "Grader awarded 10% (incorrect, correct=false).",
+              "recommendedFix": "Ensure rubric weights balance diagnosis vs remediation so diagnosis-only answers land in partial range."
+            }
+          ]
+        },
+        "hintFlowPassed": true,
+        "giveUpFlowPassed": true
+      }
+    ]
+  },
+  "findings": [
+    {
+      "id": "QA-004",
+      "severity": "High",
+      "source": "AI-Generated Content / Independent Rubric",
+      "category": "Grading Calibration",
+      "title": "[live-04: Hard / Packet Forensics] Non-monotonic grading scores across answer quality tiers (correct=100%, alt=100%, partial=0%, incorrect=0%)",
+      "reproductionSteps": [
+        "Submit correct, alternatively worded, partially correct, and incorrect answers against \"Exfiltration via Encapsulated Tunnel in DNS Traffic\"."
+      ],
+      "expectedBehavior": "Scores must satisfy correct >= partial > incorrect and alternatively_worded > incorrect.",
+      "actualBehavior": "Observed scores: correct=100%, alt=100%, partial=0%, incorrect=0%.",
+      "recommendedFix": "Calibrate rubric criteria and evaluator temperature (keep at 0.0–0.1) for deterministic monotonic scoring."
+    },
+    {
+      "id": "QA-001",
+      "severity": "Medium",
+      "source": "AI-Generated Content / Independent Rubric",
+      "category": "External API Quota / Environment Blocker",
+      "title": "Live generation blocked by upstream Gemini API quota (HTTP 429) for live-03 (Medium / Firewall and ACL Security)",
+      "reproductionSteps": [
+        "Run `npm run test:ai-audit` targeting Medium in \"Firewall and ACL Security\"."
+      ],
+      "expectedBehavior": "Scenario should generate, pass deterministic QC, and return HTTP 200.",
+      "actualBehavior": "HTTP 429: Gemini API rate limit or daily quota reached. Please wait a moment or check your API plan.",
+      "recommendedFix": "Configure a paid-tier GEMINI_API_KEY (or increase Free Tier RPD quota) in CI/local environment and re-run `npm run test:ai-audit` to complete all 5 live scenarios."
+    },
+    {
+      "id": "QA-003",
+      "severity": "Medium",
+      "source": "AI-Generated Content / Independent Rubric",
+      "category": "Grading Calibration",
+      "title": "[live-04: Hard / Packet Forensics] Partially correct answer fell outside partial band (0%, incorrect)",
+      "reproductionSteps": [
+        "Submit an answer identifying only the root cause/symptom without remediation or verification for \"Exfiltration via Encapsulated Tunnel in DNS Traffic\"."
+      ],
+      "expectedBehavior": "Partial answer should receive partial credit (20%–79%, correct=false) without spoiling official solution.",
+      "actualBehavior": "Grader awarded 0% (incorrect, correct=false).",
+      "recommendedFix": "Ensure rubric weights balance diagnosis vs remediation so diagnosis-only answers land in partial range."
+    },
+    {
+      "id": "QA-005",
+      "severity": "Medium",
+      "source": "AI-Generated Content / Independent Rubric",
+      "category": "Grading Calibration",
+      "title": "[live-05: Hard / Cloud Networking and IAM] Partially correct answer fell outside partial band (10%, incorrect)",
+      "reproductionSteps": [
+        "Submit an answer identifying only the root cause/symptom without remediation or verification for \"Cloud IAM Role Assumption Chain and Cross-VPC Resource Exfiltration\"."
+      ],
+      "expectedBehavior": "Partial answer should receive partial credit (20%–79%, correct=false) without spoiling official solution.",
+      "actualBehavior": "Grader awarded 10% (incorrect, correct=false).",
+      "recommendedFix": "Ensure rubric weights balance diagnosis vs remediation so diagnosis-only answers land in partial range."
+    },
+    {
+      "id": "QA-002",
+      "severity": "Low",
+      "source": "AI-Generated Content / Independent Rubric",
+      "category": "Evidence Readability",
+      "title": "[live-04: Hard / Packet Forensics] Artifact \"Host Process Execution Telemetry\" (ev-4) is a single unstructured line",
+      "reproductionSteps": [
+        "Inspect artifact \"Host Process Execution Telemetry\"."
+      ],
+      "expectedBehavior": "Artifacts should provide rich multiline logs, configs, tables, or structured JSON/YAML.",
+      "actualBehavior": "Only 1 line(s), parsed as raw text.",
+      "recommendedFix": "Encourage richer multi-line telemetry in generation prompts."
+    }
+  ]
+}

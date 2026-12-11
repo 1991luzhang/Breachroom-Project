@@ -1,0 +1,466 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
+
+const authState = {
+  user: {
+    uid: 'uid-lib-ui',
+    email: 'analyst@example.com',
+    displayName: 'Analyst',
+    emailVerified: true,
+  } as null | { uid: string; email: string; displayName: string; emailVerified: boolean },
+  getFreshToken: async () => (authState.user ? 'mock-id-token' : null),
+};
+
+vi.mock('../src/contexts/AuthContext', () => ({
+  useAuth: () => authState,
+}));
+
+vi.mock('../src/utils/sound', () => ({
+  soundFX: {
+    click: vi.fn(),
+    hint: vi.fn(),
+    unlock: vi.fn(),
+    error: vi.fn(),
+  },
+}));
+
+const SAMPLE_UNFINISHED_SUMMARY = {
+  challengeId: '11111111-1111-4111-8111-111111111111',
+  incidentId: 'INC-LIB-101',
+  title: 'BGP Route Leak on Edge Peering Router',
+  domain: 'BGP & Routing Security',
+  difficulty: 'Hard' as const,
+  severity: 'Critical' as const,
+  environment: 'ISP Edge Core',
+  maxScore: 1750,
+  source: 'live_generated' as const,
+  version: 1,
+  generatedAt: '2026-12-10T12:00:00.000Z',
+  status: 'unfinished' as const,
+  solved: false,
+  gaveUp: false,
+  solutionUnlocked: false,
+  bestScore: 450,
+  bestScorePercent: 30,
+  attemptsCount: 1,
+  maxAttempts: 3,
+  replayCount: 0,
+  hintsRevealed: 1,
+  favorite: true,
+  lastPlayedAt: '2026-12-11T10:00:00.000Z',
+  completedAt: null,
+  hasDraft: true,
+};
+
+const SAMPLE_COMPLETED_SUMMARY = {
+  challengeId: '22222222-2222-4222-8222-222222222222',
+  incidentId: 'INC-LIB-202',
+  title: 'Weak TACACS+ Fallback to Local None Authentication',
+  domain: 'AAA, TACACS+ and RADIUS',
+  difficulty: 'Easy' as const,
+  severity: 'High' as const,
+  environment: 'Campus Distribution Switch',
+  maxScore: 1000,
+  source: 'live_generated' as const,
+  version: 1,
+  generatedAt: '2026-12-09T09:00:00.000Z',
+  status: 'completed' as const,
+  solved: true,
+  gaveUp: false,
+  solutionUnlocked: true,
+  bestScore: 950,
+  bestScorePercent: 95,
+  attemptsCount: 1,
+  maxAttempts: 3,
+  replayCount: 2,
+  hintsRevealed: 0,
+  favorite: false,
+  lastPlayedAt: '2026-12-11T08:00:00.000Z',
+  completedAt: '2026-12-11T08:05:00.000Z',
+  hasDraft: false,
+};
+
+function makeLibraryResponse(items = [SAMPLE_UNFINISHED_SUMMARY, SAMPLE_COMPLETED_SUMMARY]) {
+  return {
+    items,
+    totalFiltered: items.length,
+    page: 1,
+    pageSize: 12,
+    totalPages: 1,
+    summary: {
+      total: items.length,
+      unfinished: items.filter((i) => i.status === 'unfinished').length,
+      completed: items.filter((i) => i.status === 'completed').length,
+      favorites: items.filter((i) => i.favorite).length,
+      limit: 100,
+    },
+  };
+}
+
+describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Review & Guest Mode', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    authState.user = {
+      uid: 'uid-lib-ui',
+      email: 'analyst@example.com',
+      displayName: 'Analyst',
+      emailVerified: true,
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it('displays Generate New Challenge & Challenge Library switcher with counts, supports Resume, Review, Replay, and inline Delete without extra generation calls', async () => {
+    let libraryItems = [SAMPLE_UNFINISHED_SUMMARY, SAMPLE_COMPLETED_SUMMARY];
+    const calledUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      calledUrls.push(`${method} ${url}`);
+
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            tier: 'free',
+            status: 'active',
+            dailyUsed: 1,
+            dailyLimit: 5,
+            monthlyUsed: 2,
+            monthlyLimit: 30,
+            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+            currentPeriodEnd: null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/dynamic-challenges/stats')) {
+        return new Response(
+          JSON.stringify({
+            challengesAttempted: 2,
+            challengesSolved: 1,
+            totalPoints: 950,
+            averageScorePercent: 63,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/dynamic-challenges/library') && method === 'GET' && !url.includes('/review')) {
+        return new Response(JSON.stringify(makeLibraryResponse(libraryItems)), { status: 200 });
+      }
+      if (url.includes('/resume') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            challenge: {
+              sessionId: 'sess-resumed-1',
+              challengeId: SAMPLE_UNFINISHED_SUMMARY.challengeId,
+              incidentId: SAMPLE_UNFINISHED_SUMMARY.incidentId,
+              title: SAMPLE_UNFINISHED_SUMMARY.title,
+              domain: SAMPLE_UNFINISHED_SUMMARY.domain,
+              difficulty: SAMPLE_UNFINISHED_SUMMARY.difficulty,
+              severity: SAMPLE_UNFINISHED_SUMMARY.severity,
+              briefing: 'Edge BGP peer leaked internal prefixes.',
+              objective: 'Identify the missing route-map filter.',
+              evidence: [
+                {
+                  id: 'ev-bgp-1',
+                  label: 'Edge Router Config',
+                  category: 'Config',
+                  content: 'router bgp 65001\n neighbor 198.51.100.2 remote-as 65002',
+                },
+              ],
+              hintsTotal: 3,
+              hintsRevealed: 1,
+              revealedHints: ['Inspect outbound route-map on neighbor 198.51.100.2.'],
+              hintPenaltyPerHint: 75,
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+              maxScore: 1750,
+              attemptsUsed: 1,
+              maxAttempts: 3,
+              attemptsRemaining: 2,
+              savedToLibrary: true,
+            },
+            draftState: {
+              answer: 'Restored draft BGP root cause findings',
+              answerFormat: 'freeform',
+              notes: 'Restored analyst note about AS 65002',
+              bookmarkedEvidenceIds: ['ev-bgp-1'],
+              markedLines: { 'ev-bgp-1': [2] },
+              elapsedSeconds: 125,
+              playMode: 'timed',
+            },
+            latestEvaluation: null,
+            lastSubmittedAnswer: null,
+            attemptHistory: [],
+            entry: SAMPLE_UNFINISHED_SUMMARY,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/review') && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            challenge: {
+              sessionId: 'review-2222',
+              challengeId: SAMPLE_COMPLETED_SUMMARY.challengeId,
+              incidentId: SAMPLE_COMPLETED_SUMMARY.incidentId,
+              title: SAMPLE_COMPLETED_SUMMARY.title,
+              domain: SAMPLE_COMPLETED_SUMMARY.domain,
+              difficulty: SAMPLE_COMPLETED_SUMMARY.difficulty,
+              severity: SAMPLE_COMPLETED_SUMMARY.severity,
+              briefing: 'AAA login fallback permitted unauthenticated console logins.',
+              objective: 'Identify and remediate the AAA method list.',
+              evidence: [
+                {
+                  id: 'ev-aaa-1',
+                  label: 'Switch Running Config',
+                  category: 'Config',
+                  content: 'aaa authentication login default group tacacs+ none',
+                },
+              ],
+              hintsTotal: 3,
+              hintsRevealed: 0,
+              revealedHints: [],
+              hintPenaltyPerHint: 75,
+              expiresAt: SAMPLE_COMPLETED_SUMMARY.completedAt,
+              maxScore: 1000,
+              attemptsUsed: 1,
+              maxAttempts: 3,
+              attemptsRemaining: 2,
+              savedToLibrary: true,
+            },
+            entry: SAMPLE_COMPLETED_SUMMARY,
+            draftState: null,
+            latestEvaluation: {
+              sessionId: 'review-2222',
+              resultStatus: 'correct',
+              correct: true,
+              scorePercent: 95,
+              score: 950,
+              pointsAwarded: 950,
+              maxScore: 1000,
+              hintsUsed: 0,
+              hintPenalty: 0,
+              feedback: 'Historical grading feedback loaded from archive.',
+              keyPointsCovered: ['Removed none fallback'],
+              keyPointsMissed: [],
+              completed: true,
+              canRetry: false,
+              alreadySubmitted: true,
+            },
+            lastSubmittedAnswer: 'Replace none with local fallback and enable TACACS+ secret.',
+            attemptHistory: [
+              {
+                attemptId: 'att-1',
+                challengeId: SAMPLE_COMPLETED_SUMMARY.challengeId,
+                sessionId: 'sess-orig',
+                uid: 'uid-lib-ui',
+                runMode: 'primary',
+                attemptNumber: 1,
+                submittedAnswer: 'Replace none with local fallback and enable TACACS+ secret.',
+                evaluation: {
+                  sessionId: 'sess-orig',
+                  correct: true,
+                  scorePercent: 95,
+                  score: 950,
+                  pointsAwarded: 950,
+                  maxScore: 1000,
+                  hintsUsed: 0,
+                  hintPenalty: 0,
+                  feedback: 'Historical grading feedback loaded from archive.',
+                  keyPointsCovered: ['Removed none fallback'],
+                  keyPointsMissed: [],
+                  alreadySubmitted: false,
+                },
+                createdAt: '2026-12-11T08:05:00.000Z',
+              },
+            ],
+            solutionBreakdown: {
+              correctSolution: 'Replace "none" fallback with "local" in aaa authentication login default.',
+              stepByStepExplanation: ['Inspect AAA login method list.'],
+              keyEvidence: ['Switch Running Config'],
+              cybersecurityConcepts: ['AAA Hardening'],
+              defensiveRecommendations: ['Never use none as an AAA fallback.'],
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/replay') && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            challenge: {
+              sessionId: 'sess-replay-1',
+              challengeId: SAMPLE_COMPLETED_SUMMARY.challengeId,
+              incidentId: SAMPLE_COMPLETED_SUMMARY.incidentId,
+              title: SAMPLE_COMPLETED_SUMMARY.title,
+              domain: SAMPLE_COMPLETED_SUMMARY.domain,
+              difficulty: SAMPLE_COMPLETED_SUMMARY.difficulty,
+              severity: SAMPLE_COMPLETED_SUMMARY.severity,
+              briefing: 'AAA login fallback permitted unauthenticated console logins.',
+              objective: 'Identify and remediate the AAA method list.',
+              evidence: [
+                {
+                  id: 'ev-aaa-1',
+                  label: 'Switch Running Config',
+                  category: 'Config',
+                  content: 'aaa authentication login default group tacacs+ none',
+                },
+              ],
+              hintsTotal: 3,
+              hintsRevealed: 0,
+              revealedHints: [],
+              hintPenaltyPerHint: 75,
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+              maxScore: 1000,
+              attemptsUsed: 0,
+              maxAttempts: 3,
+              attemptsRemaining: 3,
+              isReplay: true,
+              unrankedPractice: true,
+              savedToLibrary: true,
+            },
+            entry: { ...SAMPLE_COMPLETED_SUMMARY, replayCount: 3 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(`/api/dynamic-challenges/library/${SAMPLE_UNFINISHED_SUMMARY.challengeId}`) && method === 'DELETE') {
+        libraryItems = libraryItems.filter(
+          (i) => i.challengeId !== SAMPLE_UNFINISHED_SUMMARY.challengeId
+        );
+        return new Response(
+          JSON.stringify({ ok: true, deleted: true, challengeId: SAMPLE_UNFINISHED_SUMMARY.challengeId }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    render(
+      <DynamicChallengeWorkspace
+        muted={true}
+        onToggleMute={vi.fn()}
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    // Switch to Challenge Library tab and verify saved/unfinished/completed counts
+    const libraryTab = await screen.findByRole('button', { name: /Challenge Library/i });
+    await waitFor(() => {
+      expect(libraryTab).toHaveTextContent('2');
+    });
+    fireEvent.click(libraryTab);
+
+    expect(await screen.findByText('BGP Route Leak on Edge Peering Router')).toBeInTheDocument();
+    expect(
+      screen.getByText('Weak TACACS+ Fallback to Local None Authentication')
+    ).toBeInTheDocument();
+
+    // 1. Resume unfinished challenge -> restores draft answer, notes, timer, and hint
+    fireEvent.click(screen.getByRole('button', { name: /^Resume$/i }));
+    await waitFor(() => {
+      expect(
+        screen.getByDisplayValue('Restored draft BGP root cause findings')
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Inspect outbound route-map on neighbor 198.51.100.2/i)).toBeInTheDocument();
+    expect(screen.getByText('02:05')).toBeInTheDocument();
+
+    // 2. Return to Library and open Review on completed challenge (0 generate/submit calls)
+    fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));
+    fireEvent.click(await screen.findByRole('button', { name: /^Review$/i }));
+    expect(
+      await screen.findByText(/Completed Investigation Review \(Archived — No AI Quota Used\)/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Historical grading feedback loaded from archive/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Replace "none" fallback with "local"/i)
+    ).toBeInTheDocument();
+
+    // 3. Start Replay Practice directly from Review -> shows Unranked Replay Practice banner
+    fireEvent.click(screen.getByRole('button', { name: /Replay Practice/i }));
+    expect(await screen.findByText(/Unranked Replay Practice:/i)).toBeInTheDocument();
+
+    // Verify zero calls to /generate or /submit occurred during Resume, Review, and Replay
+    expect(calledUrls.some((u) => u.includes('/generate'))).toBe(false);
+    expect(calledUrls.some((u) => u.includes('/submit'))).toBe(false);
+
+    // 4. Inline Delete confirmation in Library (no window.confirm)
+    fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));
+    const deleteBtn = await screen.findByRole('button', {
+      name: `Delete ${SAMPLE_UNFINISHED_SUMMARY.title}`,
+    });
+    fireEvent.click(deleteBtn);
+    fireEvent.click(screen.getByRole('button', { name: /Confirm Delete/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText('BGP Route Leak on Edge Peering Router')
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it('clearly labels temporary browser-only storage in guest mode and prompts sign-in', async () => {
+    authState.user = null;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: false,
+            tier: 'guest',
+            status: 'active',
+            dailyUsed: 0,
+            dailyLimit: 2,
+            monthlyUsed: 0,
+            monthlyLimit: 10,
+            allowedDifficulties: ['Easy', 'Medium'],
+            currentPeriodEnd: null,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          challengesAttempted: 0,
+          challengesSolved: 0,
+          totalPoints: 0,
+          averageScorePercent: 0,
+        }),
+        { status: 200 }
+      );
+    });
+
+    const onRequestSignIn = vi.fn();
+    render(
+      <DynamicChallengeWorkspace
+        muted={true}
+        onToggleMute={vi.fn()}
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={onRequestSignIn}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));
+    expect(
+      await screen.findByText(/Temporary Browser Storage \(Guest Mode\)/i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Sign In for Durable Library/i }));
+    expect(onRequestSignIn).toHaveBeenCalledTimes(1);
+  });
+});

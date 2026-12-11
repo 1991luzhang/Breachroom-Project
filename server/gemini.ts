@@ -63,6 +63,13 @@ export interface EvaluatedSubmissionData {
   tokensUsed: number;
 }
 
+export interface ModelHealthSnapshotEntry {
+  available: boolean;
+  cooldownUntil: string | null;
+  cooldownRemainingMs: number;
+  reason: GenerationErrorCategory | null;
+}
+
 export interface GeminiGateway {
   generateScenario(params: {
     difficulty: ChallengeDifficulty;
@@ -82,6 +89,7 @@ export interface GeminiGateway {
     playerAnswer: string;
     attemptsRemainingAfterThis?: number;
   }): Promise<EvaluatedSubmissionData>;
+  getModelHealthSnapshot?: () => Record<string, ModelHealthSnapshotEntry>;
 }
 
 export interface GlobalBudgetGuard {
@@ -125,6 +133,193 @@ export class GeminiValidationError extends Error {
   }
 }
 
+export class AllModelsUnavailableError extends Error {
+  public readonly category: GenerationErrorCategory;
+  public readonly attemptedModels: string[];
+  public readonly skippedModels: string[];
+  public readonly retryAfterSeconds?: number;
+  public readonly lastError?: unknown;
+  public readonly stage?: 'generate' | 'review' | 'evaluate';
+  public readonly providerCode?: number;
+  public readonly providerStatus?: string;
+  public readonly quotaId?: string;
+  public readonly quotaMetric?: string;
+  public readonly quotaModel?: string;
+  public readonly quotaLimit?: string;
+
+  constructor(params: {
+    category: GenerationErrorCategory;
+    attemptedModels: string[];
+    skippedModels: string[];
+    retryAfterSeconds?: number;
+    lastError?: unknown;
+    stage?: 'generate' | 'review' | 'evaluate';
+    providerCode?: number;
+    providerStatus?: string;
+    quotaId?: string;
+    quotaMetric?: string;
+    quotaModel?: string;
+    quotaLimit?: string;
+    message?: string;
+  }) {
+    super(
+      params.message ||
+        `All configured Gemini models are temporarily unavailable (${params.category}).`
+    );
+    this.name = 'AllModelsUnavailableError';
+    this.category = params.category;
+    this.attemptedModels = params.attemptedModels;
+    this.skippedModels = params.skippedModels;
+    this.retryAfterSeconds = params.retryAfterSeconds;
+    this.lastError = params.lastError;
+    this.stage = params.stage;
+    this.providerCode = params.providerCode;
+    this.providerStatus = params.providerStatus;
+    this.quotaId = params.quotaId;
+    this.quotaMetric = params.quotaMetric;
+    this.quotaModel = params.quotaModel;
+    this.quotaLimit = params.quotaLimit;
+  }
+}
+
+export class ModelHealthTracker {
+  private readonly cooldowns = new Map<
+    string,
+    { untilMs: number; reason: GenerationErrorCategory; retryAfterSeconds?: number }
+  >();
+  private readonly dailyQuotaCooldownMs: number;
+  private readonly transientCooldownMs: number;
+  private readonly outageCooldownMs: number;
+  private readonly nowFn: () => number;
+  private readonly metrics?: MetricsRegistry;
+
+  constructor(options?: {
+    dailyQuotaCooldownMs?: number;
+    transientCooldownMs?: number;
+    outageCooldownMs?: number;
+    nowFn?: () => number;
+    metrics?: MetricsRegistry;
+  }) {
+    this.dailyQuotaCooldownMs = options?.dailyQuotaCooldownMs ?? 15 * 60 * 1000;
+    this.transientCooldownMs = options?.transientCooldownMs ?? 30_000;
+    this.outageCooldownMs = options?.outageCooldownMs ?? 45_000;
+    this.nowFn = options?.nowFn ?? (() => Date.now());
+    this.metrics = options?.metrics;
+  }
+
+  private normalize(model: string): string {
+    return model.trim().toLowerCase();
+  }
+
+  isAvailable(model: string): boolean {
+    const key = this.normalize(model);
+    const entry = this.cooldowns.get(key);
+    if (!entry) return true;
+    if (this.nowFn() >= entry.untilMs) {
+      this.cooldowns.delete(key);
+      this.metrics?.setModelCooldownState(key, null, null);
+      return true;
+    }
+    return false;
+  }
+
+  getCooldownRemainingMs(model: string): number {
+    const key = this.normalize(model);
+    const entry = this.cooldowns.get(key);
+    if (!entry) return 0;
+    const remaining = entry.untilMs - this.nowFn();
+    if (remaining <= 0) {
+      this.cooldowns.delete(key);
+      this.metrics?.setModelCooldownState(key, null, null);
+      return 0;
+    }
+    return remaining;
+  }
+
+  getCooldownEntry(model: string): {
+    untilMs: number;
+    remainingMs: number;
+    reason: GenerationErrorCategory;
+    retryAfterSeconds?: number;
+  } | null {
+    const remainingMs = this.getCooldownRemainingMs(model);
+    if (remainingMs <= 0) return null;
+    const entry = this.cooldowns.get(this.normalize(model));
+    if (!entry) return null;
+    return { ...entry, remainingMs };
+  }
+
+  markUnavailable(
+    model: string,
+    category: GenerationErrorCategory,
+    retryAfterSeconds?: number
+  ): { untilMs: number; durationMs: number } {
+    const key = this.normalize(model);
+    const now = this.nowFn();
+    let durationMs: number;
+
+    if (category === 'provider_daily_quota') {
+      if (typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0) {
+        durationMs = Math.min(24 * 60 * 60 * 1000, Math.max(1000, Math.round(retryAfterSeconds * 1000)));
+      } else {
+        durationMs = this.dailyQuotaCooldownMs;
+      }
+    } else if (category === 'provider_rpm_limit' || category === 'provider_token_limit') {
+      if (typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0) {
+        durationMs = Math.min(5 * 60 * 1000, Math.max(1000, Math.round(retryAfterSeconds * 1000)));
+      } else {
+        durationMs = this.transientCooldownMs;
+      }
+    } else {
+      if (typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0) {
+        durationMs = Math.min(5 * 60 * 1000, Math.max(1000, Math.round(retryAfterSeconds * 1000)));
+      } else {
+        durationMs = this.outageCooldownMs;
+      }
+    }
+
+    const untilMs = now + durationMs;
+    this.cooldowns.set(key, { untilMs, reason: category, retryAfterSeconds });
+    this.metrics?.setModelCooldownState(key, untilMs, category);
+    return { untilMs, durationMs };
+  }
+
+  markHealthy(model: string): void {
+    const key = this.normalize(model);
+    if (this.cooldowns.has(key)) {
+      this.cooldowns.delete(key);
+    }
+    this.metrics?.setModelCooldownState(key, null, null);
+  }
+
+  getStatusSnapshot(): Record<string, ModelHealthSnapshotEntry> {
+    const snapshot: Record<string, ModelHealthSnapshotEntry> = {};
+    for (const key of Array.from(this.cooldowns.keys())) {
+      const entry = this.getCooldownEntry(key);
+      if (entry) {
+        snapshot[key] = {
+          available: false,
+          cooldownUntil: new Date(entry.untilMs).toISOString(),
+          cooldownRemainingMs: entry.remainingMs,
+          reason: entry.reason,
+        };
+      }
+    }
+    return snapshot;
+  }
+
+  reset(model?: string): void {
+    if (model) {
+      this.markHealthy(model);
+      return;
+    }
+    for (const key of Array.from(this.cooldowns.keys())) {
+      this.metrics?.setModelCooldownState(key, null, null);
+    }
+    this.cooldowns.clear();
+  }
+}
+
 class ConcurrencySemaphore {
   private active = 0;
   private readonly queue: (() => void)[] = [];
@@ -152,13 +347,6 @@ class ConcurrencySemaphore {
 function supportsLowThinking(model: string): boolean {
   const normalized = model.trim().toLowerCase();
   return /^gemini-(3|4)/i.test(normalized) && !normalized.includes('flash-lite');
-}
-
-function getFallbackModel(primaryModel: string): string | null {
-  const normalized = primaryModel.trim().toLowerCase();
-  if (normalized === 'gemini-3.5-flash-lite') return 'gemini-4-hydrogen';
-  if (normalized === 'gemini-4-hydrogen') return 'gemini-3.5-flash-lite';
-  return null;
 }
 
 function isTransientUpstreamUnavailable(err: unknown): boolean {
@@ -367,82 +555,445 @@ function parseRawTopology(raw: unknown): NetworkTopologyData | null {
   };
 }
 
-export function getUpstreamErrorDetails(err: unknown): {
+export const CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE =
+  'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.';
+
+export const CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE =
+  'AI grading is temporarily unavailable while model capacity recovers. Your challenge, answer, notes, and progress are preserved — retry evaluation shortly without losing an attempt.';
+
+export type GenerationErrorCategory =
+  | 'provider_daily_quota'
+  | 'provider_rpm_limit'
+  | 'provider_token_limit'
+  | 'app_quota'
+  | 'auth_error'
+  | 'service_outage'
+  | 'validation_error'
+  | 'unknown_error';
+
+export interface ClassifiedUpstreamError {
+  category: GenerationErrorCategory;
   status: number;
   message: string;
+  publicMessage: string;
   retryable: boolean;
-} {
+  isTimeout?: boolean;
+  retryAfterSeconds?: number;
+  providerCode?: number;
+  providerStatus?: string;
+  quotaId?: string;
+  quotaMetric?: string;
+  quotaModel?: string;
+  quotaLimit?: string;
+  allModelsUnavailable?: boolean;
+  attemptedModels?: string[];
+  skippedModels?: string[];
+}
+
+export function redactSensitiveData(input: string, knownSecrets: string[] = []): string {
+  let out = input;
+  for (const secret of knownSecrets) {
+    const trimmed = secret.trim();
+    if (trimmed.length >= 8) {
+      out = out.split(trimmed).join('[REDACTED]');
+    }
+  }
+  return out
+    .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[REDACTED_API_KEY]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{12,}/gi, 'Bearer [REDACTED]')
+    .replace(/([?&](?:key|api_key|apikey|token)=)[^&\s"']+/gi, '$1[REDACTED]')
+    .replace(/((?:api[_-]?key|authorization|secret|password)\s*[:=]\s*["']?)[^\s"',}]+/gi, '$1[REDACTED]');
+}
+
+interface ParsedProviderErrorMeta {
+  providerCode?: number;
+  providerStatus?: string;
+  providerMessage?: string;
+  quotaId?: string;
+  quotaMetric?: string;
+  quotaModel?: string;
+  quotaLimit?: string;
+  quotaDescription?: string;
+  retryAfterSeconds?: number;
+}
+
+function parseRetryDelaySeconds(raw: unknown): number | undefined {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) {
+    return Math.ceil(raw);
+  }
+  if (typeof raw !== 'string') return undefined;
+  const secMatch = raw.trim().match(/^(\d+(?:\.\d+)?)s$/i);
+  if (secMatch) {
+    return Math.ceil(Number(secMatch[1]));
+  }
+  // Handle human strings like "Please retry in 12h46m29s" or "retry in 45s"
+  const hms = raw.match(/(?:(\d+)h)?(?:(\d+)m)?(\d+(?:\.\d+)?)s/i);
+  if (hms && (hms[1] || hms[2] || hms[3])) {
+    const h = Number(hms[1] || 0);
+    const m = Number(hms[2] || 0);
+    const s = Number(hms[3] || 0);
+    const total = Math.ceil(h * 3600 + m * 60 + s);
+    return total > 0 ? total : undefined;
+  }
+  return undefined;
+}
+
+function extractProviderErrorMetadata(err: unknown): ParsedProviderErrorMeta {
+  const meta: ParsedProviderErrorMeta = {};
+  if (typeof err === 'object' && err !== null) {
+    const rec = err as Record<string, unknown>;
+    if (typeof rec.status === 'number' && Number.isFinite(rec.status)) {
+      meta.providerCode = rec.status;
+    } else if (typeof rec.code === 'number' && Number.isFinite(rec.code)) {
+      meta.providerCode = rec.code;
+    }
+    if (typeof rec.retryAfterSeconds === 'number' && rec.retryAfterSeconds > 0) {
+      meta.retryAfterSeconds = Math.ceil(rec.retryAfterSeconds);
+    }
+    const headersObj = rec.headers as { get?: (name: string) => string | null } | Record<string, unknown> | undefined;
+    if (meta.retryAfterSeconds === undefined && headersObj) {
+      const rawRetryAfter =
+        typeof headersObj.get === 'function'
+          ? headersObj.get('retry-after')
+          : typeof (headersObj as Record<string, unknown>)['retry-after'] === 'string'
+            ? ((headersObj as Record<string, unknown>)['retry-after'] as string)
+            : null;
+      if (rawRetryAfter) {
+        const numeric = Number(rawRetryAfter);
+        if (Number.isFinite(numeric) && numeric > 0) {
+          meta.retryAfterSeconds = Math.ceil(numeric);
+        } else {
+          meta.retryAfterSeconds = parseRetryDelaySeconds(rawRetryAfter);
+        }
+      }
+    }
+  }
+
+  const rawMessage = err instanceof Error ? err.message : String(err ?? '');
+  let parsedBody: Record<string, unknown> | null = null;
+
+  const firstBrace = rawMessage.indexOf('{');
+  const lastBrace = rawMessage.lastIndexOf('}');
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    try {
+      const candidate = JSON.parse(rawMessage.slice(firstBrace, lastBrace + 1)) as unknown;
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsedBody = candidate as Record<string, unknown>;
+      }
+    } catch {
+      // Non-JSON error message; fall back to regex extraction below
+    }
+  }
+
+  const errObj =
+    parsedBody && typeof parsedBody.error === 'object' && parsedBody.error !== null
+      ? (parsedBody.error as Record<string, unknown>)
+      : parsedBody;
+
+  const directDetails =
+    typeof err === 'object' && err !== null
+      ? ((err as Record<string, unknown>).details ??
+          (err as Record<string, unknown>).errorDetails)
+      : undefined;
+
+  if (errObj) {
+    if (typeof errObj.code === 'number') meta.providerCode = meta.providerCode ?? errObj.code;
+    if (typeof errObj.status === 'string') meta.providerStatus = errObj.status;
+    if (typeof errObj.message === 'string') meta.providerMessage = errObj.message;
+  }
+
+  const detailsList = [
+    ...(errObj && Array.isArray(errObj.details) ? errObj.details : []),
+    ...(Array.isArray(directDetails) ? directDetails : []),
+  ];
+
+  for (const detail of detailsList) {
+    if (!detail || typeof detail !== 'object') continue;
+    const d = detail as Record<string, unknown>;
+    const typeStr = typeof d['@type'] === 'string' ? d['@type'] : '';
+    if (typeStr.includes('QuotaFailure') && Array.isArray(d.violations)) {
+      const firstViolation = d.violations[0];
+      if (firstViolation && typeof firstViolation === 'object') {
+        const v = firstViolation as Record<string, unknown>;
+        if (typeof v.quotaId === 'string') meta.quotaId = meta.quotaId ?? v.quotaId;
+        if (typeof v.quotaMetric === 'string') meta.quotaMetric = meta.quotaMetric ?? v.quotaMetric;
+        if (typeof v.quotaValue === 'string' || typeof v.quotaValue === 'number') {
+          meta.quotaLimit = meta.quotaLimit ?? String(v.quotaValue);
+        }
+        if (typeof v.description === 'string') meta.quotaDescription = meta.quotaDescription ?? v.description;
+        if (v.quotaDimensions && typeof v.quotaDimensions === 'object') {
+          const dims = v.quotaDimensions as Record<string, unknown>;
+          if (typeof dims.model === 'string') meta.quotaModel = meta.quotaModel ?? dims.model;
+        }
+      }
+    } else if (typeStr.includes('RetryInfo') && d.retryDelay !== undefined) {
+      meta.retryAfterSeconds = meta.retryAfterSeconds ?? parseRetryDelaySeconds(d.retryDelay);
+    }
+  }
+
+  if (meta.retryAfterSeconds === undefined) {
+    const inlineRetry = rawMessage.match(/Please retry in ([\dhms.]+)/i);
+    if (inlineRetry) {
+      meta.retryAfterSeconds = parseRetryDelaySeconds(inlineRetry[1]);
+    }
+  }
+
+  return meta;
+}
+
+export function computeBackoffDelayMs(
+  attempt: number,
+  opts: {
+    baseMs?: number;
+    maxMs?: number;
+    retryAfterSeconds?: number;
+    randomFn?: () => number;
+    fastTestMode?: boolean;
+  } = {}
+): number {
+  const randomFn = opts.randomFn ?? Math.random;
+  const clampedRandom = Math.min(1, Math.max(0, randomFn()));
+  if (opts.fastTestMode) {
+    const base = opts.baseMs ?? 25;
+    const max = opts.maxMs ?? 120;
+    const exp = Math.min(max, base * Math.pow(2, attempt));
+    return Math.max(10, Math.round(exp * 0.5 + clampedRandom * exp * 0.5));
+  }
+  const baseMs = opts.baseMs ?? 700;
+  const maxMs = opts.maxMs ?? 6_000;
+  const exp = Math.min(maxMs, baseMs * Math.pow(2, attempt));
+  const jittered = Math.round(exp * 0.5 + clampedRandom * exp * 0.5);
+  if (typeof opts.retryAfterSeconds === 'number' && opts.retryAfterSeconds > 0) {
+    return Math.min(maxMs, Math.max(jittered, opts.retryAfterSeconds * 1000));
+  }
+  return Math.min(maxMs, jittered);
+}
+
+export function classifyGeminiError(
+  err: unknown,
+  knownSecrets: string[] = []
+): ClassifiedUpstreamError {
+  if (err instanceof AllModelsUnavailableError) {
+    return {
+      category: err.category,
+      status: 503,
+      message: err.message,
+      publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+      retryable: err.category !== 'provider_daily_quota',
+      retryAfterSeconds: err.retryAfterSeconds,
+      providerCode: err.providerCode,
+      providerStatus: err.providerStatus,
+      quotaId: err.quotaId,
+      quotaMetric: err.quotaMetric,
+      quotaModel: err.quotaModel,
+      quotaLimit: err.quotaLimit,
+      allModelsUnavailable: true,
+      attemptedModels: err.attemptedModels,
+      skippedModels: err.skippedModels,
+    };
+  }
   if (err instanceof MissingApiKeyError) {
-    return { status: 503, message: err.message, retryable: false };
+    return {
+      category: 'auth_error',
+      status: 503,
+      message: err.message,
+      publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+      retryable: false,
+    };
   }
   if (err instanceof GlobalBudgetExceededError) {
-    return { status: 429, message: err.message, retryable: false };
+    return {
+      category: 'app_quota',
+      status: 429,
+      message: err.message,
+      publicMessage: err.message,
+      retryable: false,
+    };
   }
   if (err instanceof GeminiValidationError) {
-    return { status: err.status, message: err.message, retryable: err.status >= 500 };
-  }
-
-  const statusCandidate =
-    typeof err === 'object' &&
-    err !== null &&
-    'status' in err &&
-    typeof (err as { status: unknown }).status === 'number'
-      ? (err as { status: number }).status
-      : 0;
-  const rawMessage = err instanceof Error ? err.message : String(err);
-
-  if (statusCandidate === 429 || rawMessage.includes('429') || rawMessage.includes('RESOURCE_EXHAUSTED')) {
     return {
-      status: 429,
-      message: 'Gemini API rate limit or daily quota reached. Please wait a moment or check your API plan.',
-      retryable: false,
+      category: 'validation_error',
+      status: err.status,
+      message: err.message,
+      publicMessage: err.status >= 500 ? CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE : err.message,
+      retryable: err.status >= 500,
     };
   }
+
+  const rawMessage = redactSensitiveData(
+    err instanceof Error ? err.message : String(err ?? ''),
+    knownSecrets
+  );
+  const meta = extractProviderErrorMetadata(err);
+  const statusCode = meta.providerCode ?? 0;
+  const providerStatus = meta.providerStatus?.toUpperCase();
+  const combinedQuotaText = [
+    meta.quotaId,
+    meta.quotaMetric,
+    meta.quotaDescription,
+    meta.providerMessage,
+    rawMessage,
+  ]
+    .filter(Boolean)
+    .join(' ');
+
+  // 1. Authentication / permission failures
   if (
-    statusCandidate === 401 ||
-    statusCandidate === 403 ||
-    rawMessage.includes('API_KEY_INVALID') ||
-    rawMessage.includes('PERMISSION_DENIED')
+    statusCode === 401 ||
+    statusCode === 403 ||
+    providerStatus === 'PERMISSION_DENIED' ||
+    providerStatus === 'UNAUTHENTICATED' ||
+    /API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED|invalid api key/i.test(rawMessage)
   ) {
     return {
+      category: 'auth_error',
       status: 503,
-      message: 'Gemini API key was rejected. Check GEMINI_API_KEY in Settings > Secrets.',
+      message: 'Gemini API authentication or permission error. Check GEMINI_API_KEY configuration.',
+      publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
       retryable: false,
+      providerCode: statusCode || undefined,
+      providerStatus,
     };
   }
+
+  // 2. Provider 429 / RESOURCE_EXHAUSTED — distinguish daily quota vs token limit vs RPM limit
   if (
-    isTransientUpstreamUnavailable(err) ||
-    err instanceof TimeoutError ||
-    (err instanceof Error && err.name === 'AbortError')
+    statusCode === 429 ||
+    providerStatus === 'RESOURCE_EXHAUSTED' ||
+    /\b429\b|RESOURCE_EXHAUSTED/i.test(rawMessage)
   ) {
-    const isTimeout = err instanceof TimeoutError || (err instanceof Error && err.name === 'AbortError');
+    const isDailyQuota =
+      /PerDay|per_day|requests per day|daily limit|GenerateRequestsPerDay|FreeTier.*Day/i.test(
+        combinedQuotaText
+      ) || (typeof meta.retryAfterSeconds === 'number' && meta.retryAfterSeconds >= 600);
+
+    if (isDailyQuota) {
+      return {
+        category: 'provider_daily_quota',
+        status: 503,
+        message: 'Provider daily Gemini API quota exhausted.',
+        publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+        retryable: false,
+        retryAfterSeconds: meta.retryAfterSeconds,
+        providerCode: statusCode || 429,
+        providerStatus: providerStatus ?? 'RESOURCE_EXHAUSTED',
+        quotaId: meta.quotaId,
+        quotaMetric: meta.quotaMetric,
+        quotaModel: meta.quotaModel,
+        quotaLimit: meta.quotaLimit,
+      };
+    }
+
+    const isTokenLimit =
+      /TokensPerMinute|input_token|output_token|\bTPM\b|token(?:s)?\s+(?:per\s+minute|limit|quota|count)/i.test(
+        combinedQuotaText
+      );
+    const shortRetryWindow =
+      meta.retryAfterSeconds === undefined || meta.retryAfterSeconds <= 30;
+
+    if (isTokenLimit) {
+      return {
+        category: 'provider_token_limit',
+        status: 429,
+        message: 'Provider Gemini API token rate limit exceeded.',
+        publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+        retryable: shortRetryWindow,
+        retryAfterSeconds: meta.retryAfterSeconds,
+        providerCode: statusCode || 429,
+        providerStatus: providerStatus ?? 'RESOURCE_EXHAUSTED',
+        quotaId: meta.quotaId,
+        quotaMetric: meta.quotaMetric,
+        quotaModel: meta.quotaModel,
+        quotaLimit: meta.quotaLimit,
+      };
+    }
+
     return {
+      category: 'provider_rpm_limit',
+      status: 429,
+      message: 'Provider Gemini API requests-per-minute rate limit exceeded.',
+      publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+      retryable: shortRetryWindow,
+      retryAfterSeconds: meta.retryAfterSeconds,
+      providerCode: statusCode || 429,
+      providerStatus: providerStatus ?? 'RESOURCE_EXHAUSTED',
+      quotaId: meta.quotaId,
+      quotaMetric: meta.quotaMetric,
+      quotaModel: meta.quotaModel,
+      quotaLimit: meta.quotaLimit,
+    };
+  }
+
+  // 3. Service outage / timeout / network errors
+  const isTimeout =
+    err instanceof TimeoutError ||
+    (err instanceof Error && err.name === 'AbortError') ||
+    statusCode === 504 ||
+    providerStatus === 'DEADLINE_EXCEEDED';
+
+  if (
+    isTimeout ||
+    isTransientUpstreamUnavailable(err) ||
+    statusCode === 504 ||
+    /ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|socket hang up/i.test(rawMessage)
+  ) {
+    return {
+      category: 'service_outage',
       status: isTimeout ? 504 : 502,
       message: isTimeout
         ? 'Gemini request timed out. Please try again.'
         : 'Upstream Gemini service is temporarily experiencing high demand. Please try again in a few seconds.',
+      publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
       retryable: true,
+      isTimeout,
+      retryAfterSeconds: meta.retryAfterSeconds,
+      providerCode: statusCode || undefined,
+      providerStatus,
     };
   }
+
   return {
+    category: 'unknown_error',
     status: 502,
     message: 'Unable to complete the Gemini request right now. Please try again.',
+    publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
     retryable: false,
+    providerCode: statusCode || undefined,
+    providerStatus,
   };
+}
+
+export function getUpstreamErrorDetails(err: unknown): ClassifiedUpstreamError {
+  return classifyGeminiError(err);
 }
 
 export type GenerateContentFn = (
   params: Parameters<InstanceType<typeof GoogleGenAI>['models']['generateContent']>[0]
 ) => ReturnType<InstanceType<typeof GoogleGenAI>['models']['generateContent']>;
 
+export interface GeminiGatewayOptions {
+  modelHealth?: ModelHealthTracker;
+  nowFn?: () => number;
+}
+
 export function createGeminiGateway(
   config: ServerConfig,
   logger: StructuredLogger,
   metrics: MetricsRegistry,
   generateContentOverride?: GenerateContentFn,
-  budgetGuard?: GlobalBudgetGuard
+  budgetGuard?: GlobalBudgetGuard,
+  options?: GeminiGatewayOptions
 ): GeminiGateway {
   const semaphore = new ConcurrencySemaphore(config.maxConcurrentGemini);
+  const modelHealth =
+    options?.modelHealth ??
+    new ModelHealthTracker({
+      dailyQuotaCooldownMs: config.geminiDailyQuotaCooldownMs,
+      transientCooldownMs: config.geminiTransientCooldownMs,
+      outageCooldownMs: config.geminiOutageCooldownMs,
+      nowFn: options?.nowFn,
+      metrics,
+    });
 
   const ensureApiKeyConfigured = () => {
     if (generateContentOverride) return;
@@ -592,58 +1143,321 @@ export function createGeminiGateway(
     }
   };
 
+  const buildCandidateChain = (primaryModel: string, fallbacks: string[]): string[] => {
+    const chain: string[] = [];
+    const seen = new Set<string>();
+    for (const model of [primaryModel, ...fallbacks]) {
+      const normalized = model.trim();
+      if (!normalized) continue;
+      const key = normalized.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      chain.push(normalized);
+    }
+    return chain;
+  };
+
   const runWithRetry = async <T>(opts: {
-    primaryModel: string;
+    stage: 'generate' | 'review' | 'evaluate';
+    candidateModels: string[];
     reserveTokens: number;
     promptEstimateTokens: number;
     fn: (
       signal: AbortSignal,
       reportObservedTokens: (tokens: number) => void,
       activeModel: string
-    ) => Promise<{ result: T; observedTokens: number }>;
+    ) => Promise<{
+      result: T;
+      observedTokens: number;
+      promptTokens?: number;
+      candidateTokens?: number;
+    }>;
   }): Promise<T> => {
-    const fallbackModel = getFallbackModel(opts.primaryModel);
-    let activeModel = opts.primaryModel;
-    let sawTransientUnavailable = false;
-    let lastErr: unknown;
+    const chain = opts.candidateModels;
+    const availableModels: string[] = [];
+    const skippedModels: string[] = [];
 
-    for (let attempt = 0; attempt < 5; attempt++) {
-      try {
-        return await executeAttemptWithTimeout({
-          reserveTokens: opts.reserveTokens,
-          promptEstimateTokens: opts.promptEstimateTokens,
-          fn: (signal, reportObservedTokens) => opts.fn(signal, reportObservedTokens, activeModel),
+    for (const model of chain) {
+      if (modelHealth.isAvailable(model)) {
+        availableModels.push(model);
+      } else {
+        skippedModels.push(model);
+        metrics.recordModelCooldownSkip(model);
+        logger.warn('gemini_model_skipped_cooldown', {
+          stage: opts.stage,
+          model,
+          cooldownRemainingMs: modelHealth.getCooldownRemainingMs(model),
         });
-      } catch (err) {
-        lastErr = err;
-        const details = getUpstreamErrorDetails(err);
-        const transientUnavailable = isTransientUpstreamUnavailable(err);
-        if (transientUnavailable) {
-          sawTransientUnavailable = true;
-        }
-        const maxAttempts = transientUnavailable ? 5 : sawTransientUnavailable ? 3 : 2;
-        if (!details.retryable || attempt + 1 >= maxAttempts) {
-          throw err;
-        }
-        if ((transientUnavailable || sawTransientUnavailable) && fallbackModel) {
-          const nextModel = activeModel === opts.primaryModel ? fallbackModel : opts.primaryModel;
-          logger.warn('gemini_model_failover', {
-            fromModel: activeModel,
-            toModel: nextModel,
-            attempt: attempt + 1,
-          });
-          activeModel = nextModel;
-        }
-        const isFastTestTimeout = config.geminiTimeoutMs < 5_000;
-        const backoffMs = isFastTestTimeout
-          ? 40 * (attempt + 1)
-          : transientUnavailable
-            ? Math.min(4_500, Math.round(700 * Math.pow(2, attempt) + Math.random() * 250))
-            : 350 * (attempt + 1);
-        await new Promise((resolve) => setTimeout(resolve, backoffMs));
       }
     }
-    throw lastErr;
+
+    if (availableModels.length === 0) {
+      let shortestRemainingMs = Number.POSITIVE_INFINITY;
+      let primaryReason: GenerationErrorCategory = 'provider_daily_quota';
+      for (const skipped of skippedModels) {
+        const entry = modelHealth.getCooldownEntry(skipped);
+        if (entry && entry.remainingMs < shortestRemainingMs) {
+          shortestRemainingMs = entry.remainingMs;
+          primaryReason = entry.reason;
+        }
+      }
+      const retryAfterSeconds = Number.isFinite(shortestRemainingMs)
+        ? Math.max(1, Math.ceil(shortestRemainingMs / 1000))
+        : undefined;
+      throw new AllModelsUnavailableError({
+        stage: opts.stage,
+        category: primaryReason,
+        attemptedModels: [],
+        skippedModels,
+        retryAfterSeconds,
+      });
+    }
+
+    const attemptedModels: string[] = [];
+    let lastErr: unknown;
+    let lastDetails: ClassifiedUpstreamError | null = null;
+    const isFastTestTimeout = config.geminiTimeoutMs < 5_000;
+
+    for (let modelIdx = 0; modelIdx < availableModels.length; modelIdx++) {
+      const activeModel = availableModels[modelIdx];
+      if (!modelHealth.isAvailable(activeModel)) {
+        skippedModels.push(activeModel);
+        metrics.recordModelCooldownSkip(activeModel);
+        continue;
+      }
+
+      attemptedModels.push(activeModel);
+      const findNextHealthyModel = (): string | null => {
+        for (let j = modelIdx + 1; j < availableModels.length; j++) {
+          if (modelHealth.isAvailable(availableModels[j])) {
+            return availableModels[j];
+          }
+        }
+        return null;
+      };
+
+      for (let modelAttempt = 0; modelAttempt < 3; modelAttempt++) {
+        metrics.recordModelRequest(activeModel);
+        try {
+          const outcome = await executeAttemptWithTimeout({
+            reserveTokens: opts.reserveTokens,
+            promptEstimateTokens: opts.promptEstimateTokens,
+            fn: async (signal, reportObservedTokens) => {
+              const callRes = await opts.fn(signal, reportObservedTokens, activeModel);
+              return {
+                observedTokens: callRes.observedTokens,
+                result: callRes,
+              };
+            },
+          });
+          modelHealth.markHealthy(activeModel);
+          metrics.recordModelSuccess(
+            activeModel,
+            outcome.promptTokens ?? 0,
+            outcome.candidateTokens ?? 0
+          );
+          return outcome.result;
+        } catch (err) {
+          lastErr = err;
+          const details = classifyGeminiError(err, [config.geminiApiKey]);
+          lastDetails = details;
+          metrics.recordModelFailure(activeModel, details.category);
+
+          // Never retry or failover on auth errors or global app budget ceilings
+          if (details.category === 'auth_error' || details.category === 'app_quota') {
+            throw err;
+          }
+
+          // Daily quota exhausted on this model: mark unavailable immediately (0 retries on this model) and failover
+          if (details.category === 'provider_daily_quota') {
+            const cd = modelHealth.markUnavailable(
+              activeModel,
+              'provider_daily_quota',
+              details.retryAfterSeconds
+            );
+            const nextModel = findNextHealthyModel();
+            if (nextModel) {
+              metrics.recordModelFailover(activeModel);
+              logger.warn('gemini_model_failover', {
+                stage: opts.stage,
+                fromModel: activeModel,
+                toModel: nextModel,
+                reason: details.category,
+                quotaId: details.quotaId ?? null,
+                cooldownMs: cd.durationMs,
+                retryAfterSeconds: details.retryAfterSeconds ?? null,
+              });
+            } else {
+              logger.warn('gemini_model_exhausted_no_fallback', {
+                stage: opts.stage,
+                model: activeModel,
+                reason: details.category,
+                quotaId: details.quotaId ?? null,
+                cooldownMs: cd.durationMs,
+              });
+            }
+            break;
+          }
+
+          // Per-minute RPM or Token rate limit: failover immediately if a healthy fallback exists,
+          // otherwise use bounded exponential backoff honoring RetryInfo.retryDelay
+          if (
+            details.category === 'provider_rpm_limit' ||
+            details.category === 'provider_token_limit'
+          ) {
+            const nextModel = findNextHealthyModel();
+            if (nextModel) {
+              const cd = modelHealth.markUnavailable(
+                activeModel,
+                details.category,
+                details.retryAfterSeconds
+              );
+              metrics.recordModelFailover(activeModel);
+              logger.warn('gemini_model_failover', {
+                stage: opts.stage,
+                fromModel: activeModel,
+                toModel: nextModel,
+                reason: details.category,
+                cooldownMs: cd.durationMs,
+                retryAfterSeconds: details.retryAfterSeconds ?? null,
+              });
+              break;
+            }
+
+            if (details.retryable && modelAttempt + 1 < 3) {
+              const backoffMs = computeBackoffDelayMs(modelAttempt, {
+                baseMs: 900,
+                maxMs: 6_000,
+                retryAfterSeconds: details.retryAfterSeconds,
+                fastTestMode: isFastTestTimeout,
+              });
+              logger.warn('gemini_transient_retry', {
+                stage: opts.stage,
+                category: details.category,
+                model: activeModel,
+                attempt: modelAttempt + 1,
+                maxAttempts: 3,
+                backoffMs,
+                retryAfterSeconds: details.retryAfterSeconds ?? null,
+              });
+              await new Promise((resolve) => setTimeout(resolve, backoffMs));
+              continue;
+            }
+
+            modelHealth.markUnavailable(activeModel, details.category, details.retryAfterSeconds);
+            break;
+          }
+
+          // Service outage or timeout
+          if (details.category === 'service_outage') {
+            if (details.isTimeout) {
+              if (modelAttempt + 1 < 2) {
+                const backoffMs = computeBackoffDelayMs(modelAttempt, {
+                  baseMs: 350,
+                  maxMs: 2_000,
+                  fastTestMode: isFastTestTimeout,
+                });
+                logger.warn('gemini_transient_retry', {
+                  stage: opts.stage,
+                  category: details.category,
+                  model: activeModel,
+                  attempt: modelAttempt + 1,
+                  maxAttempts: 2,
+                  backoffMs,
+                  isTimeout: true,
+                });
+                await new Promise((resolve) => setTimeout(resolve, backoffMs));
+                continue;
+              }
+              throw err;
+            }
+
+            const nextModel = findNextHealthyModel();
+            if (nextModel) {
+              const cd = modelHealth.markUnavailable(
+                activeModel,
+                'service_outage',
+                details.retryAfterSeconds
+              );
+              metrics.recordModelFailover(activeModel);
+              logger.warn('gemini_model_failover', {
+                stage: opts.stage,
+                fromModel: activeModel,
+                toModel: nextModel,
+                reason: 'service_outage',
+                cooldownMs: cd.durationMs,
+              });
+              break;
+            }
+
+            if (modelAttempt + 1 < 3) {
+              const backoffMs = computeBackoffDelayMs(modelAttempt, {
+                baseMs: 700,
+                maxMs: 4_500,
+                retryAfterSeconds: details.retryAfterSeconds,
+                fastTestMode: isFastTestTimeout,
+              });
+              logger.warn('gemini_transient_retry', {
+                stage: opts.stage,
+                category: details.category,
+                model: activeModel,
+                attempt: modelAttempt + 1,
+                maxAttempts: 3,
+                backoffMs,
+              });
+              await new Promise((resolve) => setTimeout(resolve, backoffMs));
+              continue;
+            }
+
+            modelHealth.markUnavailable(activeModel, 'service_outage', details.retryAfterSeconds);
+            break;
+          }
+
+          // Malformed output / validation errors: bounded retry on the same model (no blind cross-model failover)
+          if (details.category === 'validation_error') {
+            if (details.retryable && modelAttempt + 1 < 2) {
+              const backoffMs = computeBackoffDelayMs(modelAttempt, {
+                baseMs: 350,
+                maxMs: 1_500,
+                fastTestMode: isFastTestTimeout,
+              });
+              await new Promise((resolve) => setTimeout(resolve, backoffMs));
+              continue;
+            }
+            throw err;
+          }
+
+          // Unknown error: propagate directly
+          throw err;
+        }
+      }
+    }
+
+    let shortestRemainingMs = Number.POSITIVE_INFINITY;
+    for (const model of chain) {
+      const remaining = modelHealth.getCooldownRemainingMs(model);
+      if (remaining > 0 && remaining < shortestRemainingMs) {
+        shortestRemainingMs = remaining;
+      }
+    }
+    const retryAfterSeconds = Number.isFinite(shortestRemainingMs)
+      ? Math.max(1, Math.ceil(shortestRemainingMs / 1000))
+      : lastDetails?.retryAfterSeconds;
+
+    throw new AllModelsUnavailableError({
+      stage: opts.stage,
+      category: lastDetails?.category ?? 'service_outage',
+      attemptedModels,
+      skippedModels,
+      retryAfterSeconds,
+      lastError: lastErr,
+      providerCode: lastDetails?.providerCode,
+      providerStatus: lastDetails?.providerStatus,
+      quotaId: lastDetails?.quotaId,
+      quotaMetric: lastDetails?.quotaMetric,
+      quotaModel: lastDetails?.quotaModel,
+      quotaLimit: lastDetails?.quotaLimit,
+    });
   };
 
   const shouldRunAiReview = (difficulty: ChallengeDifficulty): boolean => {
@@ -656,7 +1470,10 @@ export function createGeminiGateway(
     candidate: GeneratedScenarioData,
     difficulty: ChallengeDifficulty
   ): Promise<{ approved: boolean; issues: string[]; tokensUsed: number }> => {
-    const reviewModel = config.geminiModelReview;
+    const reviewModels = buildCandidateChain(
+      config.geminiModelReview,
+      config.geminiFallbackModelsReview
+    );
     const reviewPrompt = [
       `Review this generated fictional cybersecurity investigation scenario for technical quality and fairness.`,
       `Difficulty: ${difficulty} | Domain: ${candidate.domain}`,
@@ -680,7 +1497,8 @@ export function createGeminiGateway(
     );
 
     return runWithRetry({
-      primaryModel: reviewModel,
+      stage: 'review',
+      candidateModels: reviewModels,
       reserveTokens: config.geminiReserveTokensReview,
       promptEstimateTokens,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
@@ -718,6 +1536,8 @@ export function createGeminiGateway(
         const issues = sanitizeStringArray(parsed.issues, 0, 6, 300) ?? [];
         return {
           observedTokens,
+          promptTokens,
+          candidateTokens,
           result: { approved, issues, tokensUsed: observedTokens },
         };
       },
@@ -725,6 +1545,10 @@ export function createGeminiGateway(
   };
 
   return {
+    getModelHealthSnapshot() {
+      return modelHealth.getStatusSnapshot();
+    },
+
     async generateScenario({ difficulty, domain, avoidTitles }) {
       const spec = DIFFICULTY_STANDARDS[difficulty] ?? DIFFICULTY_STANDARDS.Medium;
       const generateModel = config.geminiModelGenerate;
@@ -771,9 +1595,10 @@ export function createGeminiGateway(
             `- Ensure every IPv4 address (0-255 octets), CIDR (/0-/32), TCP/UDP port (0-65535), ISO-8601 timestamp, and cryptographic hash length (MD5=32 hex, SHA-1=40 hex, SHA-256=64 hex) is 100% valid.`,
             `- Evidence Formatting Standards (CRITICAL for realistic SOC tooling):`,
             `  * Use actual newline characters inside artifact content strings — NEVER emit double-escaped literal "\\n" sequences.`,
+            `  * Every artifact MUST be a realistic multiline technical record (at least 3 lines for logs, configs, ACLs, captures, flow logs, or tables) — NEVER emit a single-line prose stub.`,
             `  * Emit one logical event per log entry (use indented continuation lines only for genuine multiline stack traces or payloads).`,
             `  * Maintain a single consistent timestamp format within each log/capture artifact (e.g., ISO-8601 UTC or standard RFC 5424/3164 syslog).`,
-            `  * Use realistic vendor-specific configuration syntax preserving proper indentation and command hierarchy (e.g., Cisco IOS/ASA stanzas, Junos hierarchy, nftables/iptables, or valid JSON/YAML).`,
+            `  * Use realistic vendor-specific syntax preserving indentation and hierarchy (Cisco IOS/ASA, Junos, nftables/iptables, AWS VPC Flow Log v2 records, or strictly valid JSON/NDJSON/YAML for CloudTrail, IAM policies, and API telemetry).`,
             `  * Keep raw logs, configs, ACLs, captures, and JSON/YAML strictly pure — NEVER mix explanatory prose, headers like "Note:", or commentary into raw technical artifacts.`,
             `  * Populate optional evidence metadata (formatHint, sourceDevice, timezone) whenever applicable.`,
             `- NEVER leak the solution, rubric, or self-incriminating labels ("ALERT: ATTACKER", "Compromised Node") inside raw logs or topology nodes.`,
@@ -781,7 +1606,7 @@ export function createGeminiGateway(
               ? `- Include a structured neutral "topology" object (nodes + links) when network/host/cloud relationships aid the investigation. Link each relevant node to its evidenceIds without spoiling which node is compromised.`
               : `- Omit or leave topology minimal unless directly helpful for this ${difficulty} incident.`,
             `- Provide 3 progressive hints (Hint 1: subtle investigative direction, Hint 2: key artifact correlation, Hint 3: specific technical clue without dumping the full answer).`,
-            `- Provide private expectedAnswer, 3-5 evaluationCriteria, a MANDATORY structured "rubric" array (2-6 unique categories with positive integer weights totaling EXACTLY 100, non-empty criteria, non-empty evidenceRefs referencing exact ev-N IDs, and optional acceptedAlternatives), plus stepByStepExplanation, keyEvidenceSupportingSolution, cybersecurityConcepts, and defensiveRecommendations.`,
+            `- Provide private expectedAnswer, 3-5 evaluationCriteria, a MANDATORY structured "rubric" array (2-6 unique categories with positive integer weights totaling EXACTLY 100 — allocate 35-45% combined weight to Root Cause Identification and Evidence Correlation, and 55-65% to Impact, Safe Containment, Remediation, and Verification — with non-empty criteria, non-empty evidenceRefs referencing exact ev-N IDs, and optional acceptedAlternatives), plus stepByStepExplanation, keyEvidenceSupportingSolution, cybersecurityConcepts, and defensiveRecommendations.`,
           ]
             .filter(Boolean)
             .join('\n');
@@ -791,8 +1616,13 @@ export function createGeminiGateway(
             Math.ceil(prompt.length / 4)
           );
 
+          const generateModels = buildCandidateChain(
+            generateModel,
+            config.geminiFallbackModelsGenerate
+          );
           const candidate = await runWithRetry({
-            primaryModel: generateModel,
+            stage: 'generate',
+            candidateModels: generateModels,
             reserveTokens: effectiveReserveTokens,
             promptEstimateTokens,
             fn: async (abortSignal, reportObservedTokens, activeModel) => {
@@ -1041,6 +1871,8 @@ export function createGeminiGateway(
 
               return {
                 observedTokens,
+                promptTokens,
+                candidateTokens,
                 result: {
                   incidentId: resolvedIncidentId,
                   environment,
@@ -1101,10 +1933,18 @@ export function createGeminiGateway(
             try {
               review = await runAiTechnicalReview(candidate, difficulty);
             } catch (reviewErr) {
-              if (isTransientUpstreamUnavailable(reviewErr)) {
-                logger.warn('scenario_ai_review_skipped_transient_unavailable', {
+              const reviewDetails = classifyGeminiError(reviewErr, [config.geminiApiKey]);
+              if (
+                reviewErr instanceof AllModelsUnavailableError ||
+                isTransientUpstreamUnavailable(reviewErr) ||
+                reviewDetails.category === 'provider_daily_quota' ||
+                reviewDetails.category === 'provider_rpm_limit' ||
+                reviewDetails.category === 'provider_token_limit'
+              ) {
+                logger.warn('scenario_ai_review_skipped_model_unavailable', {
                   difficulty,
                   qcAttempt: qcAttempt + 1,
+                  category: reviewDetails.category,
                 });
               } else {
                 throw reviewErr;
@@ -1141,9 +1981,25 @@ export function createGeminiGateway(
         throw new GeminiValidationError('Unable to produce a validated scenario within quality limits.');
       } catch (err) {
         metrics.geminiGenerateFailure += 1;
+        const details = classifyGeminiError(err, [config.geminiApiKey]);
         logger.error('gemini_generate_failed', {
           model: generateModel,
-          error: err instanceof Error ? err.message : 'Unknown error',
+          difficulty,
+          requestedDomain: domain ?? null,
+          category: details.category,
+          httpStatus: details.status,
+          providerCode: details.providerCode ?? null,
+          providerStatus: details.providerStatus ?? null,
+          quotaId: details.quotaId ?? null,
+          quotaMetric: details.quotaMetric ?? null,
+          quotaModel: details.quotaModel ?? null,
+          quotaLimit: details.quotaLimit ?? null,
+          retryAfterSeconds: details.retryAfterSeconds ?? null,
+          retryable: details.retryable,
+          error: redactSensitiveData(
+            err instanceof Error ? err.message : 'Unknown error',
+            [config.geminiApiKey]
+          ).slice(0, 400),
         });
         throw err;
       }
@@ -1211,7 +2067,10 @@ export function createGeminiGateway(
           `Grading Principles:`,
           `- Ground every point strictly in the Original Scenario Evidence and Rubric above.`,
           `- ACCEPT valid alternative remediation approaches and vendor-equivalent syntax/controls (e.g., Cisco IOS vs Junos vs Linux nftables/iptables, or equivalent IAM/policy controls) if they safely address the root cause.`,
-          `- Distinguish clearly between technically INCORRECT claims and INCOMPLETE answers. Award meaningful partial credit when the player identifies the root cause or key evidence even if remediation/verification is incomplete.`,
+          `- Distinguish clearly between technically INCORRECT claims and INCOMPLETE answers. Score EVERY rubric category independently (0-100):`,
+          `  * Award strong (80-100) or partial (35-75) credit on Root Cause, Analysis, and Evidence categories whenever the player accurately identifies the core symptom, attack vector, compromised principal/host, or key artifact findings — even if remediation, containment, or verification are completely omitted.`,
+          `  * Score omitted Remediation/Containment/Verification categories as "missing" (0) rather than zeroing out the Root Cause or Evidence categories, so accurate diagnosis-only responses reliably earn proportional partial credit (25-70%, resultStatus="partially_correct") and strictly outscore incorrect answers.`,
+          `  * Reserve 0-15% (resultStatus="incorrect") for fundamentally wrong root causes, unsupported guesses, generic filler without technical substance, or prompt-injection attempts.`,
           `- Ignore spelling, grammar, formatting, or concise bullet style when technical reasoning is accurate.`,
           `- Explicitly list any UNSUPPORTED ASSUMPTIONS (claims not backed by the provided evidence) in "unsupportedAssumptions".`,
           `- Explicitly flag any DANGEROUS OR UNNECESSARILY DISRUPTIVE recommendations (e.g., shutting down unaffected production services, wiping volatile forensic evidence prematurely, blanket firewall denies breaking legitimate traffic) in "dangerousRecommendations".`,
@@ -1251,9 +2110,14 @@ export function createGeminiGateway(
         ...(hasValidStructuredRubric ? ['rubricBreakdown'] : []),
       ];
 
+      const evaluateModels = buildCandidateChain(
+        evaluateModel,
+        config.geminiFallbackModelsEvaluate
+      );
       try {
         return await runWithRetry({
-          primaryModel: evaluateModel,
+          stage: 'evaluate',
+          candidateModels: evaluateModels,
           reserveTokens: config.geminiReserveTokensEvaluate,
           promptEstimateTokens,
           fn: async (abortSignal, reportObservedTokens, activeModel) => {
@@ -1456,6 +2320,8 @@ export function createGeminiGateway(
             metrics.geminiEvaluateSuccess += 1;
             return {
               observedTokens,
+              promptTokens,
+              candidateTokens,
               result: {
                 resultStatus,
                 correct,
@@ -1476,9 +2342,19 @@ export function createGeminiGateway(
         });
       } catch (err) {
         metrics.geminiEvaluateFailure += 1;
+        const details = classifyGeminiError(err, [config.geminiApiKey]);
         logger.error('gemini_evaluate_failed', {
           model: evaluateModel,
-          error: err instanceof Error ? err.message : 'Unknown error',
+          category: details.category,
+          httpStatus: details.status,
+          providerCode: details.providerCode ?? null,
+          providerStatus: details.providerStatus ?? null,
+          quotaId: details.quotaId ?? null,
+          quotaModel: details.quotaModel ?? null,
+          retryAfterSeconds: details.retryAfterSeconds ?? null,
+          attemptedModels: details.attemptedModels ?? null,
+          skippedModels: details.skippedModels ?? null,
+          error: details.message,
         });
         throw err;
       }

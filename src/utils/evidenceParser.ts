@@ -324,25 +324,63 @@ export function tryParseJsonEvidence(content: string): ParsedJsonData | null {
   }
 
   if (
-    !(jsonCandidate.startsWith('{') && jsonCandidate.endsWith('}')) &&
-    !(jsonCandidate.startsWith('[') && jsonCandidate.endsWith(']'))
+    (jsonCandidate.startsWith('{') && jsonCandidate.endsWith('}')) ||
+    (jsonCandidate.startsWith('[') && jsonCandidate.endsWith(']'))
   ) {
-    return null;
+    try {
+      const parsed: unknown = JSON.parse(jsonCandidate);
+      if (typeof parsed === 'object' && parsed !== null) {
+        return {
+          format: 'json',
+          httpStatusLine,
+          httpHeaders,
+          parsed,
+          prettyText: JSON.stringify(parsed, null, 2),
+        };
+      }
+    } catch {
+      // Fall through to NDJSON / JSONL check (e.g., AWS CloudTrail or structured JSON log lines)
+    }
   }
 
-  try {
-    const parsed: unknown = JSON.parse(jsonCandidate);
-    if (typeof parsed !== 'object' || parsed === null) return null;
-    return {
-      format: 'json',
-      httpStatusLine,
-      httpHeaders,
-      parsed,
-      prettyText: JSON.stringify(parsed, null, 2),
-    };
-  } catch {
-    return null;
+  // Support NDJSON / JSONL (2+ lines where every non-empty line is a valid JSON object)
+  if (!httpStatusLine) {
+    const nonEmptyLines = trimmed
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0);
+    if (
+      nonEmptyLines.length >= 2 &&
+      nonEmptyLines.every((line) => line.startsWith('{') && line.endsWith('}'))
+    ) {
+      const records: unknown[] = [];
+      let allValid = true;
+      for (const line of nonEmptyLines) {
+        try {
+          const obj: unknown = JSON.parse(line);
+          if (typeof obj !== 'object' || obj === null || Array.isArray(obj)) {
+            allValid = false;
+            break;
+          }
+          records.push(obj);
+        } catch {
+          allValid = false;
+          break;
+        }
+      }
+      if (allValid && records.length >= 2) {
+        return {
+          format: 'json',
+          httpStatusLine: null,
+          httpHeaders: [],
+          parsed: records,
+          prettyText: JSON.stringify(records, null, 2),
+        };
+      }
+    }
   }
+
+  return null;
 }
 
 // ---------------------------------------------------------------------------
@@ -856,6 +894,79 @@ export function tryParsePcapEvidence(
         hosts,
       };
     }
+  }
+
+  // Pattern D: AWS VPC Flow Log v2 space-delimited records
+  // e.g. 2 123456789012 eni-0a1b2c3d 10.0.1.15 198.51.100.44 49152 443 6 12 4800 1712912400 1712912460 ACCEPT OK
+  const vpcFlowRe =
+    /^(\d+)\s+(\d{12}|-)\s+(eni-[a-zA-Z0-9-]+|-)\s+([0-9a-fA-F.:]+|-)\s+([0-9a-fA-F.:]+|-)\s+(\d+|-)\s+(\d+|-)\s+(\d+|-)\s+(\d+|-)\s+(\d+|-)\s+(\d+|-)\s+(\d+|-)\s+(ACCEPT|REJECT|-)\s+(OK|NODATA|SKIPDATA|-)$/;
+  const IANA_PROTO_NAMES: Record<string, string> = {
+    '1': 'ICMP',
+    '6': 'TCP',
+    '17': 'UDP',
+    '47': 'GRE',
+    '50': 'ESP',
+    '58': 'ICMPv6',
+  };
+  const vpcPackets: PacketEntry[] = [];
+  let vpcCandidateLines = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    if (/^version\s+account-id\s+interface-id\b/i.test(trimmed)) continue;
+    vpcCandidateLines += 1;
+    const m = trimmed.match(vpcFlowRe);
+    if (!m) continue;
+    const [, , accountId, eni, srcAddr, dstAddr, srcPort, dstPort, protoNum, pkts, bytes, startEpoch, endEpoch, action, logStatus] = m;
+    const proto = IANA_PROTO_NAMES[protoNum] ?? (protoNum === '-' ? null : `IP/${protoNum}`);
+    const startSec = Number(startEpoch);
+    const tsIso =
+      Number.isFinite(startSec) && startSec > 1_000_000_000
+        ? new Date(startSec * 1000).toISOString().replace('.000Z', 'Z')
+        : startEpoch !== '-'
+          ? startEpoch
+          : null;
+    const srcDisplay = srcAddr !== '-' && srcPort !== '-' ? `${srcAddr}:${srcPort}` : srcAddr !== '-' ? srcAddr : null;
+    const dstDisplay = dstAddr !== '-' && dstPort !== '-' ? `${dstAddr}:${dstPort}` : dstAddr !== '-' ? dstAddr : null;
+    vpcPackets.push({
+      id: `pkt-${i + 1}`,
+      lineNumber: i + 1,
+      endLineNumber: i + 1,
+      packetNumber: String(vpcPackets.length + 1),
+      timestamp: tsIso,
+      source: srcDisplay,
+      destination: dstDisplay,
+      protocol: proto,
+      length: bytes !== '-' ? bytes : null,
+      info: `${action} (${logStatus}) · ${pkts} pkts · ${eni}`,
+      details: [
+        `Account: ${accountId}`,
+        `Interface: ${eni}`,
+        `Packets: ${pkts} | Bytes: ${bytes}`,
+        `Window: ${startEpoch} -> ${endEpoch}`,
+        `Action: ${action} | Log Status: ${logStatus}`,
+      ],
+      raw,
+    });
+  }
+
+  if (vpcPackets.length >= 2 && vpcPackets.length / Math.max(1, vpcCandidateLines) >= 0.7) {
+    const hosts = Array.from(
+      new Set(
+        vpcPackets
+          .flatMap((p) => [p.source, p.destination])
+          .filter((v): v is string => Boolean(v))
+      )
+    );
+    return {
+      format: 'pcap',
+      packets: vpcPackets,
+      protocols: Array.from(
+        new Set(vpcPackets.map((p) => p.protocol).filter((v): v is string => Boolean(v)))
+      ),
+      hosts,
+    };
   }
 
   return null;

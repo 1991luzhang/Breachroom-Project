@@ -368,9 +368,11 @@ export function InvestigationReportForm({
 export function InvestigationNotebook({
   notes,
   onChangeNotes,
+  inputId = 'investigation-notebook-input',
 }: {
   notes: string;
   onChangeNotes: (value: string) => void;
+  inputId?: string;
 }) {
   return (
     <section
@@ -379,7 +381,7 @@ export function InvestigationNotebook({
     >
       <div className="flex items-center justify-between gap-2">
         <label
-          htmlFor="investigation-notebook-input"
+          htmlFor={inputId}
           className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200"
         >
           <NotebookPen className="w-3.5 h-3.5 text-sky-400" />
@@ -390,7 +392,7 @@ export function InvestigationNotebook({
         </span>
       </div>
       <textarea
-        id="investigation-notebook-input"
+        id={inputId}
         rows={4}
         value={notes}
         onChange={(e) => onChangeNotes(e.target.value)}

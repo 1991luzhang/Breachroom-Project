@@ -181,6 +181,7 @@ export interface DynamicSolutionBreakdown {
 
 export interface DynamicChallengePublic {
   sessionId: string;
+  challengeId?: string | null;
   incidentId?: string;
   environment?: string;
   severity?: 'Low' | 'Medium' | 'High' | 'Critical';
@@ -203,6 +204,17 @@ export interface DynamicChallengePublic {
   attemptsRemaining?: number;
   quotaRemainingDaily?: number | null;
   unlimitedQuota?: boolean;
+  servedFromFallbackPool?: boolean;
+  isOfflinePractice?: boolean;
+  isReplay?: boolean;
+  unrankedPractice?: boolean;
+  savedToLibrary?: boolean;
+  libraryFull?: boolean;
+  saveError?: boolean;
+  libraryCount?: number;
+  libraryLimit?: number;
+  generatedAt?: string;
+  version?: number;
 }
 
 export interface DynamicHintRevealResponse {
@@ -248,6 +260,8 @@ export interface DynamicChallengeEvaluation {
   canRetry?: boolean;
   completed?: boolean;
   gaveUp?: boolean;
+  isReplay?: boolean;
+  unrankedPractice?: boolean;
   solutionBreakdown?: DynamicSolutionBreakdown | null;
   alreadySubmitted: boolean;
   dynamicStats?: DynamicChallengeStats;
@@ -260,6 +274,116 @@ export interface StructuredReportDraft {
   containment: string;
   remediation: string;
   verification: string;
+}
+
+export type DynamicRunMode = 'primary' | 'replay';
+export type SavedChallengeStatus = 'unfinished' | 'completed';
+export type SavedChallengeSource = 'live_generated' | 'offline_practice';
+
+export interface SavedInvestigationDraft {
+  answer: string;
+  answerFormat: 'freeform' | 'structured';
+  structuredReport?: StructuredReportDraft;
+  notes: string;
+  bookmarkedEvidenceIds: string[];
+  markedLines: Record<string, number[]>;
+  elapsedSeconds: number;
+  playMode: PlayMode;
+  updatedAt?: string;
+}
+
+export interface SavedChallengeSummary {
+  challengeId: string;
+  incidentId: string;
+  title: string;
+  domain: string;
+  difficulty: Difficulty;
+  severity: 'Low' | 'Medium' | 'High' | 'Critical';
+  environment: string;
+  maxScore: number;
+  source: SavedChallengeSource;
+  version: number;
+  generatedAt: string;
+  status: SavedChallengeStatus;
+  solved: boolean;
+  gaveUp: boolean;
+  solutionUnlocked: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  maxAttempts: number;
+  replayCount: number;
+  hintsRevealed: number;
+  favorite: boolean;
+  lastPlayedAt: string;
+  completedAt: string | null;
+  hasDraft: boolean;
+}
+
+export interface SavedChallengeLibrarySummary {
+  total: number;
+  unfinished: number;
+  completed: number;
+  favorites: number;
+  limit: number;
+}
+
+export interface SavedChallengeLibraryQuery {
+  q?: string;
+  domain?: string;
+  difficulty?: Difficulty | 'all';
+  status?: 'all' | SavedChallengeStatus;
+  favoriteOnly?: boolean;
+  dateRange?: 'all' | '7d' | '30d' | '90d';
+  sortBy?: 'lastPlayedAt' | 'generatedAt' | 'bestScore' | 'title';
+  sortOrder?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface SavedChallengeLibraryResponse {
+  items: SavedChallengeSummary[];
+  totalFiltered: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  summary: SavedChallengeLibrarySummary;
+}
+
+export interface SavedChallengeAttemptRecord {
+  attemptId: string;
+  challengeId: string;
+  sessionId: string;
+  uid: string;
+  runMode: DynamicRunMode;
+  attemptNumber: number;
+  submittedAnswer: string;
+  evaluation: DynamicChallengeEvaluation;
+  createdAt: string;
+}
+
+export interface ResumeChallengeResponse {
+  challenge: DynamicChallengePublic;
+  draftState: SavedInvestigationDraft | null;
+  latestEvaluation: DynamicChallengeEvaluation | null;
+  lastSubmittedAnswer: string | null;
+  attemptHistory: SavedChallengeAttemptRecord[];
+  entry: SavedChallengeSummary;
+}
+
+export interface ReplayChallengeResponse {
+  challenge: DynamicChallengePublic;
+  entry: SavedChallengeSummary;
+}
+
+export interface ReviewChallengeResponse {
+  challenge: DynamicChallengePublic;
+  entry: SavedChallengeSummary;
+  draftState: SavedInvestigationDraft | null;
+  latestEvaluation: DynamicChallengeEvaluation | null;
+  lastSubmittedAnswer: string | null;
+  attemptHistory: SavedChallengeAttemptRecord[];
+  solutionBreakdown: DynamicSolutionBreakdown | null;
 }
 
 export interface DynamicSessionDraft {
@@ -275,11 +399,15 @@ export interface DynamicSessionDraft {
   markedLines?: Record<string, number[]>;
   evaluation: DynamicChallengeEvaluation | null;
   elapsedSeconds: number;
+  isReviewMode?: boolean;
+  reviewEntry?: SavedChallengeSummary | null;
+  attemptHistory?: SavedChallengeAttemptRecord[];
 }
 
 export interface GenerateDynamicChallengeRequest {
   difficulty: Difficulty;
   domain?: string;
+  useFallbackPool?: boolean;
 }
 
 export interface SubmitDynamicChallengeRequest {

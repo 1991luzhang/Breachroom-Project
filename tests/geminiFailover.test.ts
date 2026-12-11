@@ -1,0 +1,755 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import request from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createApp } from '../server/app';
+import {
+  APPROVED_GEMINI_MODELS,
+  isApprovedGeminiModel,
+  loadServerConfig,
+  resolveFallbackModelList,
+} from '../server/config';
+import {
+  AllModelsUnavailableError,
+  classifyGeminiError,
+  createGeminiGateway,
+  CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE,
+  CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+  ModelHealthTracker,
+} from '../server/gemini';
+import { MetricsRegistry, StructuredLogger } from '../server/logger';
+import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
+import { LocalAtomicStore } from '../server/store';
+
+function createTempDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-failover-'));
+}
+
+function makeDailyQuotaError(model: string, retryDelay = '600s'): Error & { status: number } {
+  const payload = {
+    error: {
+      code: 429,
+      message: `You exceeded your current quota for model ${model}.`,
+      status: 'RESOURCE_EXHAUSTED',
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [
+            {
+              quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+              quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+              quotaDimensions: { location: 'global', model },
+              quotaValue: '20',
+            },
+          ],
+        },
+        {
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay,
+        },
+      ],
+    },
+  };
+  const err = new Error(`got status: 429 Too Many Requests. ${JSON.stringify(payload)}`) as Error & {
+    status: number;
+  };
+  err.status = 429;
+  return err;
+}
+
+function makeRpmRateLimitError(model: string, retryDelay = '2s'): Error & { status: number } {
+  const payload = {
+    error: {
+      code: 429,
+      message: `Rate limit exceeded for ${model}. Please retry in ${retryDelay}.`,
+      status: 'RESOURCE_EXHAUSTED',
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [
+            {
+              quotaMetric: 'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+              quotaId: 'GenerateRequestsPerMinutePerProjectPerModel-FreeTier',
+              quotaDimensions: { location: 'global', model },
+              quotaValue: '5',
+            },
+          ],
+        },
+        {
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay,
+        },
+      ],
+    },
+  };
+  const err = new Error(`got status: 429 Too Many Requests. ${JSON.stringify(payload)}`) as Error & {
+    status: number;
+  };
+  err.status = 429;
+  return err;
+}
+
+function makeTokenLimitError(model: string, retryDelay = '3s'): Error & { status: number } {
+  const payload = {
+    error: {
+      code: 429,
+      message: `Token quota exceeded for ${model}.`,
+      status: 'RESOURCE_EXHAUSTED',
+      details: [
+        {
+          '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+          violations: [
+            {
+              quotaMetric: 'generativelanguage.googleapis.com/generate_content_input_token_count',
+              quotaId: 'GenerateContentInputTokensPerModelPerMinute-FreeTier',
+              quotaDimensions: { location: 'global', model },
+              quotaValue: '250000',
+            },
+          ],
+        },
+        {
+          '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+          retryDelay,
+        },
+      ],
+    },
+  };
+  const err = new Error(`got status: 429 Too Many Requests. ${JSON.stringify(payload)}`) as Error & {
+    status: number;
+  };
+  err.status = 429;
+  return err;
+}
+
+function makeServiceUnavailableError(model: string): Error & { status: number } {
+  const payload = {
+    error: {
+      code: 503,
+      message: `The model ${model} is currently experiencing high demand.`,
+      status: 'UNAVAILABLE',
+    },
+  };
+  const err = new Error(`got status: 503 Service Unavailable. ${JSON.stringify(payload)}`) as Error & {
+    status: number;
+  };
+  err.status = 503;
+  return err;
+}
+
+function makeValidEvaluationResponse() {
+  return {
+    resultStatus: 'correct',
+    correct: true,
+    scorePercent: 92,
+    feedback: 'Accurate root-cause diagnosis and safe remediation.',
+    whatYouGotRight: ['Pinpointed the misconfiguration from telemetry'],
+    whatYouMissed: [],
+    rubricBreakdown: [
+      {
+        category: 'Root-cause identification',
+        scorePercent: 95,
+        maxWeight: 40,
+        assessment: 'strong',
+        rationale: 'Correctly identified the exact control gap.',
+      },
+      {
+        category: 'Remediation & hardening',
+        scorePercent: 90,
+        maxWeight: 60,
+        assessment: 'strong',
+        rationale: 'Provided safe remediation and verification steps.',
+      },
+    ],
+    recommendedNextSteps: ['Monitor authentication logs after applying changes.'],
+  };
+}
+
+describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('validates approved fallback model lists, rejects deprecated/invented IDs, and requires zero mandatory env vars', () => {
+    expect(APPROVED_GEMINI_MODELS).toContain('gemini-4-hydrogen');
+    expect(APPROVED_GEMINI_MODELS).toContain('gemini-3.5-flash-lite');
+
+    // Deprecated and invented models are strictly rejected
+    expect(isApprovedGeminiModel('gemini-1.5-flash')).toBe(false);
+    expect(isApprovedGeminiModel('gemini-2.0-flash')).toBe(false);
+    expect(isApprovedGeminiModel('gemini-pro')).toBe(false);
+    expect(isApprovedGeminiModel('gemini-9-invented')).toBe(false);
+    expect(isApprovedGeminiModel('gemini-3.5-flash-lite')).toBe(true);
+
+    // Default fallback chain works with zero env vars
+    const defaultCfg = loadServerConfig();
+    expect(defaultCfg.geminiModel).toBe('gemini-4-hydrogen');
+    expect(defaultCfg.geminiFallbackModelsGenerate).toEqual(['gemini-3.5-flash-lite']);
+    expect(defaultCfg.geminiFallbackModelsReview).toEqual(['gemini-3.5-flash-lite']);
+    expect(defaultCfg.geminiFallbackModelsEvaluate).toEqual(['gemini-3.5-flash-lite']);
+
+    // Filters out unsupported/deprecated/duplicate/primary models cleanly
+    const resolved = resolveFallbackModelList(
+      'gemini-4-hydrogen',
+      'gemini-4-hydrogen, gemini-1.5-flash, gemini-3.5-flash-lite, invented-model-99, gemini-2.5-flash, gemini-3.5-flash-lite'
+    );
+    expect(resolved.models).toEqual(['gemini-3.5-flash-lite', 'gemini-2.5-flash']);
+    expect(resolved.ignored).toEqual(['gemini-1.5-flash', 'invented-model-99']);
+
+    // Explicit opt-out via "none"
+    expect(resolveFallbackModelList('gemini-4-hydrogen', 'none').models).toEqual([]);
+  });
+
+  it('fails over immediately on individual model daily quota exhaustion, skips cooled-down model on subsequent requests, and tracks per-model metrics', async () => {
+    let nowMs = 1_700_000_000_000;
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'AIzaSyFakeKeyForRedactionTest123456',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500,
+      aiReviewMode: 'off',
+      maxScenarioQcAttempts: 1,
+    });
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+    const modelCalls: string[] = [];
+    const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+
+    const sdkMock = vi.fn(async (params: { model: string }) => {
+      modelCalls.push(params.model);
+      if (params.model === 'gemini-4-hydrogen') {
+        throw makeDailyQuotaError('gemini-4-hydrogen', '300s');
+      }
+      return {
+        text: JSON.stringify(easyRef),
+        usageMetadata: { promptTokenCount: 180, candidatesTokenCount: 220 },
+      };
+    });
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3],
+      undefined,
+      { nowFn: () => nowMs }
+    );
+
+    // Request 1: primary exhausts daily quota (0 retries on primary!) -> immediate failover to fallback
+    const first = await gateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(first.title).toBe(easyRef.title);
+    expect(modelCalls).toEqual(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+
+    // Request 2 (10s later, primary still in 300s cooldown): primary is skipped completely!
+    nowMs += 10_000;
+    const second = await gateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(second.title).toBe(easyRef.title);
+    expect(modelCalls).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+    ]);
+
+    // Per-model usage & failure metrics are tracked separately
+    const snap = metrics.snapshot();
+    expect(snap.gemini.models['gemini-4-hydrogen'].requests).toBe(1);
+    expect(snap.gemini.models['gemini-4-hydrogen'].failures).toBe(1);
+    expect(snap.gemini.models['gemini-4-hydrogen'].failuresByCategory.provider_daily_quota).toBe(1);
+    expect(snap.gemini.models['gemini-4-hydrogen'].failoversOut).toBe(1);
+    expect(snap.gemini.models['gemini-4-hydrogen'].skippedDueToCooldown).toBe(1);
+    expect(snap.gemini.models['gemini-4-hydrogen'].cooldownUntil).not.toBeNull();
+
+    expect(snap.gemini.models['gemini-3.5-flash-lite'].requests).toBe(2);
+    expect(snap.gemini.models['gemini-3.5-flash-lite'].successes).toBe(2);
+    expect(snap.gemini.models['gemini-3.5-flash-lite'].failures).toBe(0);
+    expect(snap.gemini.models['gemini-3.5-flash-lite'].promptTokens).toBe(360);
+    expect(snap.gemini.models['gemini-3.5-flash-lite'].candidateTokens).toBe(440);
+    expect(snap.gemini.models['gemini-3.5-flash-lite'].totalTokens).toBe(800);
+
+    // Advance clock past the 300s RetryInfo cooldown -> primary automatically recovers!
+    nowMs += 305_000;
+    sdkMock.mockImplementationOnce(async (params: { model: string }) => {
+      modelCalls.push(params.model);
+      return {
+        text: JSON.stringify(easyRef),
+        usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 250 },
+      };
+    });
+
+    const third = await gateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(third.title).toBe(easyRef.title);
+    expect(modelCalls[3]).toBe('gemini-4-hydrogen');
+    expect(metrics.snapshot().gemini.models['gemini-4-hydrogen'].successes).toBe(1);
+    expect(metrics.snapshot().gemini.models['gemini-4-hydrogen'].cooldownUntil).toBeNull();
+  });
+
+  it('handles temporary RPM & token rate limits with failover and bounded backoff recovery on last available model', async () => {
+    let nowMs = 1_700_000_000_000;
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500, // fastTestMode backoff
+      aiReviewMode: 'off',
+      maxScenarioQcAttempts: 1,
+    });
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+    const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+
+    let fallbackAttempts = 0;
+    const callLog: string[] = [];
+
+    const sdkMock = vi.fn(async (params: { model: string }) => {
+      callLog.push(params.model);
+      if (params.model === 'gemini-4-hydrogen') {
+        throw makeRpmRateLimitError('gemini-4-hydrogen', '15s');
+      }
+      fallbackAttempts += 1;
+      if (fallbackAttempts === 1) {
+        // Last remaining model hits a transient token limit -> bounded retry succeeds on attempt 2!
+        throw makeTokenLimitError('gemini-3.5-flash-lite', '2s');
+      }
+      return {
+        text: JSON.stringify(easyRef),
+        usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 150 },
+      };
+    });
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3],
+      undefined,
+      { nowFn: () => nowMs }
+    );
+
+    const scenario = await gateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(scenario.title).toBe(easyRef.title);
+    expect(callLog).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+    ]);
+
+    const models = metrics.snapshot().gemini.models;
+    expect(models['gemini-4-hydrogen'].failuresByCategory.provider_rpm_limit).toBe(1);
+    expect(models['gemini-4-hydrogen'].failoversOut).toBe(1);
+    expect(models['gemini-3.5-flash-lite'].failuresByCategory.provider_token_limit).toBe(1);
+    expect(models['gemini-3.5-flash-lite'].successes).toBe(1);
+
+    // Advance past 15s RPM cooldown on primary -> primary recovers cleanly
+    nowMs += 20_000;
+    expect(gateway.getModelHealthSnapshot?.()['gemini-4-hydrogen']).toBeUndefined();
+  });
+
+  it('routes generation, review, and evaluation through stage-specific fallback chains and skips optional AI review gracefully when all review models exhaust quota', async () => {
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModelGenerate: 'gemini-4-hydrogen',
+      geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite'],
+      geminiModelReview: 'gemini-2.5-pro',
+      geminiFallbackModelsReview: ['gemini-2.5-flash'],
+      geminiModelEvaluate: 'gemini-4-hydrogen',
+      geminiFallbackModelsEvaluate: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500,
+      aiReviewMode: 'always',
+      maxScenarioQcAttempts: 1,
+    });
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+    const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+    const calls: string[] = [];
+
+    const sdkMock = vi.fn(
+      async (params: {
+        model: string;
+        config?: { responseSchema?: { required?: string[] } };
+      }) => {
+        calls.push(params.model);
+        const req = params.config?.responseSchema?.required ?? [];
+        if (req.includes('approved')) {
+          // Both review models exhausted
+          throw makeDailyQuotaError(params.model, '600s');
+        }
+        if (params.model === 'gemini-4-hydrogen') {
+          throw makeServiceUnavailableError('gemini-4-hydrogen');
+        }
+        if (req.includes('evidence')) {
+          return {
+            text: JSON.stringify(easyRef),
+            usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 160 },
+          };
+        }
+        return {
+          text: JSON.stringify(makeValidEvaluationResponse()),
+          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 90 },
+        };
+      }
+    );
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+
+    // Generate fails over hydrogen -> flash-lite, review tries 2.5-pro -> 2.5-flash (both exhausted) and gracefully skips optional review!
+    const generated = await gateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(generated.title).toBe(easyRef.title);
+
+    // Evaluate immediately skips cooled-down hydrogen and succeeds directly on flash-lite!
+    const evalRes = await gateway.evaluateSubmission({
+      title: generated.title,
+      difficulty: 'Easy',
+      domain: generated.domain,
+      briefing: generated.briefing,
+      objective: generated.objective,
+      evidence: generated.evidence,
+      expectedAnswer: generated.expectedAnswer,
+      evaluationCriteria: generated.evaluationCriteria,
+      rubric: generated.rubric,
+      playerAnswer: 'Replace none fallback with local and apply VTY ACL.',
+    });
+    expect(evalRes.correct).toBe(true);
+    expect(evalRes.scorePercent).toBeGreaterThanOrEqual(85);
+    expect(calls).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+      'gemini-2.5-pro',
+      'gemini-2.5-flash',
+      'gemini-3.5-flash-lite',
+    ]);
+  });
+
+  it('short-circuits without hitting Gemini when all models are exhausted, degrades generation to labeled Offline Practice Challenges, and preserves global AI budget', async () => {
+    let nowMs = 1_700_000_000_000;
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500,
+      aiReviewMode: 'off',
+      fallbackChallengePoolEnabled: true,
+      metricsToken: 'test-metrics-secret-1234',
+    });
+    const store = new LocalAtomicStore(config);
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+
+    let sdkCallCount = 0;
+    const sdkMock = vi.fn(async (params: { model: string }) => {
+      sdkCallCount += 1;
+      throw makeDailyQuotaError(params.model, '600s');
+    });
+
+    const budgetGuard = {
+      reserveAttempt: (reserveTokens: number) =>
+        store.reserveGlobalGeminiAttemptBudget(
+          {
+            dailyRequestLimit: config.globalGeminiDailyRequests,
+            monthlyRequestLimit: config.globalGeminiMonthlyRequests,
+            dailyTokenLimit: config.globalGeminiDailyTokens,
+            monthlyTokenLimit: config.globalGeminiMonthlyTokens,
+          },
+          reserveTokens
+        ),
+      reconcileAttempt: (p: {
+        reservedDailyTokens: number;
+        reservedMonthlyTokens: number;
+        chargedTokens: number;
+      }) => store.reconcileGlobalGeminiAttemptBudget(p),
+    };
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3],
+      budgetGuard,
+      { nowFn: () => nowMs }
+    );
+
+    const { app } = await createApp({
+      config,
+      store,
+      logger,
+      metrics,
+      gemini: gateway,
+      enableFrontendMiddleware: false,
+    });
+
+    // 1st generate: tries hydrogen (429 daily) -> tries flash-lite (429 daily) -> serves labeled Offline Practice Challenge
+    const res1 = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({ difficulty: 'Easy' });
+    expect(res1.status).toBe(200);
+    expect(res1.body.servedFromFallbackPool).toBe(true);
+    expect(res1.body.isOfflinePractice).toBe(true);
+    expect(sdkCallCount).toBe(2);
+
+    // 2nd generate (5s later): both models are in cooldown -> 0 additional SDK calls made!
+    nowMs += 5_000;
+    const res2 = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({ difficulty: 'Easy' });
+    expect(res2.status).toBe(200);
+    expect(res2.body.isOfflinePractice).toBe(true);
+    expect(sdkCallCount).toBe(2);
+
+    // Metrics endpoint exposes per-model metrics and cooldown health cleanly without secrets
+    const metricsRes = await request(app)
+      .get('/api/metrics')
+      .set('x-metrics-token', 'test-metrics-secret-1234');
+    expect(metricsRes.status).toBe(200);
+    expect(metricsRes.body.metrics.gemini.models['gemini-4-hydrogen'].skippedDueToCooldown).toBe(1);
+    expect(metricsRes.body.metrics.gemini.models['gemini-3.5-flash-lite'].skippedDueToCooldown).toBe(1);
+    expect(metricsRes.body.modelHealth['gemini-4-hydrogen'].available).toBe(false);
+    expect(metricsRes.body.modelHealth['gemini-3.5-flash-lite'].available).toBe(false);
+  });
+
+  it('returns clear availability error without deducting user quota when all models are exhausted and fallback pool is disabled', async () => {
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500,
+      fallbackChallengePoolEnabled: false,
+      quotaGuestDaily: 2,
+    });
+    const store = new LocalAtomicStore(config);
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+
+    const sdkMock = vi.fn(async (params: { model: string }) => {
+      throw makeDailyQuotaError(params.model, '600s');
+    });
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+
+    const { app } = await createApp({
+      config,
+      store,
+      logger,
+      metrics,
+      gemini: gateway,
+      enableFrontendMiddleware: false,
+    });
+
+    const res = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({ difficulty: 'Easy' });
+    expect(res.status).toBe(503);
+    expect(res.body.error).toBe(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
+    expect(res.body.errorCode).toBe('provider_daily_quota');
+
+    // User quota was NOT deducted
+    const ent = await request(app).get('/api/account/entitlements');
+    expect(ent.body.dailyUsed).toBe(0);
+  });
+
+  it('preserves player challenge, answer, attempts, and retry eligibility when all evaluation models exhaust quota, and succeeds on retry after recovery', async () => {
+    let nowMs = 1_700_000_000_000;
+    let evalModelsHealthy = false;
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500,
+      maxGradingRetries: 1, // Deliberately low to prove quota outages do NOT burn retryCount!
+      fallbackChallengePoolEnabled: true,
+    });
+    const store = new LocalAtomicStore(config);
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+
+    const sdkMock = vi.fn(async (params: { model: string }) => {
+      if (!evalModelsHealthy) {
+        throw makeDailyQuotaError(params.model, '120s');
+      }
+      return {
+        text: JSON.stringify(makeValidEvaluationResponse()),
+        usageMetadata: { promptTokenCount: 110, candidatesTokenCount: 95 },
+      };
+    });
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3],
+      undefined,
+      { nowFn: () => nowMs }
+    );
+
+    const { app } = await createApp({
+      config,
+      store,
+      logger,
+      metrics,
+      gemini: gateway,
+      enableFrontendMiddleware: false,
+    });
+
+    // Generate an Offline Practice Challenge while models are exhausted
+    const genRes = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({ difficulty: 'Easy' });
+    expect(genRes.status).toBe(200);
+    const sessionId = genRes.body.sessionId as string;
+
+    // Submit 3 consecutive times while all evaluation models are unavailable (> maxGradingRetries: 1!)
+    for (let i = 0; i < 3; i++) {
+      const failRes = await request(app)
+        .post(`/api/dynamic-challenges/${sessionId}/submit`)
+        .send({ answer: 'Replace none fallback with local authentication and apply VTY ACL.' });
+      expect(failRes.status).toBe(503);
+      expect(failRes.body.error).toBe(CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE);
+      expect(failRes.body.attemptConsumed).toBe(false);
+      expect(failRes.body.answerPreserved).toBe(true);
+      expect(failRes.body.retryable).toBe(true);
+    }
+
+    // Advance clock past the 120s cooldown and restore model health
+    nowMs += 130_000;
+    evalModelsHealthy = true;
+
+    // Retrying evaluation on the exact same session now succeeds cleanly on Attempt #1 (0 attempts consumed earlier!)
+    const okRes = await request(app)
+      .post(`/api/dynamic-challenges/${sessionId}/submit`)
+      .send({ answer: 'Replace none fallback with local authentication and apply VTY ACL.' });
+    expect(okRes.status).toBe(200);
+    expect(okRes.body.correct).toBe(true);
+    expect(okRes.body.attemptsUsed).toBe(1);
+    expect(okRes.body.attemptsRemaining).toBe(2);
+  });
+
+  it('keeps original 10-room Campaign completely playable when all Gemini models are exhausted', async () => {
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+    });
+    const store = new LocalAtomicStore(config);
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+
+    const sdkMock = vi.fn(async (params: { model: string }) => {
+      throw makeDailyQuotaError(params.model, '600s');
+    });
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+
+    const { app } = await createApp({
+      config,
+      store,
+      logger,
+      metrics,
+      gemini: gateway,
+      tokenVerifier: async () => ({
+        uid: 'campaign-offline-user',
+        email: 'campaign@example.com',
+        name: 'Campaign Analyst',
+        emailVerified: true,
+      }),
+      enableFrontendMiddleware: false,
+    });
+
+    const startRes = await request(app)
+      .post('/api/campaign/rooms/1/session')
+      .set('Authorization', 'Bearer mock-token')
+      .send({});
+    expect(startRes.status).toBe(200);
+    const sessionId = startRes.body.sessionId as string;
+
+    const completeRes = await request(app)
+      .post('/api/campaign/rooms/1/complete')
+      .set('Authorization', 'Bearer mock-token')
+      .send({
+        sessionId,
+        solution: {
+          verdicts: {
+            'mail-1': 'phishing',
+            'mail-2': 'safe',
+            'mail-3': 'phishing',
+            'mail-4': 'phishing',
+          },
+          isolatedDomain: 'rnicrosoft-sso.com',
+        },
+      });
+    expect(completeRes.status).toBe(200);
+    expect(completeRes.body.progress.completedRooms['1'].bestScore).toBeGreaterThan(0);
+    // Zero Gemini calls were needed for Campaign mode
+    expect(sdkMock).not.toHaveBeenCalled();
+  });
+
+  it('classifies AllModelsUnavailableError cleanly and tracks ModelHealthTracker cooldown expiry deterministically', () => {
+    let nowMs = 5_000_000;
+    const metrics = new MetricsRegistry();
+    const tracker = new ModelHealthTracker({
+      dailyQuotaCooldownMs: 600_000,
+      transientCooldownMs: 30_000,
+      nowFn: () => nowMs,
+      metrics,
+    });
+
+    expect(tracker.isAvailable('gemini-4-hydrogen')).toBe(true);
+    tracker.markUnavailable('gemini-4-hydrogen', 'provider_daily_quota', 120);
+    expect(tracker.isAvailable('gemini-4-hydrogen')).toBe(false);
+    expect(tracker.getCooldownRemainingMs('gemini-4-hydrogen')).toBe(120_000);
+
+    nowMs += 120_000;
+    expect(tracker.isAvailable('gemini-4-hydrogen')).toBe(true);
+    expect(metrics.getModelMetrics('gemini-4-hydrogen')?.cooldownUntil).toBeNull();
+
+    const allUnavailable = new AllModelsUnavailableError({
+      stage: 'evaluate',
+      category: 'provider_daily_quota',
+      attemptedModels: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
+      skippedModels: [],
+      retryAfterSeconds: 120,
+    });
+    const classified = classifyGeminiError(allUnavailable);
+    expect(classified.status).toBe(503);
+    expect(classified.category).toBe('provider_daily_quota');
+    expect(classified.allModelsUnavailable).toBe(true);
+    expect(classified.attemptedModels).toEqual(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+  });
+});

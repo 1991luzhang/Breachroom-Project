@@ -7,8 +7,12 @@ import { CAMPAIGN_ROOM_SPECS, VALID_INTEL_IDS, verifyCampaignRoomSolution } from
 import { loadServerConfig, type ServerConfig } from './config';
 import { type ChallengeDifficulty, resolveEffectiveEntitlement } from './entitlements';
 import {
+  classifyGeminiError,
   createGeminiGateway,
+  CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE,
+  CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
   type GeminiGateway,
+  type GeneratedScenarioData,
   GeminiValidationError,
   getUpstreamErrorDetails,
   type GlobalBudgetGuard,
@@ -17,6 +21,11 @@ import {
   scrubPrivateCriteriaLeak,
   validateRequestedDomain,
 } from './gemini';
+import {
+  buildPoolScenarioFromGenerated,
+  poolScenarioToGeneratedData,
+  selectBestFallbackScenario,
+} from './fallbackPool';
 import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logger';
 import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
 import {
@@ -28,6 +37,11 @@ import {
   isValidCallsign,
   LocalAtomicStore,
   type PersistenceStore,
+  type SavedChallengeStatus,
+  type SavedInvestigationDraft,
+  type SavedLibraryQuery,
+  type SavedScenarioRecord,
+  summarizeSavedChallengeEntry,
 } from './store';
 
 const VALID_DIFFICULTIES: readonly ChallengeDifficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
@@ -39,6 +53,138 @@ const DIFFICULTY_MAX_SCORE: Record<ChallengeDifficulty, number> = {
 };
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HINT_PENALTY_POINTS = 75;
+
+function sanitizeDraftPayload(
+  raw: unknown,
+  maxAnswerChars: number
+): SavedInvestigationDraft | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const answer = sanitizeText(obj.answer ?? '', maxAnswerChars);
+  const answerFormat = obj.answerFormat === 'structured' ? 'structured' : 'freeform';
+  const notes = sanitizeText(obj.notes ?? '', 6000);
+  const playMode = obj.playMode === 'timed' ? 'timed' : 'learning';
+  const rawElapsed = Number(obj.elapsedSeconds ?? 0);
+  const elapsedSeconds = Number.isFinite(rawElapsed)
+    ? Math.min(86_400, Math.max(0, Math.round(rawElapsed)))
+    : 0;
+
+  const bookmarkedEvidenceIds = Array.isArray(obj.bookmarkedEvidenceIds)
+    ? Array.from(
+        new Set(
+          obj.bookmarkedEvidenceIds
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => sanitizeText(item, 64))
+            .filter(Boolean)
+        )
+      ).slice(0, 50)
+    : [];
+
+  const markedLines: Record<string, number[]> = {};
+  if (obj.markedLines && typeof obj.markedLines === 'object' && !Array.isArray(obj.markedLines)) {
+    for (const [key, value] of Object.entries(obj.markedLines as Record<string, unknown>).slice(0, 50)) {
+      const safeKey = sanitizeText(key, 64);
+      if (!safeKey || !Array.isArray(value)) continue;
+      const lines = Array.from(
+        new Set(
+          value
+            .map((n) => Number(n))
+            .filter((n) => Number.isInteger(n) && n >= 1 && n <= 100_000)
+        )
+      )
+        .sort((a, b) => a - b)
+        .slice(0, 200);
+      if (lines.length > 0) {
+        markedLines[safeKey] = lines;
+      }
+    }
+  }
+
+  let structuredReport: SavedInvestigationDraft['structuredReport'];
+  if (
+    obj.structuredReport &&
+    typeof obj.structuredReport === 'object' &&
+    !Array.isArray(obj.structuredReport)
+  ) {
+    const sr = obj.structuredReport as Record<string, unknown>;
+    structuredReport = {
+      rootCause: sanitizeText(sr.rootCause ?? '', 2000),
+      supportingEvidence: sanitizeText(sr.supportingEvidence ?? '', 2000),
+      impactAssessment: sanitizeText(sr.impactAssessment ?? '', 2000),
+      containment: sanitizeText(sr.containment ?? '', 2000),
+      remediation: sanitizeText(sr.remediation ?? '', 2000),
+      verification: sanitizeText(sr.verification ?? '', 2000),
+    };
+  }
+
+  return {
+    answer,
+    answerFormat,
+    structuredReport,
+    notes,
+    bookmarkedEvidenceIds,
+    markedLines,
+    elapsedSeconds,
+    playMode,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function buildPublicChallengePayload(
+  session: DynamicChallengeSession,
+  extra: {
+    quotaRemainingDaily?: number | null;
+    unlimitedQuota?: boolean;
+    savedToLibrary?: boolean;
+    libraryFull?: boolean;
+    saveError?: boolean;
+    libraryCount?: number;
+    libraryLimit?: number;
+  } = {}
+) {
+  const attemptsUsed = session.attemptsUsed ?? 0;
+  const maxAttempts = session.maxAttempts ?? 3;
+  const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
+  return {
+    sessionId: session.sessionId,
+    challengeId: session.challengeId ?? null,
+    incidentId: session.incidentId,
+    environment: session.environment,
+    severity: session.severity,
+    title: session.title,
+    domain: session.domain,
+    difficulty: session.difficulty,
+    briefing: session.briefing,
+    objective: session.objective,
+    evidence: session.evidence,
+    topology: session.topology ?? null,
+    recommendedReportSections: session.recommendedReportSections,
+    hintsTotal: 3,
+    hintsRevealed: session.hintsRevealed,
+    revealedHints: session.hints.slice(0, session.hintsRevealed),
+    hintPenaltyPerHint: HINT_PENALTY_POINTS,
+    expiresAt: new Date(session.expiresAt).toISOString(),
+    maxScore: session.maxScore,
+    attemptsUsed,
+    maxAttempts,
+    attemptsRemaining: Math.max(0, maxAttempts - attemptsUsed),
+    servedFromFallbackPool: Boolean(session.servedFromFallbackPool),
+    isOfflinePractice: Boolean(session.servedFromFallbackPool),
+    isReplay,
+    unrankedPractice: isReplay,
+    generatedAt: session.generatedAt ?? new Date(session.createdAt).toISOString(),
+    version: session.version ?? 1,
+    ...(extra.quotaRemainingDaily !== undefined
+      ? { quotaRemainingDaily: extra.quotaRemainingDaily }
+      : {}),
+    ...(extra.unlimitedQuota !== undefined ? { unlimitedQuota: extra.unlimitedQuota } : {}),
+    ...(extra.savedToLibrary !== undefined ? { savedToLibrary: extra.savedToLibrary } : {}),
+    ...(extra.libraryFull !== undefined ? { libraryFull: extra.libraryFull } : {}),
+    ...(extra.saveError !== undefined ? { saveError: extra.saveError } : {}),
+    ...(extra.libraryCount !== undefined ? { libraryCount: extra.libraryCount } : {}),
+    ...(extra.libraryLimit !== undefined ? { libraryLimit: extra.libraryLimit } : {}),
+  };
+}
 
 function sanitizeScrubbedBullets(
   items: string[],
@@ -169,6 +315,7 @@ export async function createApp(deps: AppDependencies = {}) {
   const authMw = createAuthMiddleware(tokenVerifier, logger);
   const optionalAuth = asyncHandler(authMw.optionalAuth);
   const requireAuth = asyncHandler(authMw.requireAuth);
+  const inFlightGenerations = new Set<string>();
 
   const app = express();
   app.disable('x-powered-by');
@@ -282,6 +429,7 @@ export async function createApp(deps: AppDependencies = {}) {
         databaseMode: dbHealth.mode,
         uptimeSeconds: Math.round(process.uptime()),
         metrics: metrics.snapshot(),
+        modelHealth: gemini.getModelHealthSnapshot?.() ?? {},
         globalGeminiUsage,
       });
     })
@@ -672,21 +820,6 @@ export async function createApp(deps: AppDependencies = {}) {
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
 
-      // Rate limit per account (or hashed IP for guest)
-      const rl = await store.consumeRateLimit(
-        `gen:${actor.subjectKey}`,
-        config.rateLimitGenPerMin,
-        60_000
-      );
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({
-          error: `Rate limit exceeded. Wait ${rl.retryAfterSeconds}s before generating another challenge.`,
-        });
-        return;
-      }
-
       const body = (req.body ?? {}) as Record<string, unknown>;
       const difficulty = body.difficulty;
       if (typeof difficulty !== 'string' || !VALID_DIFFICULTIES.includes(difficulty as ChallengeDifficulty)) {
@@ -694,6 +827,7 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
       const typedDifficulty = difficulty as ChallengeDifficulty;
+      const requestedFallbackPool = body.useFallbackPool === true;
 
       let validatedDomain;
       try {
@@ -704,182 +838,927 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      // Check tier entitlement & daily/monthly usage quota before invoking Gemini
-      const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
-      const entitlement = resolveEffectiveEntitlement(
-        actor.uid,
-        entRecord,
-        config,
-        req.authUser ?? null
+      // Prevent duplicate concurrent generation requests per actor (e.g., repeated rapid button clicks)
+      if (inFlightGenerations.has(actor.subjectKey)) {
+        res.status(409).json({
+          error: 'A challenge is already being generated. Please wait.',
+          errorCode: 'generation_in_progress',
+          retryable: false,
+        });
+        return;
+      }
+      inFlightGenerations.add(actor.subjectKey);
+
+      try {
+        // Rate limit per account (or hashed IP for guest)
+        const rl = await store.consumeRateLimit(
+          `gen:${actor.subjectKey}`,
+          config.rateLimitGenPerMin,
+          60_000
+        );
+        if (!rl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          res.status(429).json({
+            error: `Rate limit exceeded. Wait ${rl.retryAfterSeconds}s before generating another challenge.`,
+            errorCode: 'app_quota',
+            retryable: true,
+          });
+          return;
+        }
+
+        // Check tier entitlement & daily/monthly usage quota before invoking Gemini
+        const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
+        const entitlement = resolveEffectiveEntitlement(
+          actor.uid,
+          entRecord,
+          config,
+          req.authUser ?? null
+        );
+        if (!entitlement.allowedDifficulties.includes(typedDifficulty)) {
+          res.status(403).json({
+            error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
+            errorCode: 'auth_error',
+          });
+          return;
+        }
+
+        let quota: { dailyUsed: number; dailyLimit: number } | null = null;
+        let consumedUserQuota = false;
+        if (!entitlement.unlimitedQuota) {
+          const dailyLimit = entitlement.dailyLimit ?? config.quotaFreeDaily;
+          const monthlyLimit = entitlement.monthlyLimit ?? config.quotaFreeMonthly;
+          const quotaResult = await store.checkAndConsumeGenerationQuota(
+            actor.subjectKey,
+            dailyLimit,
+            monthlyLimit,
+            config.maxDailyFailedGenerations
+          );
+          if (!quotaResult.allowed) {
+            res.status(429).json({
+              error: actor.uid
+                ? quotaResult.reason
+                : `${quotaResult.reason} Sign in for a higher daily and monthly quota.`,
+              errorCode: 'app_quota',
+            });
+            return;
+          }
+          quota = { dailyUsed: quotaResult.dailyUsed, dailyLimit: quotaResult.dailyLimit };
+          consumedUserQuota = true;
+        }
+
+        const buildAndSendSession = async (
+          scenarioData: GeneratedScenarioData,
+          servedFromFallbackPool: boolean
+        ) => {
+          const sessionId = crypto.randomUUID();
+          const challengeId = actor.uid ? crypto.randomUUID() : undefined;
+          const now = Date.now();
+          const generatedAtIso = new Date(now).toISOString();
+          const expiresAt = now + config.dynamicSessionTtlMs;
+          const maxScore = DIFFICULTY_MAX_SCORE[typedDifficulty];
+
+          const session: DynamicChallengeSession = {
+            sessionId,
+            challengeId,
+            runMode: 'primary',
+            isReplay: false,
+            generatedAt: generatedAtIso,
+            version: 1,
+            incidentId: scenarioData.incidentId,
+            environment: scenarioData.environment,
+            severity: scenarioData.severity,
+            ownerType: actor.ownerType,
+            ownerId: actor.ownerId,
+            createdAt: now,
+            expiresAt,
+            difficulty: typedDifficulty,
+            domain: scenarioData.domain,
+            title: scenarioData.title,
+            briefing: scenarioData.briefing,
+            objective: scenarioData.objective,
+            evidence: scenarioData.evidence,
+            topology: scenarioData.topology ?? null,
+            recommendedReportSections: scenarioData.recommendedReportSections,
+            hints: scenarioData.hints,
+            hintsRevealed: 0,
+            expectedAnswer: scenarioData.expectedAnswer,
+            evaluationCriteria: scenarioData.evaluationCriteria,
+            rubric: scenarioData.rubric,
+            explanation: scenarioData.explanation,
+            stepByStepExplanation: scenarioData.stepByStepExplanation,
+            keyEvidenceSupportingSolution: scenarioData.keyEvidenceSupportingSolution,
+            cybersecurityConcepts: scenarioData.cybersecurityConcepts,
+            defensiveRecommendations: scenarioData.defensiveRecommendations,
+            maxScore,
+            attemptsUsed: 0,
+            maxAttempts: config.maxDynamicAttempts,
+            bestPointsAwarded: 0,
+            gaveUp: false,
+            servedFromFallbackPool,
+            status: 'active',
+            gradingStartedAt: null,
+            gradingLockExpiresAt: null,
+            gradingLockId: null,
+            retryCount: 0,
+            cachedEvaluation: null,
+          };
+
+          await store.createDynamicSession(session);
+
+          let savedToLibrary = false;
+          let libraryFull = false;
+          let saveError = false;
+          let libraryCount: number | undefined;
+          let libraryLimit: number | undefined;
+
+          if (actor.uid && challengeId) {
+            const savedScenario: SavedScenarioRecord = {
+              challengeId,
+              incidentId: scenarioData.incidentId ?? `INC-${challengeId.slice(0, 8).toUpperCase()}`,
+              ownerUid: actor.uid,
+              version: 1,
+              generatedAt: generatedAtIso,
+              source: servedFromFallbackPool ? 'offline_practice' : 'live_generated',
+              title: scenarioData.title,
+              domain: scenarioData.domain,
+              difficulty: typedDifficulty,
+              severity: scenarioData.severity ?? 'High',
+              environment: scenarioData.environment ?? 'Enterprise Production Network',
+              briefing: scenarioData.briefing,
+              objective: scenarioData.objective,
+              evidence: scenarioData.evidence,
+              topology: scenarioData.topology ?? null,
+              recommendedReportSections: scenarioData.recommendedReportSections,
+              maxScore,
+              hints: scenarioData.hints,
+              expectedAnswer: scenarioData.expectedAnswer,
+              evaluationCriteria: scenarioData.evaluationCriteria,
+              rubric: scenarioData.rubric,
+              explanation: scenarioData.explanation,
+              stepByStepExplanation: scenarioData.stepByStepExplanation,
+              keyEvidenceSupportingSolution: scenarioData.keyEvidenceSupportingSolution,
+              cybersecurityConcepts: scenarioData.cybersecurityConcepts,
+              defensiveRecommendations: scenarioData.defensiveRecommendations,
+            };
+
+            try {
+              const saveResult = await store.saveGeneratedChallengeToLibrary({
+                uid: actor.uid,
+                scenario: savedScenario,
+                maxAttempts: config.maxDynamicAttempts,
+                maxSavedPerUser: config.maxSavedChallengesPerUser,
+                initialSessionId: session.sessionId,
+              });
+              savedToLibrary = saveResult.saved;
+              libraryFull = Boolean(saveResult.libraryFull);
+              libraryCount = saveResult.count;
+              libraryLimit = saveResult.limit;
+            } catch (saveErr) {
+              saveError = true;
+              logger.warn('dynamic_library_save_failed', {
+                requestId: req.requestId,
+                uid: actor.uid,
+                challengeId,
+                reason: saveErr instanceof Error ? saveErr.message : 'Unknown persistence error',
+              });
+            }
+          }
+
+          // NEVER return expectedAnswer, evaluationCriteria, rubric, explanation, solution breakdowns, or unrevealed hints.
+          res.json(
+            buildPublicChallengePayload(session, {
+              quotaRemainingDaily:
+                entitlement.unlimitedQuota || !quota
+                  ? null
+                  : Math.max(0, quota.dailyLimit - quota.dailyUsed),
+              unlimitedQuota: entitlement.unlimitedQuota,
+              savedToLibrary,
+              libraryFull,
+              saveError,
+              libraryCount,
+              libraryLimit,
+            })
+          );
+        };
+
+        const trySelectFallbackScenario = async (excludeTitles: string[]) => {
+          if (!config.fallbackChallengePoolEnabled) return null;
+          const [pool, completedKeys] = await Promise.all([
+            store.getValidatedPoolScenarios(typedDifficulty),
+            store.getCompletedScenarioKeys(actor.subjectKey),
+          ]);
+          return selectBestFallbackScenario({
+            pool,
+            difficulty: typedDifficulty,
+            domain: validatedDomain,
+            completedKeys,
+            excludeTitles,
+          });
+        };
+
+        const avoidTitles = await store.getRecentSessionTitles(6);
+
+        // Explicit fallback challenge pool request (e.g., player clicked "Play Available Challenge")
+        if (requestedFallbackPool) {
+          const fallbackScenario = await trySelectFallbackScenario(avoidTitles);
+          if (!fallbackScenario) {
+            if (consumedUserQuota) {
+              await store
+                .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
+                .catch(() => {});
+            }
+            res.status(503).json({
+              error: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+              errorCode: 'service_outage',
+              retryable: true,
+              fallbackAvailable: false,
+            });
+            return;
+          }
+          logger.info('dynamic_generate_fallback_served', {
+            requestId: req.requestId,
+            actorType: actor.ownerType,
+            difficulty: typedDifficulty,
+            requestedDomain: validatedDomain ?? 'Any Domain',
+            trigger: 'explicit_request',
+            fallbackScenarioId: fallbackScenario.id,
+            fallbackScenarioSource: fallbackScenario.source,
+          });
+          await buildAndSendSession(poolScenarioToGeneratedData(fallbackScenario), true);
+          return;
+        }
+
+        let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
+          null;
+        if (!usingBuiltinGemini) {
+          const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensGenerate);
+          if (!globalQuota.allowed) {
+            if (consumedUserQuota) {
+              await store
+                .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
+                .catch(() => {});
+            }
+            logger.warn('dynamic_generate_route_error', {
+              requestId: req.requestId,
+              status: 429,
+              category: 'app_quota',
+              actorType: actor.ownerType,
+              difficulty: typedDifficulty,
+              requestedDomain: validatedDomain ?? 'Any Domain',
+              reason: globalQuota.reason ?? 'Application AI budget exceeded',
+            });
+            res.status(429).json({
+              error: globalQuota.reason ?? CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+              errorCode: 'app_quota',
+              retryable: false,
+              fallbackAvailable: config.fallbackChallengePoolEnabled,
+            });
+            return;
+          }
+          manualReservation = {
+            reservedDailyTokens: globalQuota.reservedDailyTokens,
+            reservedMonthlyTokens: globalQuota.reservedMonthlyTokens,
+          };
+        }
+
+        try {
+          const generated = await gemini.generateScenario({
+            difficulty: typedDifficulty,
+            domain: validatedDomain,
+            avoidTitles,
+          });
+
+          await store.recordTokenUsage(actor.subjectKey, generated.tokensUsed);
+          if (manualReservation) {
+            await budgetGuard.reconcileAttempt({
+              ...manualReservation,
+              chargedTokens: generated.tokensUsed,
+            });
+          }
+
+          // Persist validated live scenario into the fallback pool for future outage resilience
+          await store
+            .saveValidatedPoolScenario(
+              buildPoolScenarioFromGenerated(typedDifficulty, generated, 'live_validated')
+            )
+            .catch(() => {});
+
+          await buildAndSendSession(generated, false);
+        } catch (err) {
+          if (manualReservation) {
+            metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
+            await budgetGuard
+              .reconcileAttempt({
+                ...manualReservation,
+                chargedTokens: config.geminiFailureTokenFloor,
+              })
+              .catch(() => {});
+          }
+
+          const classified = classifyGeminiError(err, [config.geminiApiKey]);
+          const shouldAutoFallback =
+            config.fallbackChallengePoolEnabled &&
+            (classified.category === 'provider_daily_quota' ||
+              classified.category === 'provider_rpm_limit' ||
+              classified.category === 'provider_token_limit' ||
+              (classified.category === 'service_outage' && !classified.isTimeout));
+
+          if (shouldAutoFallback) {
+            const fallbackScenario = await trySelectFallbackScenario(avoidTitles).catch(() => null);
+            if (fallbackScenario) {
+              logger.warn('dynamic_generate_fallback_served', {
+                requestId: req.requestId,
+                actorType: actor.ownerType,
+                difficulty: typedDifficulty,
+                requestedDomain: validatedDomain ?? 'Any Domain',
+                trigger: 'auto_fallback',
+                category: classified.category,
+                providerCode: classified.providerCode,
+                providerStatus: classified.providerStatus,
+                quotaId: classified.quotaId,
+                quotaMetric: classified.quotaMetric,
+                quotaModel: classified.quotaModel,
+                quotaLimit: classified.quotaLimit,
+                retryAfterSeconds: classified.retryAfterSeconds,
+                fallbackScenarioId: fallbackScenario.id,
+                fallbackScenarioSource: fallbackScenario.source,
+                reason: classified.message,
+              });
+              await buildAndSendSession(poolScenarioToGeneratedData(fallbackScenario), true);
+              return;
+            }
+          }
+
+          // Do not deduct user quota or affect scorecards when challenge generation fails.
+          // Only increment daily failed-generation anti-abuse counter for validation/unknown faults.
+          if (consumedUserQuota) {
+            const countAsFailure =
+              classified.category === 'validation_error' ||
+              classified.category === 'unknown_error';
+            await store
+              .refundGenerationQuota(actor.subjectKey, { countAsFailure })
+              .catch(() => {});
+          }
+
+          if (classified.retryable) {
+            const retryAfter =
+              classified.retryAfterSeconds && classified.retryAfterSeconds > 0
+                ? Math.min(classified.retryAfterSeconds, 60)
+                : 5;
+            res.setHeader('Retry-After', String(retryAfter));
+          }
+
+          logger.error('dynamic_generate_route_error', {
+            requestId: req.requestId,
+            status: classified.status,
+            category: classified.category,
+            providerCode: classified.providerCode,
+            providerStatus: classified.providerStatus,
+            quotaId: classified.quotaId,
+            quotaMetric: classified.quotaMetric,
+            quotaModel: classified.quotaModel,
+            quotaLimit: classified.quotaLimit,
+            retryAfterSeconds: classified.retryAfterSeconds,
+            retryable: classified.retryable,
+            actorType: actor.ownerType,
+            difficulty: typedDifficulty,
+            requestedDomain: validatedDomain ?? 'Any Domain',
+            reason: classified.message,
+          });
+
+          const responseError =
+            err instanceof GlobalBudgetExceededError
+              ? err.message
+              : classified.publicMessage;
+
+          res.status(classified.status).json({
+            error: responseError,
+            errorCode: classified.category,
+            retryable: classified.retryable,
+            fallbackAvailable: config.fallbackChallengePoolEnabled,
+          });
+        }
+      } finally {
+        inFlightGenerations.delete(actor.subjectKey);
+      }
+    })
+  );
+
+  // Dynamic Challenge Library: List saved challenges (authenticated, server-owned)
+  app.get(
+    '/api/dynamic-challenges/library',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin,
+        60_000
       );
-      if (!entitlement.allowedDifficulties.includes(typedDifficulty)) {
-        res.status(403).json({
-          error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
+        return;
+      }
+
+      const rawQ = typeof req.query.q === 'string' ? sanitizeText(req.query.q, 120) : undefined;
+      const rawDomain =
+        typeof req.query.domain === 'string' ? sanitizeText(req.query.domain, 80) : undefined;
+      const rawDiff = typeof req.query.difficulty === 'string' ? req.query.difficulty : 'all';
+      const difficulty: SavedLibraryQuery['difficulty'] = VALID_DIFFICULTIES.includes(
+        rawDiff as ChallengeDifficulty
+      )
+        ? (rawDiff as ChallengeDifficulty)
+        : 'all';
+      const rawStatus = typeof req.query.status === 'string' ? req.query.status : 'all';
+      const status: SavedLibraryQuery['status'] =
+        rawStatus === 'unfinished' || rawStatus === 'completed'
+          ? (rawStatus as SavedChallengeStatus)
+          : 'all';
+      const favoriteOnly = req.query.favorite === 'true' || req.query.favorite === '1';
+      const rawDate = typeof req.query.dateRange === 'string' ? req.query.dateRange : 'all';
+      const dateRange: SavedLibraryQuery['dateRange'] =
+        rawDate === '7d' || rawDate === '30d' || rawDate === '90d' ? rawDate : 'all';
+      const rawSortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'lastPlayedAt';
+      const sortBy: SavedLibraryQuery['sortBy'] =
+        rawSortBy === 'generatedAt' ||
+        rawSortBy === 'bestScore' ||
+        rawSortBy === 'title' ||
+        rawSortBy === 'lastPlayedAt'
+          ? rawSortBy
+          : 'lastPlayedAt';
+      const sortOrder: SavedLibraryQuery['sortOrder'] =
+        req.query.sortOrder === 'asc' || req.query.sortOrder === 'desc'
+          ? req.query.sortOrder
+          : undefined;
+      const page = Number(req.query.page ?? 1);
+      const pageSize = Number(req.query.pageSize ?? 12);
+
+      const result = await store.listUserSavedChallenges(
+        uid,
+        {
+          q: rawQ,
+          domain: rawDomain,
+          difficulty,
+          status,
+          favoriteOnly,
+          dateRange,
+          sortBy,
+          sortOrder,
+          page: Number.isFinite(page) ? page : 1,
+          pageSize: Number.isFinite(pageSize) ? pageSize : 12,
+        },
+        config.maxSavedChallengesPerUser
+      );
+
+      res.json(result);
+    })
+  );
+
+  // Dynamic Challenge Library: Resume an unfinished investigation (0 Gemini calls)
+  app.post(
+    '/api/dynamic-challenges/library/:challengeId/resume',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
+        return;
+      }
+
+      const challengeId = sanitizeText(req.params.challengeId, 64);
+      if (!UUID_REGEX.test(challengeId)) {
+        res.status(400).json({ error: 'Invalid challenge ID format.' });
+        return;
+      }
+
+      const lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      if (lookup.status === 'not_found') {
+        res.status(404).json({ error: 'Saved challenge not found.' });
+        return;
+      }
+      if (lookup.status === 'forbidden' || !lookup.scenario || !lookup.entry) {
+        res.status(403).json({ error: 'You do not have access to this saved challenge.' });
+        return;
+      }
+
+      const { scenario, entry, attempts = [] } = lookup;
+      if (entry.status === 'completed') {
+        res.status(409).json({
+          error:
+            'This investigation is already completed. Open Review to inspect your previous work or Replay for a fresh unranked practice attempt.',
+          code: 'already_completed',
         });
         return;
       }
 
-      let quota: { dailyUsed: number; dailyLimit: number } | null = null;
-      let consumedUserQuota = false;
-      if (!entitlement.unlimitedQuota) {
-        const dailyLimit = entitlement.dailyLimit ?? config.quotaFreeDaily;
-        const monthlyLimit = entitlement.monthlyLimit ?? config.quotaFreeMonthly;
-        const quotaResult = await store.checkAndConsumeGenerationQuota(
-          actor.subjectKey,
-          dailyLimit,
-          monthlyLimit,
-          config.maxDailyFailedGenerations
-        );
-        if (!quotaResult.allowed) {
-          res.status(429).json({
-            error: actor.uid
-              ? quotaResult.reason
-              : `${quotaResult.reason} Sign in for a higher daily and monthly quota.`,
-          });
-          return;
+      let activeSession: DynamicChallengeSession | null = null;
+      if (entry.activeSessionId) {
+        const existing = await store.getDynamicSessionById(entry.activeSessionId, 'user', uid);
+        if (
+          existing &&
+          existing.challengeId === scenario.challengeId &&
+          !existing.isReplay &&
+          existing.runMode !== 'replay' &&
+          existing.status !== 'completed'
+        ) {
+          activeSession = existing;
         }
-        quota = { dailyUsed: quotaResult.dailyUsed, dailyLimit: quotaResult.dailyLimit };
-        consumedUserQuota = true;
       }
 
-      let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
-        null;
-      if (!usingBuiltinGemini) {
-        const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensGenerate);
-        if (!globalQuota.allowed) {
-          if (consumedUserQuota) {
-            await store.refundGenerationQuota(actor.subjectKey, { countAsFailure: false }).catch(() => {});
-          }
-          res.status(429).json({ error: globalQuota.reason });
-          return;
-        }
-        manualReservation = {
-          reservedDailyTokens: globalQuota.reservedDailyTokens,
-          reservedMonthlyTokens: globalQuota.reservedMonthlyTokens,
-        };
-      }
-
-      try {
-        const avoidTitles = await store.getRecentSessionTitles(6);
-        const generated = await gemini.generateScenario({
-          difficulty: typedDifficulty,
-          domain: validatedDomain,
-          avoidTitles,
-        });
-
-        await store.recordTokenUsage(actor.subjectKey, generated.tokensUsed);
-        if (manualReservation) {
-          await budgetGuard.reconcileAttempt({
-            ...manualReservation,
-            chargedTokens: generated.tokensUsed,
-          });
-        }
-
-        const sessionId = crypto.randomUUID();
+      if (!activeSession) {
         const now = Date.now();
-        const expiresAt = now + config.dynamicSessionTtlMs;
-        const maxScore = DIFFICULTY_MAX_SCORE[typedDifficulty];
-
-        const session: DynamicChallengeSession = {
-          sessionId,
-          incidentId: generated.incidentId,
-          environment: generated.environment,
-          severity: generated.severity,
-          ownerType: actor.ownerType,
-          ownerId: actor.ownerId,
+        activeSession = {
+          sessionId: crypto.randomUUID(),
+          challengeId: scenario.challengeId,
+          runMode: 'primary',
+          isReplay: false,
+          generatedAt: scenario.generatedAt,
+          version: scenario.version,
+          incidentId: scenario.incidentId,
+          environment: scenario.environment,
+          severity: scenario.severity,
+          ownerType: 'user',
+          ownerId: uid,
           createdAt: now,
-          expiresAt,
-          difficulty: typedDifficulty,
-          domain: generated.domain,
-          title: generated.title,
-          briefing: generated.briefing,
-          objective: generated.objective,
-          evidence: generated.evidence,
-          topology: generated.topology ?? null,
-          recommendedReportSections: generated.recommendedReportSections,
-          hints: generated.hints,
-          hintsRevealed: 0,
-          expectedAnswer: generated.expectedAnswer,
-          evaluationCriteria: generated.evaluationCriteria,
-          rubric: generated.rubric,
-          explanation: generated.explanation,
-          stepByStepExplanation: generated.stepByStepExplanation,
-          keyEvidenceSupportingSolution: generated.keyEvidenceSupportingSolution,
-          cybersecurityConcepts: generated.cybersecurityConcepts,
-          defensiveRecommendations: generated.defensiveRecommendations,
-          maxScore,
-          attemptsUsed: 0,
-          maxAttempts: config.maxDynamicAttempts,
-          bestPointsAwarded: 0,
-          gaveUp: false,
+          expiresAt: now + config.dynamicSessionTtlMs,
+          difficulty: scenario.difficulty,
+          domain: scenario.domain,
+          title: scenario.title,
+          briefing: scenario.briefing,
+          objective: scenario.objective,
+          evidence: scenario.evidence,
+          topology: scenario.topology ?? null,
+          recommendedReportSections: scenario.recommendedReportSections,
+          hints: scenario.hints,
+          hintsRevealed: entry.hintsRevealed,
+          expectedAnswer: scenario.expectedAnswer,
+          evaluationCriteria: scenario.evaluationCriteria,
+          rubric: scenario.rubric,
+          explanation: scenario.explanation,
+          stepByStepExplanation: scenario.stepByStepExplanation,
+          keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
+          cybersecurityConcepts: scenario.cybersecurityConcepts,
+          defensiveRecommendations: scenario.defensiveRecommendations,
+          maxScore: scenario.maxScore,
+          attemptsUsed: entry.attemptsCount,
+          maxAttempts: entry.maxAttempts,
+          bestPointsAwarded: entry.bestScore,
+          bestScorePercent: entry.attemptsCount > 0 ? entry.bestScorePercent : undefined,
+          statsAttemptRecorded: entry.attemptsCount > 0,
+          statsSolvedRecorded: entry.solved,
+          gaveUp: entry.gaveUp,
+          servedFromFallbackPool: scenario.source === 'offline_practice',
           status: 'active',
           gradingStartedAt: null,
           gradingLockExpiresAt: null,
           gradingLockId: null,
           retryCount: 0,
-          cachedEvaluation: null,
+          cachedEvaluation: entry.latestEvaluation,
         };
-
-        await store.createDynamicSession(session);
-
-        // NEVER return expectedAnswer, evaluationCriteria, rubric, explanation, solution breakdowns, or unrevealed hints.
-        res.json({
-          sessionId: session.sessionId,
-          incidentId: session.incidentId,
-          environment: session.environment,
-          severity: session.severity,
-          title: session.title,
-          domain: session.domain,
-          difficulty: session.difficulty,
-          briefing: session.briefing,
-          objective: session.objective,
-          evidence: session.evidence,
-          topology: session.topology ?? null,
-          recommendedReportSections: session.recommendedReportSections,
-          hintsTotal: 3,
-          hintsRevealed: 0,
-          revealedHints: [],
-          hintPenaltyPerHint: HINT_PENALTY_POINTS,
-          expiresAt: new Date(session.expiresAt).toISOString(),
-          maxScore: session.maxScore,
-          attemptsUsed: 0,
-          maxAttempts: config.maxDynamicAttempts,
-          attemptsRemaining: config.maxDynamicAttempts,
-          quotaRemainingDaily:
-            entitlement.unlimitedQuota || !quota
-              ? null
-              : Math.max(0, quota.dailyLimit - quota.dailyUsed),
-          unlimitedQuota: entitlement.unlimitedQuota,
-        });
-      } catch (err) {
-        if (manualReservation) {
-          metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
-          await budgetGuard
-            .reconcileAttempt({
-              ...manualReservation,
-              chargedTokens: config.geminiFailureTokenFloor,
-            })
-            .catch(() => {});
-        }
-        if (consumedUserQuota) {
-          const countAsFailure = !(err instanceof GlobalBudgetExceededError);
-          await store.refundGenerationQuota(actor.subjectKey, { countAsFailure }).catch(() => {});
-        }
-        const upstream = getUpstreamErrorDetails(err);
-        if (upstream.retryable) {
-          res.setHeader('Retry-After', '5');
-        }
-        logger.error('dynamic_generate_route_error', {
-          requestId: req.requestId,
-          status: upstream.status,
-          actorType: actor.ownerType,
-          reason: upstream.message,
-        });
-        res.status(upstream.status).json({
-          error: upstream.message,
-          retryable: upstream.retryable,
-        });
+        await store.createDynamicSession(activeSession);
+        await store.recordSavedChallengeSessionLink(uid, scenario.challengeId, activeSession.sessionId);
       }
+
+      res.json({
+        challenge: buildPublicChallengePayload(activeSession, { savedToLibrary: true }),
+        draftState: entry.draftState,
+        latestEvaluation: entry.latestEvaluation
+          ? { ...entry.latestEvaluation, sessionId: activeSession.sessionId }
+          : null,
+        lastSubmittedAnswer: entry.lastSubmittedAnswer,
+        attemptHistory: attempts,
+        entry: summarizeSavedChallengeEntry(entry),
+      });
+    })
+  );
+
+  // Dynamic Challenge Library: Replay a saved scenario without regenerating evidence (0 Gemini calls)
+  app.post(
+    '/api/dynamic-challenges/library/:challengeId/replay',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
+        return;
+      }
+
+      const challengeId = sanitizeText(req.params.challengeId, 64);
+      if (!UUID_REGEX.test(challengeId)) {
+        res.status(400).json({ error: 'Invalid challenge ID format.' });
+        return;
+      }
+
+      const lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      if (lookup.status === 'not_found') {
+        res.status(404).json({ error: 'Saved challenge not found.' });
+        return;
+      }
+      if (lookup.status === 'forbidden' || !lookup.scenario || !lookup.entry) {
+        res.status(403).json({ error: 'You do not have access to this saved challenge.' });
+        return;
+      }
+
+      const { scenario, entry } = lookup;
+      const now = Date.now();
+      const replaySession: DynamicChallengeSession = {
+        sessionId: crypto.randomUUID(),
+        challengeId: scenario.challengeId,
+        runMode: 'replay',
+        isReplay: true,
+        generatedAt: scenario.generatedAt,
+        version: scenario.version,
+        incidentId: scenario.incidentId,
+        environment: scenario.environment,
+        severity: scenario.severity,
+        ownerType: 'user',
+        ownerId: uid,
+        createdAt: now,
+        expiresAt: now + config.dynamicSessionTtlMs,
+        difficulty: scenario.difficulty,
+        domain: scenario.domain,
+        title: scenario.title,
+        briefing: scenario.briefing,
+        objective: scenario.objective,
+        evidence: scenario.evidence,
+        topology: scenario.topology ?? null,
+        recommendedReportSections: scenario.recommendedReportSections,
+        hints: scenario.hints,
+        hintsRevealed: 0,
+        expectedAnswer: scenario.expectedAnswer,
+        evaluationCriteria: scenario.evaluationCriteria,
+        rubric: scenario.rubric,
+        explanation: scenario.explanation,
+        stepByStepExplanation: scenario.stepByStepExplanation,
+        keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
+        cybersecurityConcepts: scenario.cybersecurityConcepts,
+        defensiveRecommendations: scenario.defensiveRecommendations,
+        maxScore: scenario.maxScore,
+        attemptsUsed: 0,
+        maxAttempts: entry.maxAttempts,
+        bestPointsAwarded: 0,
+        gaveUp: false,
+        servedFromFallbackPool: scenario.source === 'offline_practice',
+        status: 'active',
+        gradingStartedAt: null,
+        gradingLockExpiresAt: null,
+        gradingLockId: null,
+        retryCount: 0,
+        cachedEvaluation: null,
+      };
+
+      await store.createDynamicSession(replaySession);
+      await store.recordSavedChallengeReplayStart(uid, scenario.challengeId, replaySession.sessionId);
+
+      res.json({
+        challenge: buildPublicChallengePayload(replaySession, { savedToLibrary: true }),
+        entry: summarizeSavedChallengeEntry({
+          ...entry,
+          replayCount: (entry.replayCount ?? 0) + 1,
+        }),
+      });
+    })
+  );
+
+  // Dynamic Challenge Library: Review a completed investigation (0 Gemini calls)
+  app.get(
+    '/api/dynamic-challenges/library/:challengeId/review',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
+        return;
+      }
+
+      const challengeId = sanitizeText(req.params.challengeId, 64);
+      if (!UUID_REGEX.test(challengeId)) {
+        res.status(400).json({ error: 'Invalid challenge ID format.' });
+        return;
+      }
+
+      const lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      if (lookup.status === 'not_found') {
+        res.status(404).json({ error: 'Saved challenge not found.' });
+        return;
+      }
+      if (lookup.status === 'forbidden' || !lookup.scenario || !lookup.entry) {
+        res.status(403).json({ error: 'You do not have access to this saved challenge.' });
+        return;
+      }
+
+      const { scenario, entry, attempts = [] } = lookup;
+      if (entry.status !== 'completed' && !entry.solutionUnlocked) {
+        res.status(409).json({
+          error:
+            'This investigation is still in progress. Resume it to continue or unlock the solution debrief first.',
+          code: 'not_completed',
+        });
+        return;
+      }
+
+      const solutionBreakdown = entry.solutionUnlocked
+        ? buildSessionSolutionBreakdown(scenario)
+        : null;
+
+      res.json({
+        challenge: {
+          sessionId: entry.activeSessionId ?? `review-${scenario.challengeId}`,
+          challengeId: scenario.challengeId,
+          incidentId: scenario.incidentId,
+          environment: scenario.environment,
+          severity: scenario.severity,
+          title: scenario.title,
+          domain: scenario.domain,
+          difficulty: scenario.difficulty,
+          briefing: scenario.briefing,
+          objective: scenario.objective,
+          evidence: scenario.evidence,
+          topology: scenario.topology ?? null,
+          recommendedReportSections: scenario.recommendedReportSections,
+          hintsTotal: 3,
+          hintsRevealed: entry.hintsRevealed,
+          revealedHints: scenario.hints.slice(0, entry.hintsRevealed),
+          hintPenaltyPerHint: HINT_PENALTY_POINTS,
+          expiresAt: entry.completedAt ?? scenario.generatedAt,
+          maxScore: scenario.maxScore,
+          attemptsUsed: entry.attemptsCount,
+          maxAttempts: entry.maxAttempts,
+          attemptsRemaining: Math.max(0, entry.maxAttempts - entry.attemptsCount),
+          servedFromFallbackPool: scenario.source === 'offline_practice',
+          isOfflinePractice: scenario.source === 'offline_practice',
+          isReplay: false,
+          unrankedPractice: false,
+          savedToLibrary: true,
+          generatedAt: scenario.generatedAt,
+          version: scenario.version,
+        },
+        entry: summarizeSavedChallengeEntry(entry),
+        draftState: entry.draftState,
+        latestEvaluation: entry.latestEvaluation
+          ? {
+              ...entry.latestEvaluation,
+              solutionBreakdown: entry.latestEvaluation.solutionBreakdown ?? solutionBreakdown,
+            }
+          : null,
+        lastSubmittedAnswer: entry.lastSubmittedAnswer,
+        attemptHistory: attempts,
+        solutionBreakdown,
+      });
+    })
+  );
+
+  // Dynamic Challenge Library: Save investigation draft (works even when Gemini quota is exhausted)
+  app.put(
+    '/api/dynamic-challenges/library/:challengeId/draft',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin * 2,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many draft saves. Please wait a moment.' });
+        return;
+      }
+
+      const challengeId = sanitizeText(req.params.challengeId, 64);
+      if (!UUID_REGEX.test(challengeId)) {
+        res.status(400).json({ error: 'Invalid challenge ID format.' });
+        return;
+      }
+
+      const draft = sanitizeDraftPayload(req.body, config.maxAnswerChars);
+      if (!draft) {
+        res.status(400).json({ error: 'Invalid investigation draft payload.' });
+        return;
+      }
+
+      const status = await store.saveChallengeDraft(uid, challengeId, draft);
+      if (status === 'not_found') {
+        res.status(404).json({ error: 'Saved challenge not found.' });
+        return;
+      }
+      if (status === 'forbidden') {
+        res.status(403).json({ error: 'You do not have access to this saved challenge.' });
+        return;
+      }
+
+      res.json({ ok: true, updatedAt: draft.updatedAt });
+    })
+  );
+
+  // Dynamic Challenge Library: Toggle favorite bookmark
+  app.patch(
+    '/api/dynamic-challenges/library/:challengeId/favorite',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
+        return;
+      }
+
+      const challengeId = sanitizeText(req.params.challengeId, 64);
+      if (!UUID_REGEX.test(challengeId)) {
+        res.status(400).json({ error: 'Invalid challenge ID format.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (typeof body.favorite !== 'boolean') {
+        res.status(400).json({ error: 'Field "favorite" must be a boolean.' });
+        return;
+      }
+
+      const result = await store.setChallengeFavorite(uid, challengeId, body.favorite);
+      if (result.status === 'not_found') {
+        res.status(404).json({ error: 'Saved challenge not found.' });
+        return;
+      }
+      if (result.status === 'forbidden' || !result.entry) {
+        res.status(403).json({ error: 'You do not have access to this saved challenge.' });
+        return;
+      }
+
+      res.json({
+        ok: true,
+        favorite: result.entry.favorite,
+        entry: summarizeSavedChallengeEntry(result.entry),
+      });
+    })
+  );
+
+  // Dynamic Challenge Library: Delete saved challenge (preserves historical dynamicStats integrity)
+  app.delete(
+    '/api/dynamic-challenges/library/:challengeId',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
+        return;
+      }
+
+      const challengeId = sanitizeText(req.params.challengeId, 64);
+      if (!UUID_REGEX.test(challengeId)) {
+        res.status(400).json({ error: 'Invalid challenge ID format.' });
+        return;
+      }
+
+      const status = await store.deleteSavedChallenge(uid, challengeId);
+      if (status === 'not_found') {
+        res.status(404).json({ error: 'Saved challenge not found.' });
+        return;
+      }
+      if (status === 'forbidden') {
+        res.status(403).json({ error: 'You do not have access to this saved challenge.' });
+        return;
+      }
+
+      res.json({ ok: true, deleted: true, challengeId });
     })
   );
 
@@ -917,6 +1796,21 @@ export async function createApp(deps: AppDependencies = {}) {
       if (result.status === 'forbidden') {
         res.status(403).json({ error: 'You do not have access to this challenge session.' });
         return;
+      }
+
+      if (result.status === 'ok' && actor.uid) {
+        const session = await store
+          .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
+          .catch(() => null);
+        if (session?.challengeId && !session.isReplay && session.runMode !== 'replay') {
+          await store
+            .recordSavedChallengeHintReveal(
+              actor.uid,
+              session.challengeId,
+              result.hintsRevealed ?? 0
+            )
+            .catch(() => {});
+        }
       }
 
       res.json({
@@ -1008,8 +1902,18 @@ export async function createApp(deps: AppDependencies = {}) {
     if (!usingBuiltinGemini) {
       const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensEvaluate);
       if (!globalQuota.allowed) {
-        await store.failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId).catch(() => {});
-        res.status(429).json({ error: globalQuota.reason });
+        await store
+          .failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId, {
+            countAsRetry: false,
+          })
+          .catch(() => {});
+        res.status(429).json({
+          error: globalQuota.reason,
+          errorCode: 'app_quota',
+          retryable: true,
+          attemptConsumed: false,
+          answerPreserved: true,
+        });
         return;
       }
       manualReservation = {
@@ -1128,13 +2032,14 @@ export async function createApp(deps: AppDependencies = {}) {
         `Inspect ${evidenceLabels} carefully and refine both root-cause analysis and defensive controls.`
       );
 
+      const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
       const evaluation: DynamicEvaluationPayload = {
         sessionId: session.sessionId,
         resultStatus,
         correct: isCorrect,
         scorePercent: clampedPercent,
-        score: Math.max(prevBest, finalScore),
-        pointsAwarded: deltaAwarded,
+        score: isReplay ? finalScore : Math.max(prevBest, finalScore),
+        pointsAwarded: isReplay ? 0 : deltaAwarded,
         maxScore: session.maxScore,
         hintsUsed: session.hintsRevealed,
         hintPenalty,
@@ -1157,6 +2062,8 @@ export async function createApp(deps: AppDependencies = {}) {
         canRetry: !isFinal,
         completed: isFinal,
         gaveUp: false,
+        isReplay,
+        unrankedPractice: isReplay,
         solutionBreakdown: isFinal ? buildSessionSolutionBreakdown(session) : null,
         alreadySubmitted: false,
       };
@@ -1172,6 +2079,28 @@ export async function createApp(deps: AppDependencies = {}) {
         res.status(409).json({ error: 'Submission grading lock expired before completion. Please retry.' });
         return;
       }
+      if (actor.uid && session.challengeId) {
+        await store
+          .recordSavedChallengeAttempt({
+            uid: actor.uid,
+            challengeId: session.challengeId,
+            sessionId: session.sessionId,
+            runMode: isReplay ? 'replay' : 'primary',
+            attemptNumber: nextAttemptsUsed,
+            submittedAnswer: answer,
+            evaluation,
+            isFinal,
+            gaveUp: false,
+          })
+          .catch((syncErr) => {
+            logger.warn('dynamic_library_attempt_sync_failed', {
+              requestId: req.requestId,
+              uid: actor.uid,
+              challengeId: session.challengeId,
+              reason: syncErr instanceof Error ? syncErr.message : 'Unknown error',
+            });
+          });
+      }
       const dynamicStats = await store.getDynamicStats(actor.subjectKey);
       res.json({ ...evaluation, dynamicStats });
     } catch (err) {
@@ -1184,15 +2113,61 @@ export async function createApp(deps: AppDependencies = {}) {
           })
           .catch(() => {});
       }
-      await store.failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId).catch(() => {});
-      const upstream = getUpstreamErrorDetails(err);
+      const upstream = classifyGeminiError(err, [config.geminiApiKey]);
+      const isProviderAvailabilityFault =
+        upstream.category === 'provider_daily_quota' ||
+        upstream.category === 'provider_rpm_limit' ||
+        upstream.category === 'provider_token_limit' ||
+        upstream.category === 'app_quota' ||
+        upstream.category === 'auth_error' ||
+        Boolean(upstream.allModelsUnavailable);
+
+      await store
+        .failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId, {
+          countAsRetry: !isProviderAvailabilityFault,
+        })
+        .catch(() => {});
+
+      if (upstream.retryAfterSeconds && upstream.retryAfterSeconds > 0) {
+        res.setHeader('Retry-After', String(Math.min(upstream.retryAfterSeconds, 60)));
+      }
+
       logger.error('dynamic_submit_route_error', {
         requestId: req.requestId,
         status: upstream.status,
+        category: upstream.category,
+        providerCode: upstream.providerCode,
+        providerStatus: upstream.providerStatus,
+        quotaId: upstream.quotaId,
+        quotaMetric: upstream.quotaMetric,
+        quotaModel: upstream.quotaModel,
+        quotaLimit: upstream.quotaLimit,
+        retryAfterSeconds: upstream.retryAfterSeconds,
+        allModelsUnavailable: Boolean(upstream.allModelsUnavailable),
+        attemptedModels: upstream.attemptedModels,
+        skippedModels: upstream.skippedModels,
+        attemptConsumed: false,
+        retryCountIncremented: !isProviderAvailabilityFault,
         sessionId,
         actorType: actor.ownerType,
       });
-      res.status(upstream.status).json({ error: upstream.message });
+
+      const responseError = upstream.isTimeout
+        ? upstream.message
+        : upstream.category === 'app_quota'
+          ? upstream.message
+          : isProviderAvailabilityFault
+            ? CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE
+            : upstream.message;
+
+      res.status(upstream.status).json({
+        error: responseError,
+        errorCode: upstream.category,
+        retryable: true,
+        retryAfterSeconds: upstream.retryAfterSeconds ?? null,
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
     }
     })
   );
@@ -1237,6 +2212,28 @@ export async function createApp(deps: AppDependencies = {}) {
       if (result.status === 'in_progress') {
         res.status(409).json({ error: 'Submission is currently being graded. Please wait a moment.' });
         return;
+      }
+
+      if (actor.uid && result.evaluation && !result.evaluation.alreadySubmitted) {
+        const session = await store
+          .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
+          .catch(() => null);
+        if (session?.challengeId) {
+          const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
+          await store
+            .recordSavedChallengeAttempt({
+              uid: actor.uid,
+              challengeId: session.challengeId,
+              sessionId,
+              runMode: isReplay ? 'replay' : 'primary',
+              attemptNumber: session.attemptsUsed ?? 0,
+              submittedAnswer: '',
+              evaluation: result.evaluation,
+              isFinal: true,
+              gaveUp: true,
+            })
+            .catch(() => {});
+        }
       }
 
       const dynamicStats = await store.getDynamicStats(actor.subjectKey);

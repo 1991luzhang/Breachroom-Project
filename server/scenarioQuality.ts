@@ -214,17 +214,53 @@ function isValidIpv4AndCidrToken(ipStr: string, prefixStr?: string): boolean {
 }
 
 function scanTextForTechnicalInconsistencies(text: string, sourceLabel: string, errors: string[], warnings: string[]) {
-  // 1. Check IPv4 & CIDR notation (skip version strings like v1.2.3.4 or OIDs like 1.3.6.1.4)
-  const ipCidrRegex = /(?<![\w.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/(\d{1,3}))?(?![.\d])/g;
+  // 1. Check IPv4, CIDR notation, and firewall IP/port notation (skip version strings like v1.2.3.4 or OIDs like 1.3.6.1.4)
+  const ipCidrRegex = /(?<![\w.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/(\d{1,5}))?(?![.\d])/g;
   let match: RegExpExecArray | null;
   while ((match = ipCidrRegex.exec(text)) !== null) {
     const idx = match.index;
-    const preceding = text.slice(Math.max(0, idx - 12), idx).toLowerCase();
+    const preceding = text.slice(Math.max(0, idx - 16), idx).toLowerCase();
     if (/(?:v|ver|version|release|oid|iso|rfc)\s*[:=]?\s*$/.test(preceding)) {
       continue;
     }
-    const [, ipPart, prefixPart] = match;
-    if (!isValidIpv4AndCidrToken(ipPart, prefixPart)) {
+    const [, ipPart, suffixPart] = match;
+    const lineStart = text.lastIndexOf('\n', idx) + 1;
+    const lineEndIdx = text.indexOf('\n', idx);
+    const currentLine = text.slice(lineStart, lineEndIdx === -1 ? text.length : lineEndIdx);
+    const beforeOnLine = text.slice(lineStart, idx);
+
+    const isFirewallLogLine =
+      /%(?:ASA|FTD|PIX|FWSM)-\d+-\d+/i.test(currentLine) ||
+      /\b(?:Built|Teardown|Deny|Permitted)\b.*\b(?:tcp|udp|icmp|connection|translation)\b/i.test(currentLine);
+    const zoneMatch = beforeOnLine.match(/(?:^|\s)([a-z][a-z0-9_.-]*):$/i);
+    const hasZoneColonPrefix =
+      Boolean(zoneMatch) &&
+      !/^(?:prefix|subnet|cidr|network|net|route|mask|block|range)$/i.test(zoneMatch![1]);
+    const isParenthesizedFirewallEndpoint =
+      isFirewallLogLine &&
+      beforeOnLine.trimEnd().endsWith('(') &&
+      text.slice(idx + match[0].length).startsWith(')');
+    const isFirewallIpPortToken =
+      suffixPart !== undefined &&
+      (hasZoneColonPrefix ||
+        isParenthesizedFirewallEndpoint ||
+        (isFirewallLogLine && /\b(?:src|dst|for|to|from|faddr|gaddr|laddr)\s+$/i.test(beforeOnLine)));
+
+    if (isFirewallIpPortToken) {
+      if (!isValidIpv4AndCidrToken(ipPart, undefined)) {
+        errors.push(`${sourceLabel} contains invalid IPv4 address "${ipPart}".`);
+      } else {
+        const portNum = Number(suffixPart);
+        if (!Number.isInteger(portNum) || portNum < 0 || portNum > 65535) {
+          errors.push(
+            `${sourceLabel} contains invalid firewall transport port "${match[0]}".`
+          );
+        }
+      }
+      continue;
+    }
+
+    if (!isValidIpv4AndCidrToken(ipPart, suffixPart)) {
       errors.push(
         `${sourceLabel} contains invalid IPv4/CIDR value "${match[0]}".`
       );

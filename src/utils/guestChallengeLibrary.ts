@@ -1,0 +1,310 @@
+import type {
+  DynamicChallengeEvaluation,
+  DynamicChallengePublic,
+  SavedChallengeAttemptRecord,
+  SavedChallengeLibraryQuery,
+  SavedChallengeLibraryResponse,
+  SavedChallengeSummary,
+  SavedInvestigationDraft,
+} from '../types/game';
+
+const GUEST_LIBRARY_KEY = 'breachroom_guest_challenge_library_v1';
+const GUEST_LIBRARY_LIMIT = 10;
+
+export interface GuestSavedChallengeRecord {
+  challengeId: string;
+  challenge: DynamicChallengePublic;
+  status: 'unfinished' | 'completed';
+  solved: boolean;
+  gaveUp: boolean;
+  solutionUnlocked: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  maxAttempts: number;
+  replayCount: number;
+  hintsRevealed: number;
+  favorite: boolean;
+  generatedAt: string;
+  lastPlayedAt: string;
+  completedAt: string | null;
+  draftState: SavedInvestigationDraft | null;
+  latestEvaluation: DynamicChallengeEvaluation | null;
+  lastSubmittedAnswer: string | null;
+  attemptHistory: SavedChallengeAttemptRecord[];
+}
+
+function readRecords(): GuestSavedChallengeRecord[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = window.localStorage.getItem(GUEST_LIBRARY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? (parsed.filter(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            typeof (item as GuestSavedChallengeRecord).challengeId === 'string' &&
+            Boolean((item as GuestSavedChallengeRecord).challenge)
+        ) as GuestSavedChallengeRecord[])
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRecords(records: GuestSavedChallengeRecord[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
+  } catch {
+    // Ignore localStorage quota overflow gracefully
+  }
+}
+
+function toSummary(rec: GuestSavedChallengeRecord): SavedChallengeSummary {
+  const draft = rec.draftState;
+  const hasDraft = Boolean(
+    draft &&
+      (draft.answer.trim().length > 0 ||
+        draft.notes.trim().length > 0 ||
+        draft.bookmarkedEvidenceIds.length > 0 ||
+        Object.keys(draft.markedLines ?? {}).length > 0)
+  );
+  return {
+    challengeId: rec.challengeId,
+    incidentId: rec.challenge.incidentId ?? `TMP-${rec.challengeId.slice(0, 6).toUpperCase()}`,
+    title: rec.challenge.title,
+    domain: rec.challenge.domain,
+    difficulty: rec.challenge.difficulty,
+    severity: rec.challenge.severity ?? 'High',
+    environment: rec.challenge.environment ?? 'Enterprise Production Network',
+    maxScore: rec.challenge.maxScore ?? 1000,
+    source:
+      rec.challenge.isOfflinePractice || rec.challenge.servedFromFallbackPool
+        ? 'offline_practice'
+        : 'live_generated',
+    version: rec.challenge.version ?? 1,
+    generatedAt: rec.generatedAt,
+    status: rec.status,
+    solved: rec.solved,
+    gaveUp: rec.gaveUp,
+    solutionUnlocked: rec.solutionUnlocked,
+    bestScore: rec.bestScore,
+    bestScorePercent: rec.bestScorePercent,
+    attemptsCount: rec.attemptsCount,
+    maxAttempts: rec.maxAttempts,
+    replayCount: rec.replayCount,
+    hintsRevealed: rec.hintsRevealed,
+    favorite: rec.favorite,
+    lastPlayedAt: rec.lastPlayedAt,
+    completedAt: rec.completedAt,
+    hasDraft,
+  };
+}
+
+export function saveGuestChallengeToLocalLibrary(challenge: DynamicChallengePublic): {
+  saved: boolean;
+  libraryFull: boolean;
+  challengeId: string;
+} {
+  const records = readRecords();
+  const challengeId = challenge.challengeId || challenge.sessionId;
+  const existingIdx = records.findIndex((r) => r.challengeId === challengeId);
+  if (existingIdx === -1 && records.length >= GUEST_LIBRARY_LIMIT) {
+    return { saved: false, libraryFull: true, challengeId };
+  }
+  const nowIso = new Date().toISOString();
+  const record: GuestSavedChallengeRecord = {
+    challengeId,
+    challenge: { ...challenge, challengeId },
+    status: 'unfinished',
+    solved: false,
+    gaveUp: false,
+    solutionUnlocked: false,
+    bestScore: 0,
+    bestScorePercent: 0,
+    attemptsCount: challenge.attemptsUsed ?? 0,
+    maxAttempts: challenge.maxAttempts ?? 3,
+    replayCount: 0,
+    hintsRevealed: challenge.hintsRevealed ?? 0,
+    favorite: false,
+    generatedAt: challenge.generatedAt ?? nowIso,
+    lastPlayedAt: nowIso,
+    completedAt: null,
+    draftState: null,
+    latestEvaluation: null,
+    lastSubmittedAnswer: null,
+    attemptHistory: [],
+  };
+  if (existingIdx >= 0) {
+    records[existingIdx] = record;
+  } else {
+    records.unshift(record);
+  }
+  writeRecords(records);
+  return { saved: true, libraryFull: false, challengeId };
+}
+
+export function updateGuestChallengeDraft(
+  challengeId: string,
+  draft: SavedInvestigationDraft
+): void {
+  const records = readRecords();
+  const rec = records.find((r) => r.challengeId === challengeId);
+  if (!rec) return;
+  rec.draftState = { ...draft, updatedAt: new Date().toISOString() };
+  rec.lastPlayedAt = new Date().toISOString();
+  writeRecords(records);
+}
+
+export function updateGuestChallengeHints(
+  challengeId: string,
+  hintsRevealed: number,
+  revealedHints: string[]
+): void {
+  const records = readRecords();
+  const rec = records.find((r) => r.challengeId === challengeId);
+  if (!rec) return;
+  rec.hintsRevealed = Math.max(rec.hintsRevealed, hintsRevealed);
+  rec.challenge = {
+    ...rec.challenge,
+    hintsRevealed: rec.hintsRevealed,
+    revealedHints,
+  };
+  rec.lastPlayedAt = new Date().toISOString();
+  writeRecords(records);
+}
+
+export function recordGuestChallengeEvaluation(
+  challengeId: string,
+  submittedAnswer: string,
+  evaluation: DynamicChallengeEvaluation
+): void {
+  const records = readRecords();
+  const rec = records.find((r) => r.challengeId === challengeId);
+  if (!rec) return;
+  const nowIso = new Date().toISOString();
+  rec.lastPlayedAt = nowIso;
+  if (!evaluation.gaveUp) {
+    rec.attemptsCount = Math.max(rec.attemptsCount, evaluation.attemptsUsed ?? rec.attemptsCount + 1);
+    rec.bestScore = Math.max(rec.bestScore, evaluation.score ?? 0);
+    rec.bestScorePercent = Math.max(rec.bestScorePercent, evaluation.scorePercent ?? 0);
+    rec.lastSubmittedAnswer = submittedAnswer;
+  }
+  rec.latestEvaluation = evaluation;
+  rec.attemptHistory = [
+    ...rec.attemptHistory,
+    {
+      attemptId: `guest-${Date.now()}`,
+      challengeId,
+      sessionId: evaluation.sessionId,
+      uid: 'guest',
+      runMode: 'primary' as const,
+      attemptNumber: evaluation.attemptsUsed ?? rec.attemptsCount,
+      submittedAnswer,
+      evaluation,
+      createdAt: nowIso,
+    },
+  ].slice(-10);
+  if (evaluation.correct) rec.solved = true;
+  if (evaluation.gaveUp) rec.gaveUp = true;
+  if (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false) {
+    rec.status = 'completed';
+    rec.solutionUnlocked = Boolean(evaluation.solutionBreakdown);
+    rec.completedAt = rec.completedAt ?? nowIso;
+  }
+  writeRecords(records);
+}
+
+export function toggleGuestChallengeFavorite(
+  challengeId: string,
+  favorite: boolean
+): SavedChallengeSummary | null {
+  const records = readRecords();
+  const rec = records.find((r) => r.challengeId === challengeId);
+  if (!rec) return null;
+  rec.favorite = favorite;
+  writeRecords(records);
+  return toSummary(rec);
+}
+
+export function deleteGuestChallenge(challengeId: string): void {
+  const records = readRecords().filter((r) => r.challengeId !== challengeId);
+  writeRecords(records);
+}
+
+export function getGuestChallengeRecord(challengeId: string): GuestSavedChallengeRecord | null {
+  return readRecords().find((r) => r.challengeId === challengeId) ?? null;
+}
+
+export function queryGuestChallengeLibrary(
+  query: SavedChallengeLibraryQuery
+): SavedChallengeLibraryResponse {
+  const records = readRecords();
+  const summary = {
+    total: records.length,
+    unfinished: records.filter((r) => r.status === 'unfinished').length,
+    completed: records.filter((r) => r.status === 'completed').length,
+    favorites: records.filter((r) => r.favorite).length,
+    limit: GUEST_LIBRARY_LIMIT,
+  };
+
+  let filtered = records;
+  if (query.q && query.q.trim()) {
+    const q = query.q.trim().toLowerCase();
+    filtered = filtered.filter(
+      (r) =>
+        r.challenge.title.toLowerCase().includes(q) ||
+        r.challenge.domain.toLowerCase().includes(q) ||
+        (r.challenge.incidentId ?? '').toLowerCase().includes(q)
+    );
+  }
+  if (query.domain && query.domain !== 'all' && query.domain !== 'Any') {
+    const target = query.domain.toLowerCase();
+    filtered = filtered.filter((r) => r.challenge.domain.toLowerCase().includes(target));
+  }
+  if (query.difficulty && query.difficulty !== 'all') {
+    filtered = filtered.filter((r) => r.challenge.difficulty === query.difficulty);
+  }
+  if (query.status && query.status !== 'all') {
+    filtered = filtered.filter((r) => r.status === query.status);
+  }
+  if (query.favoriteOnly) {
+    filtered = filtered.filter((r) => r.favorite);
+  }
+  if (query.dateRange && query.dateRange !== 'all') {
+    const days = query.dateRange === '7d' ? 7 : query.dateRange === '30d' ? 30 : 90;
+    const cutoff = Date.now() - days * 86_400_000;
+    filtered = filtered.filter((r) => {
+      const ts = Date.parse(r.generatedAt);
+      return Number.isFinite(ts) && ts >= cutoff;
+    });
+  }
+
+  const sortBy = query.sortBy ?? 'lastPlayedAt';
+  const sortOrder = query.sortOrder ?? (sortBy === 'title' ? 'asc' : 'desc');
+  const dir = sortOrder === 'asc' ? 1 : -1;
+  const sorted = [...filtered].sort((a, b) => {
+    if (sortBy === 'title') return a.challenge.title.localeCompare(b.challenge.title) * dir;
+    if (sortBy === 'bestScore') return (a.bestScore - b.bestScore) * dir;
+    if (sortBy === 'generatedAt') return a.generatedAt.localeCompare(b.generatedAt) * dir;
+    return a.lastPlayedAt.localeCompare(b.lastPlayedAt) * dir;
+  });
+
+  const pageSize = Math.min(50, Math.max(1, query.pageSize ?? 12));
+  const totalFiltered = sorted.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+  const page = Math.min(totalPages, Math.max(1, query.page ?? 1));
+  const start = (page - 1) * pageSize;
+
+  return {
+    items: sorted.slice(start, start + pageSize).map(toSummary),
+    totalFiltered,
+    page,
+    pageSize,
+    totalPages,
+    summary,
+  };
+}

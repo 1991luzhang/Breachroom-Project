@@ -232,6 +232,18 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /savedScenarios/{challengeId} {
+      allow read, write: if false;
+    }
+
+    match /userSavedChallenges/{entryId} {
+      allow read, write: if false;
+    }
+
+    match /dynamicChallengeAttempts/{attemptId} {
+      allow read, write: if false;
+    }
+
     match /campaignSessions/{sessionId} {
       allow read, write: if false;
     }

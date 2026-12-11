@@ -103,6 +103,55 @@ export class StructuredLogger {
   }
 }
 
+export type ModelFailureCategoryKey =
+  | 'provider_daily_quota'
+  | 'provider_rpm_limit'
+  | 'provider_token_limit'
+  | 'service_outage'
+  | 'auth_error'
+  | 'validation_error'
+  | 'app_quota'
+  | 'unknown_error';
+
+export interface PerModelMetrics {
+  requests: number;
+  successes: number;
+  failures: number;
+  promptTokens: number;
+  candidateTokens: number;
+  totalTokens: number;
+  failoversOut: number;
+  skippedDueToCooldown: number;
+  failuresByCategory: Record<ModelFailureCategoryKey, number>;
+  cooldownUntil: string | null;
+  cooldownReason: string | null;
+}
+
+function createEmptyPerModelMetrics(): PerModelMetrics {
+  return {
+    requests: 0,
+    successes: 0,
+    failures: 0,
+    promptTokens: 0,
+    candidateTokens: 0,
+    totalTokens: 0,
+    failoversOut: 0,
+    skippedDueToCooldown: 0,
+    failuresByCategory: {
+      provider_daily_quota: 0,
+      provider_rpm_limit: 0,
+      provider_token_limit: 0,
+      service_outage: 0,
+      auth_error: 0,
+      validation_error: 0,
+      app_quota: 0,
+      unknown_error: 0,
+    },
+    cooldownUntil: null,
+    cooldownReason: null,
+  };
+}
+
 export class MetricsRegistry {
   public httpRequests = 0;
   public rateLimitBlocked = 0;
@@ -117,8 +166,77 @@ export class MetricsRegistry {
   public geminiConservativeTokensCharged = 0;
   public cleanupRuns = 0;
   public cleanupDeletedRecords = 0;
+  private readonly perModel = new Map<string, PerModelMetrics>();
+
+  private ensureModel(model: string): PerModelMetrics {
+    const key = model.trim().toLowerCase() || 'unknown';
+    let entry = this.perModel.get(key);
+    if (!entry) {
+      entry = createEmptyPerModelMetrics();
+      this.perModel.set(key, entry);
+    }
+    return entry;
+  }
+
+  recordModelRequest(model: string): void {
+    this.ensureModel(model).requests += 1;
+  }
+
+  recordModelSuccess(model: string, promptTokens = 0, candidateTokens = 0): void {
+    const entry = this.ensureModel(model);
+    entry.successes += 1;
+    const safePrompt = Number.isFinite(promptTokens) && promptTokens > 0 ? Math.round(promptTokens) : 0;
+    const safeCand =
+      Number.isFinite(candidateTokens) && candidateTokens > 0 ? Math.round(candidateTokens) : 0;
+    entry.promptTokens += safePrompt;
+    entry.candidateTokens += safeCand;
+    entry.totalTokens += safePrompt + safeCand;
+  }
+
+  recordModelFailure(model: string, category: ModelFailureCategoryKey): void {
+    const entry = this.ensureModel(model);
+    entry.failures += 1;
+    entry.failuresByCategory[category] = (entry.failuresByCategory[category] ?? 0) + 1;
+  }
+
+  recordModelFailover(fromModel: string): void {
+    this.ensureModel(fromModel).failoversOut += 1;
+  }
+
+  recordModelCooldownSkip(model: string): void {
+    this.ensureModel(model).skippedDueToCooldown += 1;
+  }
+
+  setModelCooldownState(
+    model: string,
+    cooldownUntilMs: number | null,
+    reason: string | null
+  ): void {
+    const entry = this.ensureModel(model);
+    entry.cooldownUntil =
+      cooldownUntilMs && Number.isFinite(cooldownUntilMs)
+        ? new Date(cooldownUntilMs).toISOString()
+        : null;
+    entry.cooldownReason = cooldownUntilMs ? reason : null;
+  }
+
+  getModelMetrics(model: string): PerModelMetrics | undefined {
+    const entry = this.perModel.get(model.trim().toLowerCase());
+    if (!entry) return undefined;
+    return {
+      ...entry,
+      failuresByCategory: { ...entry.failuresByCategory },
+    };
+  }
 
   snapshot() {
+    const models: Record<string, PerModelMetrics> = {};
+    for (const [model, entry] of this.perModel.entries()) {
+      models[model] = {
+        ...entry,
+        failuresByCategory: { ...entry.failuresByCategory },
+      };
+    }
     return {
       httpRequests: this.httpRequests,
       rateLimitBlocked: this.rateLimitBlocked,
@@ -132,6 +250,7 @@ export class MetricsRegistry {
         timeoutFailures: this.geminiTimeoutFailures,
         malformedFailures: this.geminiMalformedFailures,
         conservativeTokensCharged: this.geminiConservativeTokensCharged,
+        models,
       },
       cleanup: {
         runs: this.cleanupRuns,

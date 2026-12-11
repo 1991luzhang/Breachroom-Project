@@ -1,0 +1,66 @@
+name: Breachroom Full QA & Playwright Suite
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_live_ai_audit:
+        description: 'Run live 5-scenario Gemini QA audit (requires GEMINI_API_KEY secret)'
+        required: false
+        default: 'false'
+        type: boolean
+  pull_request:
+    branches: [main]
+
+jobs:
+  qa-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: TypeScript typecheck & Firestore rules lint
+        run: npm run lint && npm run lint:rules
+
+      - name: Run unit, integration, security & QA Vitest suites
+        run: npm run test:vitest:report
+
+      - name: Run Playwright desktop & mobile E2E suite
+        env:
+          PW_START_SERVER: '1'
+          PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:3000'
+        run: npm run test:e2e
+
+      - name: Run optional live 5-scenario Gemini AI audit
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_live_ai_audit == true }}
+        env:
+          RUN_LIVE_AI_AUDIT: '1'
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: npm run test:ai-audit
+
+      - name: Generate consolidated QA report
+        if: always()
+        run: npm run qa:report
+
+      - name: Upload QA report & failure screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: breachroom-qa-artifacts
+          path: |
+            reports/qa-test-report.md
+            reports/qa-test-report.json
+            test-results/
+          retention-days: 14

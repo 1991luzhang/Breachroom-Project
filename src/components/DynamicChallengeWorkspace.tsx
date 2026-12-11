@@ -10,8 +10,10 @@ import {
   Compass,
   FileSearch,
   FileText,
+  FolderArchive,
   GraduationCap,
   HelpCircle,
+  History,
   Lightbulb,
   ListChecks,
   Loader2,
@@ -20,6 +22,7 @@ import {
   Network,
   NotebookPen,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Shuffle,
@@ -46,20 +49,42 @@ import type {
   EvaluationResultStatus,
   PlayMode,
   RubricCategoryAssessment,
+  SavedChallengeLibraryQuery,
+  SavedChallengeLibraryResponse,
   StructuredReportDraft,
 } from '../types/game';
 import {
+  CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+  deleteSavedChallengeFromServer,
   EMPTY_DYNAMIC_STATS,
   fetchAccountEntitlements,
+  fetchChallengeLibrary,
   fetchDynamicStats,
+  GenerateChallengeError,
   generateDynamicChallenge,
   giveUpDynamicChallenge,
   loadLocalDynamicStats,
   recordLocalDynamicStats,
+  replaySavedChallenge,
+  resumeSavedChallenge,
   revealDynamicChallengeHint,
+  reviewSavedChallenge,
+  saveChallengeDraftToServer,
   submitDynamicChallengeAnswer,
+  toggleSavedChallengeFavorite,
 } from '../utils/dynamicChallenges';
+import {
+  deleteGuestChallenge,
+  getGuestChallengeRecord,
+  queryGuestChallengeLibrary,
+  recordGuestChallengeEvaluation,
+  saveGuestChallengeToLocalLibrary,
+  toggleGuestChallengeFavorite,
+  updateGuestChallengeDraft,
+  updateGuestChallengeHints,
+} from '../utils/guestChallengeLibrary';
 import { soundFX } from '../utils/sound';
+import { DynamicChallengeLibrary } from './DynamicChallengeLibrary';
 import { EvidenceExplorer } from './EvidenceExplorer';
 import {
   composeStructuredReport,
@@ -72,6 +97,20 @@ import { NetworkTopologyViewer } from './NetworkTopologyViewer';
 const DIFFICULTIES: Difficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 
 type MobileWorkspaceTab = 'evidence' | 'topology' | 'report' | 'notes';
+type DynamicSectionTab = 'generate' | 'library';
+
+const INITIAL_LIBRARY_QUERY: SavedChallengeLibraryQuery = {
+  q: '',
+  domain: 'all',
+  difficulty: 'all',
+  status: 'all',
+  favoriteOnly: false,
+  dateRange: 'all',
+  sortBy: 'lastPlayedAt',
+  sortOrder: 'desc',
+  page: 1,
+  pageSize: 12,
+};
 
 export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   difficulty: 'Easy',
@@ -86,6 +125,9 @@ export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   markedLines: {},
   evaluation: null,
   elapsedSeconds: 0,
+  isReviewMode: false,
+  reviewEntry: null,
+  attemptHistory: [],
 };
 
 interface Props {
@@ -214,9 +256,24 @@ export function DynamicChallengeWorkspace({
   const notes = activeDraft.notes ?? '';
   const bookmarkedEvidenceIds = activeDraft.bookmarkedEvidenceIds ?? [];
   const markedLines = activeDraft.markedLines ?? {};
+  const isReviewMode = Boolean(activeDraft.isReviewMode);
+  const attemptHistory = activeDraft.attemptHistory ?? [];
+
+  const effectiveSelectedDomain =
+    selectedDomain === 'Random Domain' ? 'Any Domain' : selectedDomain;
+
+  const [activeSection, setActiveSection] = useState<DynamicSectionTab>('generate');
+  const [libraryQuery, setLibraryQuery] = useState<SavedChallengeLibraryQuery>(INITIAL_LIBRARY_QUERY);
+  const [libraryData, setLibraryData] = useState<SavedChallengeLibraryResponse | null>(null);
+  const [libraryLoading, setLibraryLoading] = useState(false);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [busyChallengeId, setBusyChallengeId] = useState<string | null>(null);
+  const [busyAction, setBusyAction] = useState<'resume' | 'replay' | 'review' | 'delete' | null>(null);
+  const [draftSyncState, setDraftSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [guestSavedFlag, setGuestSavedFlag] = useState<'saved' | 'full' | null>(null);
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>(() => {
-    const matched = getCategoryForDomain(selectedDomain);
+    const matched = getCategoryForDomain(effectiveSelectedDomain);
     return matched ? matched.id : 'all';
   });
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(
@@ -227,6 +284,7 @@ export function DynamicChallengeWorkspace({
 
   const [generating, setGenerating] = useState(false);
   const [genError, setGenError] = useState<string | null>(null);
+  const [genErrorFallbackAvailable, setGenErrorFallbackAvailable] = useState(false);
   const [revealingHint, setRevealingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -235,11 +293,13 @@ export function DynamicChallengeWorkspace({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [entitlement, setEntitlement] = useState<AccountEntitlement | null>(null);
 
+  const generatingRef = useRef(false);
   const evaluationRef = useRef<HTMLDivElement | null>(null);
 
   const isCompleted = Boolean(
-    evaluation &&
-      (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false)
+    isReviewMode ||
+      (evaluation &&
+        (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false))
   );
 
   const hasTopology = Boolean(
@@ -262,6 +322,34 @@ export function DynamicChallengeWorkspace({
       setMobileTab('evidence');
     }
   }, [mobileTab, hasTopology]);
+
+  const refreshLibrary = useCallback(
+    async (queryOverride?: SavedChallengeLibraryQuery) => {
+      const effectiveQuery = queryOverride ?? libraryQuery;
+      setLibraryError(null);
+      if (!user) {
+        setLibraryData(queryGuestChallengeLibrary(effectiveQuery));
+        return;
+      }
+      setLibraryLoading(true);
+      try {
+        const token = await getFreshToken();
+        if (!token) {
+          setLibraryData(queryGuestChallengeLibrary(effectiveQuery));
+          return;
+        }
+        const data = await fetchChallengeLibrary(effectiveQuery, token);
+        setLibraryData(data);
+      } catch (err) {
+        setLibraryError(
+          err instanceof Error ? err.message : 'Unable to load your saved challenges.'
+        );
+      } finally {
+        setLibraryLoading(false);
+      }
+    },
+    [getFreshToken, libraryQuery, user]
+  );
 
   const refreshDynamicMetadata = useCallback(async () => {
     try {
@@ -288,14 +376,95 @@ export function DynamicChallengeWorkspace({
   }, [refreshDynamicMetadata, user?.uid]);
 
   useEffect(() => {
-    if (!challenge || isCompleted || playMode !== 'timed') return;
+    void refreshLibrary(libraryQuery);
+  }, [refreshLibrary, libraryQuery, user?.uid]);
+
+  useEffect(() => {
+    if (!challenge || isCompleted || isReviewMode || playMode !== 'timed') return;
     const timer = window.setInterval(() => {
       setActiveDraft((prev) =>
         prev.challenge ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 } : prev
       );
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [challenge?.sessionId, isCompleted, playMode, setActiveDraft]);
+  }, [challenge?.sessionId, isCompleted, isReviewMode, playMode, setActiveDraft]);
+
+  // Debounced auto-save for investigation drafts (works even when Gemini quota is exhausted)
+  const draftSignature = useMemo(() => {
+    if (!challenge || isReviewMode || challenge.isReplay) return null;
+    return JSON.stringify({
+      answer,
+      answerFormat,
+      structuredReport,
+      notes,
+      bookmarkedEvidenceIds,
+      markedLines,
+      elapsedSeconds,
+      playMode,
+    });
+  }, [
+    challenge?.sessionId,
+    challenge?.isReplay,
+    isReviewMode,
+    answer,
+    answerFormat,
+    structuredReport,
+    notes,
+    bookmarkedEvidenceIds,
+    markedLines,
+    elapsedSeconds,
+    playMode,
+  ]);
+
+  useEffect(() => {
+    if (!challenge || !draftSignature || isReviewMode || challenge.isReplay) return;
+    const timer = window.setTimeout(() => {
+      const payload = {
+        answer,
+        answerFormat,
+        structuredReport,
+        notes,
+        bookmarkedEvidenceIds,
+        markedLines,
+        elapsedSeconds,
+        playMode,
+      };
+      if (user && challenge.challengeId && challenge.savedToLibrary) {
+        setDraftSyncState('saving');
+        void getFreshToken()
+          .then((token) =>
+            token
+              ? saveChallengeDraftToServer(challenge.challengeId!, payload, token)
+              : null
+          )
+          .then(() => {
+            setDraftSyncState('saved');
+          })
+          .catch(() => {
+            setDraftSyncState('idle');
+          });
+      } else if (!user) {
+        const localId = challenge.challengeId || challenge.sessionId;
+        updateGuestChallengeDraft(localId, payload);
+        setDraftSyncState('saved');
+      }
+    }, 1000);
+    return () => window.clearTimeout(timer);
+  }, [
+    draftSignature,
+    challenge,
+    isReviewMode,
+    user,
+    getFreshToken,
+    answer,
+    answerFormat,
+    structuredReport,
+    notes,
+    bookmarkedEvidenceIds,
+    markedLines,
+    elapsedSeconds,
+    playMode,
+  ]);
 
   const scrollToEvaluation = () => {
     window.setTimeout(() => {
@@ -324,31 +493,59 @@ export function DynamicChallengeWorkspace({
       const cat = DYNAMIC_DOMAIN_CATEGORIES.find((c) => c.id === categoryId);
       if (
         cat &&
-        selectedDomain !== 'Any Domain' &&
-        selectedDomain !== 'Random Domain' &&
-        !cat.domains.includes(selectedDomain)
+        effectiveSelectedDomain !== 'Any Domain' &&
+        !cat.domains.includes(effectiveSelectedDomain)
       ) {
         setActiveDraft((prev) => ({ ...prev, selectedDomain: cat.domains[0] }));
       }
     }
   };
 
-  const handleGenerate = async () => {
+  const formatCustomerGenerationError = (
+    err: unknown
+  ): { message: string; fallbackAvailable: boolean } => {
+    if (err instanceof GenerateChallengeError) {
+      if (err.status === 403) {
+        return { message: err.message, fallbackAvailable: false };
+      }
+      if (
+        err.status === 429 &&
+        /daily challenge limit|monthly challenge limit|rate limit exceeded|failed challenge generation/i.test(
+          err.message
+        )
+      ) {
+        return { message: err.message, fallbackAvailable: false };
+      }
+      return {
+        message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+        fallbackAvailable:
+          err.fallbackAvailable || err.status >= 500 || err.status === 429,
+      };
+    }
+    return {
+      message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+      fallbackAvailable: false,
+    };
+  };
+
+  const handleGenerate = async (options?: { useFallbackPool?: boolean }) => {
+    if (generatingRef.current || !isDifficultyAllowed) {
+      return;
+    }
+    generatingRef.current = true;
     soundFX.click();
     setGenerating(true);
     setGenError(null);
+    setGenErrorFallbackAvailable(false);
     setHintError(null);
     setSubmitError(null);
     setConfirmViewSolution(false);
 
     try {
       const token = await getFreshToken();
-      let domainToRequest = selectedDomain === 'Any Domain' ? undefined : selectedDomain;
-      if (selectedDomain === 'Random Domain') {
-        domainToRequest = pickRandomDynamicDomain(
-          selectedCategoryId === 'all' ? undefined : selectedCategoryId
-        );
-      } else if (selectedDomain === 'Any Domain' && selectedCategoryId !== 'all') {
+      let domainToRequest =
+        effectiveSelectedDomain === 'Any Domain' ? undefined : effectiveSelectedDomain;
+      if (effectiveSelectedDomain === 'Any Domain' && selectedCategoryId !== 'all') {
         domainToRequest = pickRandomDynamicDomain(selectedCategoryId);
       }
 
@@ -356,11 +553,22 @@ export function DynamicChallengeWorkspace({
         {
           difficulty,
           domain: domainToRequest,
+          useFallbackPool: options?.useFallbackPool === true ? true : undefined,
         },
         token
       );
+      if (!user) {
+        const guestSave = saveGuestChallengeToLocalLibrary(next);
+        setGuestSavedFlag(guestSave.saved ? 'saved' : guestSave.libraryFull ? 'full' : null);
+      } else {
+        setGuestSavedFlag(null);
+      }
+      setActiveSection('generate');
+      setDraftSyncState('idle');
       setActiveDraft((prev) => ({
         ...prev,
+        selectedDomain:
+          prev.selectedDomain === 'Random Domain' ? 'Any Domain' : prev.selectedDomain,
         challenge: next,
         answer: '',
         structuredReport: { ...EMPTY_STRUCTURED_REPORT },
@@ -369,17 +577,25 @@ export function DynamicChallengeWorkspace({
         markedLines: {},
         evaluation: null,
         elapsedSeconds: 0,
+        isReviewMode: false,
+        reviewEntry: null,
+        attemptHistory: [],
       }));
       setActiveArtifactId(next.evidence[0]?.id ?? null);
       setMobileTab('evidence');
       setEvidenceExpanded(false);
       void refreshDynamicMetadata();
+      void refreshLibrary();
     } catch (err) {
       soundFX.error();
-      setGenError(
-        err instanceof Error ? err.message : 'Unable to generate a dynamic challenge.'
-      );
+      if (err instanceof GenerateChallengeError && err.status === 409) {
+        return;
+      }
+      const formatted = formatCustomerGenerationError(err);
+      setGenError(formatted.message);
+      setGenErrorFallbackAvailable(formatted.fallbackAvailable);
     } finally {
+      generatingRef.current = false;
       setGenerating(false);
     }
   };
@@ -400,6 +616,13 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       const res = await revealDynamicChallengeHint(challenge.sessionId, token);
       soundFX.hint();
+      if (!user) {
+        updateGuestChallengeHints(
+          challenge.challengeId || challenge.sessionId,
+          res.hintsRevealed,
+          res.revealedHints
+        );
+      }
       setActiveDraft((prev) =>
         prev.challenge
           ? {
@@ -459,6 +682,14 @@ export function DynamicChallengeWorkspace({
           : prev.challenge,
       }));
 
+      if (!user) {
+        recordGuestChallengeEvaluation(
+          challenge.challengeId || challenge.sessionId,
+          trimmed,
+          result
+        );
+      }
+
       if (result.dynamicStats) {
         setDynamicStats(result.dynamicStats);
       } else {
@@ -470,13 +701,18 @@ export function DynamicChallengeWorkspace({
       } else {
         soundFX.hint();
       }
+      void refreshLibrary();
       scrollToEvaluation();
     } catch (err) {
       soundFX.error();
+      const rawMessage = err instanceof Error ? err.message : '';
+      const alreadyMentionsPreserved = /preserved|saved/i.test(rawMessage);
       setSubmitError(
-        err instanceof Error
-          ? `${err.message} Your answer has been preserved so you can retry.`
-          : 'Unable to evaluate your answer right now. Your answer has been preserved so you can retry.'
+        rawMessage
+          ? alreadyMentionsPreserved
+            ? rawMessage
+            : `${rawMessage} Your answer has been preserved so you can retry without losing an attempt.`
+          : 'Unable to evaluate your answer right now. Your answer has been preserved so you can retry without losing an attempt.'
       );
     } finally {
       setSubmitting(false);
@@ -511,6 +747,14 @@ export function DynamicChallengeWorkspace({
           : prev.challenge,
       }));
 
+      if (!user) {
+        recordGuestChallengeEvaluation(
+          challenge.challengeId || challenge.sessionId,
+          '',
+          result
+        );
+      }
+
       if (result.dynamicStats) {
         setDynamicStats(result.dynamicStats);
       } else {
@@ -518,6 +762,7 @@ export function DynamicChallengeWorkspace({
       }
 
       soundFX.hint();
+      void refreshLibrary();
       scrollToEvaluation();
     } catch (err) {
       soundFX.error();
@@ -528,6 +773,282 @@ export function DynamicChallengeWorkspace({
       );
     } finally {
       setViewingSolution(false);
+    }
+  };
+
+  const handleResumeFromLibrary = async (challengeId: string) => {
+    soundFX.click();
+    setLibraryError(null);
+    setGenError(null);
+    setSubmitError(null);
+    setHintError(null);
+
+    if (!user) {
+      const localRec = getGuestChallengeRecord(challengeId);
+      if (!localRec) {
+        setLibraryError('This temporary browser challenge is no longer available.');
+        return;
+      }
+      setActiveDraft((prev) => ({
+        ...prev,
+        difficulty: localRec.challenge.difficulty,
+        playMode: localRec.draftState?.playMode ?? prev.playMode ?? 'learning',
+        challenge: localRec.challenge,
+        answer: localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '',
+        answerFormat: localRec.draftState?.answerFormat ?? 'freeform',
+        structuredReport: localRec.draftState?.structuredReport ?? { ...EMPTY_STRUCTURED_REPORT },
+        notes: localRec.draftState?.notes ?? '',
+        bookmarkedEvidenceIds: localRec.draftState?.bookmarkedEvidenceIds ?? [],
+        markedLines: localRec.draftState?.markedLines ?? {},
+        evaluation: localRec.latestEvaluation,
+        elapsedSeconds: localRec.draftState?.elapsedSeconds ?? 0,
+        isReviewMode: false,
+        reviewEntry: null,
+        attemptHistory: localRec.attemptHistory,
+      }));
+      setActiveArtifactId(localRec.challenge.evidence[0]?.id ?? null);
+      setMobileTab('evidence');
+      setActiveSection('generate');
+      return;
+    }
+
+    setBusyChallengeId(challengeId);
+    setBusyAction('resume');
+    try {
+      const token = await getFreshToken();
+      if (!token) throw new Error('Sign in to resume saved challenges.');
+      const data = await resumeSavedChallenge(challengeId, token);
+      setActiveDraft((prev) => ({
+        ...prev,
+        difficulty: data.challenge.difficulty,
+        playMode: data.draftState?.playMode ?? prev.playMode ?? 'learning',
+        challenge: data.challenge,
+        answer: data.draftState?.answer ?? data.lastSubmittedAnswer ?? '',
+        answerFormat: data.draftState?.answerFormat ?? 'freeform',
+        structuredReport: data.draftState?.structuredReport ?? { ...EMPTY_STRUCTURED_REPORT },
+        notes: data.draftState?.notes ?? '',
+        bookmarkedEvidenceIds: data.draftState?.bookmarkedEvidenceIds ?? [],
+        markedLines: data.draftState?.markedLines ?? {},
+        evaluation: data.latestEvaluation,
+        elapsedSeconds: data.draftState?.elapsedSeconds ?? 0,
+        isReviewMode: false,
+        reviewEntry: data.entry,
+        attemptHistory: data.attemptHistory,
+      }));
+      setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
+      setMobileTab('evidence');
+      setEvidenceExpanded(false);
+      setDraftSyncState('idle');
+      setActiveSection('generate');
+    } catch (err) {
+      soundFX.error();
+      setLibraryError(err instanceof Error ? err.message : 'Unable to resume saved challenge.');
+    } finally {
+      setBusyChallengeId(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleReplayFromLibrary = async (challengeId: string) => {
+    soundFX.click();
+    setLibraryError(null);
+    setGenError(null);
+    setSubmitError(null);
+    setHintError(null);
+
+    if (!user) {
+      onRequestSignIn();
+      return;
+    }
+
+    setBusyChallengeId(challengeId);
+    setBusyAction('replay');
+    try {
+      const token = await getFreshToken();
+      if (!token) throw new Error('Sign in to replay saved challenges.');
+      const data = await replaySavedChallenge(challengeId, token);
+      setActiveDraft((prev) => ({
+        ...prev,
+        difficulty: data.challenge.difficulty,
+        challenge: data.challenge,
+        answer: '',
+        answerFormat: 'freeform',
+        structuredReport: { ...EMPTY_STRUCTURED_REPORT },
+        notes: '',
+        bookmarkedEvidenceIds: [],
+        markedLines: {},
+        evaluation: null,
+        elapsedSeconds: 0,
+        isReviewMode: false,
+        reviewEntry: data.entry,
+        attemptHistory: [],
+      }));
+      setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
+      setMobileTab('evidence');
+      setEvidenceExpanded(false);
+      setDraftSyncState('idle');
+      setActiveSection('generate');
+      void refreshLibrary();
+    } catch (err) {
+      soundFX.error();
+      setLibraryError(err instanceof Error ? err.message : 'Unable to replay saved challenge.');
+    } finally {
+      setBusyChallengeId(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleReviewFromLibrary = async (challengeId: string) => {
+    soundFX.click();
+    setLibraryError(null);
+    setGenError(null);
+    setSubmitError(null);
+    setHintError(null);
+
+    if (!user) {
+      const localRec = getGuestChallengeRecord(challengeId);
+      if (!localRec) {
+        setLibraryError('This temporary browser challenge is no longer available.');
+        return;
+      }
+      setActiveDraft((prev) => ({
+        ...prev,
+        difficulty: localRec.challenge.difficulty,
+        playMode: localRec.draftState?.playMode ?? prev.playMode ?? 'learning',
+        challenge: localRec.challenge,
+        answer: localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '',
+        answerFormat: localRec.draftState?.answerFormat ?? 'freeform',
+        structuredReport: localRec.draftState?.structuredReport ?? { ...EMPTY_STRUCTURED_REPORT },
+        notes: localRec.draftState?.notes ?? '',
+        bookmarkedEvidenceIds: localRec.draftState?.bookmarkedEvidenceIds ?? [],
+        markedLines: localRec.draftState?.markedLines ?? {},
+        evaluation: localRec.latestEvaluation,
+        elapsedSeconds: localRec.draftState?.elapsedSeconds ?? 0,
+        isReviewMode: true,
+        reviewEntry: null,
+        attemptHistory: localRec.attemptHistory,
+      }));
+      setActiveArtifactId(localRec.challenge.evidence[0]?.id ?? null);
+      setMobileTab('evidence');
+      setActiveSection('generate');
+      return;
+    }
+
+    setBusyChallengeId(challengeId);
+    setBusyAction('review');
+    try {
+      const token = await getFreshToken();
+      if (!token) throw new Error('Sign in to review saved challenges.');
+      const data = await reviewSavedChallenge(challengeId, token);
+      const evaluationWithSolution: DynamicChallengeEvaluation | null = data.latestEvaluation
+        ? {
+            ...data.latestEvaluation,
+            completed: true,
+            canRetry: false,
+            solutionBreakdown:
+              data.latestEvaluation.solutionBreakdown ?? data.solutionBreakdown,
+          }
+        : data.solutionBreakdown
+        ? {
+            sessionId: data.challenge.sessionId,
+            resultStatus: data.entry.solved ? 'correct' : 'incorrect',
+            correct: data.entry.solved,
+            scorePercent: data.entry.bestScorePercent,
+            score: data.entry.bestScore,
+            pointsAwarded: 0,
+            maxScore: data.entry.maxScore,
+            hintsUsed: data.entry.hintsRevealed,
+            hintPenalty: data.entry.hintsRevealed * 75,
+            feedback: 'Archived investigation review loaded from your saved library.',
+            keyPointsCovered: [],
+            keyPointsMissed: [],
+            attemptsUsed: data.entry.attemptsCount,
+            maxAttempts: data.entry.maxAttempts,
+            attemptsRemaining: 0,
+            canRetry: false,
+            completed: true,
+            gaveUp: data.entry.gaveUp,
+            solutionBreakdown: data.solutionBreakdown,
+            alreadySubmitted: true,
+          }
+        : null;
+
+      setActiveDraft((prev) => ({
+        ...prev,
+        difficulty: data.challenge.difficulty,
+        playMode: data.draftState?.playMode ?? prev.playMode ?? 'learning',
+        challenge: data.challenge,
+        answer: data.draftState?.answer ?? data.lastSubmittedAnswer ?? '',
+        answerFormat: data.draftState?.answerFormat ?? 'freeform',
+        structuredReport: data.draftState?.structuredReport ?? { ...EMPTY_STRUCTURED_REPORT },
+        notes: data.draftState?.notes ?? '',
+        bookmarkedEvidenceIds: data.draftState?.bookmarkedEvidenceIds ?? [],
+        markedLines: data.draftState?.markedLines ?? {},
+        evaluation: evaluationWithSolution,
+        elapsedSeconds: data.draftState?.elapsedSeconds ?? 0,
+        isReviewMode: true,
+        reviewEntry: data.entry,
+        attemptHistory: data.attemptHistory,
+      }));
+      setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
+      setMobileTab('evidence');
+      setEvidenceExpanded(false);
+      setActiveSection('generate');
+    } catch (err) {
+      soundFX.error();
+      setLibraryError(err instanceof Error ? err.message : 'Unable to open review.');
+    } finally {
+      setBusyChallengeId(null);
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleLibraryFavorite = async (challengeId: string, favorite: boolean) => {
+    soundFX.click();
+    if (!user) {
+      toggleGuestChallengeFavorite(challengeId, favorite);
+      setLibraryData(queryGuestChallengeLibrary(libraryQuery));
+      return;
+    }
+    try {
+      const token = await getFreshToken();
+      if (!token) return;
+      await toggleSavedChallengeFavorite(challengeId, favorite, token);
+      void refreshLibrary();
+    } catch (err) {
+      soundFX.error();
+      setLibraryError(err instanceof Error ? err.message : 'Unable to update favorite status.');
+    }
+  };
+
+  const handleDeleteFromLibrary = async (challengeId: string) => {
+    soundFX.click();
+    if (!user) {
+      deleteGuestChallenge(challengeId);
+      setLibraryData(queryGuestChallengeLibrary(libraryQuery));
+      return;
+    }
+    setBusyChallengeId(challengeId);
+    setBusyAction('delete');
+    try {
+      const token = await getFreshToken();
+      if (!token) return;
+      await deleteSavedChallengeFromServer(challengeId, token);
+      if (challenge?.challengeId === challengeId) {
+        setActiveDraft((prev) => ({
+          ...prev,
+          challenge: prev.challenge
+            ? { ...prev.challenge, savedToLibrary: false }
+            : prev.challenge,
+        }));
+      }
+      void refreshLibrary();
+    } catch (err) {
+      soundFX.error();
+      setLibraryError(err instanceof Error ? err.message : 'Unable to delete saved challenge.');
+    } finally {
+      setBusyChallengeId(null);
+      setBusyAction(null);
     }
   };
 
@@ -741,6 +1262,99 @@ export function DynamicChallengeWorkspace({
         </div>
       </section>
 
+      {/* Dynamic Challenge Mode Section Switcher: Generate New Challenge vs Challenge Library */}
+      <nav
+        aria-label="Dynamic Challenge Mode sections"
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/80 border border-slate-800 rounded-xl p-2"
+      >
+        <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setActiveSection('generate');
+            }}
+            aria-pressed={activeSection === 'generate'}
+            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              activeSection === 'generate'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+            }`}
+          >
+            <Sparkles className="w-4 h-4 shrink-0" />
+            Generate New Challenge
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setActiveSection('library');
+              void refreshLibrary();
+            }}
+            aria-pressed={activeSection === 'library'}
+            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
+              activeSection === 'library'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
+            }`}
+          >
+            <FolderArchive className="w-4 h-4 shrink-0" />
+            Challenge Library
+            <span
+              className={`font-mono text-[11px] tabular-nums px-1.5 py-0.5 rounded ${
+                activeSection === 'library'
+                  ? 'bg-slate-950/20 text-slate-950'
+                  : 'bg-slate-800 text-slate-200'
+              }`}
+            >
+              {libraryData?.summary?.total ?? 0}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-3 gap-y-1 px-2 text-[11px] font-mono text-slate-400 tabular-nums">
+          <span>
+            Saved: <strong className="text-slate-200">{libraryData?.summary?.total ?? 0}</strong>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            Unfinished:{' '}
+            <strong className="text-amber-300">{libraryData?.summary?.unfinished ?? 0}</strong>
+          </span>
+          <span aria-hidden="true">·</span>
+          <span>
+            Completed:{' '}
+            <strong className="text-emerald-400">{libraryData?.summary?.completed ?? 0}</strong>
+          </span>
+        </div>
+      </nav>
+
+      {activeSection === 'library' ? (
+        <DynamicChallengeLibrary
+          authenticated={Boolean(user)}
+          libraryData={libraryData}
+          loading={libraryLoading}
+          error={libraryError}
+          query={libraryQuery}
+          onQueryChange={(patch) => setLibraryQuery((prev) => ({ ...prev, ...patch }))}
+          onResetFilters={() => setLibraryQuery(INITIAL_LIBRARY_QUERY)}
+          onRefresh={() => void refreshLibrary()}
+          onResume={(id) => void handleResumeFromLibrary(id)}
+          onReplay={(id) => void handleReplayFromLibrary(id)}
+          onReview={(id) => void handleReviewFromLibrary(id)}
+          onToggleFavorite={(id, fav) => void handleToggleLibraryFavorite(id, fav)}
+          onDelete={(id) => void handleDeleteFromLibrary(id)}
+          onGoToGenerator={() => {
+            soundFX.click();
+            setActiveSection('generate');
+          }}
+          onRequestSignIn={onRequestSignIn}
+          busyChallengeId={busyChallengeId}
+          busyAction={busyAction}
+        />
+      ) : (
+        <>
       {/* Scenario Generator Controls: Difficulty, Play Mode, Categorized Domains */}
       <section
         aria-label="Challenge configuration"
@@ -829,38 +1443,6 @@ export function DynamicChallengeWorkspace({
               </div>
             </div>
           </div>
-
-          {/* Primary generate action */}
-          <div className="flex flex-wrap items-center gap-2.5">
-            {!user && !isDifficultyAllowed && (
-              <button
-                type="button"
-                onClick={onRequestSignIn}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                Sign In for {difficulty}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={handleGenerate}
-              disabled={generating || !isDifficultyAllowed}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {generating ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Generating Challenge...
-                </>
-              ) : (
-                <>
-                  <RefreshCw className="w-4 h-4" />
-                  Generate Challenge
-                </>
-              )}
-            </button>
-          </div>
         </div>
 
         {/* Categorized Domain Picker */}
@@ -911,7 +1493,7 @@ export function DynamicChallengeWorkspace({
               </label>
               <select
                 id="dynamic-domain-select"
-                value={selectedDomain}
+                value={effectiveSelectedDomain}
                 disabled={generating}
                 onChange={(e) => {
                   const nextDomain = e.target.value;
@@ -921,13 +1503,12 @@ export function DynamicChallengeWorkspace({
               >
                 <option value="Any Domain">
                   {selectedCategoryId === 'all'
-                    ? 'Any Domain (All Categories)'
-                    : `Any Domain in ${
+                    ? 'Any Domain — Auto-select across All Categories'
+                    : `Any Domain — Auto-select in ${
                         DYNAMIC_DOMAIN_CATEGORIES.find((c) => c.id === selectedCategoryId)
                           ?.shortLabel ?? 'Category'
                       }`}
                 </option>
-                <option value="Random Domain">Random Domain (Surprise Scenario)</option>
                 {visibleDomainCategories.map((category) => (
                   <optgroup key={category.id} label={category.label}>
                     {category.domains.map((dom) => (
@@ -956,6 +1537,44 @@ export function DynamicChallengeWorkspace({
               Random Domain
             </button>
           </div>
+          <p className="text-[11px] text-slate-400">
+            <span className="text-slate-300 font-medium">Any Domain</span> automatically selects a
+            topic when you generate; click{' '}
+            <span className="text-slate-300 font-medium">Random Domain</span> to pick a specific
+            specialization beforehand.
+          </p>
+        </div>
+
+        {/* Primary Generate Action — placed below all challenge configuration options, full-width on mobile */}
+        <div className="pt-4 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2.5">
+          {!user && !isDifficultyAllowed && (
+            <button
+              type="button"
+              onClick={onRequestSignIn}
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Sign In for {difficulty}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => void handleGenerate()}
+            disabled={generating || !isDifficultyAllowed}
+            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            {generating ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                Generating Challenge...
+              </>
+            ) : (
+              <>
+                <RefreshCw className="w-4 h-4" />
+                Generate Challenge
+              </>
+            )}
+          </button>
         </div>
       </section>
 
@@ -986,7 +1605,7 @@ export function DynamicChallengeWorkspace({
               <p className="text-xs text-rose-200/90 leading-relaxed">{genError}</p>
             </div>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {!user && (
               <button
                 type="button"
@@ -998,8 +1617,24 @@ export function DynamicChallengeWorkspace({
             )}
             <button
               type="button"
-              onClick={handleGenerate}
+              onClick={() => {
+                if (genErrorFallbackAvailable && isDifficultyAllowed) {
+                  void handleGenerate({ useFallbackPool: true });
+                } else if (onSwitchToCampaign) {
+                  onSwitchToCampaign();
+                } else {
+                  onBackHome();
+                }
+              }}
               disabled={generating}
+              className="px-4 py-2 min-h-[40px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              Play Available Challenge
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleGenerate()}
+              disabled={generating || !isDifficultyAllowed}
               className="px-4 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Try Again
@@ -1051,6 +1686,12 @@ export function DynamicChallengeWorkspace({
             <span className="font-semibold text-slate-200">{challenge.difficulty}</span>
             <span aria-hidden="true">·</span>
             <span>{challenge.domain}</span>
+            {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-300 font-semibold">Offline Practice Challenge</span>
+              </>
+            )}
             {challenge.severity && (
               <>
                 <span aria-hidden="true">·</span>
@@ -1079,11 +1720,185 @@ export function DynamicChallengeWorkspace({
             </span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums text-slate-300">
-              {isCompleted
+              {isReviewMode
+                ? `Review Archive · ${attemptsUsed}/${maxAttempts} attempts`
+                : isCompleted
                 ? `Attempts used: ${attemptsUsed}/${maxAttempts} · Completed`
                 : `Attempts remaining: ${attemptsRemaining}/${maxAttempts}`}
             </span>
+            {draftSyncState === 'saved' && !isReviewMode && !challenge.isReplay && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-400/90 font-mono">Draft saved</span>
+              </>
+            )}
           </div>
+
+          {/* Subtle Auto-Save Confirmation / Library Notice */}
+          {!isReviewMode && !challenge.isReplay && challenge.savedToLibrary && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-emerald-950/20 border border-emerald-800/50 text-xs text-emerald-200"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                Saved to Challenge Library. Resume, review, or replay anytime without regenerating.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setActiveSection('library');
+                  void refreshLibrary();
+                }}
+                className="text-emerald-300 hover:text-emerald-200 font-semibold whitespace-nowrap"
+              >
+                Open Library →
+              </button>
+            </div>
+          )}
+
+          {!isReviewMode && !challenge.isReplay && !user && guestSavedFlag === 'saved' && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-slate-900/80 border border-slate-800 text-xs text-slate-300"
+            >
+              <span>
+                Saved temporarily in this browser&apos;s Challenge Library. Sign in for permanent
+                cross-device storage.
+              </span>
+              <button
+                type="button"
+                onClick={onRequestSignIn}
+                className="text-sky-400 hover:text-sky-300 font-semibold whitespace-nowrap"
+              >
+                Sign In →
+              </button>
+            </div>
+          )}
+
+          {!isReviewMode && challenge.libraryFull && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-amber-950/25 border border-amber-800/60 text-xs text-amber-200"
+            >
+              <span>
+                Your Challenge Library is at capacity ({challenge.libraryCount ?? 100}/
+                {challenge.libraryLimit ?? 100}). Delete an older challenge to auto-save new ones.
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setActiveSection('library');
+                }}
+                className="text-amber-300 hover:text-amber-100 font-semibold whitespace-nowrap"
+              >
+                Manage Library →
+              </button>
+            </div>
+          )}
+
+          {!isReviewMode && challenge.saveError && (
+            <div
+              role="status"
+              className="px-3.5 py-2 rounded-lg bg-amber-950/25 border border-amber-800/60 text-xs text-amber-200"
+            >
+              Challenge is playable now, but could not be saved to your Challenge Library due to a
+              temporary storage issue.
+            </div>
+          )}
+
+          {/* Unranked Replay Practice Notice */}
+          {(challenge.isReplay || challenge.unrankedPractice) && !isReviewMode && (
+            <div
+              role="status"
+              className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-lg bg-sky-950/30 border border-sky-700/60 text-xs text-sky-100"
+            >
+              <span className="inline-flex items-center gap-2">
+                <RotateCcw className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span>
+                  <strong className="text-sky-200">Unranked Replay Practice:</strong> Replaying the
+                  exact saved scenario without regenerating evidence. Your original best score and
+                  scorecard totals remain preserved.
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setActiveSection('library');
+                }}
+                className="text-sky-300 hover:text-sky-200 font-semibold whitespace-nowrap"
+              >
+                Back to Library
+              </button>
+            </div>
+          )}
+
+          {/* Review Mode Banner */}
+          {isReviewMode && (
+            <div
+              role="status"
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 rounded-lg bg-emerald-950/25 border border-emerald-700/60 text-xs text-emerald-100"
+            >
+              <div className="space-y-0.5">
+                <p className="font-semibold text-emerald-200 inline-flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5" />
+                  Completed Investigation Review (Archived — No AI Quota Used)
+                </p>
+                <p className="text-emerald-100/85">
+                  Inspect original evidence artifacts, your submitted answers, historical grading
+                  feedback, and the unlocked technical debrief.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {user && challenge.challengeId && (
+                  <button
+                    type="button"
+                    onClick={() => void handleReplayFromLibrary(challenge.challengeId!)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Replay Practice
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setActiveSection('library');
+                  }}
+                  className="px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-md transition-colors whitespace-nowrap"
+                >
+                  Back to Library
+                </button>
+              </div>
+            </div>
+          )}
+
+          {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
+            <div
+              role="status"
+              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 rounded-lg bg-amber-950/30 border border-amber-700/60 text-xs text-amber-100"
+            >
+              <p className="leading-relaxed">
+                <span className="font-semibold text-amber-200">Offline Practice Challenge:</span>{' '}
+                Live AI challenge generation is temporarily at capacity, so this prevalidated
+                practice scenario was loaded. Your progress and the original 10-room Campaign
+                remain fully available.
+              </p>
+              {onSwitchToCampaign && (
+                <button
+                  type="button"
+                  onClick={onSwitchToCampaign}
+                  className="px-3 py-1.5 text-xs font-semibold bg-slate-900/80 hover:bg-slate-800 border border-amber-600/50 text-amber-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+                >
+                  Open Campaign Rooms
+                </button>
+              )}
+            </div>
+          )}
 
           {/* Incident Briefing & Objective */}
           <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -1306,14 +2121,17 @@ export function DynamicChallengeWorkspace({
               </div>
 
               {/* Dedicated mobile Notes panel (below lg when Notes tab is active) */}
-              <div className={mobileTab === 'notes' ? 'block lg:hidden' : 'hidden'}>
-                <InvestigationNotebook
-                  notes={notes}
-                  onChangeNotes={(nextNotes) =>
-                    setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
-                  }
-                />
-              </div>
+              {mobileTab === 'notes' && (
+                <div className="block lg:hidden">
+                  <InvestigationNotebook
+                    inputId="investigation-notebook-input-mobile"
+                    notes={notes}
+                    onChangeNotes={(nextNotes) =>
+                      setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
+                    }
+                  />
+                </div>
+              )}
             </div>
           </div>
 
@@ -1391,10 +2209,17 @@ export function DynamicChallengeWorkspace({
                       {(evaluation.maxScore ?? challenge.maxScore ?? 1000).toLocaleString()} pts)
                     </span>
                   </div>
-                  {!evaluation.alreadySubmitted && evaluation.pointsAwarded > 0 && (
-                    <p className="text-xs font-mono text-emerald-400 tabular-nums">
-                      +{evaluation.pointsAwarded.toLocaleString()} pts earned
+                  {evaluation.isReplay || evaluation.unrankedPractice ? (
+                    <p className="text-xs font-mono text-sky-300">
+                      Unranked Replay Practice (+0 ranked pts)
                     </p>
+                  ) : (
+                    !evaluation.alreadySubmitted &&
+                    evaluation.pointsAwarded > 0 && (
+                      <p className="text-xs font-mono text-emerald-400 tabular-nums">
+                        +{evaluation.pointsAwarded.toLocaleString()} pts earned
+                      </p>
+                    )
                   )}
                 </div>
               </div>
@@ -1543,6 +2368,44 @@ export function DynamicChallengeWorkspace({
                 )}
               </div>
 
+              {/* Recorded Attempt History (Review & Resumed Investigations) */}
+              {attemptHistory.length > 0 && (
+                <section
+                  aria-label="Submitted Answer History"
+                  className="pt-4 border-t border-slate-800 space-y-3"
+                >
+                  <div className="flex items-center gap-2">
+                    <History className="w-4 h-4 text-sky-400 shrink-0" />
+                    <h4 className="text-xs font-semibold text-slate-200">
+                      Recorded Submissions ({attemptHistory.length})
+                    </h4>
+                  </div>
+                  <div className="space-y-2.5">
+                    {attemptHistory.map((item, idx) => (
+                      <div
+                        key={item.attemptId || `hist-${idx}`}
+                        className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-1.5 text-xs"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
+                          <span>
+                            {item.runMode === 'replay' ? 'Replay Practice' : 'Primary Run'} · Attempt{' '}
+                            {item.attemptNumber}
+                          </span>
+                          <span className="text-slate-200">
+                            {item.evaluation.scorePercent ?? 0}% ({item.evaluation.score} pts)
+                          </span>
+                        </div>
+                        {item.submittedAnswer && (
+                          <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">
+                            {item.submittedAnswer}
+                          </p>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
               {/* Official Technical Debrief */}
               {solutionBreakdown && (
                 <section className="pt-5 border-t border-slate-800 space-y-4">
@@ -1624,10 +2487,22 @@ export function DynamicChallengeWorkspace({
                 </section>
               )}
 
-              <div className="flex justify-end pt-2 border-t border-slate-800">
+              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={handleGenerate}
+                  onClick={() => {
+                    soundFX.click();
+                    setActiveSection('library');
+                    void refreshLibrary();
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <FolderArchive className="w-4 h-4 text-sky-400" />
+                  View Challenge Library
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleGenerate()}
                   disabled={generating}
                   className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
@@ -1638,6 +2513,8 @@ export function DynamicChallengeWorkspace({
             </div>
           )}
         </div>
+      )}
+        </>
       )}
     </div>
   );

@@ -17,7 +17,7 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
 
   it('defines a rule block for every collection in firebase-blueprint.json', () => {
     const collectionPaths = Object.keys(blueprint.firestore);
-    expect(collectionPaths.length).toBeGreaterThanOrEqual(8);
+    expect(collectionPaths.length).toBeGreaterThanOrEqual(11);
     expect(rulesContent).toContain('match /users/{userId}');
     expect(rulesContent).toContain('match /private/{docId}');
     expect(rulesContent).toContain('match /progress/{progressId}');
@@ -27,15 +27,21 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('match /dynamicSessions/{sessionId}');
     expect(rulesContent).toContain('match /privateCriteria/{sessionId}');
     expect(rulesContent).toContain('match /usageQuotas/{quotaId}');
+    expect(rulesContent).toContain('match /savedScenarios/{challengeId}');
+    expect(rulesContent).toContain('match /userSavedChallenges/{entryId}');
+    expect(rulesContent).toContain('match /dynamicChallengeAttempts/{attemptId}');
   });
 
-  it('denies all client reads and writes to private criteria, dynamic sessions, campaign sessions, system health, and usage quotas', () => {
+  it('denies all client reads and writes to private criteria, dynamic sessions, campaign sessions, saved library collections, system health, and usage quotas', () => {
     expect(rulesContent).toMatch(/match \/dynamicSessions\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/campaignSessions\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/systemHealth\/\{docId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/privateCriteria\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/usageQuotas\/\{quotaId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/rateLimits\/\{bucketId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/savedScenarios\/\{challengeId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/userSavedChallenges\/\{entryId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/dynamicChallengeAttempts\/\{attemptId\}\s*\{\s*allow read, write: if false;\s*\}/);
   });
 
   it('blocks client writes to leaderboard and entitlements', () => {

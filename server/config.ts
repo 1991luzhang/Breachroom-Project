@@ -5,6 +5,82 @@ import { fileURLToPath } from 'url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 
+export const APPROVED_GEMINI_MODELS = [
+  'gemini-4-hydrogen',
+  'gemini-3.5-flash-lite',
+  'gemini-4-neon',
+  'gemini-4-carbon',
+  'gemini-4-argon',
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-pro',
+  'gemini-3-flash-preview',
+  'gemini-3.1-pro-preview',
+  'gemini-3.1-flash-lite-preview',
+] as const;
+
+const APPROVED_GEMINI_MODEL_SET = new Set<string>(APPROVED_GEMINI_MODELS);
+
+export function isApprovedGeminiModel(model: string): boolean {
+  const normalized = model.trim().toLowerCase();
+  if (!normalized) return false;
+  if (/^gemini-(?:1(?:\.\d+)?|2\.0)-/i.test(normalized) || normalized === 'gemini-pro') {
+    return false;
+  }
+  return APPROVED_GEMINI_MODEL_SET.has(normalized);
+}
+
+export function getDefaultFallbackModelsForPrimary(primaryModel: string): string[] {
+  const normalized = primaryModel.trim().toLowerCase();
+  if (normalized === 'gemini-4-hydrogen') {
+    return ['gemini-3.5-flash-lite'];
+  }
+  if (normalized === 'gemini-3.5-flash-lite') {
+    return ['gemini-4-hydrogen'];
+  }
+  return ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'].filter((m) => m !== normalized);
+}
+
+export function resolveFallbackModelList(
+  primaryModel: string,
+  configured?: string[] | string
+): { models: string[]; ignored: string[] } {
+  const primaryNorm = primaryModel.trim().toLowerCase();
+  if (configured === undefined) {
+    return {
+      models: getDefaultFallbackModelsForPrimary(primaryNorm),
+      ignored: [],
+    };
+  }
+  const rawList =
+    typeof configured === 'string'
+      ? configured.trim().toLowerCase() === 'none'
+        ? []
+        : configured
+            .split(',')
+            .map((m) => m.trim())
+            .filter(Boolean)
+      : configured.map((m) => m.trim()).filter(Boolean);
+
+  const models: string[] = [];
+  const ignored: string[] = [];
+  const seen = new Set<string>([primaryNorm]);
+
+  for (const item of rawList) {
+    const norm = item.toLowerCase();
+    if (norm === 'none') continue;
+    if (seen.has(norm)) continue;
+    if (!isApprovedGeminiModel(norm)) {
+      ignored.push(item);
+      continue;
+    }
+    seen.add(norm);
+    models.push(norm);
+  }
+
+  return { models, ignored };
+}
+
 export interface ServerConfig {
   port: number;
   host: string;
@@ -15,6 +91,13 @@ export interface ServerConfig {
   geminiModelGenerate: string;
   geminiModelReview: string;
   geminiModelEvaluate: string;
+  geminiFallbackModels: string[];
+  geminiFallbackModelsGenerate: string[];
+  geminiFallbackModelsReview: string[];
+  geminiFallbackModelsEvaluate: string[];
+  geminiDailyQuotaCooldownMs: number;
+  geminiTransientCooldownMs: number;
+  geminiOutageCooldownMs: number;
   geminiTimeoutMs: number;
   gradingLockTtlMs: number;
   maxConcurrentGemini: number;
@@ -30,12 +113,14 @@ export interface ServerConfig {
   dynamicSessionTtlMs: number;
   campaignSessionTtlMs: number;
   maxDynamicSessions: number;
+  maxSavedChallengesPerUser: number;
   maxDynamicAttempts: number;
   maxGradingRetries: number;
   maxDailyFailedGenerations: number;
   rateLimitGenPerMin: number;
   rateLimitEvalPerMin: number;
   rateLimitHintPerMin: number;
+  rateLimitLibraryPerMin: number;
   rateLimitLeaderboardPerMin: number;
   quotaGuestDaily: number;
   quotaFreeDaily: number;
@@ -59,6 +144,7 @@ export interface ServerConfig {
   dataDir: string;
   distDir: string;
   allowedOrigins: string[];
+  fallbackChallengePoolEnabled: boolean;
 }
 
 export class StartupConfigurationError extends Error {
@@ -138,6 +224,52 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     process.env.GEMINI_MODEL_EVALUATE?.trim() ||
     defaultGeminiModel;
 
+  const sharedFallbackInput =
+    overrides?.geminiFallbackModels !== undefined
+      ? overrides.geminiFallbackModels
+      : process.env.GEMINI_FALLBACK_MODELS !== undefined &&
+          process.env.GEMINI_FALLBACK_MODELS.trim() !== ''
+        ? process.env.GEMINI_FALLBACK_MODELS
+        : undefined;
+
+  const sharedFallbacks = resolveFallbackModelList(defaultGeminiModel, sharedFallbackInput).models;
+
+  const geminiFallbackModelsGenerate = resolveFallbackModelList(
+    geminiModelGenerate,
+    overrides?.geminiFallbackModelsGenerate !== undefined
+      ? overrides.geminiFallbackModelsGenerate
+      : process.env.GEMINI_FALLBACK_MODELS_GENERATE !== undefined &&
+          process.env.GEMINI_FALLBACK_MODELS_GENERATE.trim() !== ''
+        ? process.env.GEMINI_FALLBACK_MODELS_GENERATE
+        : sharedFallbackInput !== undefined
+          ? sharedFallbacks
+          : undefined
+  ).models;
+
+  const geminiFallbackModelsReview = resolveFallbackModelList(
+    geminiModelReview,
+    overrides?.geminiFallbackModelsReview !== undefined
+      ? overrides.geminiFallbackModelsReview
+      : process.env.GEMINI_FALLBACK_MODELS_REVIEW !== undefined &&
+          process.env.GEMINI_FALLBACK_MODELS_REVIEW.trim() !== ''
+        ? process.env.GEMINI_FALLBACK_MODELS_REVIEW
+        : sharedFallbackInput !== undefined
+          ? sharedFallbacks
+          : undefined
+  ).models;
+
+  const geminiFallbackModelsEvaluate = resolveFallbackModelList(
+    geminiModelEvaluate,
+    overrides?.geminiFallbackModelsEvaluate !== undefined
+      ? overrides.geminiFallbackModelsEvaluate
+      : process.env.GEMINI_FALLBACK_MODELS_EVALUATE !== undefined &&
+          process.env.GEMINI_FALLBACK_MODELS_EVALUATE.trim() !== ''
+        ? process.env.GEMINI_FALLBACK_MODELS_EVALUATE
+        : sharedFallbackInput !== undefined
+          ? sharedFallbacks
+          : undefined
+  ).models;
+
   const base: ServerConfig = {
     port: parsePositiveInt(process.env.PORT, 3000, 1, 65535),
     host: process.env.HOST?.trim() || '0.0.0.0',
@@ -148,6 +280,28 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiModelGenerate,
     geminiModelReview,
     geminiModelEvaluate,
+    geminiFallbackModels: sharedFallbacks,
+    geminiFallbackModelsGenerate,
+    geminiFallbackModelsReview,
+    geminiFallbackModelsEvaluate,
+    geminiDailyQuotaCooldownMs: parsePositiveInt(
+      process.env.GEMINI_DAILY_QUOTA_COOLDOWN_MS,
+      15 * 60 * 1000,
+      50,
+      86_400_000
+    ),
+    geminiTransientCooldownMs: parsePositiveInt(
+      process.env.GEMINI_TRANSIENT_COOLDOWN_MS,
+      30_000,
+      10,
+      600_000
+    ),
+    geminiOutageCooldownMs: parsePositiveInt(
+      process.env.GEMINI_OUTAGE_COOLDOWN_MS,
+      45_000,
+      10,
+      600_000
+    ),
     geminiTimeoutMs,
     gradingLockTtlMs: parsePositiveInt(
       process.env.GRADING_LOCK_TTL_MS,
@@ -172,12 +326,14 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     dynamicSessionTtlMs: parsePositiveInt(process.env.DYNAMIC_SESSION_TTL_MS, 30 * 60 * 1000, 1000, 86_400_000),
     campaignSessionTtlMs: parsePositiveInt(process.env.CAMPAIGN_SESSION_TTL_MS, 2 * 60 * 60 * 1000, 1000, 86_400_000),
     maxDynamicSessions: parsePositiveInt(process.env.MAX_DYNAMIC_SESSIONS, 500, 10, 10000),
+    maxSavedChallengesPerUser: parsePositiveInt(process.env.MAX_SAVED_CHALLENGES_PER_USER, 100, 1, 5000),
     maxDynamicAttempts: parsePositiveInt(process.env.MAX_DYNAMIC_ATTEMPTS, 3, 1, 10),
     maxGradingRetries: parsePositiveInt(process.env.MAX_GRADING_RETRIES, 2, 0, 5),
     maxDailyFailedGenerations: parsePositiveInt(process.env.MAX_DAILY_FAILED_GENERATIONS, 6, 1, 50),
     rateLimitGenPerMin: parsePositiveInt(process.env.RATE_LIMIT_GEN_PER_MIN, 6, 1, 200),
     rateLimitEvalPerMin: parsePositiveInt(process.env.RATE_LIMIT_EVAL_PER_MIN, 12, 1, 300),
     rateLimitHintPerMin: parsePositiveInt(process.env.RATE_LIMIT_HINT_PER_MIN, 20, 1, 300),
+    rateLimitLibraryPerMin: parsePositiveInt(process.env.RATE_LIMIT_LIBRARY_PER_MIN, 60, 1, 600),
     rateLimitLeaderboardPerMin: parsePositiveInt(process.env.RATE_LIMIT_LEADERBOARD_PER_MIN, 20, 1, 300),
     quotaGuestDaily: parsePositiveInt(process.env.QUOTA_GUEST_DAILY, 2, 0, 1000),
     quotaFreeDaily: parsePositiveInt(process.env.QUOTA_FREE_DAILY, 5, 1, 1000),
@@ -202,6 +358,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     dataDir: process.env.DATA_DIR?.trim() || path.join(ROOT_DIR, 'data'),
     distDir: path.join(ROOT_DIR, 'dist'),
     allowedOrigins: Array.from(new Set(allowedOrigins)),
+    fallbackChallengePoolEnabled: process.env.FALLBACK_CHALLENGE_POOL_ENABLED !== 'false',
   };
 
   const normalizedOverrideDeveloperEmails = Array.isArray(overrides?.developerEmails)
@@ -223,6 +380,10 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiModelGenerate,
     geminiModelReview,
     geminiModelEvaluate,
+    geminiFallbackModels: sharedFallbacks,
+    geminiFallbackModelsGenerate,
+    geminiFallbackModelsReview,
+    geminiFallbackModelsEvaluate,
   };
 }
 

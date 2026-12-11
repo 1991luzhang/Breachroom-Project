@@ -16,6 +16,11 @@ import type {
   RubricCategoryAssessment,
   ScenarioRubricCategory,
 } from './scenarioQuality';
+import {
+  normalizeScenarioKey,
+  SEED_FALLBACK_POOL_SCENARIOS,
+  type ValidatedPoolScenario,
+} from './fallbackPool';
 
 export type DynamicSessionStatus = 'active' | 'grading' | 'completed' | 'failed';
 export type CampaignSessionStatus = 'active' | 'completed';
@@ -75,8 +80,165 @@ export interface DynamicEvaluationPayload {
   canRetry?: boolean;
   completed?: boolean;
   gaveUp?: boolean;
+  isReplay?: boolean;
+  unrankedPractice?: boolean;
   solutionBreakdown?: DynamicSolutionBreakdown | null;
   alreadySubmitted: boolean;
+}
+
+export type DynamicRunMode = 'primary' | 'replay';
+export type SavedChallengeStatus = 'unfinished' | 'completed';
+export type SavedChallengeSource = 'live_generated' | 'offline_practice';
+
+export interface SavedStructuredReport {
+  rootCause: string;
+  supportingEvidence: string;
+  impactAssessment: string;
+  containment: string;
+  remediation: string;
+  verification: string;
+}
+
+export interface SavedInvestigationDraft {
+  answer: string;
+  answerFormat: 'freeform' | 'structured';
+  structuredReport?: SavedStructuredReport;
+  notes: string;
+  bookmarkedEvidenceIds: string[];
+  markedLines: Record<string, number[]>;
+  elapsedSeconds: number;
+  playMode: 'learning' | 'timed';
+  updatedAt: string;
+}
+
+export interface SavedScenarioRecord {
+  challengeId: string;
+  incidentId: string;
+  ownerUid: string;
+  version: number;
+  generatedAt: string;
+  source: SavedChallengeSource;
+  title: string;
+  domain: string;
+  difficulty: ChallengeDifficulty;
+  severity: 'Low' | 'Medium' | 'High' | 'Critical';
+  environment: string;
+  briefing: string;
+  objective: string;
+  evidence: DynamicEvidenceItem[];
+  topology?: NetworkTopologyData | null;
+  recommendedReportSections?: string[];
+  maxScore: number;
+  hints: [string, string, string];
+  expectedAnswer: string;
+  evaluationCriteria: string[];
+  rubric?: ScenarioRubricCategory[];
+  explanation: string;
+  stepByStepExplanation?: string[];
+  keyEvidenceSupportingSolution?: string[];
+  cybersecurityConcepts?: string[];
+  defensiveRecommendations?: string[];
+}
+
+export interface UserSavedChallengeEntry {
+  entryId: string;
+  challengeId: string;
+  uid: string;
+  incidentId: string;
+  title: string;
+  domain: string;
+  difficulty: ChallengeDifficulty;
+  severity: 'Low' | 'Medium' | 'High' | 'Critical';
+  environment: string;
+  maxScore: number;
+  source: SavedChallengeSource;
+  version: number;
+  generatedAt: string;
+  status: SavedChallengeStatus;
+  solved: boolean;
+  gaveUp: boolean;
+  solutionUnlocked: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  maxAttempts: number;
+  replayCount: number;
+  hintsRevealed: number;
+  favorite: boolean;
+  lastPlayedAt: string;
+  completedAt: string | null;
+  activeSessionId: string | null;
+  draftState: SavedInvestigationDraft | null;
+  latestEvaluation: DynamicEvaluationPayload | null;
+  lastSubmittedAnswer: string | null;
+}
+
+export interface UserSavedChallengeSummary {
+  challengeId: string;
+  incidentId: string;
+  title: string;
+  domain: string;
+  difficulty: ChallengeDifficulty;
+  severity: 'Low' | 'Medium' | 'High' | 'Critical';
+  environment: string;
+  maxScore: number;
+  source: SavedChallengeSource;
+  version: number;
+  generatedAt: string;
+  status: SavedChallengeStatus;
+  solved: boolean;
+  gaveUp: boolean;
+  solutionUnlocked: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  maxAttempts: number;
+  replayCount: number;
+  hintsRevealed: number;
+  favorite: boolean;
+  lastPlayedAt: string;
+  completedAt: string | null;
+  hasDraft: boolean;
+}
+
+export interface SavedChallengeAttemptRecord {
+  attemptId: string;
+  challengeId: string;
+  sessionId: string;
+  uid: string;
+  runMode: DynamicRunMode;
+  attemptNumber: number;
+  submittedAnswer: string;
+  evaluation: DynamicEvaluationPayload;
+  createdAt: string;
+}
+
+export interface SavedLibraryQuery {
+  q?: string;
+  domain?: string;
+  difficulty?: ChallengeDifficulty | 'all';
+  status?: 'all' | SavedChallengeStatus;
+  favoriteOnly?: boolean;
+  dateRange?: 'all' | '7d' | '30d' | '90d';
+  sortBy?: 'lastPlayedAt' | 'generatedAt' | 'bestScore' | 'title';
+  sortOrder?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
+export interface SavedLibraryPageResult {
+  items: UserSavedChallengeSummary[];
+  totalFiltered: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  summary: {
+    total: number;
+    unfinished: number;
+    completed: number;
+    favorites: number;
+    limit: number;
+  };
 }
 
 export interface DynamicChallengeStats {
@@ -91,6 +253,11 @@ export interface DynamicChallengeStats {
 
 export interface DynamicChallengeSession {
   sessionId: string;
+  challengeId?: string;
+  runMode?: DynamicRunMode;
+  isReplay?: boolean;
+  generatedAt?: string;
+  version?: number;
   incidentId?: string;
   environment?: string;
   severity?: 'Low' | 'Medium' | 'High' | 'Critical';
@@ -124,6 +291,7 @@ export interface DynamicChallengeSession {
   statsAttemptRecorded?: boolean;
   statsSolvedRecorded?: boolean;
   gaveUp?: boolean;
+  servedFromFallbackPool?: boolean;
   status: DynamicSessionStatus;
   gradingStartedAt: number | null;
   gradingLockExpiresAt: number | null;
@@ -322,7 +490,77 @@ export interface PersistenceStore {
   getEntitlement(uid: string): Promise<SubscriptionEntitlementRecord | null>;
   getDynamicStats(subjectKey: string): Promise<DynamicChallengeStats>;
   createDynamicSession(session: DynamicChallengeSession): Promise<void>;
+  getDynamicSessionById(
+    sessionId: string,
+    ownerType: 'user' | 'guest',
+    ownerId: string,
+    nowMs?: number
+  ): Promise<DynamicChallengeSession | null>;
+  saveGeneratedChallengeToLibrary(params: {
+    uid: string;
+    scenario: SavedScenarioRecord;
+    maxAttempts: number;
+    maxSavedPerUser: number;
+    initialSessionId: string;
+  }): Promise<{
+    saved: boolean;
+    libraryFull?: boolean;
+    count: number;
+    limit: number;
+    entry?: UserSavedChallengeEntry;
+  }>;
+  listUserSavedChallenges(
+    uid: string,
+    query: SavedLibraryQuery,
+    limitCap: number
+  ): Promise<SavedLibraryPageResult>;
+  getSavedChallengeForOwner(
+    uid: string,
+    challengeId: string
+  ): Promise<{
+    status: 'ok' | 'not_found' | 'forbidden';
+    scenario?: SavedScenarioRecord;
+    entry?: UserSavedChallengeEntry;
+    attempts?: SavedChallengeAttemptRecord[];
+  }>;
+  saveChallengeDraft(
+    uid: string,
+    challengeId: string,
+    draft: SavedInvestigationDraft
+  ): Promise<'ok' | 'not_found' | 'forbidden'>;
+  setChallengeFavorite(
+    uid: string,
+    challengeId: string,
+    favorite: boolean
+  ): Promise<{ status: 'ok' | 'not_found' | 'forbidden'; entry?: UserSavedChallengeEntry }>;
+  deleteSavedChallenge(uid: string, challengeId: string): Promise<'ok' | 'not_found' | 'forbidden'>;
+  recordSavedChallengeHintReveal(
+    uid: string,
+    challengeId: string,
+    hintsRevealed: number
+  ): Promise<void>;
+  recordSavedChallengeAttempt(params: {
+    uid: string;
+    challengeId: string;
+    sessionId: string;
+    runMode: DynamicRunMode;
+    attemptNumber: number;
+    submittedAnswer: string;
+    evaluation: DynamicEvaluationPayload;
+    isFinal: boolean;
+    gaveUp?: boolean;
+  }): Promise<void>;
+  recordSavedChallengeReplayStart(uid: string, challengeId: string, sessionId: string): Promise<void>;
+  recordSavedChallengeSessionLink(uid: string, challengeId: string, sessionId: string): Promise<void>;
   getRecentSessionTitles(limit?: number): Promise<string[]>;
+  saveValidatedPoolScenario(scenario: ValidatedPoolScenario): Promise<void>;
+  getValidatedPoolScenarios(difficulty?: ChallengeDifficulty): Promise<ValidatedPoolScenario[]>;
+  getCompletedScenarioKeys(subjectKey: string): Promise<string[]>;
+  markScenarioCompleted(
+    subjectKey: string,
+    difficulty: ChallengeDifficulty,
+    title: string
+  ): Promise<void>;
   revealDynamicHint(sessionId: string, ownerType: 'user' | 'guest', ownerId: string): Promise<RevealHintResult>;
   beginSessionGrading(
     sessionId: string,
@@ -343,7 +581,8 @@ export interface PersistenceStore {
     sessionId: string,
     ownerType: 'user' | 'guest',
     ownerId: string,
-    lockId: string
+    lockId: string,
+    options?: { countAsRetry?: boolean }
   ): Promise<boolean>;
   giveUpDynamicSession(
     sessionId: string,
@@ -441,7 +680,19 @@ function computeQuotaExpiryMs(nowMs: number, retentionDays: number): number {
 }
 
 export function buildSessionSolutionBreakdown(
-  session: DynamicChallengeSession
+  session: Pick<
+    DynamicChallengeSession,
+    | 'domain'
+    | 'difficulty'
+    | 'expectedAnswer'
+    | 'explanation'
+    | 'evaluationCriteria'
+    | 'evidence'
+    | 'stepByStepExplanation'
+    | 'keyEvidenceSupportingSolution'
+    | 'cybersecurityConcepts'
+    | 'defensiveRecommendations'
+  >
 ): DynamicSolutionBreakdown {
   const stepByStepExplanation =
     session.stepByStepExplanation && session.stepByStepExplanation.length > 0
@@ -471,6 +722,138 @@ export function buildSessionSolutionBreakdown(
     keyEvidence,
     cybersecurityConcepts,
     defensiveRecommendations,
+  };
+}
+
+function buildUserEntryId(uid: string, challengeId: string): string {
+  return `${uid}__${challengeId}`;
+}
+
+export function summarizeSavedChallengeEntry(
+  entry: UserSavedChallengeEntry
+): UserSavedChallengeSummary {
+  const draft = entry.draftState;
+  const hasDraft = Boolean(
+    draft &&
+      (draft.answer.trim().length > 0 ||
+        draft.notes.trim().length > 0 ||
+        draft.bookmarkedEvidenceIds.length > 0 ||
+        Object.keys(draft.markedLines ?? {}).length > 0 ||
+        (draft.structuredReport &&
+          Object.values(draft.structuredReport).some((v) => typeof v === 'string' && v.trim().length > 0)))
+  );
+  return {
+    challengeId: entry.challengeId,
+    incidentId: entry.incidentId,
+    title: entry.title,
+    domain: entry.domain,
+    difficulty: entry.difficulty,
+    severity: entry.severity,
+    environment: entry.environment,
+    maxScore: entry.maxScore,
+    source: entry.source,
+    version: entry.version,
+    generatedAt: entry.generatedAt,
+    status: entry.status,
+    solved: entry.solved,
+    gaveUp: entry.gaveUp,
+    solutionUnlocked: entry.solutionUnlocked,
+    bestScore: entry.bestScore,
+    bestScorePercent: entry.bestScorePercent,
+    attemptsCount: entry.attemptsCount,
+    maxAttempts: entry.maxAttempts,
+    replayCount: entry.replayCount,
+    hintsRevealed: entry.hintsRevealed,
+    favorite: entry.favorite,
+    lastPlayedAt: entry.lastPlayedAt,
+    completedAt: entry.completedAt,
+    hasDraft,
+  };
+}
+
+function filterAndPaginateSavedChallenges(
+  entries: UserSavedChallengeEntry[],
+  query: SavedLibraryQuery,
+  limitCap: number
+): SavedLibraryPageResult {
+  const summary = {
+    total: entries.length,
+    unfinished: entries.filter((e) => e.status === 'unfinished').length,
+    completed: entries.filter((e) => e.status === 'completed').length,
+    favorites: entries.filter((e) => e.favorite).length,
+    limit: limitCap,
+  };
+
+  let filtered = entries;
+
+  if (query.q && query.q.trim().length > 0) {
+    const q = query.q.trim().toLowerCase();
+    filtered = filtered.filter(
+      (e) =>
+        e.title.toLowerCase().includes(q) ||
+        e.domain.toLowerCase().includes(q) ||
+        e.incidentId.toLowerCase().includes(q) ||
+        e.environment.toLowerCase().includes(q)
+    );
+  }
+
+  if (query.domain && query.domain !== 'all' && query.domain !== 'Any') {
+    const targetDomain = query.domain.toLowerCase();
+    filtered = filtered.filter((e) => e.domain.toLowerCase().includes(targetDomain));
+  }
+
+  if (query.difficulty && query.difficulty !== 'all') {
+    filtered = filtered.filter((e) => e.difficulty === query.difficulty);
+  }
+
+  if (query.status && query.status !== 'all') {
+    filtered = filtered.filter((e) => e.status === query.status);
+  }
+
+  if (query.favoriteOnly) {
+    filtered = filtered.filter((e) => e.favorite);
+  }
+
+  if (query.dateRange && query.dateRange !== 'all') {
+    const days = query.dateRange === '7d' ? 7 : query.dateRange === '30d' ? 30 : 90;
+    const cutoff = Date.now() - days * 86_400_000;
+    filtered = filtered.filter((e) => {
+      const ts = Date.parse(e.generatedAt);
+      return Number.isFinite(ts) && ts >= cutoff;
+    });
+  }
+
+  const sortBy = query.sortBy ?? 'lastPlayedAt';
+  const sortOrder = query.sortOrder ?? (sortBy === 'title' ? 'asc' : 'desc');
+  const dir = sortOrder === 'asc' ? 1 : -1;
+
+  const sorted = [...filtered].sort((a, b) => {
+    if (sortBy === 'title') {
+      return a.title.localeCompare(b.title) * dir;
+    }
+    if (sortBy === 'bestScore') {
+      if (a.bestScore !== b.bestScore) return (a.bestScore - b.bestScore) * dir;
+      return a.lastPlayedAt.localeCompare(b.lastPlayedAt) * -1;
+    }
+    if (sortBy === 'generatedAt') {
+      return a.generatedAt.localeCompare(b.generatedAt) * dir;
+    }
+    return a.lastPlayedAt.localeCompare(b.lastPlayedAt) * dir;
+  });
+
+  const pageSize = Math.min(50, Math.max(1, Math.floor(query.pageSize ?? 12)));
+  const totalFiltered = sorted.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+  const page = Math.min(totalPages, Math.max(1, Math.floor(query.page ?? 1)));
+  const start = (page - 1) * pageSize;
+
+  return {
+    items: sorted.slice(start, start + pageSize).map(summarizeSavedChallengeEntry),
+    totalFiltered,
+    page,
+    pageSize,
+    totalPages,
+    summary,
   };
 }
 
@@ -555,12 +938,13 @@ function buildGiveUpEvaluation(session: DynamicChallengeSession): DynamicEvaluat
   const breakdown = buildSessionSolutionBreakdown(session);
   const attemptsUsed = session.attemptsUsed ?? 0;
   const maxAttempts = session.maxAttempts ?? 3;
+  const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
   return {
     sessionId: session.sessionId,
     resultStatus: prev?.resultStatus ?? 'incorrect',
     correct: false,
     scorePercent: prev?.scorePercent ?? 0,
-    score: session.bestPointsAwarded ?? prev?.score ?? 0,
+    score: isReplay ? 0 : session.bestPointsAwarded ?? prev?.score ?? 0,
     pointsAwarded: 0,
     maxScore: session.maxScore,
     hintsUsed: session.hintsRevealed,
@@ -584,6 +968,8 @@ function buildGiveUpEvaluation(session: DynamicChallengeSession): DynamicEvaluat
     canRetry: false,
     completed: true,
     gaveUp: true,
+    isReplay,
+    unrankedPractice: isReplay,
     solutionBreakdown: breakdown,
     alreadySubmitted: false,
   };
@@ -601,6 +987,11 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly users = new Map<string, UserServerProgress>();
   private readonly leaderboard = new Map<string, VerifiedLeaderboardEntry>();
   private readonly recentTitles: string[] = [];
+  private readonly validatedPool = new Map<string, ValidatedPoolScenario>();
+  private readonly completedScenarios = new Map<string, string[]>();
+  private readonly savedScenarios = new Map<string, SavedScenarioRecord>();
+  private readonly userSavedChallenges = new Map<string, UserSavedChallengeEntry>();
+  private readonly challengeAttempts = new Map<string, SavedChallengeAttemptRecord[]>();
 
   private readonly files: {
     sessions: string;
@@ -610,6 +1001,11 @@ export class LocalAtomicStore implements PersistenceStore {
     entitlements: string;
     users: string;
     leaderboard: string;
+    validatedPool: string;
+    completedScenarios: string;
+    savedScenarios: string;
+    userSavedChallenges: string;
+    challengeAttempts: string;
   };
 
   constructor(private readonly config: ServerConfig) {
@@ -621,6 +1017,11 @@ export class LocalAtomicStore implements PersistenceStore {
       entitlements: path.join(config.dataDir, 'entitlements.json'),
       users: path.join(config.dataDir, 'users-progress.json'),
       leaderboard: path.join(config.dataDir, 'verified-leaderboard.json'),
+      validatedPool: path.join(config.dataDir, 'validated-fallback-pool.json'),
+      completedScenarios: path.join(config.dataDir, 'completed-scenarios.json'),
+      savedScenarios: path.join(config.dataDir, 'saved-scenarios.json'),
+      userSavedChallenges: path.join(config.dataDir, 'user-saved-challenges.json'),
+      challengeAttempts: path.join(config.dataDir, 'dynamic-attempts.json'),
     };
     this.ensureDir();
     this.hydrateFromDisk();
@@ -714,6 +1115,62 @@ export class LocalAtomicStore implements PersistenceStore {
         this.leaderboard.set(entry.uid, entry);
       }
     }
+
+    const rawPool = this.readJsonFile<ValidatedPoolScenario[]>(this.files.validatedPool, []);
+    for (const item of rawPool) {
+      if (item && typeof item.title === 'string' && typeof item.difficulty === 'string') {
+        const key = normalizeScenarioKey(item.difficulty, item.title);
+        this.validatedPool.set(key, item);
+      }
+    }
+
+    const rawCompleted = this.readJsonFile<Record<string, string[]>>(
+      this.files.completedScenarios,
+      {}
+    );
+    if (rawCompleted && typeof rawCompleted === 'object') {
+      for (const [subjectKey, keys] of Object.entries(rawCompleted)) {
+        if (Array.isArray(keys)) {
+          this.completedScenarios.set(
+            subjectKey,
+            keys.filter((k): k is string => typeof k === 'string').slice(-200)
+          );
+        }
+      }
+    }
+
+    const rawSavedScenarios = this.readJsonFile<SavedScenarioRecord[]>(
+      this.files.savedScenarios,
+      []
+    );
+    for (const sc of rawSavedScenarios) {
+      if (sc && typeof sc.challengeId === 'string' && typeof sc.ownerUid === 'string') {
+        this.savedScenarios.set(sc.challengeId, sc);
+      }
+    }
+
+    const rawUserSaved = this.readJsonFile<UserSavedChallengeEntry[]>(
+      this.files.userSavedChallenges,
+      []
+    );
+    for (const entry of rawUserSaved) {
+      if (entry && typeof entry.entryId === 'string' && typeof entry.uid === 'string') {
+        this.userSavedChallenges.set(entry.entryId, entry);
+      }
+    }
+
+    const rawAttempts = this.readJsonFile<SavedChallengeAttemptRecord[]>(
+      this.files.challengeAttempts,
+      []
+    );
+    for (const attempt of rawAttempts) {
+      if (attempt && typeof attempt.challengeId === 'string' && typeof attempt.uid === 'string') {
+        const key = buildUserEntryId(attempt.uid, attempt.challengeId);
+        const list = this.challengeAttempts.get(key) ?? [];
+        list.push(attempt);
+        this.challengeAttempts.set(key, list);
+      }
+    }
   }
 
   private persistSessions(): void {
@@ -744,6 +1201,55 @@ export class LocalAtomicStore implements PersistenceStore {
       this.files.leaderboard,
       sortLeaderboard(Array.from(this.leaderboard.values())).slice(0, 200)
     );
+  }
+
+  private persistValidatedPool(): void {
+    const items = Array.from(this.validatedPool.values())
+      .sort((a, b) => b.validatedAt.localeCompare(a.validatedAt))
+      .slice(0, 60);
+    this.writeJsonAtomic(this.files.validatedPool, items);
+  }
+
+  private persistCompletedScenarios(): void {
+    this.writeJsonAtomic(
+      this.files.completedScenarios,
+      Object.fromEntries(this.completedScenarios.entries())
+    );
+  }
+
+  private persistSavedScenarios(): void {
+    this.writeJsonAtomic(
+      this.files.savedScenarios,
+      Array.from(this.savedScenarios.values())
+    );
+  }
+
+  private persistUserSavedChallenges(): void {
+    this.writeJsonAtomic(
+      this.files.userSavedChallenges,
+      Array.from(this.userSavedChallenges.values())
+    );
+  }
+
+  private persistChallengeAttempts(): void {
+    const allAttempts: SavedChallengeAttemptRecord[] = [];
+    for (const list of this.challengeAttempts.values()) {
+      allAttempts.push(...list);
+    }
+    this.writeJsonAtomic(this.files.challengeAttempts, allAttempts);
+  }
+
+  private recordCompletedScenarioSync(
+    subjectKey: string,
+    difficulty: ChallengeDifficulty,
+    title: string
+  ): void {
+    const key = normalizeScenarioKey(difficulty, title);
+    const existing = this.completedScenarios.get(subjectKey) ?? [];
+    if (existing.includes(key)) return;
+    const next = [...existing, key].slice(-200);
+    this.completedScenarios.set(subjectKey, next);
+    this.persistCompletedScenarios();
   }
 
   private async runWithLock<T>(key: string, fn: () => Promise<T> | T): Promise<T> {
@@ -1242,6 +1748,54 @@ export class LocalAtomicStore implements PersistenceStore {
     return this.recentTitles.slice(-limit);
   }
 
+  async saveValidatedPoolScenario(scenario: ValidatedPoolScenario): Promise<void> {
+    await this.runWithLock('fallback-pool:global', () => {
+      const key = normalizeScenarioKey(scenario.difficulty, scenario.title);
+      this.validatedPool.set(key, scenario);
+      if (this.validatedPool.size > 60) {
+        const sortedKeys = Array.from(this.validatedPool.entries())
+          .sort((a, b) => b[1].validatedAt.localeCompare(a[1].validatedAt))
+          .slice(60)
+          .map(([k]) => k);
+        for (const oldKey of sortedKeys) {
+          this.validatedPool.delete(oldKey);
+        }
+      }
+      this.persistValidatedPool();
+    });
+  }
+
+  async getValidatedPoolScenarios(
+    difficulty?: ChallengeDifficulty
+  ): Promise<ValidatedPoolScenario[]> {
+    const merged = new Map<string, ValidatedPoolScenario>();
+    for (const seed of SEED_FALLBACK_POOL_SCENARIOS) {
+      if (!difficulty || seed.difficulty === difficulty) {
+        merged.set(normalizeScenarioKey(seed.difficulty, seed.title), seed);
+      }
+    }
+    for (const [key, item] of this.validatedPool.entries()) {
+      if (!difficulty || item.difficulty === difficulty) {
+        merged.set(key, item);
+      }
+    }
+    return Array.from(merged.values());
+  }
+
+  async getCompletedScenarioKeys(subjectKey: string): Promise<string[]> {
+    return [...(this.completedScenarios.get(subjectKey) ?? [])];
+  }
+
+  async markScenarioCompleted(
+    subjectKey: string,
+    difficulty: ChallengeDifficulty,
+    title: string
+  ): Promise<void> {
+    await this.runWithLock(`completed:${subjectKey}`, () => {
+      this.recordCompletedScenarioSync(subjectKey, difficulty, title);
+    });
+  }
+
   async revealDynamicHint(
     sessionId: string,
     ownerType: 'user' | 'guest',
@@ -1381,25 +1935,51 @@ export class LocalAtomicStore implements PersistenceStore {
       const maxAttempts = session.maxAttempts ?? 3;
       const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
       const isFinal = Boolean(evaluation.correct) || attemptsRemaining === 0;
+      const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
       const subjectKey = `${ownerType}:${ownerId}`;
+
+      session.attemptsUsed = attemptsUsed;
+      session.maxAttempts = maxAttempts;
+      session.status = isFinal ? 'completed' : 'active';
+      session.gradingStartedAt = null;
+      session.gradingLockExpiresAt = null;
+      session.gradingLockId = null;
+
+      if (isReplay) {
+        // Replays are strictly unranked practice: never inflate dynamicStats or award ranked points.
+        session.cachedEvaluation = {
+          ...evaluation,
+          pointsAwarded: 0,
+          isReplay: true,
+          unrankedPractice: true,
+          attemptsUsed,
+          maxAttempts,
+          attemptsRemaining,
+          canRetry: !isFinal,
+          completed: isFinal,
+          gaveUp: false,
+          solutionBreakdown: isFinal
+            ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
+            : null,
+        };
+        this.persistSessions();
+        return true;
+      }
+
       const { nextStats, nextBestScorePercent } = applyDynamicStatsForEvaluation(
         this.dynamicStats.get(subjectKey),
         session,
         evaluation
       );
 
-      session.attemptsUsed = attemptsUsed;
-      session.maxAttempts = maxAttempts;
       session.bestPointsAwarded = Math.max(session.bestPointsAwarded ?? 0, evaluation.score);
       session.bestScorePercent = nextBestScorePercent;
       session.statsAttemptRecorded = true;
       session.statsSolvedRecorded = Boolean(session.statsSolvedRecorded || evaluation.correct);
-      session.status = isFinal ? 'completed' : 'active';
-      session.gradingStartedAt = null;
-      session.gradingLockExpiresAt = null;
-      session.gradingLockId = null;
       session.cachedEvaluation = {
         ...evaluation,
+        isReplay: false,
+        unrankedPractice: false,
         attemptsUsed,
         maxAttempts,
         attemptsRemaining,
@@ -1411,6 +1991,9 @@ export class LocalAtomicStore implements PersistenceStore {
           : null,
       };
       this.dynamicStats.set(subjectKey, nextStats);
+      if (isFinal) {
+        this.recordCompletedScenarioSync(subjectKey, session.difficulty, session.title);
+      }
       this.persistSessions();
       this.persistDynamicStats();
       return true;
@@ -1421,7 +2004,8 @@ export class LocalAtomicStore implements PersistenceStore {
     sessionId: string,
     ownerType: 'user' | 'guest',
     ownerId: string,
-    lockId: string
+    lockId: string,
+    options?: { countAsRetry?: boolean }
   ): Promise<boolean> {
     return this.runWithLock(`session:${sessionId}`, () => {
       const session = this.sessions.get(sessionId);
@@ -1434,11 +2018,14 @@ export class LocalAtomicStore implements PersistenceStore {
       ) {
         return false;
       }
-      session.status = 'failed';
+      const countAsRetry = options?.countAsRetry !== false;
+      session.status = countAsRetry ? 'failed' : 'active';
       session.gradingStartedAt = null;
       session.gradingLockExpiresAt = null;
       session.gradingLockId = null;
-      session.retryCount += 1;
+      if (countAsRetry) {
+        session.retryCount += 1;
+      }
       this.persistSessions();
       return true;
     });
@@ -1487,24 +2074,355 @@ export class LocalAtomicStore implements PersistenceStore {
         };
       }
 
+      const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
       const subjectKey = `${ownerType}:${ownerId}`;
-      const nextStats = applyDynamicStatsForSolutionView(
-        this.dynamicStats.get(subjectKey),
-        session,
-        nowMs
-      );
       session.status = 'completed';
       session.gaveUp = true;
-      session.statsAttemptRecorded = true;
       session.gradingStartedAt = null;
       session.gradingLockExpiresAt = null;
       session.gradingLockId = null;
       const evaluation = buildGiveUpEvaluation(session);
       session.cachedEvaluation = evaluation;
-      this.dynamicStats.set(subjectKey, nextStats);
+      if (!isReplay) {
+        const nextStats = applyDynamicStatsForSolutionView(
+          this.dynamicStats.get(subjectKey),
+          session,
+          nowMs
+        );
+        session.statsAttemptRecorded = true;
+        this.dynamicStats.set(subjectKey, nextStats);
+        this.recordCompletedScenarioSync(subjectKey, session.difficulty, session.title);
+        this.persistDynamicStats();
+      }
       this.persistSessions();
-      this.persistDynamicStats();
       return { status: 'ok', evaluation };
+    });
+  }
+
+  async getDynamicSessionById(
+    sessionId: string,
+    ownerType: 'user' | 'guest',
+    ownerId: string,
+    nowMs = Date.now()
+  ): Promise<DynamicChallengeSession | null> {
+    return this.runWithLock(`session:${sessionId}`, () => {
+      const session = this.sessions.get(sessionId);
+      if (!session) return null;
+      if (session.expiresAt <= nowMs) {
+        this.sessions.delete(sessionId);
+        this.persistSessions();
+        return null;
+      }
+      if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
+        return null;
+      }
+      return { ...session };
+    });
+  }
+
+  async saveGeneratedChallengeToLibrary(params: {
+    uid: string;
+    scenario: SavedScenarioRecord;
+    maxAttempts: number;
+    maxSavedPerUser: number;
+    initialSessionId: string;
+  }): Promise<{
+    saved: boolean;
+    libraryFull?: boolean;
+    count: number;
+    limit: number;
+    entry?: UserSavedChallengeEntry;
+  }> {
+    return this.runWithLock(`library:${params.uid}`, () => {
+      const userEntries = Array.from(this.userSavedChallenges.values()).filter(
+        (e) => e.uid === params.uid
+      );
+      const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+      const alreadyExists = this.userSavedChallenges.has(entryId);
+      if (!alreadyExists && userEntries.length >= params.maxSavedPerUser) {
+        return {
+          saved: false,
+          libraryFull: true,
+          count: userEntries.length,
+          limit: params.maxSavedPerUser,
+        };
+      }
+
+      const nowIso = new Date().toISOString();
+      const entry: UserSavedChallengeEntry = {
+        entryId,
+        challengeId: params.scenario.challengeId,
+        uid: params.uid,
+        incidentId: params.scenario.incidentId,
+        title: params.scenario.title,
+        domain: params.scenario.domain,
+        difficulty: params.scenario.difficulty,
+        severity: params.scenario.severity,
+        environment: params.scenario.environment,
+        maxScore: params.scenario.maxScore,
+        source: params.scenario.source,
+        version: params.scenario.version,
+        generatedAt: params.scenario.generatedAt,
+        status: 'unfinished',
+        solved: false,
+        gaveUp: false,
+        solutionUnlocked: false,
+        bestScore: 0,
+        bestScorePercent: 0,
+        attemptsCount: 0,
+        maxAttempts: params.maxAttempts,
+        replayCount: 0,
+        hintsRevealed: 0,
+        favorite: false,
+        lastPlayedAt: nowIso,
+        completedAt: null,
+        activeSessionId: params.initialSessionId,
+        draftState: null,
+        latestEvaluation: null,
+        lastSubmittedAnswer: null,
+      };
+
+      this.savedScenarios.set(params.scenario.challengeId, { ...params.scenario });
+      this.userSavedChallenges.set(entryId, entry);
+      this.persistSavedScenarios();
+      this.persistUserSavedChallenges();
+
+      return {
+        saved: true,
+        count: alreadyExists ? userEntries.length : userEntries.length + 1,
+        limit: params.maxSavedPerUser,
+        entry: { ...entry },
+      };
+    });
+  }
+
+  async listUserSavedChallenges(
+    uid: string,
+    query: SavedLibraryQuery,
+    limitCap: number
+  ): Promise<SavedLibraryPageResult> {
+    return this.runWithLock(`library:${uid}`, () => {
+      const userEntries = Array.from(this.userSavedChallenges.values()).filter(
+        (e) => e.uid === uid
+      );
+      return filterAndPaginateSavedChallenges(userEntries, query, limitCap);
+    });
+  }
+
+  async getSavedChallengeForOwner(
+    uid: string,
+    challengeId: string
+  ): Promise<{
+    status: 'ok' | 'not_found' | 'forbidden';
+    scenario?: SavedScenarioRecord;
+    entry?: UserSavedChallengeEntry;
+    attempts?: SavedChallengeAttemptRecord[];
+  }> {
+    return this.runWithLock(`library:${uid}`, () => {
+      const scenario = this.savedScenarios.get(challengeId);
+      if (!scenario) {
+        return { status: 'not_found' };
+      }
+      if (scenario.ownerUid !== uid) {
+        return { status: 'forbidden' };
+      }
+      const entryId = buildUserEntryId(uid, challengeId);
+      const entry = this.userSavedChallenges.get(entryId);
+      if (!entry) {
+        return { status: 'not_found' };
+      }
+      const attempts = [...(this.challengeAttempts.get(entryId) ?? [])].sort((a, b) =>
+        a.createdAt.localeCompare(b.createdAt)
+      );
+      return {
+        status: 'ok',
+        scenario: { ...scenario },
+        entry: { ...entry },
+        attempts,
+      };
+    });
+  }
+
+  async saveChallengeDraft(
+    uid: string,
+    challengeId: string,
+    draft: SavedInvestigationDraft
+  ): Promise<'ok' | 'not_found' | 'forbidden'> {
+    return this.runWithLock(`library:${uid}`, () => {
+      const scenario = this.savedScenarios.get(challengeId);
+      if (!scenario) return 'not_found';
+      if (scenario.ownerUid !== uid) return 'forbidden';
+      const entryId = buildUserEntryId(uid, challengeId);
+      const entry = this.userSavedChallenges.get(entryId);
+      if (!entry) return 'not_found';
+      entry.draftState = { ...draft, updatedAt: new Date().toISOString() };
+      entry.lastPlayedAt = new Date().toISOString();
+      this.userSavedChallenges.set(entryId, entry);
+      this.persistUserSavedChallenges();
+      return 'ok';
+    });
+  }
+
+  async setChallengeFavorite(
+    uid: string,
+    challengeId: string,
+    favorite: boolean
+  ): Promise<{ status: 'ok' | 'not_found' | 'forbidden'; entry?: UserSavedChallengeEntry }> {
+    return this.runWithLock(`library:${uid}`, () => {
+      const scenario = this.savedScenarios.get(challengeId);
+      if (!scenario) return { status: 'not_found' };
+      if (scenario.ownerUid !== uid) return { status: 'forbidden' };
+      const entryId = buildUserEntryId(uid, challengeId);
+      const entry = this.userSavedChallenges.get(entryId);
+      if (!entry) return { status: 'not_found' };
+      entry.favorite = favorite;
+      this.userSavedChallenges.set(entryId, entry);
+      this.persistUserSavedChallenges();
+      return { status: 'ok', entry: { ...entry } };
+    });
+  }
+
+  async deleteSavedChallenge(
+    uid: string,
+    challengeId: string
+  ): Promise<'ok' | 'not_found' | 'forbidden'> {
+    return this.runWithLock(`library:${uid}`, () => {
+      const scenario = this.savedScenarios.get(challengeId);
+      const entryId = buildUserEntryId(uid, challengeId);
+      const entry = this.userSavedChallenges.get(entryId);
+      if (scenario && scenario.ownerUid !== uid) {
+        return 'forbidden';
+      }
+      if (!scenario && !entry) {
+        return 'not_found';
+      }
+      this.userSavedChallenges.delete(entryId);
+      if (scenario && scenario.ownerUid === uid) {
+        this.savedScenarios.delete(challengeId);
+      }
+      this.challengeAttempts.delete(entryId);
+      this.persistUserSavedChallenges();
+      this.persistSavedScenarios();
+      this.persistChallengeAttempts();
+      return 'ok';
+    });
+  }
+
+  async recordSavedChallengeHintReveal(
+    uid: string,
+    challengeId: string,
+    hintsRevealed: number
+  ): Promise<void> {
+    await this.runWithLock(`library:${uid}`, () => {
+      const entryId = buildUserEntryId(uid, challengeId);
+      const entry = this.userSavedChallenges.get(entryId);
+      if (!entry || entry.uid !== uid) return;
+      entry.hintsRevealed = Math.max(entry.hintsRevealed, hintsRevealed);
+      entry.lastPlayedAt = new Date().toISOString();
+      this.userSavedChallenges.set(entryId, entry);
+      this.persistUserSavedChallenges();
+    });
+  }
+
+  async recordSavedChallengeAttempt(params: {
+    uid: string;
+    challengeId: string;
+    sessionId: string;
+    runMode: DynamicRunMode;
+    attemptNumber: number;
+    submittedAnswer: string;
+    evaluation: DynamicEvaluationPayload;
+    isFinal: boolean;
+    gaveUp?: boolean;
+  }): Promise<void> {
+    await this.runWithLock(`library:${params.uid}`, () => {
+      const entryId = buildUserEntryId(params.uid, params.challengeId);
+      const entry = this.userSavedChallenges.get(entryId);
+      if (!entry || entry.uid !== params.uid) return;
+
+      const nowIso = new Date().toISOString();
+      const attemptRecord: SavedChallengeAttemptRecord = {
+        attemptId: crypto.randomUUID(),
+        challengeId: params.challengeId,
+        sessionId: params.sessionId,
+        uid: params.uid,
+        runMode: params.runMode,
+        attemptNumber: params.attemptNumber,
+        submittedAnswer: params.submittedAnswer,
+        evaluation: { ...params.evaluation },
+        createdAt: nowIso,
+      };
+      const existingAttempts = this.challengeAttempts.get(entryId) ?? [];
+      existingAttempts.push(attemptRecord);
+      this.challengeAttempts.set(entryId, existingAttempts.slice(-50));
+
+      entry.lastPlayedAt = nowIso;
+
+      // Primary runs update canonical progress, ranked bestScore, and completion status.
+      // Replays strictly preserve original ranked scores and completion metadata.
+      if (params.runMode === 'primary') {
+        if (!params.gaveUp) {
+          entry.attemptsCount = Math.max(entry.attemptsCount, params.attemptNumber);
+          entry.bestScore = Math.max(entry.bestScore, params.evaluation.score);
+          const scorePercent =
+            typeof params.evaluation.scorePercent === 'number'
+              ? Math.min(100, Math.max(0, Math.round(params.evaluation.scorePercent)))
+              : params.evaluation.correct
+              ? 100
+              : 0;
+          entry.bestScorePercent = Math.max(entry.bestScorePercent, scorePercent);
+          entry.lastSubmittedAnswer = params.submittedAnswer;
+        }
+        entry.latestEvaluation = { ...params.evaluation };
+        if (params.evaluation.correct) {
+          entry.solved = true;
+        }
+        if (params.gaveUp) {
+          entry.gaveUp = true;
+        }
+        if (params.isFinal || params.gaveUp) {
+          entry.status = 'completed';
+          entry.solutionUnlocked = true;
+          entry.completedAt = entry.completedAt ?? nowIso;
+        }
+      }
+
+      this.userSavedChallenges.set(entryId, entry);
+      this.persistUserSavedChallenges();
+      this.persistChallengeAttempts();
+    });
+  }
+
+  async recordSavedChallengeReplayStart(
+    uid: string,
+    challengeId: string,
+    sessionId: string
+  ): Promise<void> {
+    await this.runWithLock(`library:${uid}`, () => {
+      const entryId = buildUserEntryId(uid, challengeId);
+      const entry = this.userSavedChallenges.get(entryId);
+      if (!entry || entry.uid !== uid) return;
+      entry.replayCount = (entry.replayCount ?? 0) + 1;
+      entry.lastPlayedAt = new Date().toISOString();
+      entry.activeSessionId = sessionId;
+      this.userSavedChallenges.set(entryId, entry);
+      this.persistUserSavedChallenges();
+    });
+  }
+
+  async recordSavedChallengeSessionLink(
+    uid: string,
+    challengeId: string,
+    sessionId: string
+  ): Promise<void> {
+    await this.runWithLock(`library:${uid}`, () => {
+      const entryId = buildUserEntryId(uid, challengeId);
+      const entry = this.userSavedChallenges.get(entryId);
+      if (!entry || entry.uid !== uid) return;
+      entry.activeSessionId = sessionId;
+      entry.lastPlayedAt = new Date().toISOString();
+      this.userSavedChallenges.set(entryId, entry);
+      this.persistUserSavedChallenges();
     });
   }
 
@@ -1967,6 +2885,11 @@ export class LocalAtomicStore implements PersistenceStore {
     this.persistDynamicStats();
     this.persistUsers();
     this.persistLeaderboard();
+    this.persistValidatedPool();
+    this.persistCompletedScenarios();
+    this.persistSavedScenarios();
+    this.persistUserSavedChallenges();
+    this.persistChallengeAttempts();
   }
 }
 
@@ -1981,7 +2904,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
   }
 
   const { getApp, getApps, initializeApp } = await import('firebase-admin/app');
-  const { getFirestore } = await import('firebase-admin/firestore');
+  const { FieldValue, getFirestore } = await import('firebase-admin/firestore');
   const app = getApps().length
     ? getApp()
     : initializeApp({ projectId: config.firebaseProjectId || undefined });
@@ -2411,6 +3334,75 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         .map((d) => d.title as string)
         .slice(0, limit);
     },
+    async saveValidatedPoolScenario(scenario) {
+      const key = normalizeScenarioKey(scenario.difficulty, scenario.title);
+      const docId = crypto.createHash('sha256').update(key).digest('hex');
+      try {
+        await db.collection('validatedFallbackPool').doc(docId).set(scenario, { merge: true });
+      } catch {
+        // Non-fatal: seed fallback pool remains available
+      }
+    },
+    async getValidatedPoolScenarios(difficulty) {
+      const merged = new Map<string, ValidatedPoolScenario>();
+      for (const seed of SEED_FALLBACK_POOL_SCENARIOS) {
+        if (!difficulty || seed.difficulty === difficulty) {
+          merged.set(normalizeScenarioKey(seed.difficulty, seed.title), seed);
+        }
+      }
+      try {
+        let query: FirebaseFirestore.Query = db.collection('validatedFallbackPool');
+        if (difficulty) {
+          query = query.where('difficulty', '==', difficulty);
+        }
+        const snap = await query.limit(40).get();
+        for (const doc of snap.docs) {
+          const item = doc.data() as Partial<ValidatedPoolScenario>;
+          if (item && typeof item.title === 'string' && typeof item.difficulty === 'string') {
+            merged.set(
+              normalizeScenarioKey(item.difficulty as ChallengeDifficulty, item.title),
+              item as ValidatedPoolScenario
+            );
+          }
+        }
+      } catch {
+        // Fall back to curated seed scenarios if Firestore query fails
+      }
+      return Array.from(merged.values());
+    },
+    async getCompletedScenarioKeys(subjectKey) {
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      try {
+        const snap = await db.collection('completedDynamicScenarios').doc(docId).get();
+        if (!snap.exists) return [];
+        const data = snap.data() as { keys?: unknown };
+        return Array.isArray(data.keys)
+          ? data.keys.filter((k): k is string => typeof k === 'string')
+          : [];
+      } catch {
+        return [];
+      }
+    },
+    async markScenarioCompleted(subjectKey, difficulty, title) {
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const key = normalizeScenarioKey(difficulty, title);
+      const ref = db.collection('completedDynamicScenarios').doc(docId);
+      try {
+        await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const existing = snap.exists && Array.isArray(snap.data()?.keys)
+            ? (snap.data()?.keys as string[])
+            : [];
+          if (existing.includes(key)) return;
+          tx.set(ref, {
+            keys: [...existing, key].slice(-200),
+            updatedAt: new Date().toISOString(),
+          });
+        });
+      } catch {
+        // Non-fatal
+      }
+    },
     async revealDynamicHint(sessionId, ownerType, ownerId) {
       const ref = db.collection('dynamicSessions').doc(sessionId);
       return db.runTransaction(async (tx) => {
@@ -2545,19 +3537,51 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ) {
           return false;
         }
+        const attemptsUsed = (session.attemptsUsed ?? 0) + 1;
+        const maxAttempts = session.maxAttempts ?? 3;
+        const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
+        const isFinal = Boolean(evaluation.correct) || attemptsRemaining === 0;
+        const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
+
+        if (isReplay) {
+          const cachedEvaluation: DynamicEvaluationPayload = {
+            ...evaluation,
+            pointsAwarded: 0,
+            isReplay: true,
+            unrankedPractice: true,
+            attemptsUsed,
+            maxAttempts,
+            attemptsRemaining,
+            canRetry: !isFinal,
+            completed: isFinal,
+            gaveUp: false,
+            solutionBreakdown: isFinal
+              ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
+              : null,
+          };
+          tx.update(ref, {
+            status: isFinal ? 'completed' : 'active',
+            attemptsUsed,
+            maxAttempts,
+            gradingStartedAt: null,
+            gradingLockExpiresAt: null,
+            gradingLockId: null,
+            cachedEvaluation,
+          });
+          return true;
+        }
+
         const prevStats = statsSnap.exists ? (statsSnap.data() as DynamicChallengeStats) : undefined;
         const { nextStats, nextBestScorePercent } = applyDynamicStatsForEvaluation(
           prevStats,
           session,
           evaluation
         );
-        const attemptsUsed = (session.attemptsUsed ?? 0) + 1;
-        const maxAttempts = session.maxAttempts ?? 3;
-        const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
-        const isFinal = Boolean(evaluation.correct) || attemptsRemaining === 0;
         const bestPointsAwarded = Math.max(session.bestPointsAwarded ?? 0, evaluation.score);
         const cachedEvaluation: DynamicEvaluationPayload = {
           ...evaluation,
+          isReplay: false,
+          unrankedPractice: false,
           attemptsUsed,
           maxAttempts,
           attemptsRemaining,
@@ -2582,10 +3606,22 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           cachedEvaluation,
         });
         tx.set(statsRef, nextStats);
+        if (isFinal) {
+          const completedRef = db.collection('completedDynamicScenarios').doc(statsDocId);
+          const key = normalizeScenarioKey(session.difficulty, session.title);
+          tx.set(
+            completedRef,
+            {
+              keys: FieldValue.arrayUnion(key),
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        }
         return true;
       });
     },
-    async failSessionGrading(sessionId, ownerType, ownerId, lockId) {
+    async failSessionGrading(sessionId, ownerType, ownerId, lockId, options) {
       const ref = db.collection('dynamicSessions').doc(sessionId);
       return db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
@@ -2599,12 +3635,13 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ) {
           return false;
         }
+        const countAsRetry = options?.countAsRetry !== false;
         tx.update(ref, {
-          status: 'failed',
+          status: countAsRetry ? 'failed' : 'active',
           gradingStartedAt: null,
           gradingLockExpiresAt: null,
           gradingLockId: null,
-          retryCount: (session.retryCount ?? 0) + 1,
+          retryCount: countAsRetry ? (session.retryCount ?? 0) + 1 : (session.retryCount ?? 0),
         });
         return true;
       });
@@ -2643,21 +3680,295 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             },
           };
         }
-        const prevStats = statsSnap.exists ? (statsSnap.data() as DynamicChallengeStats) : undefined;
-        const nextStats = applyDynamicStatsForSolutionView(prevStats, session, nowMs);
+        const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
         const evaluation = buildGiveUpEvaluation(session);
         tx.update(ref, {
           status: 'completed',
           gaveUp: true,
-          statsAttemptRecorded: true,
+          statsAttemptRecorded: isReplay ? session.statsAttemptRecorded ?? false : true,
           gradingStartedAt: null,
           gradingLockExpiresAt: null,
           gradingLockId: null,
           cachedEvaluation: evaluation,
         });
-        tx.set(statsRef, nextStats);
+        if (!isReplay) {
+          const prevStats = statsSnap.exists ? (statsSnap.data() as DynamicChallengeStats) : undefined;
+          const nextStats = applyDynamicStatsForSolutionView(prevStats, session, nowMs);
+          tx.set(statsRef, nextStats);
+          const completedRef = db.collection('completedDynamicScenarios').doc(statsDocId);
+          const key = normalizeScenarioKey(session.difficulty, session.title);
+          tx.set(
+            completedRef,
+            {
+              keys: FieldValue.arrayUnion(key),
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        }
         return { status: 'ok', evaluation };
       });
+    },
+    async getDynamicSessionById(sessionId, ownerType, ownerId, nowMs = Date.now()) {
+      const ref = db.collection('dynamicSessions').doc(sessionId);
+      const snap = await ref.get();
+      if (!snap.exists) return null;
+      const session = snap.data() as DynamicChallengeSession;
+      if (session.expiresAt <= nowMs) {
+        await ref.delete().catch(() => undefined);
+        return null;
+      }
+      if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
+        return null;
+      }
+      return session;
+    },
+    async saveGeneratedChallengeToLibrary({
+      uid,
+      scenario,
+      maxAttempts,
+      maxSavedPerUser,
+      initialSessionId,
+    }) {
+      const existingSnap = await db
+        .collection('userSavedChallenges')
+        .where('uid', '==', uid)
+        .get();
+      const entryId = buildUserEntryId(uid, scenario.challengeId);
+      const alreadyExists = existingSnap.docs.some((d) => d.id === entryId);
+      if (!alreadyExists && existingSnap.size >= maxSavedPerUser) {
+        return {
+          saved: false,
+          libraryFull: true,
+          count: existingSnap.size,
+          limit: maxSavedPerUser,
+        };
+      }
+      const nowIso = new Date().toISOString();
+      const entry: UserSavedChallengeEntry = {
+        entryId,
+        challengeId: scenario.challengeId,
+        uid,
+        incidentId: scenario.incidentId,
+        title: scenario.title,
+        domain: scenario.domain,
+        difficulty: scenario.difficulty,
+        severity: scenario.severity,
+        environment: scenario.environment,
+        maxScore: scenario.maxScore,
+        source: scenario.source,
+        version: scenario.version,
+        generatedAt: scenario.generatedAt,
+        status: 'unfinished',
+        solved: false,
+        gaveUp: false,
+        solutionUnlocked: false,
+        bestScore: 0,
+        bestScorePercent: 0,
+        attemptsCount: 0,
+        maxAttempts,
+        replayCount: 0,
+        hintsRevealed: 0,
+        favorite: false,
+        lastPlayedAt: nowIso,
+        completedAt: null,
+        activeSessionId: initialSessionId,
+        draftState: null,
+        latestEvaluation: null,
+        lastSubmittedAnswer: null,
+      };
+      const batch = db.batch();
+      batch.set(db.collection('savedScenarios').doc(scenario.challengeId), scenario);
+      batch.set(db.collection('userSavedChallenges').doc(entryId), entry);
+      await batch.commit();
+      return {
+        saved: true,
+        count: alreadyExists ? existingSnap.size : existingSnap.size + 1,
+        limit: maxSavedPerUser,
+        entry,
+      };
+    },
+    async listUserSavedChallenges(uid, query, limitCap) {
+      const snap = await db.collection('userSavedChallenges').where('uid', '==', uid).get();
+      const entries = snap.docs.map((d) => d.data() as UserSavedChallengeEntry);
+      return filterAndPaginateSavedChallenges(entries, query, limitCap);
+    },
+    async getSavedChallengeForOwner(uid, challengeId) {
+      const [scenarioSnap, entrySnap] = await Promise.all([
+        db.collection('savedScenarios').doc(challengeId).get(),
+        db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId)).get(),
+      ]);
+      if (!scenarioSnap.exists) {
+        return { status: 'not_found' };
+      }
+      const scenario = scenarioSnap.data() as SavedScenarioRecord;
+      if (scenario.ownerUid !== uid) {
+        return { status: 'forbidden' };
+      }
+      if (!entrySnap.exists) {
+        return { status: 'not_found' };
+      }
+      const attemptsSnap = await db
+        .collection('dynamicChallengeAttempts')
+        .where('uid', '==', uid)
+        .where('challengeId', '==', challengeId)
+        .get();
+      const attempts = attemptsSnap.docs
+        .map((d) => d.data() as SavedChallengeAttemptRecord)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      return {
+        status: 'ok',
+        scenario,
+        entry: entrySnap.data() as UserSavedChallengeEntry,
+        attempts,
+      };
+    },
+    async saveChallengeDraft(uid, challengeId, draft) {
+      const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
+      if (!scenarioSnap.exists) return 'not_found';
+      const scenario = scenarioSnap.data() as SavedScenarioRecord;
+      if (scenario.ownerUid !== uid) return 'forbidden';
+      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      const entrySnap = await entryRef.get();
+      if (!entrySnap.exists) return 'not_found';
+      const nowIso = new Date().toISOString();
+      await entryRef.update({
+        draftState: { ...draft, updatedAt: nowIso },
+        lastPlayedAt: nowIso,
+      });
+      return 'ok';
+    },
+    async setChallengeFavorite(uid, challengeId, favorite) {
+      const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
+      if (!scenarioSnap.exists) return { status: 'not_found' };
+      const scenario = scenarioSnap.data() as SavedScenarioRecord;
+      if (scenario.ownerUid !== uid) return { status: 'forbidden' };
+      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      const entrySnap = await entryRef.get();
+      if (!entrySnap.exists) return { status: 'not_found' };
+      await entryRef.update({ favorite });
+      const updated = { ...(entrySnap.data() as UserSavedChallengeEntry), favorite };
+      return { status: 'ok', entry: updated };
+    },
+    async deleteSavedChallenge(uid, challengeId) {
+      const scenarioRef = db.collection('savedScenarios').doc(challengeId);
+      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      const [scenarioSnap, entrySnap] = await Promise.all([scenarioRef.get(), entryRef.get()]);
+      if (scenarioSnap.exists) {
+        const scenario = scenarioSnap.data() as SavedScenarioRecord;
+        if (scenario.ownerUid !== uid) return 'forbidden';
+      }
+      if (!scenarioSnap.exists && !entrySnap.exists) {
+        return 'not_found';
+      }
+      const attemptsSnap = await db
+        .collection('dynamicChallengeAttempts')
+        .where('uid', '==', uid)
+        .where('challengeId', '==', challengeId)
+        .get();
+      const batch = db.batch();
+      if (entrySnap.exists) batch.delete(entryRef);
+      if (scenarioSnap.exists) batch.delete(scenarioRef);
+      for (const doc of attemptsSnap.docs) {
+        batch.delete(doc.ref);
+      }
+      await batch.commit();
+      return 'ok';
+    },
+    async recordSavedChallengeHintReveal(uid, challengeId, hintsRevealed) {
+      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(entryRef);
+        if (!snap.exists) return;
+        const entry = snap.data() as UserSavedChallengeEntry;
+        if (entry.uid !== uid) return;
+        tx.update(entryRef, {
+          hintsRevealed: Math.max(entry.hintsRevealed ?? 0, hintsRevealed),
+          lastPlayedAt: new Date().toISOString(),
+        });
+      });
+    },
+    async recordSavedChallengeAttempt(params) {
+      const entryRef = db
+        .collection('userSavedChallenges')
+        .doc(buildUserEntryId(params.uid, params.challengeId));
+      const attemptId = crypto.randomUUID();
+      const attemptRef = db.collection('dynamicChallengeAttempts').doc(attemptId);
+      const nowIso = new Date().toISOString();
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(entryRef);
+        if (!snap.exists) return;
+        const entry = snap.data() as UserSavedChallengeEntry;
+        if (entry.uid !== params.uid) return;
+
+        const attemptRecord: SavedChallengeAttemptRecord = {
+          attemptId,
+          challengeId: params.challengeId,
+          sessionId: params.sessionId,
+          uid: params.uid,
+          runMode: params.runMode,
+          attemptNumber: params.attemptNumber,
+          submittedAnswer: params.submittedAnswer,
+          evaluation: { ...params.evaluation },
+          createdAt: nowIso,
+        };
+        tx.set(attemptRef, attemptRecord);
+
+        const updates: Partial<UserSavedChallengeEntry> = {
+          lastPlayedAt: nowIso,
+        };
+
+        if (params.runMode === 'primary') {
+          if (!params.gaveUp) {
+            updates.attemptsCount = Math.max(entry.attemptsCount ?? 0, params.attemptNumber);
+            updates.bestScore = Math.max(entry.bestScore ?? 0, params.evaluation.score);
+            const scorePercent =
+              typeof params.evaluation.scorePercent === 'number'
+                ? Math.min(100, Math.max(0, Math.round(params.evaluation.scorePercent)))
+                : params.evaluation.correct
+                ? 100
+                : 0;
+            updates.bestScorePercent = Math.max(entry.bestScorePercent ?? 0, scorePercent);
+            updates.lastSubmittedAnswer = params.submittedAnswer;
+          }
+          updates.latestEvaluation = { ...params.evaluation };
+          if (params.evaluation.correct) {
+            updates.solved = true;
+          }
+          if (params.gaveUp) {
+            updates.gaveUp = true;
+          }
+          if (params.isFinal || params.gaveUp) {
+            updates.status = 'completed';
+            updates.solutionUnlocked = true;
+            updates.completedAt = entry.completedAt ?? nowIso;
+          }
+        }
+        tx.update(entryRef, updates);
+      });
+    },
+    async recordSavedChallengeReplayStart(uid, challengeId, sessionId) {
+      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(entryRef);
+        if (!snap.exists) return;
+        const entry = snap.data() as UserSavedChallengeEntry;
+        if (entry.uid !== uid) return;
+        tx.update(entryRef, {
+          replayCount: (entry.replayCount ?? 0) + 1,
+          activeSessionId: sessionId,
+          lastPlayedAt: new Date().toISOString(),
+        });
+      });
+    },
+    async recordSavedChallengeSessionLink(uid, challengeId, sessionId) {
+      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      await entryRef
+        .update({
+          activeSessionId: sessionId,
+          lastPlayedAt: new Date().toISOString(),
+        })
+        .catch(() => undefined);
     },
     async startCampaignSession({
       uid,

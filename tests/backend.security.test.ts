@@ -165,7 +165,11 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
       .send({ difficulty: 'Easy' });
 
     expect(res.status).toBe(503);
-    expect(res.body.error).toContain('GEMINI_API_KEY');
+    expect(res.body.error).toBe(
+      'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.'
+    );
+    expect(res.body.errorCode).toBe('auth_error');
+    expect(res.body.error).not.toContain('GEMINI_API_KEY');
     expect(res.body.stack).toBeUndefined();
   });
 

@@ -7,6 +7,13 @@ import type {
   DynamicSolutionBreakdown,
   EvaluationResultStatus,
   GenerateDynamicChallengeRequest,
+  ReplayChallengeResponse,
+  ResumeChallengeResponse,
+  ReviewChallengeResponse,
+  SavedChallengeLibraryQuery,
+  SavedChallengeLibraryResponse,
+  SavedChallengeSummary,
+  SavedInvestigationDraft,
   SubmitDynamicChallengeRequest,
 } from '../types/game';
 
@@ -130,6 +137,8 @@ function normalizeEvaluationResponse(data: DynamicChallengeEvaluation): DynamicC
     canRetry,
     completed,
     gaveUp: Boolean(data.gaveUp),
+    isReplay: Boolean(data.isReplay),
+    unrankedPractice: Boolean(data.unrankedPractice),
     solutionBreakdown: normalizeSolutionBreakdown(data.solutionBreakdown),
     alreadySubmitted: Boolean(data.alreadySubmitted),
     dynamicStats: normalizeDynamicStats(data.dynamicStats),
@@ -221,6 +230,9 @@ export function recordLocalDynamicStats(
   evaluation: DynamicChallengeEvaluation
 ): DynamicChallengeStats {
   const ledger = readDynamicLedger();
+  if (evaluation.isReplay || evaluation.unrankedPractice) {
+    return summarizeDynamicLedger(ledger);
+  }
   const prev = ledger[evaluation.sessionId] ?? {
     attempted: false,
     solved: false,
@@ -279,39 +291,60 @@ export async function fetchAccountEntitlements(
   return data;
 }
 
+export const CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE =
+  'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.';
+
+export class GenerateChallengeError extends Error {
+  public readonly status: number;
+  public readonly errorCode?: string;
+  public readonly retryable: boolean;
+  public readonly fallbackAvailable: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      errorCode?: string;
+      retryable?: boolean;
+      fallbackAvailable?: boolean;
+    }
+  ) {
+    super(message);
+    this.name = 'GenerateChallengeError';
+    this.status = options.status;
+    this.errorCode = options.errorCode;
+    this.retryable = Boolean(options.retryable);
+    this.fallbackAvailable = Boolean(options.fallbackAvailable);
+  }
+}
+
 export async function generateDynamicChallenge(
   payload: GenerateDynamicChallengeRequest,
   idToken?: string | null
 ): Promise<DynamicChallengePublic> {
-  let response: Response;
-  let data: DynamicChallengePublic & { error?: string; retryable?: boolean };
+  const response = await fetch('/api/dynamic-challenges/generate', {
+    method: 'POST',
+    headers: buildHeaders(idToken),
+    body: JSON.stringify(payload),
+  });
 
-  for (let attempt = 0; ; attempt++) {
-    response = await fetch('/api/dynamic-challenges/generate', {
-      method: 'POST',
-      headers: buildHeaders(idToken),
-      body: JSON.stringify(payload),
-    });
-
-    data = (await response.json().catch(() => ({}))) as DynamicChallengePublic & {
-      error?: string;
-      retryable?: boolean;
-    };
-
-    const canAutoRetry =
-      attempt === 0 &&
-      (response.status === 502 || response.status === 503) &&
-      data.retryable === true;
-
-    if (!canAutoRetry) {
-      break;
-    }
-
-    await new Promise((resolve) => setTimeout(resolve, 2_000));
-  }
+  const data = (await response.json().catch(() => ({}))) as DynamicChallengePublic & {
+    error?: string;
+    errorCode?: string;
+    retryable?: boolean;
+    fallbackAvailable?: boolean;
+  };
 
   if (!response.ok) {
-    throw new Error(data.error || `Failed to generate challenge (${response.status}).`);
+    throw new GenerateChallengeError(
+      data.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+      {
+        status: response.status,
+        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
+        retryable: Boolean(data.retryable),
+        fallbackAvailable: Boolean(data.fallbackAvailable),
+      }
+    );
   }
 
   const maxAttempts = typeof data.maxAttempts === 'number' ? data.maxAttempts : 3;
@@ -331,6 +364,8 @@ export async function generateDynamicChallenge(
       typeof data.attemptsRemaining === 'number'
         ? data.attemptsRemaining
         : Math.max(0, maxAttempts - attemptsUsed),
+    servedFromFallbackPool: Boolean(data.servedFromFallbackPool),
+    isOfflinePractice: Boolean(data.isOfflinePractice ?? data.servedFromFallbackPool),
   };
 }
 
@@ -402,4 +437,235 @@ export async function giveUpDynamicChallenge(
   }
 
   return normalizeEvaluationResponse(data);
+}
+
+function normalizeChallengePublic(data: DynamicChallengePublic): DynamicChallengePublic {
+  const maxAttempts = typeof data.maxAttempts === 'number' ? data.maxAttempts : 3;
+  const attemptsUsed = typeof data.attemptsUsed === 'number' ? data.attemptsUsed : 0;
+  return {
+    ...data,
+    evidence: Array.isArray(data.evidence) ? data.evidence : [],
+    hintsTotal: typeof data.hintsTotal === 'number' ? data.hintsTotal : 3,
+    hintsRevealed: typeof data.hintsRevealed === 'number' ? data.hintsRevealed : 0,
+    revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : [],
+    hintPenaltyPerHint: typeof data.hintPenaltyPerHint === 'number' ? data.hintPenaltyPerHint : 75,
+    maxScore: typeof data.maxScore === 'number' ? data.maxScore : 1000,
+    attemptsUsed,
+    maxAttempts,
+    attemptsRemaining:
+      typeof data.attemptsRemaining === 'number'
+        ? data.attemptsRemaining
+        : Math.max(0, maxAttempts - attemptsUsed),
+    servedFromFallbackPool: Boolean(data.servedFromFallbackPool),
+    isOfflinePractice: Boolean(data.isOfflinePractice ?? data.servedFromFallbackPool),
+    isReplay: Boolean(data.isReplay),
+    unrankedPractice: Boolean(data.unrankedPractice ?? data.isReplay),
+  };
+}
+
+export async function fetchChallengeLibrary(
+  query: SavedChallengeLibraryQuery,
+  idToken: string
+): Promise<SavedChallengeLibraryResponse> {
+  const params = new URLSearchParams();
+  if (query.q && query.q.trim()) params.set('q', query.q.trim());
+  if (query.domain && query.domain !== 'all' && query.domain !== 'Any') {
+    params.set('domain', query.domain);
+  }
+  if (query.difficulty && query.difficulty !== 'all') params.set('difficulty', query.difficulty);
+  if (query.status && query.status !== 'all') params.set('status', query.status);
+  if (query.favoriteOnly) params.set('favorite', 'true');
+  if (query.dateRange && query.dateRange !== 'all') params.set('dateRange', query.dateRange);
+  if (query.sortBy) params.set('sortBy', query.sortBy);
+  if (query.sortOrder) params.set('sortOrder', query.sortOrder);
+  if (query.page) params.set('page', String(query.page));
+  if (query.pageSize) params.set('pageSize', String(query.pageSize));
+
+  const qs = params.toString();
+  const response = await fetch(`/api/dynamic-challenges/library${qs ? `?${qs}` : ''}`, {
+    headers: { Authorization: `Bearer ${idToken}` },
+  });
+  const data = (await response.json().catch(() => ({}))) as SavedChallengeLibraryResponse & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to load saved challenges (${response.status}).`);
+  }
+  const items = Array.isArray(data.items) ? data.items : [];
+  const rawSummary = data.summary && typeof data.summary === 'object' ? data.summary : null;
+  return {
+    items,
+    totalFiltered: typeof data.totalFiltered === 'number' ? data.totalFiltered : items.length,
+    page: typeof data.page === 'number' ? data.page : 1,
+    pageSize: typeof data.pageSize === 'number' ? data.pageSize : 12,
+    totalPages: typeof data.totalPages === 'number' ? data.totalPages : 1,
+    summary: {
+      total: typeof rawSummary?.total === 'number' ? rawSummary.total : items.length,
+      unfinished: typeof rawSummary?.unfinished === 'number' ? rawSummary.unfinished : 0,
+      completed: typeof rawSummary?.completed === 'number' ? rawSummary.completed : 0,
+      favorites: typeof rawSummary?.favorites === 'number' ? rawSummary.favorites : 0,
+      limit: typeof rawSummary?.limit === 'number' ? rawSummary.limit : 100,
+    },
+  };
+}
+
+export async function resumeSavedChallenge(
+  challengeId: string,
+  idToken: string
+): Promise<ResumeChallengeResponse> {
+  const response = await fetch(
+    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/resume`,
+    {
+      method: 'POST',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify({}),
+    }
+  );
+  const data = (await response.json().catch(() => ({}))) as ResumeChallengeResponse & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to resume saved challenge (${response.status}).`);
+  }
+  return {
+    ...data,
+    challenge: normalizeChallengePublic(data.challenge),
+    latestEvaluation: data.latestEvaluation
+      ? normalizeEvaluationResponse(data.latestEvaluation)
+      : null,
+    attemptHistory: Array.isArray(data.attemptHistory)
+      ? data.attemptHistory.map((item) => ({
+          ...item,
+          evaluation: normalizeEvaluationResponse(item.evaluation),
+        }))
+      : [],
+  };
+}
+
+export async function replaySavedChallenge(
+  challengeId: string,
+  idToken: string
+): Promise<ReplayChallengeResponse> {
+  const response = await fetch(
+    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/replay`,
+    {
+      method: 'POST',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify({}),
+    }
+  );
+  const data = (await response.json().catch(() => ({}))) as ReplayChallengeResponse & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to start replay (${response.status}).`);
+  }
+  return {
+    ...data,
+    challenge: normalizeChallengePublic(data.challenge),
+  };
+}
+
+export async function reviewSavedChallenge(
+  challengeId: string,
+  idToken: string
+): Promise<ReviewChallengeResponse> {
+  const response = await fetch(
+    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/review`,
+    {
+      headers: { Authorization: `Bearer ${idToken}` },
+    }
+  );
+  const data = (await response.json().catch(() => ({}))) as ReviewChallengeResponse & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to open review (${response.status}).`);
+  }
+  return {
+    ...data,
+    challenge: normalizeChallengePublic(data.challenge),
+    latestEvaluation: data.latestEvaluation
+      ? normalizeEvaluationResponse(data.latestEvaluation)
+      : null,
+    solutionBreakdown: normalizeSolutionBreakdown(data.solutionBreakdown),
+    attemptHistory: Array.isArray(data.attemptHistory)
+      ? data.attemptHistory.map((item) => ({
+          ...item,
+          evaluation: normalizeEvaluationResponse(item.evaluation),
+        }))
+      : [],
+  };
+}
+
+export async function saveChallengeDraftToServer(
+  challengeId: string,
+  draft: SavedInvestigationDraft,
+  idToken: string
+): Promise<{ ok: boolean; updatedAt: string }> {
+  const response = await fetch(
+    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/draft`,
+    {
+      method: 'PUT',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify(draft),
+    }
+  );
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    updatedAt?: string;
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to save investigation draft (${response.status}).`);
+  }
+  return { ok: true, updatedAt: data.updatedAt ?? new Date().toISOString() };
+}
+
+export async function toggleSavedChallengeFavorite(
+  challengeId: string,
+  favorite: boolean,
+  idToken: string
+): Promise<{ ok: boolean; favorite: boolean; entry: SavedChallengeSummary }> {
+  const response = await fetch(
+    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/favorite`,
+    {
+      method: 'PATCH',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify({ favorite }),
+    }
+  );
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    favorite?: boolean;
+    entry?: SavedChallengeSummary;
+    error?: string;
+  };
+  if (!response.ok || !data.entry) {
+    throw new Error(data.error || `Unable to update favorite status (${response.status}).`);
+  }
+  return { ok: true, favorite: Boolean(data.favorite), entry: data.entry };
+}
+
+export async function deleteSavedChallengeFromServer(
+  challengeId: string,
+  idToken: string
+): Promise<{ ok: boolean; deleted: boolean; challengeId: string }> {
+  const response = await fetch(
+    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}`,
+    {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${idToken}` },
+    }
+  );
+  const data = (await response.json().catch(() => ({}))) as {
+    ok?: boolean;
+    deleted?: boolean;
+    challengeId?: string;
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(data.error || `Unable to delete saved challenge (${response.status}).`);
+  }
+  return { ok: true, deleted: true, challengeId };
 }

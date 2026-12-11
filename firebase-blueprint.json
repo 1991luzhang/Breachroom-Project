@@ -220,6 +220,59 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "tier", "status", "updatedAt"]
+    },
+    "SavedDynamicScenario": {
+      "title": "SavedDynamicScenario",
+      "description": "Immutable server-only validated Dynamic Challenge scenario definition including private expected answers, rubric, hints, and solution walkthrough.",
+      "type": "object",
+      "properties": {
+        "challengeId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "incidentId": { "type": "string", "maxLength": 64 },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "version": { "type": "integer" },
+        "title": { "type": "string", "maxLength": 160 },
+        "domain": { "type": "string", "maxLength": 80 },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard", "Expert"] },
+        "severity": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"] },
+        "generatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["challengeId", "ownerUid", "version", "title", "domain", "difficulty", "generatedAt"]
+    },
+    "UserSavedChallenge": {
+      "title": "UserSavedChallenge",
+      "description": "Server-only per-user Saved Challenges Library metadata, completion status, best ranked score, replay counter, favorites, and persisted workspace draft.",
+      "type": "object",
+      "properties": {
+        "entryId": { "type": "string", "maxLength": 196 },
+        "challengeId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["unfinished", "completed"] },
+        "solved": { "type": "boolean" },
+        "solutionUnlocked": { "type": "boolean" },
+        "bestScore": { "type": "integer" },
+        "bestScorePercent": { "type": "integer" },
+        "attemptsCount": { "type": "integer" },
+        "replayCount": { "type": "integer" },
+        "favorite": { "type": "boolean" },
+        "generatedAt": { "type": "string", "format": "date-time" },
+        "lastPlayedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["entryId", "challengeId", "uid", "status", "bestScore", "attemptsCount", "replayCount", "favorite", "generatedAt", "lastPlayedAt"]
+    },
+    "DynamicChallengeAttempt": {
+      "title": "DynamicChallengeAttempt",
+      "description": "Server-only individual submission attempt and historical evaluation feedback linked to a saved challenge.",
+      "type": "object",
+      "properties": {
+        "attemptId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "challengeId": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "runMode": { "type": "string", "enum": ["primary", "replay"] },
+        "attemptNumber": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["attemptId", "challengeId", "sessionId", "uid", "runMode", "attemptNumber", "createdAt"]
     }
   },
   "firestore": {
@@ -246,6 +299,18 @@
     "/dynamicStats/{subjectId}": {
       "schema": { "$ref": "#/entities/DynamicChallengeStats" },
       "description": "Server-only Dynamic Challenge Mode statistics (no client access)."
+    },
+    "/savedScenarios/{challengeId}": {
+      "schema": { "$ref": "#/entities/SavedDynamicScenario" },
+      "description": "Server-only immutable validated Dynamic Challenge definitions including private rubrics and solutions (no client access)."
+    },
+    "/userSavedChallenges/{entryId}": {
+      "schema": { "$ref": "#/entities/UserSavedChallenge" },
+      "description": "Server-only per-user Saved Challenges Library metadata, drafts, and completion state (no client access)."
+    },
+    "/dynamicChallengeAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/DynamicChallengeAttempt" },
+      "description": "Server-only per-attempt submission and historical feedback records (no client access)."
     },
     "/campaignSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/CampaignSession" },

@@ -205,33 +205,29 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
             return (
               <div
                 key={frame.id}
-                onClick={() => {
-                  soundFX.click();
-                  setSelectedId(frame.id);
-                }}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') setSelectedId(frame.id);
-                }}
-                className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 cursor-pointer transition-colors ${
+                className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
                   isSelected ? 'bg-sky-950/35' : 'hover:bg-slate-800/40'
                 }`}
               >
-                <div className="flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 min-w-0 font-mono text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setSelectedId(frame.id);
+                  }}
+                  aria-pressed={isSelected}
+                  className="flex-1 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 min-w-0 text-left font-mono text-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
+                >
                   <span className="text-slate-500 tabular-nums shrink-0">#{frame.id}</span>
                   <span className="text-slate-400 tabular-nums shrink-0">{frame.timestamp}</span>
                   <span className="text-sky-300 font-semibold w-14 shrink-0">{frame.protocol}</span>
                   <span className="text-slate-400 shrink-0 hidden md:inline">{frame.src} → {frame.dst}</span>
                   <span className="text-slate-200 truncate">{frame.summary}</span>
-                </div>
+                </button>
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleFlag(frame.id);
-                  }}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  onClick={() => toggleFlag(frame.id)}
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto ${
                     isFlagged
                       ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
                       : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'

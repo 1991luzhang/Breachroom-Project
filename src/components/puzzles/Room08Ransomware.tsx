@@ -205,30 +205,32 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
           return (
             <div
               key={node.id}
-              onClick={() => {
-                soundFX.click();
-                setSelectedNodeId(node.id);
-              }}
-              role="button"
-              tabIndex={0}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' || e.key === ' ') setSelectedNodeId(node.id);
-              }}
-              className={`p-4 rounded-xl border cursor-pointer transition-colors space-y-2 ${
+              className={`p-4 rounded-xl border transition-colors space-y-2 ${
                 isSelected ? 'bg-sky-950/35 border-sky-500/70' : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
               }`}
             >
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <Cpu className="w-4 h-4 text-sky-400 shrink-0" />
-                  <span className="text-sm font-semibold text-slate-100 truncate">{node.hostname}</span>
-                </div>
+              <div className="flex items-start justify-between gap-2">
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleIsolate(node.id);
+                  onClick={() => {
+                    soundFX.click();
+                    setSelectedNodeId(node.id);
                   }}
+                  aria-pressed={isSelected}
+                  className="flex-1 min-w-0 text-left space-y-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Cpu className="w-4 h-4 text-sky-400 shrink-0" />
+                    <span className="text-sm font-semibold text-slate-100 truncate">{node.hostname}</span>
+                  </div>
+                  <p className="text-xs font-mono text-slate-400">
+                    {node.ip} · {node.role}
+                  </p>
+                  <p className="text-xs text-slate-400">{node.telemetrySummary}</p>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => toggleIsolate(node.id)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
                     isIsolated
                       ? 'bg-amber-500/20 border-amber-500/70 text-amber-200'
@@ -238,10 +240,6 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
                   {isIsolated ? 'Isolated' : 'Isolate Host'}
                 </button>
               </div>
-              <p className="text-xs font-mono text-slate-400">
-                {node.ip} · {node.role}
-              </p>
-              <p className="text-xs text-slate-400">{node.telemetrySummary}</p>
             </div>
           );
         })}
