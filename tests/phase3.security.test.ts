@@ -695,6 +695,19 @@ describe('Phase 3 Production Hardening: Campaign Integrity, AI Budgets, Persiste
       firebaseProjectId: 'breachroom-prod',
     });
     expect(() => validateStartupConfig(prodFirestoreAdmin)).not.toThrow();
+
+    const cloudRunSingleInstance = loadServerConfig({
+      nodeEnv: 'production',
+      multiInstance: false,
+      firestoreAdminEnabled: false,
+      allowLocalPersistenceInProduction: false,
+    });
+    const cloudRunValidation = validateStartupConfig(cloudRunSingleInstance, {
+      NODE_ENV: 'production',
+      K_SERVICE: 'breachroom',
+    });
+    expect(cloudRunValidation.warnings.length).toBeGreaterThan(0);
+    expect(cloudRunValidation.warnings[0]).toContain('Cloud Run');
   });
 
   it('Priority 3.3: handles database failure cleanly on campaign session endpoints without leaking stack traces', async () => {

@@ -320,4 +320,301 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(await screen.findByText('Resilient Payload Test')).toBeInTheDocument();
     expect(screen.getByText(/Max 1,000 pts/)).toBeInTheDocument();
   });
+
+  it('reconciles achievements from pre-existing localStorage progress so Dashboard displays the unlocked count instead of 0', () => {
+    window.localStorage.setItem(
+      'breachroom_progress_v1',
+      JSON.stringify({
+        playerId: 'op_test_legacy',
+        callsign: 'TestAnalyst',
+        completedRooms: {
+          1: {
+            roomId: 1,
+            bestScore: 1180,
+            bestTimeSeconds: 30,
+            hintsUsed: 0,
+            attempts: 1,
+            completedAt: '2026-12-10T00:00:00.000Z',
+            verified: false,
+          },
+        },
+        unlockedAchievements: [],
+        readIntelIds: [],
+        muted: true,
+      })
+    );
+
+    render(
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    );
+
+    const achievementsCard = screen.getByText('Achievements', { selector: 'p' }).parentElement;
+    expect(achievementsCard).toHaveTextContent(/^Achievements2$/);
+    expect(screen.queryByText('2 / 12')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Achievements' })[0]);
+    expect(screen.getByText('2 / 12 Unlocked (17%)')).toBeInTheDocument();
+  });
+
+  it('updates Dashboard Achievements counter dynamically from 0 after solving Room 01', () => {
+    render(
+      <AuthProvider>
+        <App />
+      </AuthProvider>
+    );
+
+    const initialCard = screen.getByText('Achievements', { selector: 'p' }).parentElement;
+    expect(initialCard).toHaveTextContent(/^Achievements0$/);
+    expect(screen.queryByText('0 / 12')).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Room 01' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
+    fireEvent.click(screen.getByText('Q4 Direct Deposit Statement Available'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Safe' }));
+    fireEvent.click(screen.getByText('OVERDUE: Final Wire Notice Invoice #88412'));
+    fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
+    fireEvent.click(screen.getByText('Unrecognized Login Attempt From Unknown Device'));
+    fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
+
+    fireEvent.click(screen.getByRole('button', { name: 'All Escape Rooms' }));
+    const updatedCard = screen.getByText('Achievements', { selector: 'p' }).parentElement;
+    // Sub-45s clear + Room 1 clear unlocks both first_breach and speedrunner
+    expect(updatedCard).toHaveTextContent(/^Achievements2$/);
+  });
+
+  it('reconcilePlayerAchievements normalizes legacy titles and unlocks milestone, stealth, intel, and grand_escape badges', async () => {
+    const { reconcilePlayerAchievements } = await import('../src/utils/achievements');
+    const completedRooms = Object.fromEntries(
+      Array.from({ length: 10 }, (_, idx) => {
+        const roomId = idx + 1;
+        return [
+          roomId,
+          {
+            roomId,
+            bestScore: 1000 + idx * 100,
+            bestTimeSeconds: 60,
+            hintsUsed: 0,
+            attempts: 1,
+            completedAt: '2026-12-10T00:00:00.000Z',
+            verified: true,
+          },
+        ];
+      })
+    );
+
+    const { updated } = reconcilePlayerAchievements({
+      playerId: 'op_unit',
+      callsign: 'UnitTester',
+      completedRooms,
+      unlockedAchievements: ['First Breach', 'first_breach'],
+      readIntelIds: ['intel-01', 'intel-02', 'intel-03', 'intel-04', 'intel-05'],
+      muted: true,
+    });
+
+    expect(updated.unlockedAchievements).toContain('first_breach');
+    expect(updated.unlockedAchievements).toContain('hash_whisperer');
+    expect(updated.unlockedAchievements).toContain('perimeter_architect');
+    expect(updated.unlockedAchievements).toContain('ghost_protocol');
+    expect(updated.unlockedAchievements).toContain('threat_analyst');
+    expect(updated.unlockedAchievements).toContain('grand_escape');
+    expect(new Set(updated.unlockedAchievements).size).toBe(updated.unlockedAchievements.length);
+  });
+
+  it('displays grading loading state, actionable errors with preserved answer, partial review without spoiling solution, and full debrief upon give-up or completion', async () => {
+    const { DynamicChallengeWorkspace } = await import('../src/components/DynamicChallengeWorkspace');
+
+    let submitCount = 0;
+    let resolveDelayedSubmit!: (val: unknown) => void;
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/account/entitlements')) {
+          return {
+            ok: true,
+            json: async () => ({
+              authenticated: false,
+              tier: 'guest',
+              status: 'active',
+              dailyUsed: 0,
+              dailyLimit: 2,
+              monthlyUsed: 0,
+              monthlyLimit: 2,
+              allowedDifficulties: ['Easy', 'Medium'],
+              currentPeriodEnd: null,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/generate')) {
+          return {
+            ok: true,
+            json: async () => ({
+              sessionId: '22222222-2222-4222-8222-222222222222',
+              title: 'IAM Metadata Leak',
+              domain: 'Cloud SSRF & IAM',
+              difficulty: 'Easy',
+              briefing: 'Web proxy fetched cloud metadata.',
+              objective: 'Identify the SSRF vector and enforce IMDSv2.',
+              evidence: [
+                {
+                  id: 'ev-1',
+                  label: 'Proxy Access Log',
+                  category: 'HTTP',
+                  content: 'GET /fetch?url=http://169.254.169.254/latest/meta-data/ 200',
+                },
+              ],
+              hintsTotal: 3,
+              hintsRevealed: 0,
+              revealedHints: [],
+              hintPenaltyPerHint: 75,
+              maxScore: 1000,
+              attemptsUsed: 0,
+              maxAttempts: 3,
+              attemptsRemaining: 3,
+            }),
+          };
+        }
+        if (url.includes('/submit')) {
+          submitCount += 1;
+          if (submitCount === 1) {
+            // First submit fails upstream to verify actionable error & preserved answer
+            return {
+              ok: false,
+              status: 504,
+              json: async () => ({ error: 'Gemini request timed out. Please try again.' }),
+            };
+          }
+          // Second submit resolves via controlled promise to test loading indicator, then returns partially_correct
+          return await new Promise((resolve) => {
+            resolveDelayedSubmit = resolve;
+          });
+        }
+        if (url.includes('/give-up')) {
+          return {
+            ok: true,
+            json: async () => ({
+              sessionId: '22222222-2222-4222-8222-222222222222',
+              resultStatus: 'partially_correct',
+              correct: false,
+              scorePercent: 55,
+              score: 550,
+              pointsAwarded: 0,
+              maxScore: 1000,
+              hintsUsed: 0,
+              hintPenalty: 0,
+              feedback: 'Partial credit from earlier attempt; session ended by user.',
+              whatYouGotRight: ['Identified SSRF to 169.254.169.254'],
+              whatYouMissed: ['Did not specify IMDSv2 token enforcement'],
+              recommendedNextSteps: ['Review IMDSv2 hardening guidance below.'],
+              attemptsUsed: 1,
+              maxAttempts: 3,
+              attemptsRemaining: 0,
+              canRetry: false,
+              completed: true,
+              gaveUp: true,
+              solutionBreakdown: {
+                correctSolution: 'Block metadata IP in proxy allowlist and require IMDSv2 session tokens.',
+                stepByStepExplanation: [
+                  'Trace /fetch SSRF request to 169.254.169.254.',
+                  'Mandate HttpTokens=required (IMDSv2).',
+                ],
+                keyEvidence: ['Proxy Access Log shows HTTP 200 to 169.254.169.254'],
+                cybersecurityConcepts: ['Server-Side Request Forgery', 'IMDSv2'],
+                defensiveRecommendations: ['Enforce IMDSv2', 'Restrict outbound proxy destinations'],
+              },
+              alreadySubmitted: false,
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+      })
+    );
+
+    render(
+      <AuthProvider>
+        <DynamicChallengeWorkspace
+          muted={true}
+          onToggleMute={vi.fn()}
+          onBackHome={vi.fn()}
+          onRequestSignIn={vi.fn()}
+        />
+      </AuthProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Scenario' }));
+    expect(await screen.findByText('IAM Metadata Leak')).toBeInTheDocument();
+
+    const textarea = screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: 'SSRF reached 169.254.169.254' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
+
+    // 1. Actionable error banner preserves user answer & offers Retry Evaluation button
+    expect(
+      await screen.findByText(/Gemini request timed out\. Please try again\. Your answer has been preserved/)
+    ).toBeInTheDocument();
+    expect(textarea.value).toBe('SSRF reached 169.254.169.254');
+
+    // 2. Click Retry Evaluation -> verifies grading loading indicator appears
+    fireEvent.click(screen.getByRole('button', { name: 'Retry Evaluation' }));
+    expect(
+      await screen.findByText(/Grading your submission against the original scenario rubric/)
+    ).toBeInTheDocument();
+
+    // Resolve with partial credit (canRetry: true -> NO official solution breakdown yet)
+    resolveDelayedSubmit({
+      ok: true,
+      json: async () => ({
+        sessionId: '22222222-2222-4222-8222-222222222222',
+        resultStatus: 'partially_correct',
+        correct: false,
+        scorePercent: 55,
+        score: 550,
+        pointsAwarded: 550,
+        maxScore: 1000,
+        hintsUsed: 0,
+        hintPenalty: 0,
+        feedback: 'You identified the SSRF target IP but missed how to harden instance metadata access.',
+        whatYouGotRight: ['Identified SSRF to 169.254.169.254'],
+        whatYouMissed: ['Did not specify IMDSv2 token enforcement'],
+        recommendedNextSteps: ['Specify the metadata version control that prevents headerless SSRF.'],
+        attemptsUsed: 1,
+        maxAttempts: 3,
+        attemptsRemaining: 2,
+        canRetry: true,
+        completed: false,
+        gaveUp: false,
+        solutionBreakdown: null,
+        alreadySubmitted: false,
+      }),
+    });
+
+    expect(await screen.findByText('Result: Partially Correct')).toBeInTheDocument();
+    expect(screen.getByText('55%')).toBeInTheDocument();
+    expect(screen.getByText('+550 pts earned')).toBeInTheDocument();
+    expect(screen.getByText('What You Got Right')).toBeInTheDocument();
+    expect(screen.getByText('Identified SSRF to 169.254.169.254')).toBeInTheDocument();
+    expect(screen.getByText('What You Missed')).toBeInTheDocument();
+    expect(screen.getByText('Did not specify IMDSv2 token enforcement')).toBeInTheDocument();
+    expect(screen.getByText('Explanation')).toBeInTheDocument();
+    expect(screen.getByText('Recommended Next Steps')).toBeInTheDocument();
+    expect(screen.queryByText(/Official Solution & Technical Debrief/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Revise & Resubmit' })).toBeEnabled();
+
+    // 3. Click Give Up & View Solution -> reveals full 5-part technical debrief
+    fireEvent.click(screen.getByRole('button', { name: /Give Up & View Solution/ }));
+    expect(await screen.findByText(/Official Solution & Technical Debrief/)).toBeInTheDocument();
+    expect(
+      screen.getByText('Block metadata IP in proxy allowlist and require IMDSv2 session tokens.')
+    ).toBeInTheDocument();
+    expect(screen.getByText('Step-by-Step Technical Explanation')).toBeInTheDocument();
+    expect(screen.getByText('Key Evidence Supporting the Solution')).toBeInTheDocument();
+    expect(screen.getByText('Relevant Cybersecurity Concepts')).toBeInTheDocument();
+    expect(screen.getByText('Real-World Defensive Recommendations')).toBeInTheDocument();
+    expect(screen.getByText('Server-Side Request Forgery')).toBeInTheDocument();
+  });
 });

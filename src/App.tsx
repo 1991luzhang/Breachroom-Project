@@ -20,9 +20,15 @@ import { LeaderboardView } from './components/LeaderboardView';
 import { RoomWorkspace } from './components/RoomWorkspace';
 import { ThreatFeedView } from './components/ThreatFeedView';
 import { useAuth } from './contexts/AuthContext';
-import { ACHIEVEMENTS, HERO_VAULT_IMAGE, ROOMS } from './data/levels';
+import { HERO_VAULT_IMAGE, ROOMS } from './data/levels';
 import type { Difficulty, PlayerProgress } from './types/game';
 import {
+  achievementIdsToTitles,
+  mergeCompletedRoomsMap,
+  reconcilePlayerAchievements,
+} from './utils/achievements';
+import {
+  loadUserProgressFromFirestore,
   syncCampaignSummaryToFirestore,
   syncRoomCompletionToFirestore,
   syncUserProfileToFirestore,
@@ -42,7 +48,9 @@ type NavTab = 'rooms' | 'intel' | 'achievements' | 'leaderboard';
 
 export default function App() {
   const { authReady, user, getFreshToken, signOutUser } = useAuth();
-  const [progress, setProgress] = useState<PlayerProgress>(() => loadProgress());
+  const [progress, setProgress] = useState<PlayerProgress>(
+    () => reconcilePlayerAchievements(loadProgress()).updated
+  );
   const [activeTab, setActiveTab] = useState<NavTab>('rooms');
   const [gameMode, setGameMode] = useState<'campaign' | 'dynamic'>('campaign');
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
@@ -65,7 +73,7 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [toastAchievement]);
 
-  // Synchronize signed-in account progress & safely migrate local guest progress once
+  // Synchronize signed-in account progress & safely migrate local/Firestore progress once
   useEffect(() => {
     if (!authReady || !user) return;
 
@@ -76,17 +84,41 @@ export default function App() {
         const token = await getFreshToken();
         if (!token || cancelled) return;
 
-        const { progress: serverProgress } = await fetchAccountProgress(token);
+        const [{ progress: serverProgress }, firestoreSnapshot] = await Promise.all([
+          fetchAccountProgress(token),
+          loadUserProgressFromFirestore(user).catch(() => null),
+        ]);
         if (cancelled) return;
 
         const localSnapshot = loadProgress();
-        const hasLocalData =
-          Object.keys(localSnapshot.completedRooms).length > 0 ||
-          localSnapshot.readIntelIds.length > 0;
+        const combinedRooms = mergeCompletedRoomsMap(
+          localSnapshot.completedRooms,
+          firestoreSnapshot?.completedRooms,
+          serverProgress.completedRooms
+        );
+        const combinedIntel = Array.from(
+          new Set([
+            ...localSnapshot.readIntelIds,
+            ...(firestoreSnapshot?.readIntelIds ?? []),
+            ...serverProgress.readIntelIds,
+          ])
+        );
+        const combinedCallsign =
+          serverProgress.callsign || firestoreSnapshot?.callsign || localSnapshot.callsign;
 
         let authoritative = serverProgress;
-        if (hasLocalData && !serverProgress.migratedLocalAt) {
-          const migrated = await migrateLocalProgressToServer(localSnapshot, token);
+        const hasMigrationCandidates =
+          Object.keys(combinedRooms).length > 0 || combinedIntel.length > 0;
+        if (hasMigrationCandidates && !serverProgress.migratedLocalAt) {
+          const migrated = await migrateLocalProgressToServer(
+            {
+              ...localSnapshot,
+              callsign: combinedCallsign,
+              completedRooms: combinedRooms,
+              readIntelIds: combinedIntel,
+            },
+            token
+          );
           if (cancelled) return;
           authoritative = migrated.progress;
           if (migrated.importedRoomsCount > 0) {
@@ -98,38 +130,56 @@ export default function App() {
           }
         }
 
+        const reconciled = reconcilePlayerAchievements({
+          playerId: localSnapshot.playerId,
+          callsign: authoritative.callsign || combinedCallsign,
+          completedRooms: mergeCompletedRoomsMap(
+            localSnapshot.completedRooms,
+            firestoreSnapshot?.completedRooms,
+            authoritative.completedRooms
+          ),
+          unlockedAchievements: Array.from(
+            new Set([
+              ...localSnapshot.unlockedAchievements,
+              ...(firestoreSnapshot?.unlockedAchievements ?? []),
+              ...authoritative.unlockedAchievements,
+            ])
+          ),
+          readIntelIds: Array.from(
+            new Set([...combinedIntel, ...authoritative.readIntelIds])
+          ),
+          muted: firestoreSnapshot?.muted ?? localSnapshot.muted,
+        }).updated;
+
         // Sync user profile and campaign summary cleanly to Firestore when emailVerified
-        await syncUserProfileToFirestore(user, authoritative.callsign || localSnapshot.callsign).catch(
-          () => {}
-        );
+        await syncUserProfileToFirestore(user, reconciled.callsign).catch(() => {});
         await syncCampaignSummaryToFirestore(user, {
-          readIntelIds: authoritative.readIntelIds,
-          unlockedAchievements: authoritative.unlockedAchievements,
-          muted: localSnapshot.muted,
+          readIntelIds: reconciled.readIntelIds,
+          unlockedAchievements: reconciled.unlockedAchievements,
+          muted: reconciled.muted,
         }).catch(() => {});
 
-        for (const rec of Object.values(authoritative.completedRooms)) {
+        for (const rec of Object.values(reconciled.completedRooms)) {
           await syncRoomCompletionToFirestore(user, rec).catch(() => {});
         }
 
         if (!cancelled) {
           setProgress((prev) => ({
             ...prev,
-            callsign: authoritative.callsign || prev.callsign,
-            completedRooms:
-              Object.keys(authoritative.completedRooms).length > 0
-                ? authoritative.completedRooms
-                : prev.completedRooms,
+            callsign: reconciled.callsign || prev.callsign,
+            completedRooms: mergeCompletedRoomsMap(prev.completedRooms, reconciled.completedRooms),
             unlockedAchievements: Array.from(
               new Set([
-                ...authoritative.unlockedAchievements,
-                ...(Object.keys(authoritative.completedRooms).length > 0
-                  ? []
-                  : prev.unlockedAchievements),
+                ...reconciled.unlockedAchievements,
+                ...reconcilePlayerAchievements({
+                  ...prev,
+                  completedRooms: mergeCompletedRoomsMap(prev.completedRooms, reconciled.completedRooms),
+                  readIntelIds: Array.from(new Set([...prev.readIntelIds, ...reconciled.readIntelIds])),
+                }).updated.unlockedAchievements,
               ])
             ),
             readIntelIds: Array.from(
-              new Set([...prev.readIntelIds, ...authoritative.readIntelIds])
+              new Set([...prev.readIntelIds, ...reconciled.readIntelIds])
             ),
           }));
         }
@@ -163,48 +213,6 @@ export default function App() {
     return Boolean(progress.completedRooms[roomId - 1]) || Boolean(progress.completedRooms[roomId]);
   };
 
-  const evaluateAchievements = (
-    nextProgress: PlayerProgress,
-    latestSolve?: { roomId: number; elapsedSeconds: number; hintsUsed: number; mistakes: number }
-  ): { updated: PlayerProgress; newlyUnlocked: string[] } => {
-    const currentSet = new Set(nextProgress.unlockedAchievements);
-    const newlyUnlockedTitles: string[] = [];
-
-    const unlock = (id: string) => {
-      if (!currentSet.has(id)) {
-        currentSet.add(id);
-        const def = ACHIEVEMENTS.find((a) => a.id === id);
-        if (def) newlyUnlockedTitles.push(def.title);
-      }
-    };
-
-    const completed = nextProgress.completedRooms;
-
-    if (completed[1]) unlock('first_breach');
-    if (completed[2] && completed[2].hintsUsed === 0) unlock('hash_whisperer');
-    if (completed[4]) unlock('packet_surgeon');
-    if ([1, 2, 3, 4, 5].every((id) => Boolean(completed[id]))) unlock('perimeter_architect');
-    if (completed[7]) unlock('shadowban_slayer');
-    if (latestSolve?.roomId === 8 && latestSolve.mistakes === 0) unlock('containment_commander');
-    if (completed[9]) unlock('least_privilege');
-    if (completed[10]) unlock('apt_hunter');
-
-    const zeroHintRooms = Object.values(completed).filter((r) => r.hintsUsed === 0).length;
-    if (zeroHintRooms >= 5) unlock('ghost_protocol');
-
-    if (latestSolve && latestSolve.elapsedSeconds < 45) unlock('speedrunner');
-    if (nextProgress.readIntelIds.length >= 5) unlock('threat_analyst');
-    if (Object.keys(completed).length === 10) unlock('grand_escape');
-
-    return {
-      updated: {
-        ...nextProgress,
-        unlockedAchievements: Array.from(currentSet),
-      },
-      newlyUnlocked: newlyUnlockedTitles,
-    };
-  };
-
   const handleMarkIntelRead = (intelId: string) => {
     setProgress((prev) => {
       if (prev.readIntelIds.includes(intelId)) return prev;
@@ -212,10 +220,10 @@ export default function App() {
         ...prev,
         readIntelIds: [...prev.readIntelIds, intelId],
       };
-      const { updated, newlyUnlocked } = evaluateAchievements(draft);
-      if (newlyUnlocked.length > 0) {
+      const { updated, newlyUnlockedTitles } = reconcilePlayerAchievements(draft);
+      if (newlyUnlockedTitles.length > 0) {
         soundFX.achievement();
-        setToastAchievement(newlyUnlocked[0]);
+        setToastAchievement(newlyUnlockedTitles[0]);
       }
 
       if (user) {
@@ -244,75 +252,135 @@ export default function App() {
     mistakes: number;
     serverVerified?: ServerVerifiedCompletionResponse;
   }): string[] => {
-    let unlockedNow: string[] = [];
-
     if (result.serverVerified) {
       const serverProgress = result.serverVerified.progress;
-      const serverAch = result.serverVerified.newlyUnlocked;
-      setProgress((prev) => ({
-        ...prev,
-        callsign: serverProgress.callsign || prev.callsign,
-        completedRooms: serverProgress.completedRooms,
-        unlockedAchievements: serverProgress.unlockedAchievements,
-        readIntelIds: serverProgress.readIntelIds,
-      }));
-      if (serverAch.length > 0) {
-        setToastAchievement(serverAch[0]);
+      const mergedRooms = mergeCompletedRoomsMap(
+        progress.completedRooms,
+        serverProgress.completedRooms
+      );
+      const mergedIntel = Array.from(
+        new Set([...progress.readIntelIds, ...serverProgress.readIntelIds])
+      );
+      const reconciled = reconcilePlayerAchievements(
+        {
+          ...progress,
+          callsign: serverProgress.callsign || progress.callsign,
+          completedRooms: mergedRooms,
+          unlockedAchievements: Array.from(
+            new Set([...progress.unlockedAchievements, ...serverProgress.unlockedAchievements])
+          ),
+          readIntelIds: mergedIntel,
+        },
+        {
+          roomId: result.roomId,
+          elapsedSeconds: result.elapsedSeconds,
+          hintsUsed: result.hintsUsed,
+          mistakes: result.mistakes,
+        }
+      );
+
+      const serverTitles = achievementIdsToTitles(
+        result.serverVerified.newlyUnlocked.length > 0
+          ? result.serverVerified.newlyUnlocked
+          : reconciled.newlyUnlockedIds
+      );
+
+      setProgress((prev) =>
+        reconcilePlayerAchievements(
+          {
+            ...prev,
+            callsign: serverProgress.callsign || prev.callsign,
+            completedRooms: mergeCompletedRoomsMap(prev.completedRooms, serverProgress.completedRooms),
+            unlockedAchievements: Array.from(
+              new Set([...prev.unlockedAchievements, ...reconciled.updated.unlockedAchievements])
+            ),
+            readIntelIds: Array.from(new Set([...prev.readIntelIds, ...mergedIntel])),
+          },
+          {
+            roomId: result.roomId,
+            elapsedSeconds: result.elapsedSeconds,
+            hintsUsed: result.hintsUsed,
+            mistakes: result.mistakes,
+          }
+        ).updated
+      );
+      if (serverTitles.length > 0) {
+        setToastAchievement(serverTitles[0]);
       }
       const nextRecord = serverProgress.completedRooms[result.roomId];
       if (user && nextRecord) {
         void syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
         void syncCampaignSummaryToFirestore(user, {
-          readIntelIds: serverProgress.readIntelIds,
-          unlockedAchievements: serverProgress.unlockedAchievements,
+          readIntelIds: reconciled.updated.readIntelIds,
+          unlockedAchievements: reconciled.updated.unlockedAchievements,
           muted: progress.muted,
         }).catch(() => {});
       }
-      return serverAch;
+      return serverTitles;
+    }
+
+    const existing = progress.completedRooms[result.roomId];
+    const nextRecord = {
+      roomId: result.roomId,
+      bestScore: existing ? Math.max(existing.bestScore, result.score) : result.score,
+      bestTimeSeconds: existing ? Math.min(existing.bestTimeSeconds, result.elapsedSeconds) : result.elapsedSeconds,
+      hintsUsed: existing ? Math.min(existing.hintsUsed, result.hintsUsed) : result.hintsUsed,
+      attempts: (existing?.attempts ?? 0) + 1,
+      completedAt: new Date().toISOString(),
+      verified: existing?.verified ?? false,
+    };
+
+    const previewDraft: PlayerProgress = {
+      ...progress,
+      completedRooms: {
+        ...progress.completedRooms,
+        [result.roomId]: nextRecord,
+      },
+    };
+    const { updated: previewUpdated, newlyUnlockedTitles } = reconcilePlayerAchievements(
+      previewDraft,
+      result
+    );
+
+    if (newlyUnlockedTitles.length > 0) {
+      setToastAchievement(newlyUnlockedTitles[0]);
     }
 
     setProgress((prev) => {
-      const existing = prev.completedRooms[result.roomId];
-      const nextRecord = {
+      const prevRec = prev.completedRooms[result.roomId];
+      const mergedRec = {
         roomId: result.roomId,
-        bestScore: existing ? Math.max(existing.bestScore, result.score) : result.score,
-        bestTimeSeconds: existing ? Math.min(existing.bestTimeSeconds, result.elapsedSeconds) : result.elapsedSeconds,
-        hintsUsed: existing ? Math.min(existing.hintsUsed, result.hintsUsed) : result.hintsUsed,
-        attempts: (existing?.attempts ?? 0) + 1,
+        bestScore: prevRec ? Math.max(prevRec.bestScore, result.score) : result.score,
+        bestTimeSeconds: prevRec ? Math.min(prevRec.bestTimeSeconds, result.elapsedSeconds) : result.elapsedSeconds,
+        hintsUsed: prevRec ? Math.min(prevRec.hintsUsed, result.hintsUsed) : result.hintsUsed,
+        attempts: (prevRec?.attempts ?? 0) + 1,
         completedAt: new Date().toISOString(),
-        verified: false,
+        verified: prevRec?.verified ?? false,
       };
-
-      const draft: PlayerProgress = {
-        ...prev,
-        completedRooms: {
-          ...prev.completedRooms,
-          [result.roomId]: nextRecord,
+      return reconcilePlayerAchievements(
+        {
+          ...prev,
+          completedRooms: {
+            ...prev.completedRooms,
+            [result.roomId]: mergedRec,
+          },
         },
-      };
-
-      const { updated, newlyUnlocked } = evaluateAchievements(draft, result);
-      unlockedNow = newlyUnlocked;
-
-      if (newlyUnlocked.length > 0) {
-        setToastAchievement(newlyUnlocked[0]);
-      }
-
-      if (user) {
-        void (async () => {
-          await syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
-          await syncCampaignSummaryToFirestore(user, {
-            readIntelIds: updated.readIntelIds,
-            unlockedAchievements: updated.unlockedAchievements,
-            muted: updated.muted,
-          }).catch(() => {});
-        })();
-      }
-
-      return updated;
+        result
+      ).updated;
     });
 
-    return unlockedNow;
+    if (user) {
+      void (async () => {
+        await syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
+        await syncCampaignSummaryToFirestore(user, {
+          readIntelIds: previewUpdated.readIntelIds,
+          unlockedAchievements: previewUpdated.unlockedAchievements,
+          muted: previewUpdated.muted,
+        }).catch(() => {});
+      })();
+    }
+
+    return newlyUnlockedTitles;
   };
 
   const handleResetProgress = () => {
@@ -676,7 +744,7 @@ export default function App() {
               <div className="space-y-1">
                 <p className="text-xs text-slate-400">Achievements</p>
                 <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
-                  {stats.achievementsUnlocked} / 12
+                  {stats.achievementsUnlocked}
                 </p>
               </div>
               <div className="space-y-1">

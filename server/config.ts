@@ -24,6 +24,7 @@ export interface ServerConfig {
   dynamicSessionTtlMs: number;
   campaignSessionTtlMs: number;
   maxDynamicSessions: number;
+  maxDynamicAttempts: number;
   maxGradingRetries: number;
   maxDailyFailedGenerations: number;
   rateLimitGenPerMin: number;
@@ -131,6 +132,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     dynamicSessionTtlMs: parsePositiveInt(process.env.DYNAMIC_SESSION_TTL_MS, 30 * 60 * 1000, 1000, 86_400_000),
     campaignSessionTtlMs: parsePositiveInt(process.env.CAMPAIGN_SESSION_TTL_MS, 2 * 60 * 60 * 1000, 1000, 86_400_000),
     maxDynamicSessions: parsePositiveInt(process.env.MAX_DYNAMIC_SESSIONS, 500, 10, 10000),
+    maxDynamicAttempts: parsePositiveInt(process.env.MAX_DYNAMIC_ATTEMPTS, 3, 1, 10),
     maxGradingRetries: parsePositiveInt(process.env.MAX_GRADING_RETRIES, 2, 0, 5),
     maxDailyFailedGenerations: parsePositiveInt(process.env.MAX_DAILY_FAILED_GENERATIONS, 6, 1, 50),
     rateLimitGenPerMin: parsePositiveInt(process.env.RATE_LIMIT_GEN_PER_MIN, 6, 1, 200),
@@ -183,15 +185,17 @@ export function validateStartupConfig(
     return { warnings };
   }
 
-  const isCloudRunManaged = Boolean(env.K_SERVICE?.trim() || env.CLOUD_RUN_JOB?.trim());
-  if ((config.multiInstance || isCloudRunManaged) && !config.allowLocalPersistenceInProduction) {
+  if (config.multiInstance && !config.allowLocalPersistenceInProduction) {
     throw new StartupConfigurationError(
-      'Refusing to start in production multi-instance/Cloud Run mode with local file persistence. Enable FIRESTORE_ADMIN_ENABLED=true with Cloud Firestore IAM permissions (roles/datastore.user), or explicitly set ALLOW_LOCAL_PERSISTENCE_IN_PRODUCTION=true for verified single-instance deployments.'
+      'Refusing to start in production multi-instance mode with local file persistence. Enable FIRESTORE_ADMIN_ENABLED=true with Cloud Firestore IAM permissions (roles/datastore.user), or explicitly set ALLOW_LOCAL_PERSISTENCE_IN_PRODUCTION=true for verified single-instance deployments.'
     );
   }
 
+  const isCloudRunManaged = Boolean(env.K_SERVICE?.trim() || env.CLOUD_RUN_JOB?.trim());
   warnings.push(
-    'Running production mode with local-atomic persistence. Set FIRESTORE_ADMIN_ENABLED=true before scaling beyond 1 instance.'
+    isCloudRunManaged
+      ? 'Running on Cloud Run with local-atomic persistence because FIRESTORE_ADMIN_ENABLED is false. Set FIRESTORE_ADMIN_ENABLED=true with roles/datastore.user and MULTI_INSTANCE=true before scaling beyond 1 instance.'
+      : 'Running production mode with local-atomic persistence. Set FIRESTORE_ADMIN_ENABLED=true before scaling beyond 1 instance.'
   );
   return { warnings };
 }

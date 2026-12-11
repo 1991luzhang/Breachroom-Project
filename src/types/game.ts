@@ -114,6 +114,16 @@ export interface DynamicEvidenceItem {
   content: string;
 }
 
+export type EvaluationResultStatus = 'correct' | 'partially_correct' | 'incorrect';
+
+export interface DynamicSolutionBreakdown {
+  correctSolution: string;
+  stepByStepExplanation: string[];
+  keyEvidence: string[];
+  cybersecurityConcepts: string[];
+  defensiveRecommendations: string[];
+}
+
 export interface DynamicChallengePublic {
   sessionId: string;
   title: string;
@@ -128,6 +138,9 @@ export interface DynamicChallengePublic {
   hintPenaltyPerHint: number;
   expiresAt: string;
   maxScore: number;
+  attemptsUsed?: number;
+  maxAttempts?: number;
+  attemptsRemaining?: number;
   quotaRemainingDaily?: number;
 }
 
@@ -142,15 +155,27 @@ export interface DynamicHintRevealResponse {
 
 export interface DynamicChallengeEvaluation {
   sessionId: string;
+  resultStatus?: EvaluationResultStatus;
   correct: boolean;
+  scorePercent?: number;
   score: number;
   pointsAwarded: number;
   maxScore: number;
   hintsUsed: number;
   hintPenalty: number;
   feedback: string;
+  whatYouGotRight?: string[];
+  whatYouMissed?: string[];
   keyPointsCovered: string[];
   keyPointsMissed: string[];
+  recommendedNextSteps?: string[];
+  attemptsUsed?: number;
+  maxAttempts?: number;
+  attemptsRemaining?: number;
+  canRetry?: boolean;
+  completed?: boolean;
+  gaveUp?: boolean;
+  solutionBreakdown?: DynamicSolutionBreakdown | null;
   alreadySubmitted: boolean;
 }
 

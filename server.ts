@@ -34,12 +34,6 @@ async function main() {
     }
   };
 
-  void runCleanup();
-  const cleanupTimer = setInterval(() => {
-    void runCleanup();
-  }, config.cleanupIntervalMs);
-  cleanupTimer.unref();
-
   const { app } = await createApp({
     config,
     store,
@@ -57,6 +51,12 @@ async function main() {
       geminiModel: config.geminiModel,
     });
   });
+
+  void runCleanup();
+  const cleanupTimer = setInterval(() => {
+    void runCleanup();
+  }, config.cleanupIntervalMs);
+  cleanupTimer.unref();
 
   let shuttingDown = false;
   const shutdown = async (signal: string) => {

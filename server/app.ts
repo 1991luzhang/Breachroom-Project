@@ -18,8 +18,10 @@ import {
 } from './gemini';
 import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logger';
 import {
+  buildSessionSolutionBreakdown,
   type DynamicChallengeSession,
   type DynamicEvaluationPayload,
+  type EvaluationResultStatus,
   isValidCallsign,
   LocalAtomicStore,
   type PersistenceStore,
@@ -34,6 +36,29 @@ const DIFFICULTY_MAX_SCORE: Record<ChallengeDifficulty, number> = {
 };
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HINT_PENALTY_POINTS = 75;
+
+function sanitizeScrubbedBullets(
+  items: string[],
+  expectedAnswer: string,
+  evaluationCriteria: string[],
+  fallbackText: string
+): string[] {
+  const seen = new Set<string>();
+  const output: string[] = [];
+  for (const item of items) {
+    const scrubbed = scrubPrivateCriteriaLeak(item, expectedAnswer, evaluationCriteria).trim();
+    const normalized =
+      scrubbed === '[protected evaluation criterion]' ||
+      /^\[protected evaluation criterion\]\.?$/i.test(scrubbed)
+        ? fallbackText
+        : scrubbed;
+    if (normalized && !seen.has(normalized.toLowerCase())) {
+      seen.add(normalized.toLowerCase());
+      output.push(normalized);
+    }
+  }
+  return output;
+}
 
 function hashClientIp(req: Request): string {
   const rawIp = req.ip || req.socket.remoteAddress || 'unknown';
@@ -336,7 +361,7 @@ export async function createApp(deps: AppDependencies = {}) {
       const elapsedSeconds = Number(rec.bestTimeSeconds ?? rec.elapsedSeconds);
       const hintsUsed = Number(rec.hintsUsed ?? 0);
       const mistakes = Number(rec.mistakes ?? 0);
-      if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 5 && elapsedSeconds <= 86_400) {
+      if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 1 && elapsedSeconds <= 86_400) {
         sanitizedRooms[k] = { elapsedSeconds, hintsUsed, mistakes };
       }
     }
@@ -736,7 +761,15 @@ export async function createApp(deps: AppDependencies = {}) {
           expectedAnswer: generated.expectedAnswer,
           evaluationCriteria: generated.evaluationCriteria,
           explanation: generated.explanation,
+          stepByStepExplanation: generated.stepByStepExplanation,
+          keyEvidenceSupportingSolution: generated.keyEvidenceSupportingSolution,
+          cybersecurityConcepts: generated.cybersecurityConcepts,
+          defensiveRecommendations: generated.defensiveRecommendations,
           maxScore,
+          attemptsUsed: 0,
+          maxAttempts: config.maxDynamicAttempts,
+          bestPointsAwarded: 0,
+          gaveUp: false,
           status: 'active',
           gradingStartedAt: null,
           gradingLockExpiresAt: null,
@@ -747,7 +780,7 @@ export async function createApp(deps: AppDependencies = {}) {
 
         await store.createDynamicSession(session);
 
-        // NEVER return expectedAnswer, evaluationCriteria, explanation, or unrevealed hints.
+        // NEVER return expectedAnswer, evaluationCriteria, explanation, solution breakdowns, or unrevealed hints.
         res.json({
           sessionId: session.sessionId,
           title: session.title,
@@ -762,6 +795,9 @@ export async function createApp(deps: AppDependencies = {}) {
           hintPenaltyPerHint: HINT_PENALTY_POINTS,
           expiresAt: new Date(session.expiresAt).toISOString(),
           maxScore: session.maxScore,
+          attemptsUsed: 0,
+          maxAttempts: config.maxDynamicAttempts,
+          attemptsRemaining: config.maxDynamicAttempts,
           quotaRemainingDaily: Math.max(0, quota.dailyLimit - quota.dailyUsed),
         });
       } catch (err) {
@@ -922,14 +958,22 @@ export async function createApp(deps: AppDependencies = {}) {
     }
 
     try {
+      const prevAttempts = session.attemptsUsed ?? 0;
+      const maxAttempts = session.maxAttempts ?? config.maxDynamicAttempts;
+      const nextAttemptsUsed = prevAttempts + 1;
+      const attemptsRemaining = Math.max(0, maxAttempts - nextAttemptsUsed);
+
       const graded = await gemini.evaluateSubmission({
         title: session.title,
         difficulty: session.difficulty,
         domain: session.domain,
+        briefing: session.briefing,
         objective: session.objective,
+        evidence: session.evidence,
         expectedAnswer: session.expectedAnswer,
         evaluationCriteria: session.evaluationCriteria,
         playerAnswer: answer,
+        attemptsRemainingAfterThis: attemptsRemaining,
       });
 
       await store.recordTokenUsage(actor.subjectKey, graded.tokensUsed);
@@ -941,15 +985,64 @@ export async function createApp(deps: AppDependencies = {}) {
       }
 
       // Authoritative server-only scoring using server-tracked hintsRevealed (ignores client hintsUsed/score)
-      const grossScore = Math.round((graded.scorePercent / 100) * session.maxScore);
+      const clampedPercent = Number.isFinite(graded.scorePercent)
+        ? Math.min(100, Math.max(0, Math.round(graded.scorePercent)))
+        : graded.correct
+        ? 100
+        : 0;
+      const resultStatus: EvaluationResultStatus =
+        graded.resultStatus ??
+        (graded.correct ? 'correct' : clampedPercent >= 25 ? 'partially_correct' : 'incorrect');
+      const isCorrect = resultStatus === 'correct' || (graded.correct && resultStatus !== 'incorrect');
+
+      const grossScore = Math.round((clampedPercent / 100) * session.maxScore);
       const hintPenalty = session.hintsRevealed * HINT_PENALTY_POINTS;
       const finalScore = grossScore > 0 ? Math.max(0, grossScore - hintPenalty) : 0;
+      const prevBest = session.bestPointsAwarded ?? 0;
+      const deltaAwarded = Math.max(0, finalScore - prevBest);
+      const isFinal = isCorrect || attemptsRemaining === 0;
+
+      const rawRight = graded.whatYouGotRight ?? graded.keyPointsCovered ?? [];
+      const rawMissed = graded.whatYouMissed ?? graded.keyPointsMissed ?? [];
+      const evidenceLabels =
+        session.evidence.length > 0
+          ? session.evidence.map((ev) => ev.label).join(', ')
+          : 'the scenario artifacts';
+
+      const whatYouGotRight = sanitizeScrubbedBullets(
+        rawRight,
+        session.expectedAnswer,
+        session.evaluationCriteria,
+        'Identified relevant incident indicators from the evidence.'
+      );
+      const whatYouMissed = sanitizeScrubbedBullets(
+        rawMissed,
+        session.expectedAnswer,
+        session.evaluationCriteria,
+        `Re-examine ${evidenceLabels} to identify the specific attack vector and required remediation step.`
+      );
+      const rawNextSteps =
+        graded.recommendedNextSteps && graded.recommendedNextSteps.length > 0
+          ? graded.recommendedNextSteps
+          : isCorrect
+          ? ['Review the official technical debrief and defensive controls below.']
+          : [
+              `Cross-check ${evidenceLabels} to pinpoint the exact technical mechanism and state a concrete fix.`,
+            ];
+      const recommendedNextSteps = sanitizeScrubbedBullets(
+        rawNextSteps,
+        session.expectedAnswer,
+        session.evaluationCriteria,
+        `Inspect ${evidenceLabels} carefully and refine both root-cause analysis and defensive controls.`
+      );
 
       const evaluation: DynamicEvaluationPayload = {
         sessionId: session.sessionId,
-        correct: graded.correct,
-        score: finalScore,
-        pointsAwarded: finalScore,
+        resultStatus,
+        correct: isCorrect,
+        scorePercent: clampedPercent,
+        score: Math.max(prevBest, finalScore),
+        pointsAwarded: deltaAwarded,
         maxScore: session.maxScore,
         hintsUsed: session.hintsRevealed,
         hintPenalty,
@@ -958,12 +1051,18 @@ export async function createApp(deps: AppDependencies = {}) {
           session.expectedAnswer,
           session.evaluationCriteria
         ),
-        keyPointsCovered: graded.keyPointsCovered.map((pt) =>
-          scrubPrivateCriteriaLeak(pt, session.expectedAnswer, session.evaluationCriteria)
-        ),
-        keyPointsMissed: graded.keyPointsMissed.map((pt) =>
-          scrubPrivateCriteriaLeak(pt, session.expectedAnswer, session.evaluationCriteria)
-        ),
+        whatYouGotRight,
+        whatYouMissed,
+        keyPointsCovered: whatYouGotRight,
+        keyPointsMissed: whatYouMissed,
+        recommendedNextSteps,
+        attemptsUsed: nextAttemptsUsed,
+        maxAttempts,
+        attemptsRemaining,
+        canRetry: !isFinal,
+        completed: isFinal,
+        gaveUp: false,
+        solutionBreakdown: isFinal ? buildSessionSolutionBreakdown(session) : null,
         alreadySubmitted: false,
       };
 
@@ -999,6 +1098,52 @@ export async function createApp(deps: AppDependencies = {}) {
       });
       res.status(upstream.status).json({ error: upstream.message });
     }
+    })
+  );
+
+  // Dynamic Challenge Mode: Give up and reveal official server-grounded solution debrief
+  app.post(
+    '/api/dynamic-challenges/:sessionId/give-up',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(
+        `giveup:${actor.subjectKey}`,
+        config.rateLimitHintPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+        return;
+      }
+
+      const sessionId = sanitizeText(req.params.sessionId, 64);
+      if (!UUID_REGEX.test(sessionId)) {
+        res.status(400).json({ error: 'Invalid challenge session ID format.' });
+        return;
+      }
+
+      const result = await store.giveUpDynamicSession(sessionId, actor.ownerType, actor.ownerId);
+      if (result.status === 'not_found') {
+        res.status(404).json({ error: 'Challenge session does not exist. Start a new challenge.' });
+        return;
+      }
+      if (result.status === 'expired') {
+        res.status(410).json({ error: 'Challenge session has expired. Start a new challenge.' });
+        return;
+      }
+      if (result.status === 'forbidden') {
+        res.status(403).json({ error: 'You do not have access to this challenge session.' });
+        return;
+      }
+      if (result.status === 'in_progress') {
+        res.status(409).json({ error: 'Submission is currently being graded. Please wait a moment.' });
+        return;
+      }
+
+      res.json(result.evaluation);
     })
   );
 

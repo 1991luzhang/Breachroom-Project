@@ -1,15 +1,123 @@
 import type { User } from 'firebase/auth';
 import {
+  collection,
   doc,
   getDoc,
+  getDocs,
+  limit,
+  query,
   serverTimestamp,
   setDoc,
+  Timestamp,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import type { RoomCompletionRecord } from '../types/game';
 import { db, handleFirestoreError, OperationType } from './firebase';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
+
+export interface FirestoreUserProgressSnapshot {
+  callsign: string;
+  completedRooms: Record<number, RoomCompletionRecord>;
+  unlockedAchievements: string[];
+  readIntelIds: string[];
+  muted?: boolean;
+}
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (typeof val === 'string' && val) {
+    return val;
+  }
+  return new Date().toISOString();
+}
+
+export async function loadUserProgressFromFirestore(
+  user: User
+): Promise<FirestoreUserProgressSnapshot | null> {
+  if (!user.emailVerified) return null;
+
+  let callsign = '';
+  let unlockedAchievements: string[] = [];
+  let readIntelIds: string[] = [];
+  let muted: boolean | undefined;
+  const completedRooms: Record<number, RoomCompletionRecord> = {};
+
+  const publicPath = `users/${user.uid}`;
+  try {
+    const publicSnap = await getDoc(doc(db, 'users', user.uid));
+    if (publicSnap.exists()) {
+      const data = publicSnap.data() as { callsign?: unknown };
+      if (typeof data.callsign === 'string' && CALLSIGN_REGEX.test(data.callsign.trim())) {
+        callsign = data.callsign.trim();
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, publicPath);
+  }
+
+  const campaignPath = `users/${user.uid}/progress/campaign`;
+  try {
+    const summarySnap = await getDoc(doc(db, 'users', user.uid, 'progress', 'campaign'));
+    if (summarySnap.exists()) {
+      const data = summarySnap.data() as {
+        unlockedAchievements?: unknown;
+        readIntelIds?: unknown;
+        muted?: unknown;
+      };
+      if (Array.isArray(data.unlockedAchievements)) {
+        unlockedAchievements = data.unlockedAchievements.filter(
+          (id): id is string => typeof id === 'string'
+        );
+      }
+      if (Array.isArray(data.readIntelIds)) {
+        readIntelIds = data.readIntelIds.filter((id): id is string => typeof id === 'string');
+      }
+      if (typeof data.muted === 'boolean') {
+        muted = data.muted;
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, campaignPath);
+  }
+
+  const roomsPath = `users/${user.uid}/rooms`;
+  try {
+    const roomsQuery = query(
+      collection(db, 'users', user.uid, 'rooms'),
+      where('uid', '==', user.uid),
+      limit(20)
+    );
+    const roomsSnap = await getDocs(roomsQuery);
+    for (const d of roomsSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const roomId = Number(data.roomId ?? d.id);
+      if (!Number.isInteger(roomId) || roomId < 1 || roomId > 10) continue;
+      completedRooms[roomId] = {
+        roomId,
+        bestScore: Number(data.bestScore ?? 250),
+        bestTimeSeconds: Number(data.bestTimeSeconds ?? 120),
+        hintsUsed: Number(data.hintsUsed ?? 0),
+        attempts: Number(data.attempts ?? 1),
+        completedAt: toIsoString(data.completedAt),
+        verified: false,
+      };
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, roomsPath);
+  }
+
+  return {
+    callsign,
+    completedRooms,
+    unlockedAchievements,
+    readIntelIds,
+    muted,
+  };
+}
 
 export async function syncUserProfileToFirestore(
   user: User,

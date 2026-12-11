@@ -1,20 +1,27 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
+  BookOpen,
   CheckCircle2,
   Clock,
+  Compass,
+  FileSearch,
   FileText,
+  Flag,
   Lightbulb,
+  ListChecks,
   Loader2,
   Lock,
   LogIn,
   RefreshCw,
   Send,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
   Volume2,
   VolumeX,
+  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type {
@@ -22,10 +29,12 @@ import type {
   Difficulty,
   DynamicChallengeEvaluation,
   DynamicChallengePublic,
+  EvaluationResultStatus,
 } from '../types/game';
 import {
   fetchAccountEntitlements,
   generateDynamicChallenge,
+  giveUpDynamicChallenge,
   revealDynamicChallengeHint,
   submitDynamicChallengeAnswer,
 } from '../utils/dynamicChallenges';
@@ -54,6 +63,47 @@ interface Props {
   onRequestSignIn: () => void;
 }
 
+function getResultMeta(
+  status: EvaluationResultStatus,
+  gaveUp: boolean
+): {
+  label: string;
+  headline: string;
+  borderClass: string;
+  badgeClass: string;
+  iconBoxClass: string;
+  textClass: string;
+} {
+  if (status === 'correct') {
+    return {
+      label: 'Correct',
+      headline: 'Investigation Verified',
+      borderClass: 'border-emerald-700/70',
+      badgeClass: 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300',
+      iconBoxClass: 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400',
+      textClass: 'text-emerald-400',
+    };
+  }
+  if (status === 'partially_correct') {
+    return {
+      label: 'Partially Correct',
+      headline: gaveUp ? 'Challenge Ended — Partial Progress' : 'Partial Assessment — Revision Available',
+      borderClass: 'border-amber-700/70',
+      badgeClass: 'bg-amber-500/20 border-amber-500/50 text-amber-300',
+      iconBoxClass: 'bg-amber-500/20 border-amber-500/50 text-amber-400',
+      textClass: 'text-amber-400',
+    };
+  }
+  return {
+    label: 'Incorrect',
+    headline: gaveUp ? 'Challenge Ended — Solution Revealed' : 'Incorrect Assessment — Review & Retry',
+    borderClass: 'border-rose-700/70',
+    badgeClass: 'bg-rose-500/20 border-rose-500/50 text-rose-300',
+    iconBoxClass: 'bg-rose-500/20 border-rose-500/50 text-rose-400',
+    textClass: 'text-rose-400',
+  };
+}
+
 export function DynamicChallengeWorkspace({
   muted,
   onToggleMute,
@@ -72,11 +122,20 @@ export function DynamicChallengeWorkspace({
   const [hintError, setHintError] = useState<string | null>(null);
   const [answer, setAnswer] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [givingUp, setGivingUp] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [evaluation, setEvaluation] = useState<DynamicChallengeEvaluation | null>(null);
+  const [solvedCurrentSession, setSolvedCurrentSession] = useState(false);
   const [sessionPointsTotal, setSessionPointsTotal] = useState(0);
   const [challengesCompleted, setChallengesCompleted] = useState(0);
   const [entitlement, setEntitlement] = useState<AccountEntitlement | null>(null);
+
+  const evaluationRef = useRef<HTMLDivElement | null>(null);
+
+  const isCompleted = Boolean(
+    evaluation &&
+      (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false)
+  );
 
   const refreshEntitlements = useCallback(async () => {
     try {
@@ -93,12 +152,18 @@ export function DynamicChallengeWorkspace({
   }, [refreshEntitlements, user?.uid]);
 
   useEffect(() => {
-    if (!challenge || evaluation) return;
+    if (!challenge || isCompleted) return;
     const timer = window.setInterval(() => {
       setElapsedSeconds((s) => s + 1);
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [challenge, evaluation]);
+  }, [challenge, isCompleted]);
+
+  const scrollToEvaluation = () => {
+    window.setTimeout(() => {
+      evaluationRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }, 40);
+  };
 
   const formatDuration = (sec: number) => {
     const mins = Math.floor(sec / 60);
@@ -116,6 +181,7 @@ export function DynamicChallengeWorkspace({
     setHintError(null);
     setSubmitError(null);
     setEvaluation(null);
+    setSolvedCurrentSession(false);
     setAnswer('');
     setElapsedSeconds(0);
 
@@ -141,7 +207,7 @@ export function DynamicChallengeWorkspace({
   };
 
   const handleRevealHint = async () => {
-    if (!challenge || challenge.hintsRevealed >= challenge.hintsTotal || revealingHint || evaluation) {
+    if (!challenge || challenge.hintsRevealed >= challenge.hintsTotal || revealingHint || isCompleted) {
       return;
     }
     soundFX.click();
@@ -168,9 +234,8 @@ export function DynamicChallengeWorkspace({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!challenge) return;
+  const performSubmit = async () => {
+    if (!challenge || isCompleted || submitting || givingUp) return;
     const trimmed = answer.trim();
     if (!trimmed) {
       soundFX.error();
@@ -190,8 +255,21 @@ export function DynamicChallengeWorkspace({
         token
       );
       setEvaluation(result);
+      setChallenge((prev) =>
+        prev
+          ? {
+              ...prev,
+              attemptsUsed: result.attemptsUsed ?? (prev.attemptsUsed ?? 0) + 1,
+              maxAttempts: result.maxAttempts ?? prev.maxAttempts ?? 3,
+              attemptsRemaining: result.attemptsRemaining ?? 0,
+            }
+          : prev
+      );
       if (!result.alreadySubmitted && result.pointsAwarded > 0) {
         setSessionPointsTotal((prev) => prev + result.pointsAwarded);
+      }
+      if (!solvedCurrentSession && (result.correct || (!result.alreadySubmitted && result.pointsAwarded > 0 && result.completed))) {
+        setSolvedCurrentSession(true);
         setChallengesCompleted((prev) => prev + 1);
       }
       if (result.correct) {
@@ -199,15 +277,84 @@ export function DynamicChallengeWorkspace({
       } else {
         soundFX.hint();
       }
+      scrollToEvaluation();
     } catch (err) {
       soundFX.error();
       setSubmitError(
-        err instanceof Error ? err.message : 'Unable to evaluate your answer.'
+        err instanceof Error
+          ? `${err.message} Your answer has been preserved so you can retry.`
+          : 'Unable to evaluate your answer right now. Your answer has been preserved so you can retry.'
       );
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await performSubmit();
+  };
+
+  const handleGiveUp = async () => {
+    if (!challenge || isCompleted || submitting || givingUp) return;
+    soundFX.click();
+    setGivingUp(true);
+    setSubmitError(null);
+
+    try {
+      const token = await getFreshToken();
+      const result = await giveUpDynamicChallenge(challenge.sessionId, token);
+      setEvaluation(result);
+      setChallenge((prev) =>
+        prev
+          ? {
+              ...prev,
+              attemptsUsed: result.attemptsUsed ?? prev.attemptsUsed ?? 0,
+              maxAttempts: result.maxAttempts ?? prev.maxAttempts ?? 3,
+              attemptsRemaining: 0,
+            }
+          : prev
+      );
+      soundFX.hint();
+      scrollToEvaluation();
+    } catch (err) {
+      soundFX.error();
+      setSubmitError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to end the challenge and load the official solution right now. Please try again.'
+      );
+    } finally {
+      setGivingUp(false);
+    }
+  };
+
+  const maxAttempts = evaluation?.maxAttempts ?? challenge?.maxAttempts ?? 3;
+  const attemptsUsed = evaluation?.attemptsUsed ?? challenge?.attemptsUsed ?? 0;
+  const attemptsRemaining =
+    evaluation?.attemptsRemaining ??
+    challenge?.attemptsRemaining ??
+    Math.max(0, maxAttempts - attemptsUsed);
+
+  const resolvedStatus: EvaluationResultStatus | null = evaluation
+    ? evaluation.resultStatus ??
+      (evaluation.correct
+        ? 'correct'
+        : (evaluation.scorePercent ?? 0) >= 25
+        ? 'partially_correct'
+        : 'incorrect')
+    : null;
+  const resultMeta = resolvedStatus
+    ? getResultMeta(resolvedStatus, Boolean(evaluation?.gaveUp))
+    : null;
+  const whatYouGotRight = evaluation
+    ? evaluation.whatYouGotRight ?? evaluation.keyPointsCovered ?? []
+    : [];
+  const whatYouMissed = evaluation
+    ? evaluation.whatYouMissed ?? evaluation.keyPointsMissed ?? []
+    : [];
+  const recommendedNextSteps = evaluation?.recommendedNextSteps ?? [];
+  const solutionBreakdown = isCompleted ? evaluation?.solutionBreakdown ?? null : null;
 
   return (
     <div className="space-y-6">
@@ -258,7 +405,7 @@ export function DynamicChallengeWorkspace({
                 disabled={
                   revealingHint ||
                   challenge.hintsRevealed >= challenge.hintsTotal ||
-                  Boolean(evaluation)
+                  isCompleted
                 }
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
@@ -450,6 +597,12 @@ export function DynamicChallengeWorkspace({
             <span className="font-mono tabular-nums">
               Max {(challenge.maxScore ?? 1000).toLocaleString()} pts
             </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono tabular-nums text-slate-300">
+              {isCompleted
+                ? `Attempts: ${attemptsUsed}/${maxAttempts} (Ended)`
+                : `Attempts left: ${attemptsRemaining}/${maxAttempts}`}
+            </span>
           </div>
 
           <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -521,20 +674,24 @@ export function DynamicChallengeWorkspace({
           </section>
 
           <form onSubmit={handleSubmit} className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <label htmlFor="dynamic-answer-input" className="text-sm font-semibold text-slate-100">
                 Your Investigation Answer &amp; Remediation Plan
               </label>
-              <span className="text-xs font-mono text-slate-400 tabular-nums">
-                {answer.length} / 4000 chars
-              </span>
+              <div className="flex items-center gap-3 text-xs font-mono text-slate-400 tabular-nums">
+                <span>
+                  Attempt {Math.min(maxAttempts, isCompleted ? attemptsUsed : attemptsUsed + 1)} / {maxAttempts}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{answer.length} / 4000 chars</span>
+              </div>
             </div>
 
             <textarea
               id="dynamic-answer-input"
               rows={5}
               maxLength={4000}
-              disabled={submitting || Boolean(evaluation)}
+              disabled={submitting || givingUp || isCompleted}
               value={answer}
               onChange={(e) => {
                 setAnswer(e.target.value);
@@ -545,113 +702,302 @@ export function DynamicChallengeWorkspace({
             />
 
             {submitError && (
-              <div className="flex items-center gap-2.5 p-3 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-xs">
-                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>{submitError}</span>
+              <div
+                role="alert"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-xs"
+              >
+                <div className="flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                  <span className="leading-relaxed">{submitError}</span>
+                </div>
+                {!isCompleted && answer.trim().length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void performSubmit();
+                    }}
+                    disabled={submitting || givingUp}
+                    className="px-3 py-1.5 text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-end sm:self-center"
+                  >
+                    Retry Evaluation
+                  </button>
+                )}
               </div>
             )}
 
             <div className="flex flex-wrap items-center justify-between gap-3">
               <p className="text-xs text-slate-400">
-                Answers and hint deductions are calculated strictly on the server. One scored submission per challenge session.
+                {isCompleted
+                  ? 'Challenge session completed. Generate another challenge to keep practicing.'
+                  : 'Answers and hint deductions are evaluated strictly on the server against the original scenario rubric.'}
               </p>
-              <button
-                type="submit"
-                disabled={submitting || Boolean(evaluation) || answer.trim().length === 0}
-                className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {submitting ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Evaluating...
-                  </>
-                ) : (
-                  <>
-                    <Send className="w-4 h-4" />
-                    Submit Answer
-                  </>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                {!isCompleted && (
+                  <button
+                    type="button"
+                    onClick={handleGiveUp}
+                    disabled={submitting || givingUp}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {givingUp ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        Revealing Solution...
+                      </>
+                    ) : (
+                      <>
+                        <Flag className="w-3.5 h-3.5 text-amber-400" />
+                        Give Up &amp; View Solution
+                      </>
+                    )}
+                  </button>
                 )}
-              </button>
+
+                <button
+                  type="submit"
+                  disabled={submitting || givingUp || isCompleted || answer.trim().length === 0}
+                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Evaluating Answer...
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      {evaluation?.canRetry ? 'Revise & Resubmit' : 'Submit Answer'}
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
           </form>
 
-          {evaluation && (
+          {(submitting || givingUp) && (
             <div
-              className={`bg-slate-900 border rounded-xl p-6 space-y-5 ${
-                evaluation.correct ? 'border-emerald-700/70' : 'border-amber-700/70'
-              }`}
+              role="status"
+              aria-live="polite"
+              className="bg-slate-900/90 border border-sky-700/60 rounded-xl p-6 flex items-center gap-4"
+            >
+              <Loader2 className="w-6 h-6 text-sky-400 animate-spin shrink-0" />
+              <div className="space-y-1">
+                <p className="text-sm font-semibold text-slate-100">
+                  {givingUp
+                    ? 'Closing active attempt and loading the official technical debrief...'
+                    : 'Grading your submission against the original scenario rubric...'}
+                </p>
+                <p className="text-xs text-slate-400">
+                  {givingUp
+                    ? 'Retrieving the verified solution, key forensic evidence, and defensive guidance.'
+                    : 'Analyzing technical accuracy, missed evidence, score breakdown, and tailored next steps.'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {evaluation && resultMeta && (
+            <div
+              ref={evaluationRef}
+              className={`bg-slate-900 border rounded-xl p-6 space-y-6 ${resultMeta.borderClass}`}
             >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-800">
                 <div className="flex items-start gap-3.5">
                   <div
-                    className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${
-                      evaluation.correct
-                        ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400'
-                        : 'bg-amber-500/20 border-amber-500/50 text-amber-400'
-                    }`}
+                    className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${resultMeta.iconBoxClass}`}
                   >
-                    {evaluation.correct ? (
+                    {resolvedStatus === 'correct' ? (
                       <CheckCircle2 className="w-5 h-5" />
-                    ) : (
+                    ) : resolvedStatus === 'partially_correct' ? (
                       <ShieldAlert className="w-5 h-5" />
+                    ) : (
+                      <XCircle className="w-5 h-5" />
                     )}
                   </div>
-                  <div>
-                    <p
-                      className={`text-xs font-semibold ${
-                        evaluation.correct ? 'text-emerald-400' : 'text-amber-400'
-                      }`}
-                    >
-                      {evaluation.correct ? 'Challenge Solved' : 'Partial / Incomplete Assessment'}
-                    </p>
-                    <h3 className="text-lg font-bold text-slate-100">Evaluation Feedback</h3>
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center px-2.5 py-0.5 text-xs font-semibold border rounded-md ${resultMeta.badgeClass}`}
+                      >
+                        Result: {resultMeta.label}
+                      </span>
+                      <span className="text-xs font-mono text-slate-400 tabular-nums">
+                        Attempt {attemptsUsed} of {maxAttempts}
+                      </span>
+                    </div>
+                    <h3 className="text-lg font-bold text-slate-100">{resultMeta.headline}</h3>
                   </div>
                 </div>
 
-                <div className="text-left sm:text-right">
+                <div className="text-left sm:text-right space-y-0.5">
                   <p className="text-xs text-slate-400">
                     {evaluation.alreadySubmitted
-                      ? 'Already Scored (Repeat Blocked)'
+                      ? 'Final Recorded Score (Repeat Blocked)'
                       : evaluation.hintPenalty > 0
-                      ? `Score Awarded (-${evaluation.hintPenalty} hint penalty)`
-                      : 'Score Awarded'}
+                      ? `Score (-${evaluation.hintPenalty} hint penalty)`
+                      : 'Score'}
                   </p>
-                  <p className="text-2xl font-bold font-mono text-sky-300 tabular-nums">
-                    {(evaluation.pointsAwarded ?? evaluation.score ?? 0).toLocaleString()} /{' '}
-                    {(evaluation.maxScore ?? challenge.maxScore ?? 1000).toLocaleString()}
-                  </p>
+                  <div className="flex sm:justify-end items-baseline gap-2.5">
+                    <span className="text-2xl font-bold font-mono text-sky-300 tabular-nums">
+                      {evaluation.scorePercent ?? 0}%
+                    </span>
+                    <span className="text-sm font-mono text-slate-300 tabular-nums">
+                      ({(evaluation.score ?? 0).toLocaleString()} /{' '}
+                      {(evaluation.maxScore ?? challenge.maxScore ?? 1000).toLocaleString()} pts)
+                    </span>
+                  </div>
+                  {!evaluation.alreadySubmitted && evaluation.pointsAwarded > 0 && (
+                    <p className="text-xs font-mono text-emerald-400 tabular-nums">
+                      +{evaluation.pointsAwarded.toLocaleString()} pts earned
+                    </p>
+                  )}
                 </div>
               </div>
 
-              <p className="text-sm text-slate-200 leading-relaxed">{evaluation.feedback}</p>
+              {evaluation.canRetry && (
+                <div className="bg-sky-950/30 border border-sky-800/60 rounded-lg p-3.5 text-xs text-sky-200 leading-relaxed">
+                  You have <span className="font-semibold font-mono">{attemptsRemaining}</span> attempt
+                  {attemptsRemaining === 1 ? '' : 's'} remaining. Use the feedback below to refine your answer above without spoiling the full solution, or click <span className="font-semibold">Give Up &amp; View Solution</span> to end early.
+                </div>
+              )}
+
+              <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-1.5">
+                <h4 className="text-xs font-semibold text-slate-300">Explanation</h4>
+                <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+                  {evaluation.feedback}
+                </p>
+              </div>
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2">
-                  <p className="text-xs font-semibold text-emerald-400">Key Points Covered</p>
-                  {evaluation.keyPointsCovered.length > 0 ? (
-                    <ul className="space-y-1.5 text-xs text-slate-300 list-disc list-inside">
-                      {evaluation.keyPointsCovered.map((pt) => (
-                        <li key={pt}>{pt}</li>
+                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
+                  <h4 className="text-xs font-semibold text-emerald-400">What You Got Right</h4>
+                  {whatYouGotRight.length > 0 ? (
+                    <ul className="space-y-1.5 text-xs text-slate-200 list-disc list-inside leading-relaxed">
+                      {whatYouGotRight.map((pt, idx) => (
+                        <li key={`right-${idx}-${pt}`}>{pt}</li>
                       ))}
                     </ul>
                   ) : (
-                    <p className="text-xs text-slate-500">None identified in this submission.</p>
+                    <p className="text-xs text-slate-500">
+                      No validated technical concepts were identified in this attempt.
+                    </p>
                   )}
                 </div>
 
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2">
-                  <p className="text-xs font-semibold text-amber-400">Key Points Missed</p>
-                  {evaluation.keyPointsMissed.length > 0 ? (
-                    <ul className="space-y-1.5 text-xs text-slate-300 list-disc list-inside">
-                      {evaluation.keyPointsMissed.map((pt) => (
-                        <li key={pt}>{pt}</li>
+                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
+                  <h4 className="text-xs font-semibold text-amber-400">What You Missed</h4>
+                  {whatYouMissed.length > 0 ? (
+                    <ul className="space-y-1.5 text-xs text-slate-200 list-disc list-inside leading-relaxed">
+                      {whatYouMissed.map((pt, idx) => (
+                        <li key={`missed-${idx}-${pt}`}>{pt}</li>
                       ))}
                     </ul>
                   ) : (
-                    <p className="text-xs text-emerald-400">All major criteria addressed.</p>
+                    <p className="text-xs text-emerald-400">
+                      All critical forensic findings and remediation points were covered.
+                    </p>
                   )}
                 </div>
               </div>
+
+              <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2">
+                <div className="flex items-center gap-2">
+                  <Compass className="w-4 h-4 text-sky-400 shrink-0" />
+                  <h4 className="text-xs font-semibold text-sky-300">Recommended Next Steps</h4>
+                </div>
+                {recommendedNextSteps.length > 0 ? (
+                  <ul className="space-y-1.5 text-xs text-slate-200 list-disc list-inside leading-relaxed">
+                    {recommendedNextSteps.map((step, idx) => (
+                      <li key={`next-${idx}-${step}`}>{step}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="text-xs text-slate-400">
+                    Compare your findings directly against the forensic artifacts above before finalizing your answer.
+                  </p>
+                )}
+              </div>
+
+              {solutionBreakdown && (
+                <section className="pt-5 border-t border-slate-800 space-y-4">
+                  <div className="flex items-center gap-2">
+                    <BookOpen className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <h4 className="text-base font-bold text-slate-100">
+                      Official Solution &amp; Technical Debrief
+                    </h4>
+                  </div>
+
+                  <div className="bg-emerald-950/20 border border-emerald-800/60 rounded-lg p-4 space-y-1.5">
+                    <h5 className="text-xs font-semibold text-emerald-300">Correct Solution</h5>
+                    <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                      {solutionBreakdown.correctSolution}
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
+                      <div className="flex items-center gap-2">
+                        <ListChecks className="w-4 h-4 text-sky-400 shrink-0" />
+                        <h5 className="text-xs font-semibold text-slate-200">
+                          Step-by-Step Technical Explanation
+                        </h5>
+                      </div>
+                      <ol className="space-y-2 text-xs text-slate-300 list-decimal list-inside leading-relaxed">
+                        {solutionBreakdown.stepByStepExplanation.map((step, idx) => (
+                          <li key={`step-${idx}-${step}`}>{step}</li>
+                        ))}
+                      </ol>
+                    </div>
+
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
+                      <div className="flex items-center gap-2">
+                        <FileSearch className="w-4 h-4 text-amber-400 shrink-0" />
+                        <h5 className="text-xs font-semibold text-slate-200">
+                          Key Evidence Supporting the Solution
+                        </h5>
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-slate-300 list-disc list-inside leading-relaxed">
+                        {solutionBreakdown.keyEvidence.map((ev, idx) => (
+                          <li key={`ev-${idx}-${ev}`}>{ev}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
+                      <h5 className="text-xs font-semibold text-slate-200">
+                        Relevant Cybersecurity Concepts
+                      </h5>
+                      <div className="flex flex-wrap gap-2">
+                        {solutionBreakdown.cybersecurityConcepts.map((concept, idx) => (
+                          <span
+                            key={`concept-${idx}-${concept}`}
+                            className="inline-flex items-center px-2.5 py-1 text-xs font-medium bg-slate-900 border border-slate-700 text-sky-300 rounded-md"
+                          >
+                            {concept}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
+                      <div className="flex items-center gap-2">
+                        <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+                        <h5 className="text-xs font-semibold text-slate-200">
+                          Real-World Defensive Recommendations
+                        </h5>
+                      </div>
+                      <ul className="space-y-1.5 text-xs text-slate-300 list-disc list-inside leading-relaxed">
+                        {solutionBreakdown.defensiveRecommendations.map((rec, idx) => (
+                          <li key={`def-${idx}-${rec}`}>{rec}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  </div>
+                </section>
+              )}
 
               <div className="flex justify-end pt-2 border-t border-slate-800">
                 <button

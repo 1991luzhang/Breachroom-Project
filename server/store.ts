@@ -22,17 +22,39 @@ export interface DynamicEvidenceItem {
   content: string;
 }
 
+export type EvaluationResultStatus = 'correct' | 'partially_correct' | 'incorrect';
+
+export interface DynamicSolutionBreakdown {
+  correctSolution: string;
+  stepByStepExplanation: string[];
+  keyEvidence: string[];
+  cybersecurityConcepts: string[];
+  defensiveRecommendations: string[];
+}
+
 export interface DynamicEvaluationPayload {
   sessionId: string;
+  resultStatus?: EvaluationResultStatus;
   correct: boolean;
+  scorePercent?: number;
   score: number;
   pointsAwarded: number;
   maxScore: number;
   hintsUsed: number;
   hintPenalty: number;
   feedback: string;
+  whatYouGotRight?: string[];
+  whatYouMissed?: string[];
   keyPointsCovered: string[];
   keyPointsMissed: string[];
+  recommendedNextSteps?: string[];
+  attemptsUsed?: number;
+  maxAttempts?: number;
+  attemptsRemaining?: number;
+  canRetry?: boolean;
+  completed?: boolean;
+  gaveUp?: boolean;
+  solutionBreakdown?: DynamicSolutionBreakdown | null;
   alreadySubmitted: boolean;
 }
 
@@ -53,7 +75,15 @@ export interface DynamicChallengeSession {
   expectedAnswer: string;
   evaluationCriteria: string[];
   explanation: string;
+  stepByStepExplanation?: string[];
+  keyEvidenceSupportingSolution?: string[];
+  cybersecurityConcepts?: string[];
+  defensiveRecommendations?: string[];
   maxScore: number;
+  attemptsUsed?: number;
+  maxAttempts?: number;
+  bestPointsAwarded?: number;
+  gaveUp?: boolean;
   status: DynamicSessionStatus;
   gradingStartedAt: number | null;
   gradingLockExpiresAt: number | null;
@@ -124,6 +154,11 @@ export interface BeginGradingResult {
   lockId?: string;
   session?: DynamicChallengeSession;
   cachedEvaluation?: DynamicEvaluationPayload;
+}
+
+export interface GiveUpSessionResult {
+  status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'in_progress';
+  evaluation?: DynamicEvaluationPayload;
 }
 
 export interface StartCampaignSessionResult {
@@ -269,6 +304,12 @@ export interface PersistenceStore {
     ownerId: string,
     lockId: string
   ): Promise<boolean>;
+  giveUpDynamicSession(
+    sessionId: string,
+    ownerType: 'user' | 'guest',
+    ownerId: string,
+    nowMs?: number
+  ): Promise<GiveUpSessionResult>;
   startCampaignSession(params: {
     uid: string;
     roomId: number;
@@ -356,6 +397,79 @@ function isRoomUnlockedForProgress(completed: Record<number, ServerRoomCompletio
 
 function computeQuotaExpiryMs(nowMs: number, retentionDays: number): number {
   return nowMs + retentionDays * 86_400_000;
+}
+
+export function buildSessionSolutionBreakdown(
+  session: DynamicChallengeSession
+): DynamicSolutionBreakdown {
+  const stepByStepExplanation =
+    session.stepByStepExplanation && session.stepByStepExplanation.length > 0
+      ? session.stepByStepExplanation
+      : [
+          session.explanation || `Authoritative finding: ${session.expectedAnswer}.`,
+          ...session.evaluationCriteria.slice(0, 3),
+        ];
+  const keyEvidence =
+    session.keyEvidenceSupportingSolution && session.keyEvidenceSupportingSolution.length > 0
+      ? session.keyEvidenceSupportingSolution
+      : session.evidence.slice(0, 4).map((ev) => `${ev.label} (${ev.category})`);
+  const cybersecurityConcepts =
+    session.cybersecurityConcepts && session.cybersecurityConcepts.length > 0
+      ? session.cybersecurityConcepts
+      : [session.domain, `${session.difficulty} Incident Analysis`];
+  const defensiveRecommendations =
+    session.defensiveRecommendations && session.defensiveRecommendations.length > 0
+      ? session.defensiveRecommendations
+      : session.evaluationCriteria.length > 0
+      ? session.evaluationCriteria
+      : [`Enforce defense-in-depth controls for ${session.domain}.`];
+
+  return {
+    correctSolution: session.expectedAnswer,
+    stepByStepExplanation,
+    keyEvidence,
+    cybersecurityConcepts,
+    defensiveRecommendations,
+  };
+}
+
+function buildGiveUpEvaluation(session: DynamicChallengeSession): DynamicEvaluationPayload {
+  const prev = session.cachedEvaluation;
+  const breakdown = buildSessionSolutionBreakdown(session);
+  const attemptsUsed = session.attemptsUsed ?? 0;
+  const maxAttempts = session.maxAttempts ?? 3;
+  return {
+    sessionId: session.sessionId,
+    resultStatus: prev?.resultStatus ?? 'incorrect',
+    correct: false,
+    scorePercent: prev?.scorePercent ?? 0,
+    score: session.bestPointsAwarded ?? prev?.score ?? 0,
+    pointsAwarded: 0,
+    maxScore: session.maxScore,
+    hintsUsed: session.hintsRevealed,
+    hintPenalty: session.hintsRevealed * 75,
+    feedback:
+      prev?.feedback ??
+      'Challenge ended before completion. Review the official solution breakdown, supporting evidence, and defensive recommendations below.',
+    whatYouGotRight: prev?.whatYouGotRight ?? prev?.keyPointsCovered ?? [],
+    whatYouMissed: prev?.whatYouMissed ?? prev?.keyPointsMissed ?? [],
+    keyPointsCovered: prev?.keyPointsCovered ?? [],
+    keyPointsMissed: prev?.keyPointsMissed ?? [],
+    recommendedNextSteps:
+      prev?.recommendedNextSteps && prev.recommendedNextSteps.length > 0
+        ? prev.recommendedNextSteps
+        : [
+            'Walk through the official step-by-step analysis below and map each point back to the forensic evidence artifacts.',
+          ],
+    attemptsUsed,
+    maxAttempts,
+    attemptsRemaining: 0,
+    canRetry: false,
+    completed: true,
+    gaveUp: true,
+    solutionBreakdown: breakdown,
+    alreadySubmitted: false,
+  };
 }
 
 export class LocalAtomicStore implements PersistenceStore {
@@ -1064,6 +1178,11 @@ export class LocalAtomicStore implements PersistenceStore {
             ...session.cachedEvaluation,
             pointsAwarded: 0,
             alreadySubmitted: true,
+            canRetry: false,
+            completed: true,
+            gaveUp: Boolean(session.gaveUp || session.cachedEvaluation.gaveUp),
+            solutionBreakdown:
+              session.cachedEvaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session),
           },
         };
       }
@@ -1115,11 +1234,30 @@ export class LocalAtomicStore implements PersistenceStore {
       ) {
         return false;
       }
-      session.status = 'completed';
+      const attemptsUsed = (session.attemptsUsed ?? 0) + 1;
+      const maxAttempts = session.maxAttempts ?? 3;
+      const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
+      const isFinal = Boolean(evaluation.correct) || attemptsRemaining === 0;
+
+      session.attemptsUsed = attemptsUsed;
+      session.maxAttempts = maxAttempts;
+      session.bestPointsAwarded = Math.max(session.bestPointsAwarded ?? 0, evaluation.score);
+      session.status = isFinal ? 'completed' : 'active';
       session.gradingStartedAt = null;
       session.gradingLockExpiresAt = null;
       session.gradingLockId = null;
-      session.cachedEvaluation = evaluation;
+      session.cachedEvaluation = {
+        ...evaluation,
+        attemptsUsed,
+        maxAttempts,
+        attemptsRemaining,
+        canRetry: !isFinal,
+        completed: isFinal,
+        gaveUp: false,
+        solutionBreakdown: isFinal
+          ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
+          : null,
+      };
       this.persistSessions();
       return true;
     });
@@ -1149,6 +1287,61 @@ export class LocalAtomicStore implements PersistenceStore {
       session.retryCount += 1;
       this.persistSessions();
       return true;
+    });
+  }
+
+  async giveUpDynamicSession(
+    sessionId: string,
+    ownerType: 'user' | 'guest',
+    ownerId: string,
+    nowMs = Date.now()
+  ): Promise<GiveUpSessionResult> {
+    return this.runWithLock(`session:${sessionId}`, () => {
+      const session = this.sessions.get(sessionId);
+      if (!session) {
+        this.pruneSessions();
+        return { status: 'not_found' };
+      }
+      if (session.expiresAt <= nowMs) {
+        this.sessions.delete(sessionId);
+        this.pruneSessions();
+        this.persistSessions();
+        return { status: 'expired' };
+      }
+      if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
+        return { status: 'forbidden' };
+      }
+      if (session.status === 'grading') {
+        const lockExpiresAt = session.gradingLockExpiresAt ?? 0;
+        if (lockExpiresAt > nowMs) {
+          return { status: 'in_progress' };
+        }
+      }
+      if (session.status === 'completed' && session.cachedEvaluation) {
+        return {
+          status: 'ok',
+          evaluation: {
+            ...session.cachedEvaluation,
+            pointsAwarded: 0,
+            alreadySubmitted: true,
+            canRetry: false,
+            completed: true,
+            gaveUp: Boolean(session.gaveUp || session.cachedEvaluation.gaveUp),
+            solutionBreakdown:
+              session.cachedEvaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session),
+          },
+        };
+      }
+
+      session.status = 'completed';
+      session.gaveUp = true;
+      session.gradingStartedAt = null;
+      session.gradingLockExpiresAt = null;
+      session.gradingLockId = null;
+      const evaluation = buildGiveUpEvaluation(session);
+      session.cachedEvaluation = evaluation;
+      this.persistSessions();
+      return { status: 'ok', evaluation };
     });
   }
 
@@ -1440,7 +1633,7 @@ export class LocalAtomicStore implements PersistenceStore {
         const elapsed = Number(item.elapsedSeconds);
         const hints = Number(item.hintsUsed ?? 0);
         const mistakes = Number(item.mistakes ?? 0);
-        if (!Number.isFinite(elapsed) || elapsed < 5 || elapsed > 86_400) {
+        if (!Number.isFinite(elapsed) || elapsed < 1 || elapsed > 86_400) {
           skippedRoomsCount += 1;
           continue;
         }
@@ -2102,6 +2295,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
               ...session.cachedEvaluation,
               pointsAwarded: 0,
               alreadySubmitted: true,
+              canRetry: false,
+              completed: true,
+              gaveUp: Boolean(session.gaveUp || session.cachedEvaluation.gaveUp),
+              solutionBreakdown:
+                session.cachedEvaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session),
             },
           };
         }
@@ -2162,12 +2360,32 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ) {
           return false;
         }
+        const attemptsUsed = (session.attemptsUsed ?? 0) + 1;
+        const maxAttempts = session.maxAttempts ?? 3;
+        const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
+        const isFinal = Boolean(evaluation.correct) || attemptsRemaining === 0;
+        const bestPointsAwarded = Math.max(session.bestPointsAwarded ?? 0, evaluation.score);
+        const cachedEvaluation: DynamicEvaluationPayload = {
+          ...evaluation,
+          attemptsUsed,
+          maxAttempts,
+          attemptsRemaining,
+          canRetry: !isFinal,
+          completed: isFinal,
+          gaveUp: false,
+          solutionBreakdown: isFinal
+            ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
+            : null,
+        };
         tx.update(ref, {
-          status: 'completed',
+          status: isFinal ? 'completed' : 'active',
+          attemptsUsed,
+          maxAttempts,
+          bestPointsAwarded,
           gradingStartedAt: null,
           gradingLockExpiresAt: null,
           gradingLockId: null,
-          cachedEvaluation: evaluation,
+          cachedEvaluation,
         });
         return true;
       });
@@ -2194,6 +2412,49 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           retryCount: (session.retryCount ?? 0) + 1,
         });
         return true;
+      });
+    },
+    async giveUpDynamicSession(sessionId, ownerType, ownerId, nowMs = Date.now()) {
+      const ref = db.collection('dynamicSessions').doc(sessionId);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return { status: 'not_found' };
+        const session = snap.data() as DynamicChallengeSession;
+        if (session.expiresAt <= nowMs) {
+          tx.delete(ref);
+          return { status: 'expired' };
+        }
+        if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
+          return { status: 'forbidden' };
+        }
+        if (session.status === 'grading' && (session.gradingLockExpiresAt ?? 0) > nowMs) {
+          return { status: 'in_progress' };
+        }
+        if (session.status === 'completed' && session.cachedEvaluation) {
+          return {
+            status: 'ok',
+            evaluation: {
+              ...session.cachedEvaluation,
+              pointsAwarded: 0,
+              alreadySubmitted: true,
+              canRetry: false,
+              completed: true,
+              gaveUp: Boolean(session.gaveUp || session.cachedEvaluation.gaveUp),
+              solutionBreakdown:
+                session.cachedEvaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session),
+            },
+          };
+        }
+        const evaluation = buildGiveUpEvaluation(session);
+        tx.update(ref, {
+          status: 'completed',
+          gaveUp: true,
+          gradingStartedAt: null,
+          gradingLockExpiresAt: null,
+          gradingLockId: null,
+          cachedEvaluation: evaluation,
+        });
+        return { status: 'ok', evaluation };
       });
     },
     async startCampaignSession({
@@ -2453,7 +2714,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           const elapsed = Number(item.elapsedSeconds);
           const hints = Number(item.hintsUsed ?? 0);
           const mistakes = Number(item.mistakes ?? 0);
-          if (!Number.isFinite(elapsed) || elapsed < 5 || elapsed > 86_400) {
+          if (!Number.isFinite(elapsed) || elapsed < 1 || elapsed > 86_400) {
             skippedRoomsCount += 1;
             continue;
           }
