@@ -112,6 +112,11 @@ export class MetricsRegistry {
   public geminiEvaluateFailure = 0;
   public geminiPromptTokens = 0;
   public geminiCandidateTokens = 0;
+  public geminiTimeoutFailures = 0;
+  public geminiMalformedFailures = 0;
+  public geminiConservativeTokensCharged = 0;
+  public cleanupRuns = 0;
+  public cleanupDeletedRecords = 0;
 
   snapshot() {
     return {
@@ -124,6 +129,13 @@ export class MetricsRegistry {
         evaluateFailure: this.geminiEvaluateFailure,
         promptTokens: this.geminiPromptTokens,
         candidateTokens: this.geminiCandidateTokens,
+        timeoutFailures: this.geminiTimeoutFailures,
+        malformedFailures: this.geminiMalformedFailures,
+        conservativeTokensCharged: this.geminiConservativeTokensCharged,
+      },
+      cleanup: {
+        runs: this.cleanupRuns,
+        deletedRecords: this.cleanupDeletedRecords,
       },
     };
   }

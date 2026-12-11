@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Code2, Play, ShieldCheck } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 const PATCH_OPTIONS = [
@@ -21,20 +21,21 @@ const PATCH_OPTIONS = [
   },
 ];
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room05SqlInjection({ onSolve }: Props) {
+export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Props) {
   const [stage, setStage] = useState<'exploit' | 'patch'>('exploit');
   const [payloadInput, setPayloadInput] = useState("' OR '1'='1");
   const [exploitConfirmed, setExploitConfirmed] = useState(false);
   const [selectedPatch, setSelectedPatch] = useState<string>('concat');
   const [strictValidation, setStrictValidation] = useState(false);
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
 
-  const isTautology = /'\s*or\s*('1'='1'|1=1)/i.test(payloadInput);
+  const isTautology = /'\s*or\s*('1'\s*=\s*'1'?|1\s*=\s*1)/i.test(payloadInput);
 
   const testVulnerableQuery = () => {
     if (isTautology) {
@@ -48,6 +49,7 @@ export function Room05SqlInjection({ onSolve }: Props) {
     } else {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: "Payload didn't break out of the single-quoted SQL string. Try closing the quote and adding an OR tautology (e.g. ' OR '1'='1).",
@@ -55,10 +57,12 @@ export function Room05SqlInjection({ onSolve }: Props) {
     }
   };
 
-  const verifyPatch = () => {
+  const verifyPatch = async () => {
+    if (submitting) return;
     if (selectedPatch !== 'prepared') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: 'That implementation still mixes untrusted input with SQL syntax. Use parameterized placeholders (?).',
@@ -68,6 +72,7 @@ export function Room05SqlInjection({ onSolve }: Props) {
     if (!strictValidation) {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: 'Enable strict input allowlist validation alongside prepared statements for defense-in-depth.',
@@ -75,8 +80,31 @@ export function Room05SqlInjection({ onSolve }: Props) {
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(
+          {
+            exploitPayload: payloadInput,
+            selectedPatch,
+            strictValidation,
+          },
+          payload
+        );
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((c) => c + 1);
+          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes });
+    onSolve(payload);
   };
 
   return (
@@ -197,10 +225,11 @@ export function Room05SqlInjection({ onSolve }: Props) {
             <button
               type="button"
               onClick={verifyPatch}
-              className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              disabled={submitting}
+              className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
             >
               <ShieldCheck className="w-4 h-4" />
-              Deploy Patch & Unlock Door
+              {submitting ? 'Verifying...' : 'Deploy Patch & Unlock Door'}
             </button>
           </div>
         )}

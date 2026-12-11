@@ -3,13 +3,15 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import path from 'path';
 import { createAuthMiddleware, createFirebaseTokenVerifier, type TokenVerifier } from './auth';
-import { CAMPAIGN_ROOM_SPECS, VALID_INTEL_IDS } from './campaignSpecs';
+import { CAMPAIGN_ROOM_SPECS, VALID_INTEL_IDS, verifyCampaignRoomSolution } from './campaignSpecs';
 import { loadServerConfig, type ServerConfig } from './config';
 import { type ChallengeDifficulty, resolveEffectiveEntitlement } from './entitlements';
 import {
   createGeminiGateway,
   type GeminiGateway,
   getUpstreamErrorDetails,
+  type GlobalBudgetGuard,
+  GlobalBudgetExceededError,
   sanitizeText,
   scrubPrivateCriteriaLeak,
   validateRequestedDomain,
@@ -120,7 +122,21 @@ export async function createApp(deps: AppDependencies = {}) {
   const logger = deps.logger ?? new StructuredLogger();
   const metrics = deps.metrics ?? new MetricsRegistry();
   const store = deps.store ?? new LocalAtomicStore(config);
-  const gemini = deps.gemini ?? createGeminiGateway(config, logger, metrics);
+  const budgetGuard: GlobalBudgetGuard = {
+    reserveAttempt: (reserveTokens) =>
+      store.reserveGlobalGeminiAttemptBudget(
+        {
+          dailyRequestLimit: config.globalGeminiDailyRequests,
+          monthlyRequestLimit: config.globalGeminiMonthlyRequests,
+          dailyTokenLimit: config.globalGeminiDailyTokens,
+          monthlyTokenLimit: config.globalGeminiMonthlyTokens,
+        },
+        reserveTokens
+      ),
+    reconcileAttempt: (params) => store.reconcileGlobalGeminiAttemptBudget(params),
+  };
+  const usingBuiltinGemini = !deps.gemini;
+  const gemini = deps.gemini ?? createGeminiGateway(config, logger, metrics, undefined, budgetGuard);
   const tokenVerifier = deps.tokenVerifier ?? createFirebaseTokenVerifier(config);
   const authMw = createAuthMiddleware(tokenVerifier, logger);
   const optionalAuth = asyncHandler(authMw.optionalAuth);
@@ -345,60 +361,205 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
-  // Authoritative Campaign room completion recording (ignores client-sent score/achievements)
+  // Authoritative Campaign Sessions: start, hint reveal, mistake recording, and solution verification
+  app.post(
+    '/api/campaign/rooms/:roomId/session',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(`campaign-session:${uid}`, 30, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many room session starts. Please wait a moment.' });
+        return;
+      }
+
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+
+      const started = await store.startCampaignSession({
+        uid,
+        roomId,
+        sessionTtlMs: config.campaignSessionTtlMs,
+      });
+      if (started.status === 'locked' || !started.session) {
+        res.status(403).json({
+          error: 'Clear the preceding campaign room before starting a ranked session for this room.',
+        });
+        return;
+      }
+
+      res.json({
+        sessionId: started.session.sessionId,
+        roomId: started.session.roomId,
+        startedAt: new Date(started.session.startedAt).toISOString(),
+        expiresAt: new Date(started.session.expiresAt).toISOString(),
+        hintsRevealed: started.session.hintsRevealed,
+        mistakes: started.session.mistakes,
+      });
+    })
+  );
+
+  app.post(
+    '/api/campaign/sessions/:sessionId/hints',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(`campaign-hint:${uid}`, 30, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many hint requests. Please wait a moment.' });
+        return;
+      }
+
+      const sessionId = sanitizeText(req.params.sessionId, 64);
+      if (!UUID_REGEX.test(sessionId)) {
+        res.status(400).json({ error: 'Invalid campaign session ID format.' });
+        return;
+      }
+
+      const result = await store.revealCampaignHint(sessionId, uid);
+      if (result.status === 'not_found' || result.status === 'expired') {
+        res.status(result.status === 'expired' ? 410 : 404).json({
+          error: 'Campaign room session expired or not found.',
+        });
+        return;
+      }
+      if (result.status === 'forbidden') {
+        res.status(403).json({ error: 'You do not have access to this campaign session.' });
+        return;
+      }
+
+      res.json({
+        sessionId,
+        hintsRevealed: result.hintsRevealed ?? 0,
+        locked: result.status === 'locked',
+      });
+    })
+  );
+
+  app.post(
+    '/api/campaign/sessions/:sessionId/mistake',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(`campaign-mistake:${uid}`, 60, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many mistake updates. Please wait a moment.' });
+        return;
+      }
+
+      const sessionId = sanitizeText(req.params.sessionId, 64);
+      if (!UUID_REGEX.test(sessionId)) {
+        res.status(400).json({ error: 'Invalid campaign session ID format.' });
+        return;
+      }
+
+      const result = await store.recordCampaignMistake(sessionId, uid);
+      if (result.status === 'not_found' || result.status === 'expired') {
+        res.status(result.status === 'expired' ? 410 : 404).json({
+          error: 'Campaign room session expired or not found.',
+        });
+        return;
+      }
+      if (result.status === 'forbidden') {
+        res.status(403).json({ error: 'You do not have access to this campaign session.' });
+        return;
+      }
+
+      res.json({
+        sessionId,
+        mistakes: result.mistakes ?? 0,
+        locked: result.status === 'locked',
+      });
+    })
+  );
+
+  // Authoritative Campaign room completion (server-validated solution & server-tracked timing/hints/mistakes)
   app.post(
     '/api/campaign/rooms/:roomId/complete',
     requireAuth,
     asyncHandler(async (req, res) => {
-    const uid = req.authUser!.uid;
-    const rl = await store.consumeRateLimit(`campaign:${uid}`, 30, 60_000);
-    if (!rl.allowed) {
-      metrics.rateLimitBlocked += 1;
-      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-      res.status(429).json({ error: 'Too many room completion submissions. Slow down and try again.' });
-      return;
-    }
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(`campaign:${uid}`, 30, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many room completion submissions. Slow down and try again.' });
+        return;
+      }
 
-    const roomId = Number(req.params.roomId);
-    if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
-      res.status(400).json({ error: 'Invalid campaign room ID.' });
-      return;
-    }
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
 
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const elapsedSeconds = Number(body.elapsedSeconds);
-    const hintsUsed = Number(body.hintsUsed ?? 0);
-    const mistakes = Number(body.mistakes ?? 0);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const sessionId = sanitizeText(body.sessionId, 64);
+      if (!UUID_REGEX.test(sessionId)) {
+        res.status(400).json({ error: 'A valid campaign sessionId is required.' });
+        return;
+      }
 
-    if (
-      !Number.isFinite(elapsedSeconds) ||
-      elapsedSeconds < 1 ||
-      elapsedSeconds > 86_400 ||
-      !Number.isFinite(hintsUsed) ||
-      hintsUsed < 0 ||
-      hintsUsed > 3 ||
-      !Number.isFinite(mistakes) ||
-      mistakes < 0 ||
-      mistakes > 50
-    ) {
-      res.status(400).json({ error: 'Invalid room completion telemetry.' });
-      return;
-    }
+      const verification = verifyCampaignRoomSolution(roomId, body.solution);
+      const callsign =
+        typeof body.callsign === 'string' && isValidCallsign(body.callsign)
+          ? body.callsign.trim()
+          : undefined;
 
-    const callsign = typeof body.callsign === 'string' && isValidCallsign(body.callsign)
-      ? body.callsign.trim()
-      : undefined;
+      const result = await store.completeVerifiedCampaignSession({
+        uid,
+        roomId,
+        sessionId,
+        callsign,
+        solutionValid: verification.valid,
+      });
 
-    const result = await store.recordCampaignCompletion({
-      uid,
-      callsign,
-      roomId,
-      elapsedSeconds,
-      hintsUsed,
-      mistakes,
-    });
+      if (result.status === 'not_found') {
+        res.status(404).json({ error: 'Campaign room session does not exist.' });
+        return;
+      }
+      if (result.status === 'expired') {
+        res.status(410).json({ error: 'Campaign room session has expired. Restart the room.' });
+        return;
+      }
+      if (result.status === 'forbidden' || result.status === 'locked') {
+        res.status(403).json({ error: 'You are not authorized to complete this campaign session.' });
+        return;
+      }
+      if (result.status === 'room_mismatch') {
+        res.status(400).json({ error: 'Campaign session does not match the requested room.' });
+        return;
+      }
+      if (result.status === 'already_completed') {
+        res.status(409).json({ error: 'This campaign session has already been completed and rewarded.' });
+        return;
+      }
+      if (result.status === 'invalid_solution') {
+        res.status(422).json({
+          error: verification.reason || 'Submitted puzzle solution did not pass verification.',
+          mistakes: result.mistakes ?? 0,
+        });
+        return;
+      }
 
-    res.json(result);
+      res.json({
+        progress: result.progress,
+        roomScore: result.roomScore,
+        elapsedSeconds: result.elapsedSeconds,
+        hintsUsed: result.hintsUsed,
+        mistakes: result.mistakes,
+        newlyUnlocked: result.newlyUnlocked,
+        leaderboardRank: result.leaderboardRank,
+      });
     })
   );
 
@@ -522,17 +683,19 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      // Enforce application-wide daily/monthly Gemini request and token ceilings
-      const globalQuota = await store.checkAndConsumeGlobalGeminiQuota({
-        dailyRequestLimit: config.globalGeminiDailyRequests,
-        monthlyRequestLimit: config.globalGeminiMonthlyRequests,
-        dailyTokenLimit: config.globalGeminiDailyTokens,
-        monthlyTokenLimit: config.globalGeminiMonthlyTokens,
-      });
-      if (!globalQuota.allowed) {
-        await store.refundGenerationQuota(actor.subjectKey, { countAsFailure: false }).catch(() => {});
-        res.status(429).json({ error: globalQuota.reason });
-        return;
+      let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
+        null;
+      if (!usingBuiltinGemini) {
+        const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensGenerate);
+        if (!globalQuota.allowed) {
+          await store.refundGenerationQuota(actor.subjectKey, { countAsFailure: false }).catch(() => {});
+          res.status(429).json({ error: globalQuota.reason });
+          return;
+        }
+        manualReservation = {
+          reservedDailyTokens: globalQuota.reservedDailyTokens,
+          reservedMonthlyTokens: globalQuota.reservedMonthlyTokens,
+        };
       }
 
       try {
@@ -543,10 +706,13 @@ export async function createApp(deps: AppDependencies = {}) {
           avoidTitles,
         });
 
-        await Promise.all([
-          store.recordTokenUsage(actor.subjectKey, generated.tokensUsed),
-          store.recordGlobalTokenUsage(generated.tokensUsed),
-        ]);
+        await store.recordTokenUsage(actor.subjectKey, generated.tokensUsed);
+        if (manualReservation) {
+          await budgetGuard.reconcileAttempt({
+            ...manualReservation,
+            chargedTokens: generated.tokensUsed,
+          });
+        }
 
         const sessionId = crypto.randomUUID();
         const now = Date.now();
@@ -599,7 +765,17 @@ export async function createApp(deps: AppDependencies = {}) {
           quotaRemainingDaily: Math.max(0, quota.dailyLimit - quota.dailyUsed),
         });
       } catch (err) {
-        await store.refundGenerationQuota(actor.subjectKey, { countAsFailure: true }).catch(() => {});
+        if (manualReservation) {
+          metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
+          await budgetGuard
+            .reconcileAttempt({
+              ...manualReservation,
+              chargedTokens: config.geminiFailureTokenFloor,
+            })
+            .catch(() => {});
+        }
+        const countAsFailure = !(err instanceof GlobalBudgetExceededError);
+        await store.refundGenerationQuota(actor.subjectKey, { countAsFailure }).catch(() => {});
         const upstream = getUpstreamErrorDetails(err);
         logger.error('dynamic_generate_route_error', {
           requestId: req.requestId,
@@ -730,16 +906,19 @@ export async function createApp(deps: AppDependencies = {}) {
     const session = lockResult.session!;
     const lockId = lockResult.lockId!;
 
-    const globalQuota = await store.checkAndConsumeGlobalGeminiQuota({
-      dailyRequestLimit: config.globalGeminiDailyRequests,
-      monthlyRequestLimit: config.globalGeminiMonthlyRequests,
-      dailyTokenLimit: config.globalGeminiDailyTokens,
-      monthlyTokenLimit: config.globalGeminiMonthlyTokens,
-    });
-    if (!globalQuota.allowed) {
-      await store.failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId).catch(() => {});
-      res.status(429).json({ error: globalQuota.reason });
-      return;
+    let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
+      null;
+    if (!usingBuiltinGemini) {
+      const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensEvaluate);
+      if (!globalQuota.allowed) {
+        await store.failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId).catch(() => {});
+        res.status(429).json({ error: globalQuota.reason });
+        return;
+      }
+      manualReservation = {
+        reservedDailyTokens: globalQuota.reservedDailyTokens,
+        reservedMonthlyTokens: globalQuota.reservedMonthlyTokens,
+      };
     }
 
     try {
@@ -753,10 +932,13 @@ export async function createApp(deps: AppDependencies = {}) {
         playerAnswer: answer,
       });
 
-      await Promise.all([
-        store.recordTokenUsage(actor.subjectKey, graded.tokensUsed),
-        store.recordGlobalTokenUsage(graded.tokensUsed),
-      ]);
+      await store.recordTokenUsage(actor.subjectKey, graded.tokensUsed);
+      if (manualReservation) {
+        await budgetGuard.reconcileAttempt({
+          ...manualReservation,
+          chargedTokens: graded.tokensUsed,
+        });
+      }
 
       // Authoritative server-only scoring using server-tracked hintsRevealed (ignores client hintsUsed/score)
       const grossScore = Math.round((graded.scorePercent / 100) * session.maxScore);
@@ -798,6 +980,15 @@ export async function createApp(deps: AppDependencies = {}) {
       }
       res.json(evaluation);
     } catch (err) {
+      if (manualReservation) {
+        metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
+        await budgetGuard
+          .reconcileAttempt({
+            ...manualReservation,
+            chargedTokens: config.geminiFailureTokenFloor,
+          })
+          .catch(() => {});
+      }
       await store.failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId).catch(() => {});
       const upstream = getUpstreamErrorDetails(err);
       logger.error('dynamic_submit_route_error', {

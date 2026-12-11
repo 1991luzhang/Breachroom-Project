@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 interface EmailItem {
@@ -91,11 +91,11 @@ const EMAILS: EmailItem[] = [
   },
 ];
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room01Phishing({ onSolve }: Props) {
+export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) {
   const [selectedId, setSelectedId] = useState<string>(EMAILS[0].id);
   const [verdicts, setVerdicts] = useState<Record<string, 'safe' | 'phishing' | null>>({
     'mail-1': null,
@@ -105,6 +105,7 @@ export function Room01Phishing({ onSolve }: Props) {
   });
   const [isolatedDomain, setIsolatedDomain] = useState<string>('');
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
 
   const selected = EMAILS.find((m) => m.id === selectedId) ?? EMAILS[0];
@@ -124,7 +125,8 @@ export function Room01Phishing({ onSolve }: Props) {
     });
   };
 
-  const handleVerify = () => {
+  const handleVerify = async () => {
+    if (submitting) return;
     const allClassified = EMAILS.every((m) => verdicts[m.id] !== null);
     if (!allClassified) {
       soundFX.error();
@@ -139,6 +141,7 @@ export function Room01Phishing({ onSolve }: Props) {
     if (!correctClassification) {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: 'One or more email classifications are inaccurate. Check SPF/DKIM/DMARC headers and domain spelling.',
@@ -149,6 +152,7 @@ export function Room01Phishing({ onSolve }: Props) {
     if (isolatedDomain !== 'rnicrosoft-sso.com') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: 'All lures are flagged, but you still need to extract the active SSO lookalike domain from Email #1.',
@@ -156,8 +160,24 @@ export function Room01Phishing({ onSolve }: Props) {
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution({ verdicts, isolatedDomain }, payload);
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((c) => c + 1);
+          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes });
+    onSolve(payload);
   };
 
   return (
@@ -301,9 +321,10 @@ export function Room01Phishing({ onSolve }: Props) {
             <button
               type="button"
               onClick={handleVerify}
-              className="px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              disabled={submitting}
+              className="px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              Verify & Unlock Door
+              {submitting ? 'Verifying...' : 'Verify & Unlock Door'}
             </button>
           </div>
         </div>

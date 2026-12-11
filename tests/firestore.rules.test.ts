@@ -29,8 +29,10 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('match /usageQuotas/{quotaId}');
   });
 
-  it('denies all client reads and writes to private criteria, dynamic sessions, and usage quotas', () => {
+  it('denies all client reads and writes to private criteria, dynamic sessions, campaign sessions, system health, and usage quotas', () => {
     expect(rulesContent).toMatch(/match \/dynamicSessions\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/campaignSessions\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/systemHealth\/\{docId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/privateCriteria\/\{sessionId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/usageQuotas\/\{quotaId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/rateLimits\/\{bucketId\}\s*\{\s*allow read, write: if false;\s*\}/);
@@ -47,5 +49,31 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('affectedKeys().hasOnly(');
     expect(rulesContent).toContain('incoming().uid == existing().uid');
     expect(rulesContent).toContain('request.time');
+  });
+
+  it('defines leaderboard composite index and TTL field overrides in firestore.indexes.json', () => {
+    const indexesPath = path.resolve(process.cwd(), 'firestore.indexes.json');
+    const indexesJson = JSON.parse(fs.readFileSync(indexesPath, 'utf-8')) as {
+      indexes: { collectionGroup: string; fields: { fieldPath: string; order: string }[] }[];
+      fieldOverrides: { collectionGroup: string; fieldPath: string; ttl?: boolean }[];
+    };
+    const lbIndex = indexesJson.indexes.find((idx) => idx.collectionGroup === 'leaderboard');
+    expect(lbIndex).toBeDefined();
+    expect(lbIndex?.fields.map((f) => `${f.fieldPath}:${f.order}`)).toEqual([
+      'roomsCleared:DESCENDING',
+      'score:DESCENDING',
+      'totalTimeSeconds:ASCENDING',
+    ]);
+    const ttlCollections = indexesJson.fieldOverrides
+      .filter((f) => f.ttl === true)
+      .map((f) => `${f.collectionGroup}.${f.fieldPath}`);
+    expect(ttlCollections).toEqual(
+      expect.arrayContaining([
+        'dynamicSessions.expiresAtTimestamp',
+        'campaignSessions.expiresAtTimestamp',
+        'rateLimits.expiresAt',
+        'usageQuotas.expiresAtTimestamp',
+      ])
+    );
   });
 });

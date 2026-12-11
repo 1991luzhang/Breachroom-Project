@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Lock, ShieldCheck, Terminal } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 const ARTIFACTS = [
@@ -16,11 +16,11 @@ const DNS_QUERIES = [
   { id: 'q3', label: 'api.github.com (CI Status Webhook)', encoded: '' },
 ];
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room10SupplyChain({ onSolve }: Props) {
+export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Props) {
   const [selectedArtifact, setSelectedArtifact] = useState<string>('');
   const [base64Input, setBase64Input] = useState('ZXhmaWwtdmF1bHQuYmFkYzIubmV0');
   const [decodedPreview, setDecodedPreview] = useState('');
@@ -28,6 +28,7 @@ export function Room10SupplyChain({ onSolve }: Props) {
   const [c2DomainInput, setC2DomainInput] = useState('');
   const [sinkholeEnabled, setSinkholeEnabled] = useState(false);
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const runDecode = () => {
@@ -39,10 +40,12 @@ export function Room10SupplyChain({ onSolve }: Props) {
     }
   };
 
-  const handleFinalSeal = () => {
+  const handleFinalSeal = async () => {
+    if (submitting) return;
     if (selectedArtifact !== 'auth-helper-2.4.1.tgz') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Stage 1 failed: Select the CI/CD artifact whose actual SHA-256 differs from the signed SBOM manifest.');
       return;
     }
@@ -50,6 +53,7 @@ export function Room10SupplyChain({ onSolve }: Props) {
     if (hashPrefixInput.trim().toLowerCase() !== '9f8e7d') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Enter the 6-character tampered SHA-256 hash prefix of auth-helper-2.4.1.tgz (9f8e7d).');
       return;
     }
@@ -57,6 +61,7 @@ export function Room10SupplyChain({ onSolve }: Props) {
     if (c2DomainInput.trim().toLowerCase() !== 'exfil-vault.badc2.net') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Stage 2 failed: Decode the suspicious Base64 DNS beacon label and enter the resulting C2 domain.');
       return;
     }
@@ -64,12 +69,37 @@ export function Room10SupplyChain({ onSolve }: Props) {
     if (!sinkholeEnabled) {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Enable DNS Egress Sinkhole to sever the APT exfiltration channel before sealing the final vault.');
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(
+          {
+            selectedArtifact,
+            hashPrefix: hashPrefixInput,
+            c2Domain: c2DomainInput,
+            sinkholeEnabled,
+          },
+          payload
+        );
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((c) => c + 1);
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes });
+    onSolve(payload);
   };
 
   return (
@@ -214,10 +244,11 @@ export function Room10SupplyChain({ onSolve }: Props) {
           <button
             type="button"
             onClick={handleFinalSeal}
-            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            disabled={submitting}
+            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
           >
             <ShieldCheck className="w-4 h-4" />
-            Seal Core Vault &amp; Escape
+            {submitting ? 'Verifying...' : 'Seal Core Vault & Escape'}
           </button>
         </div>
       </div>

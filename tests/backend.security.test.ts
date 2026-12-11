@@ -451,19 +451,37 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
     expect(api404.status).toBe(404);
     expect(api404.body.error).toBeDefined();
 
-    // Server records room 1 completion and ignores forged client score
+    // Server records room 1 completion via an active campaign session and ignores forged client telemetry
+    const sessRes = await request(app)
+      .post('/api/campaign/rooms/1/session')
+      .set('Authorization', 'Bearer valid-user-1')
+      .send({});
+    expect(sessRes.status).toBe(200);
+    expect(sessRes.body.sessionId).toBeTruthy();
+
     const comp = await request(app)
       .post('/api/campaign/rooms/1/complete')
       .set('Authorization', 'Bearer valid-user-1')
       .send({
-        elapsedSeconds: 30,
+        sessionId: sessRes.body.sessionId,
+        solution: {
+          verdicts: {
+            'mail-1': 'phishing',
+            'mail-2': 'safe',
+            'mail-3': 'phishing',
+            'mail-4': 'phishing',
+          },
+          isolatedDomain: 'rnicrosoft-sso.com',
+        },
+        elapsedSeconds: 1,
         hintsUsed: 0,
         mistakes: 0,
         score: 999999,
       });
     expect(comp.status).toBe(200);
-    // Room 01: basePoints 1000 + (par 120 - 30)*2 = 1180
-    expect(comp.body.roomScore).toBe(1180);
+    // Room 01: server elapsed <= 2s -> basePoints 1000 + (120 - elapsed)*2 (ignoring forged score=999999)
+    expect(comp.body.roomScore).toBeGreaterThanOrEqual(1234);
+    expect(comp.body.roomScore).toBeLessThanOrEqual(1238);
     expect(comp.body.newlyUnlocked).toContain('first_breach');
 
     // Publishing callsign ignores forged score/roomsCleared
@@ -484,7 +502,7 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
     expect(lbPub.status).toBe(200);
     expect(lbPub.body.entries).toHaveLength(1);
     expect(lbPub.body.entries[0].callsign).toBe('BlueTeam_01');
-    expect(lbPub.body.entries[0].score).toBe(1180);
+    expect(lbPub.body.entries[0].score).toBe(comp.body.roomScore);
     expect(lbPub.body.entries[0].roomsCleared).toBe(1);
     expect(lbPub.body.entries[0].verified).toBe(true);
   });

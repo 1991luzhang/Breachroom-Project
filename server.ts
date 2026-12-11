@@ -1,18 +1,50 @@
 import 'dotenv/config';
 import { createApp } from './server/app';
-import { loadServerConfig } from './server/config';
-import { StructuredLogger } from './server/logger';
+import { loadServerConfig, validateStartupConfig } from './server/config';
+import { MetricsRegistry, StructuredLogger } from './server/logger';
 import { createPersistenceStore } from './server/store';
 
 async function main() {
   const config = loadServerConfig();
   const logger = new StructuredLogger(false);
+  const metrics = new MetricsRegistry();
+
+  const { warnings } = validateStartupConfig(config);
+  for (const warning of warnings) {
+    logger.warn('startup_config_warning', { message: warning });
+  }
+
   const store = await createPersistenceStore(config);
+
+  const runCleanup = async () => {
+    try {
+      const cleaned = await store.cleanupExpiredRecords({
+        quotaRetentionDays: config.quotaRetentionDays,
+      });
+      metrics.cleanupRuns += 1;
+      metrics.cleanupDeletedRecords +=
+        cleaned.deletedDynamicSessions +
+        cleaned.deletedCampaignSessions +
+        cleaned.deletedRateLimits +
+        cleaned.deletedUsageQuotas;
+    } catch (err) {
+      logger.warn('scheduled_cleanup_failed', {
+        error: err instanceof Error ? err.message : 'Unknown error',
+      });
+    }
+  };
+
+  void runCleanup();
+  const cleanupTimer = setInterval(() => {
+    void runCleanup();
+  }, config.cleanupIntervalMs);
+  cleanupTimer.unref();
 
   const { app } = await createApp({
     config,
     store,
     logger,
+    metrics,
     enableFrontendMiddleware: true,
   });
 
@@ -30,6 +62,7 @@ async function main() {
   const shutdown = async (signal: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(cleanupTimer);
     logger.info('server_shutdown_initiated', { signal });
 
     const forceExitTimer = setTimeout(() => {

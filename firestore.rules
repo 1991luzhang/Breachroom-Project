@@ -228,6 +228,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /campaignSessions/{sessionId} {
+      allow read, write: if false;
+    }
+
     match /privateCriteria/{sessionId} {
       allow read, write: if false;
     }
@@ -241,6 +245,10 @@ service cloud.firestore {
     }
 
     match /userCampaignProgress/{userId} {
+      allow read, write: if false;
+    }
+
+    match /systemHealth/{docId} {
       allow read, write: if false;
     }
   }

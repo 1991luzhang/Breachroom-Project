@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { ArrowDown, ArrowUp, CheckCircle2, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 interface FirewallRule {
@@ -46,14 +46,16 @@ function matchesRule(rule: FirewallRule, probe: PacketProbe): boolean {
   return srcMatch && dstMatch && portMatch;
 }
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room03Firewall({ onSolve }: Props) {
+export function Room03Firewall({ onSolve, onMistake, onVerifySolution }: Props) {
   const [rules, setRules] = useState<FirewallRule[]>(INITIAL_RULES);
   const [results, setResults] = useState<{ probe: PacketProbe; actual: 'ALLOW' | 'DENY'; matchedRule: string; pass: boolean }[] | null>(null);
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
 
   const moveRule = (index: number, delta: -1 | 1) => {
     const target = index + delta;
@@ -64,15 +66,19 @@ export function Room03Firewall({ onSolve }: Props) {
     copy.splice(target, 0, removed);
     setRules(copy);
     setResults(null);
+    setServerError(null);
   };
 
   const toggleAction = (id: string) => {
     soundFX.click();
     setRules((prev) => prev.map((r) => (r.id === id ? { ...r, action: r.action === 'ALLOW' ? 'DENY' : 'ALLOW' } : r)));
     setResults(null);
+    setServerError(null);
   };
 
-  const runSimulation = () => {
+  const runSimulation = async () => {
+    if (submitting) return;
+    setServerError(null);
     const evaluated = PROBES.map((probe) => {
       const matched = rules.find((rule) => matchesRule(rule, probe));
       const actual = matched ? matched.action : 'DENY';
@@ -86,13 +92,34 @@ export function Room03Firewall({ onSolve }: Props) {
 
     setResults(evaluated);
     const allPass = evaluated.every((item) => item.pass);
-    if (allPass) {
-      soundFX.unlock();
-      onSolve({ mistakes });
-    } else {
+    if (!allPass) {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
+      return;
     }
+
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(
+          { rules: rules.map(({ id, action }) => ({ id, action })) },
+          payload
+        );
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((c) => c + 1);
+          setServerError(res.error || 'Server verification failed.');
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
+    soundFX.unlock();
+    onSolve(payload);
   };
 
   return (
@@ -106,10 +133,11 @@ export function Room03Firewall({ onSolve }: Props) {
           <button
             type="button"
             onClick={runSimulation}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            disabled={submitting}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <Play className="w-3.5 h-3.5" />
-            Test Traffic Flow
+            {submitting ? 'Verifying...' : 'Test Traffic Flow'}
           </button>
         </div>
 
@@ -202,6 +230,13 @@ export function Room03Firewall({ onSolve }: Props) {
               <span>All 6 packet flows enforced accurately. Perimeter locked.</span>
             </div>
           )}
+        </div>
+      )}
+
+      {serverError && (
+        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{serverError}</span>
         </div>
       )}
     </div>

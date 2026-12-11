@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Network } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 interface PacketFrame {
@@ -111,15 +111,16 @@ const FRAMES: PacketFrame[] = [
   },
 ];
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room04PacketForensics({ onSolve }: Props) {
+export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: Props) {
   const [selectedId, setSelectedId] = useState<number>(1);
   const [flagged, setFlagged] = useState<number[]>([]);
   const [overrideInput, setOverrideInput] = useState('');
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const selectedFrame = FRAMES.find((f) => f.id === selectedId) ?? FRAMES[0];
@@ -130,7 +131,8 @@ export function Room04PacketForensics({ onSolve }: Props) {
     setFlagged((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
+    if (submitting) return;
     const expectedIds = FRAMES.filter((f) => f.isMalicious).map((f) => f.id);
     const matchesFlags =
       flagged.length === expectedIds.length && expectedIds.every((id) => flagged.includes(id));
@@ -138,6 +140,7 @@ export function Room04PacketForensics({ onSolve }: Props) {
     if (!matchesFlags) {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Flag exactly the 2 compromised frames (the rogue ARP spoof and the cleartext HTTP leak).');
       return;
     }
@@ -145,12 +148,32 @@ export function Room04PacketForensics({ onSolve }: Props) {
     if (overrideInput.trim().toUpperCase() !== 'GATE-7492') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Incorrect override key. Inspect the Layer 7 ASCII payload of the cleartext HTTP POST frame.');
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(
+          { flaggedFrameIds: flagged, overrideKey: overrideInput },
+          payload
+        );
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((c) => c + 1);
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes });
+    onSolve(payload);
   };
 
   return (
@@ -258,9 +281,10 @@ export function Room04PacketForensics({ onSolve }: Props) {
           <button
             type="button"
             onClick={handleSubmit}
-            className="w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            disabled={submitting}
+            className="w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
           >
-            Seal Wiretap & Unlock Door
+            {submitting ? 'Verifying...' : 'Seal Wiretap & Unlock Door'}
           </button>
         </div>
       </div>

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, GlobeLock, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 type TunnelAction = 'quarantine_dns' | 'reject_cert' | 'pin_trust' | null;
@@ -61,11 +61,11 @@ const CAPTURES: TunnelCapture[] = [
   },
 ];
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room06DnsTls({ onSolve }: Props) {
+export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
   const [actions, setActions] = useState<Record<'A' | 'B' | 'C', TunnelAction>>({
     A: null,
     B: null,
@@ -73,6 +73,7 @@ export function Room06DnsTls({ onSolve }: Props) {
   });
   const [pinPrefix, setPinPrefix] = useState('');
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const setAction = (id: 'A' | 'B' | 'C', action: Exclude<TunnelAction, null>) => {
@@ -81,7 +82,8 @@ export function Room06DnsTls({ onSolve }: Props) {
     setActions((prev) => ({ ...prev, [id]: action }));
   };
 
-  const handleVerify = () => {
+  const handleVerify = async () => {
+    if (submitting) return;
     const allAssigned = CAPTURES.every((c) => actions[c.id] !== null);
     if (!allAssigned) {
       soundFX.error();
@@ -93,6 +95,7 @@ export function Room06DnsTls({ onSolve }: Props) {
     if (!allCorrect) {
       soundFX.error();
       setMistakes((m) => m + 1);
+      onMistake?.();
       setErrorMsg('Review DNSSEC, ASN ownership, SAN matching, and Issuer trust for each capture.');
       return;
     }
@@ -101,12 +104,29 @@ export function Room06DnsTls({ onSolve }: Props) {
     if (!cleanPin || !'7c4a8d09ca3762af61e59520943dc264'.startsWith(cleanPin) || cleanPin.length < 8) {
       soundFX.error();
       setMistakes((m) => m + 1);
+      onMistake?.();
       setErrorMsg('Enter at least the first 8 hex characters of Capture C’s SHA-256 certificate fingerprint to pin it.');
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution({ actions, pinPrefix }, payload);
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((m) => m + 1);
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes });
+    onSolve(payload);
   };
 
   return (
@@ -220,10 +240,11 @@ export function Room06DnsTls({ onSolve }: Props) {
         <button
           type="button"
           onClick={handleVerify}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          disabled={submitting}
+          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
         >
           <ShieldCheck className="w-4 h-4" />
-          Establish Trusted Tunnel
+          {submitting ? 'Verifying...' : 'Establish Trusted Tunnel'}
         </button>
       </div>
 

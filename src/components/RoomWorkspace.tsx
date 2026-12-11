@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -11,8 +11,16 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import type { PuzzleSolvePayload, RoomDefinition } from '../types/game';
 import { soundFX } from '../utils/sound';
+import {
+  recordServerCampaignMistake,
+  recordServerRoomCompletion,
+  revealServerCampaignHint,
+  type ServerVerifiedCompletionResponse,
+  startServerCampaignSession,
+} from '../utils/storage';
 import { Room01Phishing } from './puzzles/Room01Phishing';
 import { Room02Hashing } from './puzzles/Room02Hashing';
 import { Room03Firewall } from './puzzles/Room03Firewall';
@@ -26,6 +34,7 @@ import { Room10SupplyChain } from './puzzles/Room10SupplyChain';
 
 interface Props {
   room: RoomDefinition;
+  callsign?: string;
   muted: boolean;
   onToggleMute: () => void;
   onBack: () => void;
@@ -37,6 +46,7 @@ interface Props {
     hintsUsed: number;
     mistakes: number;
     firstTryBonus?: boolean;
+    serverVerified?: ServerVerifiedCompletionResponse;
   }) => string[];
   onGoNextRoom: (nextRoomId: number) => void;
   onOpenLeaderboard: () => void;
@@ -44,6 +54,7 @@ interface Props {
 
 export function RoomWorkspace({
   room,
+  callsign,
   muted,
   onToggleMute,
   onBack,
@@ -52,10 +63,17 @@ export function RoomWorkspace({
   onGoNextRoom,
   onOpenLeaderboard,
 }: Props) {
+  const { user, getFreshToken } = useAuth();
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [hintsRevealed, setHintsRevealed] = useState(0);
   const [showIntel, setShowIntel] = useState(false);
   const [resetSeed, setResetSeed] = useState(0);
+  const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
+  const [unrankedPractice, setUnrankedPractice] = useState(false);
+  const verifiedResultRef = useRef<{
+    roomId: number;
+    data: ServerVerifiedCompletionResponse;
+  } | null>(null);
   const [solvedSummary, setSolvedSummary] = useState<{
     score: number;
     elapsedSeconds: number;
@@ -68,7 +86,32 @@ export function RoomWorkspace({
     setHintsRevealed(0);
     setShowIntel(false);
     setSolvedSummary(null);
-  }, [room.id, resetSeed]);
+    setCampaignSessionId(null);
+    setUnrankedPractice(false);
+    verifiedResultRef.current = null;
+
+    if (!user) return;
+    let cancelled = false;
+    const initSession = async () => {
+      try {
+        const token = await getFreshToken();
+        if (!token || cancelled) return;
+        const started = await startServerCampaignSession(room.id, token);
+        if (cancelled) return;
+        if (started.locked) {
+          setUnrankedPractice(true);
+        } else if (started.sessionId) {
+          setCampaignSessionId(started.sessionId);
+        }
+      } catch {
+        // Keep local play uninterrupted if server session initialization fails
+      }
+    };
+    void initSession();
+    return () => {
+      cancelled = true;
+    };
+  }, [room.id, resetSeed, user?.uid, getFreshToken]);
 
   useEffect(() => {
     if (solvedSummary) return;
@@ -88,6 +131,55 @@ export function RoomWorkspace({
     if (hintsRevealed >= 3) return;
     soundFX.hint();
     setHintsRevealed((h) => h + 1);
+
+    if (user && campaignSessionId) {
+      void getFreshToken().then((token) => {
+        if (token) {
+          return revealServerCampaignHint(campaignSessionId, token);
+        }
+      }).catch(() => {});
+    }
+  };
+
+  const handleServerMistake = () => {
+    if (user && campaignSessionId) {
+      void getFreshToken().then((token) => {
+        if (token) {
+          return recordServerCampaignMistake(campaignSessionId, token);
+        }
+      }).catch(() => {});
+    }
+  };
+
+  const handleVerifySolution = async (
+    solution: Record<string, unknown>,
+    _payload: PuzzleSolvePayload
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!user || !campaignSessionId) {
+      return { ok: true };
+    }
+    try {
+      const token = await getFreshToken();
+      if (!token) {
+        return { ok: false, error: 'Authentication session expired. Sign in again to record your ranked completion.' };
+      }
+      const res = await recordServerRoomCompletion(
+        {
+          roomId: room.id,
+          sessionId: campaignSessionId,
+          solution,
+          callsign,
+        },
+        token
+      );
+      verifiedResultRef.current = { roomId: room.id, data: res };
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Unable to verify solution with server.',
+      };
+    }
   };
 
   const handleToggleIntel = () => {
@@ -100,6 +192,33 @@ export function RoomWorkspace({
   };
 
   const handlePuzzleSolved = (payload: PuzzleSolvePayload) => {
+    const serverVerified =
+      verifiedResultRef.current && verifiedResultRef.current.roomId === room.id
+        ? verifiedResultRef.current.data
+        : undefined;
+    verifiedResultRef.current = null;
+
+    if (serverVerified) {
+      const newlyUnlocked = onCompleteRoom({
+        roomId: room.id,
+        score: serverVerified.roomScore,
+        elapsedSeconds: serverVerified.elapsedSeconds,
+        hintsUsed: serverVerified.hintsUsed,
+        mistakes: serverVerified.mistakes,
+        firstTryBonus: payload.firstTryBonus,
+        serverVerified,
+      });
+
+      setSolvedSummary({
+        score: serverVerified.roomScore,
+        elapsedSeconds: serverVerified.elapsedSeconds,
+        hintsUsed: serverVerified.hintsUsed,
+        newAchievements:
+          serverVerified.newlyUnlocked.length > 0 ? serverVerified.newlyUnlocked : newlyUnlocked,
+      });
+      return;
+    }
+
     const speedBonus = Math.max(0, (room.parSeconds - elapsedSeconds) * 2);
     const hintPenalty = hintsRevealed * 75;
     const mistakePenalty = payload.mistakes * 40;
@@ -124,28 +243,36 @@ export function RoomWorkspace({
 
   const renderPuzzle = () => {
     const key = `${room.id}-${resetSeed}`;
+    const verifyProps =
+      user && campaignSessionId
+        ? {
+            onMistake: handleServerMistake,
+            onVerifySolution: handleVerifySolution,
+          }
+        : {};
+
     switch (room.id) {
       case 1:
-        return <Room01Phishing key={key} onSolve={handlePuzzleSolved} />;
+        return <Room01Phishing key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 2:
-        return <Room02Hashing key={key} onSolve={handlePuzzleSolved} />;
+        return <Room02Hashing key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 3:
-        return <Room03Firewall key={key} onSolve={handlePuzzleSolved} />;
+        return <Room03Firewall key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 4:
-        return <Room04PacketForensics key={key} onSolve={handlePuzzleSolved} />;
+        return <Room04PacketForensics key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 5:
-        return <Room05SqlInjection key={key} onSolve={handlePuzzleSolved} />;
+        return <Room05SqlInjection key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 6:
-        return <Room06DnsTls key={key} onSolve={handlePuzzleSolved} />;
+        return <Room06DnsTls key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 7:
-        return <Room07JwtMfa key={key} onSolve={handlePuzzleSolved} />;
+        return <Room07JwtMfa key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 8:
-        return <Room08Ransomware key={key} onSolve={handlePuzzleSolved} />;
+        return <Room08Ransomware key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 9:
-        return <Room09CloudSsrf key={key} onSolve={handlePuzzleSolved} />;
+        return <Room09CloudSsrf key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
       case 10:
       default:
-        return <Room10SupplyChain key={key} onSolve={handlePuzzleSolved} />;
+        return <Room10SupplyChain key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
     }
   };
 
@@ -172,6 +299,12 @@ export function RoomWorkspace({
             <span>{room.domain}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">{room.threatIntel.mitreId}</span>
+            {unrankedPractice && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-300">Practice Mode (Unranked)</span>
+              </>
+            )}
           </div>
           <h1 className="text-2xl sm:text-3xl font-bold text-slate-100">{room.title}</h1>
         </div>

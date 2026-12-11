@@ -210,16 +210,18 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     const onReadIntel = vi.fn();
 
     render(
-      <RoomWorkspace
-        room={ROOMS[0]}
-        muted={true}
-        onToggleMute={vi.fn()}
-        onBack={vi.fn()}
-        onReadIntel={onReadIntel}
-        onCompleteRoom={onCompleteRoom}
-        onGoNextRoom={vi.fn()}
-        onOpenLeaderboard={vi.fn()}
-      />
+      <AuthProvider>
+        <RoomWorkspace
+          room={ROOMS[0]}
+          muted={true}
+          onToggleMute={vi.fn()}
+          onBack={vi.fn()}
+          onReadIntel={onReadIntel}
+          onCompleteRoom={onCompleteRoom}
+          onGoNextRoom={vi.fn()}
+          onOpenLeaderboard={vi.fn()}
+        />
+      </AuthProvider>
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Threat Brief' }));

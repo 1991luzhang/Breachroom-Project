@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 function toBase64Url(obj: unknown): string {
@@ -55,17 +55,18 @@ const SESSIONS: SessionItem[] = [
   },
 ];
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room07JwtMfa({ onSolve }: Props) {
+export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
   const [activeId, setActiveId] = useState<string>(SESSIONS[1].id);
   const [decodedIds, setDecodedIds] = useState<string[]>([]);
   const [revokedIds, setRevokedIds] = useState<string[]>([]);
   const [jwtPolicy, setJwtPolicy] = useState<'honor_header' | 'strict_hs256'>('honor_header');
   const [mfaPolicy, setMfaPolicy] = useState<'push_approve' | 'fido2_number'>('push_approve');
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const activeSession = SESSIONS.find((s) => s.id === activeId) ?? SESSIONS[0];
@@ -85,7 +86,8 @@ export function Room07JwtMfa({ onSolve }: Props) {
     }
   };
 
-  const handleLockdown = () => {
+  const handleLockdown = async () => {
+    if (submitting) return;
     const expectedRevoked = SESSIONS.filter((s) => s.isMalicious).map((s) => s.id);
     const revocationsMatch =
       revokedIds.length === expectedRevoked.length && expectedRevoked.every((id) => revokedIds.includes(id));
@@ -93,6 +95,7 @@ export function Room07JwtMfa({ onSolve }: Props) {
     if (!revocationsMatch) {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Revoke ONLY the forged "alg: none" admin session and the MFA-bombed residential proxy session.');
       return;
     }
@@ -100,6 +103,7 @@ export function Room07JwtMfa({ onSolve }: Props) {
     if (jwtPolicy !== 'strict_hs256') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('JWT verifier is still trusting the token header algorithm. Enforce Strict HS256 Allowlist.');
       return;
     }
@@ -107,12 +111,29 @@ export function Room07JwtMfa({ onSolve }: Props) {
     if (mfaPolicy !== 'fido2_number') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Simple Push Approve leaves staff vulnerable to MFA push bombing. Switch to FIDO2 / Number-Matching.');
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution({ revokedIds, jwtPolicy, mfaPolicy }, payload);
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((c) => c + 1);
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes });
+    onSolve(payload);
   };
 
   return (
@@ -288,10 +309,11 @@ export function Room07JwtMfa({ onSolve }: Props) {
           <button
             type="button"
             onClick={handleLockdown}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            disabled={submitting}
+            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
           >
             <ShieldCheck className="w-4 h-4" />
-            Apply Identity Lockdown
+            {submitting ? 'Verifying...' : 'Apply Identity Lockdown'}
           </button>
         </div>
       </div>

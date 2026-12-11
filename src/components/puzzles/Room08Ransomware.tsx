@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Cpu, ShieldAlert, ShieldCheck } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 interface NetworkNode {
@@ -70,15 +70,16 @@ const NODES: NetworkNode[] = [
   },
 ];
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room08Ransomware({ onSolve }: Props) {
+export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props) {
   const [selectedNodeId, setSelectedNodeId] = useState<string>('ws04');
   const [isolatedIds, setIsolatedIds] = useState<string[]>([]);
   const [shadowCmd, setShadowCmd] = useState('');
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const selectedNode = NODES.find((n) => n.id === selectedNodeId) ?? NODES[0];
@@ -89,7 +90,8 @@ export function Room08Ransomware({ onSolve }: Props) {
     setIsolatedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
   };
 
-  const handleContain = () => {
+  const handleContain = async () => {
+    if (submitting) return;
     const expectedIds = NODES.filter((n) => n.compromised).map((n) => n.id);
     const exactMatch =
       isolatedIds.length === expectedIds.length && expectedIds.every((id) => isolatedIds.includes(id));
@@ -97,6 +99,7 @@ export function Room08Ransomware({ onSolve }: Props) {
     if (!exactMatch) {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Isolate ONLY the 4 hosts in the active ransomware kill chain—keep Web-DMZ and Backup-NAS online.');
       return;
     }
@@ -104,12 +107,29 @@ export function Room08Ransomware({ onSolve }: Props) {
     if (shadowCmd !== 'vssadmin') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Select the exact Windows binary spotted on FileShare-01 attempting to destroy Volume Shadow Copies.');
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes, firstTryBonus: mistakes === 0 };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution({ isolatedIds, shadowCmd }, payload);
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((c) => c + 1);
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes, firstTryBonus: mistakes === 0 });
+    onSolve(payload);
   };
 
   return (
@@ -212,10 +232,11 @@ export function Room08Ransomware({ onSolve }: Props) {
           <button
             type="button"
             onClick={handleContain}
-            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            disabled={submitting}
+            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
           >
             <ShieldCheck className="w-4 h-4" />
-            Execute Network Containment ({isolatedIds.length} hosts)
+            {submitting ? 'Verifying...' : `Execute Network Containment (${isolatedIds.length} hosts)`}
           </button>
         </div>
       </div>

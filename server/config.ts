@@ -15,10 +15,14 @@ export interface ServerConfig {
   geminiTimeoutMs: number;
   gradingLockTtlMs: number;
   maxConcurrentGemini: number;
+  geminiReserveTokensGenerate: number;
+  geminiReserveTokensEvaluate: number;
+  geminiFailureTokenFloor: number;
   maxJsonBodySize: string;
   maxAnswerChars: number;
   maxGeminiOutputChars: number;
   dynamicSessionTtlMs: number;
+  campaignSessionTtlMs: number;
   maxDynamicSessions: number;
   maxGradingRetries: number;
   maxDailyFailedGenerations: number;
@@ -35,6 +39,10 @@ export interface ServerConfig {
   globalGeminiMonthlyRequests: number;
   globalGeminiDailyTokens: number;
   globalGeminiMonthlyTokens: number;
+  cleanupIntervalMs: number;
+  quotaRetentionDays: number;
+  allowLocalPersistenceInProduction: boolean;
+  multiInstance: boolean;
   metricsToken: string;
   adminEmails: string[];
   firebaseProjectId: string;
@@ -43,6 +51,13 @@ export interface ServerConfig {
   dataDir: string;
   distDir: string;
   allowedOrigins: string[];
+}
+
+export class StartupConfigurationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'StartupConfigurationError';
+  }
 }
 
 function parsePositiveInt(raw: string | undefined, fallback: number, min = 1, max = 100_000_000): number {
@@ -77,7 +92,7 @@ function readFirebaseConfigFallback(): { projectId: string; firestoreDatabaseId:
 
 export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfig {
   const fbFallback = readFirebaseConfigFallback();
-  const nodeEnv = process.env.NODE_ENV?.trim() || 'development';
+  const nodeEnv = overrides?.nodeEnv?.trim() || process.env.NODE_ENV?.trim() || 'development';
   const rawOrigins = process.env.ALLOWED_ORIGINS?.trim() || '';
   const allowedOrigins = rawOrigins
     ? rawOrigins.split(',').map((o) => o.trim()).filter(Boolean)
@@ -107,10 +122,14 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
       600_000
     ),
     maxConcurrentGemini: parsePositiveInt(process.env.MAX_CONCURRENT_GEMINI, 5, 1, 50),
+    geminiReserveTokensGenerate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_GENERATE, 2500, 100, 100_000),
+    geminiReserveTokensEvaluate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_EVALUATE, 1500, 100, 100_000),
+    geminiFailureTokenFloor: parsePositiveInt(process.env.GEMINI_FAILURE_TOKEN_FLOOR, 400, 50, 50_000),
     maxJsonBodySize: process.env.MAX_JSON_BODY_SIZE?.trim() || '64kb',
     maxAnswerChars: parsePositiveInt(process.env.MAX_ANSWER_CHARS, 4000, 100, 16000),
     maxGeminiOutputChars: parsePositiveInt(process.env.MAX_GEMINI_OUTPUT_CHARS, 24000, 1000, 100000),
     dynamicSessionTtlMs: parsePositiveInt(process.env.DYNAMIC_SESSION_TTL_MS, 30 * 60 * 1000, 1000, 86_400_000),
+    campaignSessionTtlMs: parsePositiveInt(process.env.CAMPAIGN_SESSION_TTL_MS, 2 * 60 * 60 * 1000, 1000, 86_400_000),
     maxDynamicSessions: parsePositiveInt(process.env.MAX_DYNAMIC_SESSIONS, 500, 10, 10000),
     maxGradingRetries: parsePositiveInt(process.env.MAX_GRADING_RETRIES, 2, 0, 5),
     maxDailyFailedGenerations: parsePositiveInt(process.env.MAX_DAILY_FAILED_GENERATIONS, 6, 1, 50),
@@ -127,6 +146,11 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     globalGeminiMonthlyRequests: parsePositiveInt(process.env.GLOBAL_GEMINI_MONTHLY_REQUESTS, 10_000, 1, 10_000_000),
     globalGeminiDailyTokens: parsePositiveInt(process.env.GLOBAL_GEMINI_DAILY_TOKENS, 1_000_000, 100, 100_000_000),
     globalGeminiMonthlyTokens: parsePositiveInt(process.env.GLOBAL_GEMINI_MONTHLY_TOKENS, 20_000_000, 100, 100_000_000),
+    cleanupIntervalMs: parsePositiveInt(process.env.CLEANUP_INTERVAL_MS, 10 * 60 * 1000, 1000, 86_400_000),
+    quotaRetentionDays: parsePositiveInt(process.env.QUOTA_RETENTION_DAYS, 35, 1, 365),
+    allowLocalPersistenceInProduction: process.env.ALLOW_LOCAL_PERSISTENCE_IN_PRODUCTION === 'true',
+    multiInstance:
+      process.env.MULTI_INSTANCE === 'true' || process.env.REQUIRE_DISTRIBUTED_STORE === 'true',
     metricsToken: process.env.METRICS_TOKEN?.trim() || '',
     adminEmails,
     firebaseProjectId: process.env.FIREBASE_PROJECT_ID?.trim() || fbFallback.projectId,
@@ -138,4 +162,36 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
   };
 
   return { ...base, ...overrides };
+}
+
+export function validateStartupConfig(
+  config: ServerConfig,
+  env: NodeJS.ProcessEnv = process.env
+): { warnings: string[] } {
+  const warnings: string[] = [];
+
+  if (!config.isProduction) {
+    return { warnings };
+  }
+
+  if (config.firestoreAdminEnabled) {
+    if (!config.firebaseProjectId) {
+      throw new StartupConfigurationError(
+        'FIRESTORE_ADMIN_ENABLED=true requires FIREBASE_PROJECT_ID (or a configured firebase-applet-config.json).'
+      );
+    }
+    return { warnings };
+  }
+
+  const isCloudRunManaged = Boolean(env.K_SERVICE?.trim() || env.CLOUD_RUN_JOB?.trim());
+  if ((config.multiInstance || isCloudRunManaged) && !config.allowLocalPersistenceInProduction) {
+    throw new StartupConfigurationError(
+      'Refusing to start in production multi-instance/Cloud Run mode with local file persistence. Enable FIRESTORE_ADMIN_ENABLED=true with Cloud Firestore IAM permissions (roles/datastore.user), or explicitly set ALLOW_LOCAL_PERSISTENCE_IN_PRODUCTION=true for verified single-instance deployments.'
+    );
+  }
+
+  warnings.push(
+    'Running production mode with local-atomic persistence. Set FIRESTORE_ADMIN_ENABLED=true before scaling beyond 1 instance.'
+  );
+  return { warnings };
 }

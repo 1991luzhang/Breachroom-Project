@@ -8,10 +8,12 @@ import {
   VALID_INTEL_IDS,
   calculateCampaignRoomScore,
   computeServerAchievements,
+  getVerifiedCompletedRooms,
 } from './campaignSpecs';
 import type { ChallengeDifficulty, SubscriptionEntitlementRecord } from './entitlements';
 
 export type DynamicSessionStatus = 'active' | 'grading' | 'completed' | 'failed';
+export type CampaignSessionStatus = 'active' | 'completed';
 
 export interface DynamicEvidenceItem {
   id: string;
@@ -60,16 +62,31 @@ export interface DynamicChallengeSession {
   cachedEvaluation: DynamicEvaluationPayload | null;
 }
 
+export interface CampaignSession {
+  sessionId: string;
+  uid: string;
+  roomId: number;
+  startedAt: number;
+  expiresAt: number;
+  hintsRevealed: number;
+  mistakes: number;
+  status: CampaignSessionStatus;
+  completedAt: number | null;
+}
+
 export interface UsageQuotaRecord {
   subjectKey: string;
   dailyDate: string;
   dailyCount: number;
   dailyFailedCount?: number;
   dailyTokens?: number;
+  reservedDailyTokens?: number;
   monthlyDate: string;
   monthlyCount: number;
   monthlyTokens?: number;
+  reservedMonthlyTokens?: number;
   totalTokens: number;
+  expiresAt?: number;
   updatedAt: string;
 }
 
@@ -109,6 +126,40 @@ export interface BeginGradingResult {
   cachedEvaluation?: DynamicEvaluationPayload;
 }
 
+export interface StartCampaignSessionResult {
+  status: 'ok' | 'locked' | 'invalid_room';
+  session?: CampaignSession;
+}
+
+export interface CampaignHintResult {
+  status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'locked' | 'all_revealed';
+  hintsRevealed?: number;
+}
+
+export interface CampaignMistakeResult {
+  status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'locked';
+  mistakes?: number;
+}
+
+export interface CompleteVerifiedCampaignResult {
+  status:
+    | 'ok'
+    | 'not_found'
+    | 'forbidden'
+    | 'room_mismatch'
+    | 'expired'
+    | 'already_completed'
+    | 'locked'
+    | 'invalid_solution';
+  progress?: UserServerProgress;
+  roomScore?: number;
+  elapsedSeconds?: number;
+  hintsUsed?: number;
+  mistakes?: number;
+  newlyUnlocked?: string[];
+  leaderboardRank?: number | null;
+}
+
 export interface QuotaCheckResult {
   allowed: boolean;
   reason?: string;
@@ -134,10 +185,28 @@ export interface GlobalQuotaCheckResult {
   monthlyTokens: number;
 }
 
+export interface GlobalBudgetReservationResult {
+  allowed: boolean;
+  reason?: string;
+  reservedDailyTokens: number;
+  reservedMonthlyTokens: number;
+  dailyRequests: number;
+  monthlyRequests: number;
+  dailyTokens: number;
+  monthlyTokens: number;
+}
+
 export interface RateLimitResult {
   allowed: boolean;
   retryAfterSeconds: number;
   remaining: number;
+}
+
+export interface CleanupResult {
+  deletedDynamicSessions: number;
+  deletedCampaignSessions: number;
+  deletedRateLimits: number;
+  deletedUsageQuotas: number;
 }
 
 export interface PersistenceStore {
@@ -153,6 +222,15 @@ export interface PersistenceStore {
   ): Promise<QuotaCheckResult>;
   refundGenerationQuota(subjectKey: string, options?: { countAsFailure?: boolean }): Promise<void>;
   recordTokenUsage(subjectKey: string, tokens: number): Promise<void>;
+  reserveGlobalGeminiAttemptBudget(
+    limits: GlobalQuotaLimits,
+    reserveTokens: number
+  ): Promise<GlobalBudgetReservationResult>;
+  reconcileGlobalGeminiAttemptBudget(params: {
+    reservedDailyTokens: number;
+    reservedMonthlyTokens: number;
+    chargedTokens: number;
+  }): Promise<void>;
   checkAndConsumeGlobalGeminiQuota(limits: GlobalQuotaLimits): Promise<GlobalQuotaCheckResult>;
   recordGlobalTokenUsage(tokens: number): Promise<void>;
   getGlobalGeminiUsage(): Promise<{
@@ -162,6 +240,8 @@ export interface PersistenceStore {
     monthlyRequests: number;
     dailyTokens: number;
     monthlyTokens: number;
+    reservedDailyTokens: number;
+    reservedMonthlyTokens: number;
     totalTokens: number;
   }>;
   getEntitlement(uid: string): Promise<SubscriptionEntitlementRecord | null>;
@@ -189,20 +269,23 @@ export interface PersistenceStore {
     ownerId: string,
     lockId: string
   ): Promise<boolean>;
-  getUserProgress(uid: string): Promise<UserServerProgress | null>;
-  recordCampaignCompletion(params: {
+  startCampaignSession(params: {
     uid: string;
-    callsign?: string;
     roomId: number;
-    elapsedSeconds: number;
-    hintsUsed: number;
-    mistakes: number;
-  }): Promise<{
-    progress: UserServerProgress;
-    roomScore: number;
-    newlyUnlocked: string[];
-    leaderboardRank: number | null;
-  }>;
+    sessionTtlMs?: number;
+    nowMs?: number;
+  }): Promise<StartCampaignSessionResult>;
+  revealCampaignHint(sessionId: string, uid: string, nowMs?: number): Promise<CampaignHintResult>;
+  recordCampaignMistake(sessionId: string, uid: string, nowMs?: number): Promise<CampaignMistakeResult>;
+  completeVerifiedCampaignSession(params: {
+    uid: string;
+    roomId: number;
+    sessionId: string;
+    callsign?: string;
+    solutionValid: boolean;
+    nowMs?: number;
+  }): Promise<CompleteVerifiedCampaignResult>;
+  getUserProgress(uid: string): Promise<UserServerProgress | null>;
   markIntelRead(uid: string, intelId: string): Promise<UserServerProgress>;
   migrateLocalProgress(params: {
     uid: string;
@@ -221,10 +304,12 @@ export interface PersistenceStore {
     progress: UserServerProgress;
   }>;
   getLeaderboard(limit?: number): Promise<VerifiedLeaderboardEntry[]>;
+  cleanupExpiredRecords(options?: { nowMs?: number; quotaRetentionDays?: number; maxBatch?: number }): Promise<CleanupResult>;
   flush(): Promise<void>;
 }
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
+const GLOBAL_GEMINI_KEY = '__global_gemini__';
 
 export function isValidCallsign(raw: string): boolean {
   return CALLSIGN_REGEX.test(raw.trim());
@@ -246,8 +331,11 @@ function sortLeaderboard(entries: VerifiedLeaderboardEntry[]): VerifiedLeaderboa
   });
 }
 
-function summarizeProgressForLeaderboard(progress: UserServerProgress): Omit<VerifiedLeaderboardEntry, 'verified'> {
-  const records = Object.values(progress.completedRooms);
+function summarizeProgressForLeaderboard(
+  progress: UserServerProgress
+): Omit<VerifiedLeaderboardEntry, 'verified'> & { verifiedRoomsCount: number } {
+  const verifiedRooms = getVerifiedCompletedRooms(progress.completedRooms);
+  const records = Object.values(verifiedRooms);
   return {
     uid: progress.uid,
     callsign: progress.callsign,
@@ -257,14 +345,25 @@ function summarizeProgressForLeaderboard(progress: UserServerProgress): Omit<Ver
     hintsUsed: records.reduce((sum, r) => sum + r.hintsUsed, 0),
     achievementsUnlocked: progress.unlockedAchievements.length,
     updatedAt: new Date().toISOString(),
+    verifiedRoomsCount: records.length,
   };
+}
+
+function isRoomUnlockedForProgress(completed: Record<number, ServerRoomCompletionRecord>, roomId: number): boolean {
+  if (roomId === 1) return true;
+  return completed[roomId - 1]?.verified === true || completed[roomId]?.verified === true;
+}
+
+function computeQuotaExpiryMs(nowMs: number, retentionDays: number): number {
+  return nowMs + retentionDays * 86_400_000;
 }
 
 export class LocalAtomicStore implements PersistenceStore {
   public readonly mode = 'local-atomic' as const;
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly sessions = new Map<string, DynamicChallengeSession>();
-  private readonly rateLimits = new Map<string, { count: number; windowStart: number }>();
+  private readonly campaignSessions = new Map<string, CampaignSession>();
+  private readonly rateLimits = new Map<string, { count: number; windowStart: number; expiresAt: number }>();
   private readonly quotas = new Map<string, UsageQuotaRecord>();
   private readonly entitlements = new Map<string, SubscriptionEntitlementRecord>();
   private readonly users = new Map<string, UserServerProgress>();
@@ -273,6 +372,7 @@ export class LocalAtomicStore implements PersistenceStore {
 
   private readonly files: {
     sessions: string;
+    campaignSessions: string;
     quotas: string;
     entitlements: string;
     users: string;
@@ -282,6 +382,7 @@ export class LocalAtomicStore implements PersistenceStore {
   constructor(private readonly config: ServerConfig) {
     this.files = {
       sessions: path.join(config.dataDir, 'dynamic-sessions.json'),
+      campaignSessions: path.join(config.dataDir, 'campaign-sessions.json'),
       quotas: path.join(config.dataDir, 'usage-quotas.json'),
       entitlements: path.join(config.dataDir, 'entitlements.json'),
       users: path.join(config.dataDir, 'users-progress.json'),
@@ -319,7 +420,6 @@ export class LocalAtomicStore implements PersistenceStore {
     const rawSessions = this.readJsonFile<DynamicChallengeSession[]>(this.files.sessions, []);
     for (const s of rawSessions) {
       if (s && typeof s.sessionId === 'string' && s.expiresAt > now) {
-        // Recover stale in-flight grading locks cleanly after a crash/restart
         if (s.status === 'grading') {
           s.status = 'failed';
           s.gradingStartedAt = null;
@@ -333,9 +433,23 @@ export class LocalAtomicStore implements PersistenceStore {
       }
     }
 
+    const rawCampaignSessions = this.readJsonFile<CampaignSession[]>(this.files.campaignSessions, []);
+    for (const cs of rawCampaignSessions) {
+      if (cs && typeof cs.sessionId === 'string' && cs.expiresAt > now) {
+        this.campaignSessions.set(cs.sessionId, cs);
+      }
+    }
+
     const rawQuotas = this.readJsonFile<UsageQuotaRecord[]>(this.files.quotas, []);
     for (const q of rawQuotas) {
-      if (q && typeof q.subjectKey === 'string') this.quotas.set(q.subjectKey, q);
+      if (q && typeof q.subjectKey === 'string') {
+        if (q.subjectKey === GLOBAL_GEMINI_KEY) {
+          // Clear any leftover in-flight reservations after process restart
+          q.reservedDailyTokens = 0;
+          q.reservedMonthlyTokens = 0;
+        }
+        this.quotas.set(q.subjectKey, q);
+      }
     }
 
     const rawEnts = this.readJsonFile<SubscriptionEntitlementRecord[]>(this.files.entitlements, []);
@@ -350,7 +464,7 @@ export class LocalAtomicStore implements PersistenceStore {
 
     const rawLb = this.readJsonFile<VerifiedLeaderboardEntry[]>(this.files.leaderboard, []);
     for (const entry of rawLb) {
-      if (entry && typeof entry.uid === 'string' && entry.verified === true) {
+      if (entry && typeof entry.uid === 'string' && entry.verified === true && entry.roomsCleared > 0) {
         this.leaderboard.set(entry.uid, entry);
       }
     }
@@ -358,6 +472,10 @@ export class LocalAtomicStore implements PersistenceStore {
 
   private persistSessions(): void {
     this.writeJsonAtomic(this.files.sessions, Array.from(this.sessions.values()));
+  }
+
+  private persistCampaignSessions(): void {
+    this.writeJsonAtomic(this.files.campaignSessions, Array.from(this.campaignSessions.values()));
   }
 
   private persistQuotas(): void {
@@ -395,8 +513,7 @@ export class LocalAtomicStore implements PersistenceStore {
     }
   }
 
-  private pruneSessions(): void {
-    const now = Date.now();
+  private pruneSessions(now = Date.now()): void {
     for (const [id, session] of this.sessions.entries()) {
       if (session.expiresAt + 60_000 <= now) {
         this.sessions.delete(id);
@@ -406,6 +523,19 @@ export class LocalAtomicStore implements PersistenceStore {
       const oldest = this.sessions.keys().next().value;
       if (!oldest) break;
       this.sessions.delete(oldest);
+    }
+  }
+
+  private pruneCampaignSessions(now = Date.now()): void {
+    for (const [id, session] of this.campaignSessions.entries()) {
+      if (session.expiresAt + 60_000 <= now) {
+        this.campaignSessions.delete(id);
+      }
+    }
+    while (this.campaignSessions.size > 5000) {
+      const oldest = this.campaignSessions.keys().next().value;
+      if (!oldest) break;
+      this.campaignSessions.delete(oldest);
     }
   }
 
@@ -436,7 +566,7 @@ export class LocalAtomicStore implements PersistenceStore {
       const now = Date.now();
       const current = this.rateLimits.get(bucketKey);
       if (!current || now - current.windowStart >= windowMs) {
-        this.rateLimits.set(bucketKey, { count: 1, windowStart: now });
+        this.rateLimits.set(bucketKey, { count: 1, windowStart: now, expiresAt: now + windowMs * 2 });
         return {
           allowed: true,
           retryAfterSeconds: Math.ceil(windowMs / 1000),
@@ -448,6 +578,7 @@ export class LocalAtomicStore implements PersistenceStore {
         return { allowed: false, retryAfterSeconds, remaining: 0 };
       }
       current.count += 1;
+      current.expiresAt = current.windowStart + windowMs * 2;
       return {
         allowed: true,
         retryAfterSeconds: Math.max(1, Math.ceil((current.windowStart + windowMs - now) / 1000)),
@@ -467,9 +598,11 @@ export class LocalAtomicStore implements PersistenceStore {
           dailyCount: 0,
           dailyFailedCount: 0,
           dailyTokens: 0,
+          reservedDailyTokens: 0,
           monthlyDate,
           monthlyCount: 0,
           monthlyTokens: 0,
+          reservedMonthlyTokens: 0,
           totalTokens: 0,
           updatedAt: new Date().toISOString(),
         };
@@ -480,9 +613,11 @@ export class LocalAtomicStore implements PersistenceStore {
         dailyCount: existing.dailyDate === dailyDate ? existing.dailyCount : 0,
         dailyFailedCount: existing.dailyDate === dailyDate ? existing.dailyFailedCount ?? 0 : 0,
         dailyTokens: existing.dailyDate === dailyDate ? existing.dailyTokens ?? 0 : 0,
+        reservedDailyTokens: existing.dailyDate === dailyDate ? existing.reservedDailyTokens ?? 0 : 0,
         monthlyDate,
         monthlyCount: existing.monthlyDate === monthlyDate ? existing.monthlyCount : 0,
         monthlyTokens: existing.monthlyDate === monthlyDate ? existing.monthlyTokens ?? 0 : 0,
+        reservedMonthlyTokens: existing.monthlyDate === monthlyDate ? existing.reservedMonthlyTokens ?? 0 : 0,
       };
     });
   }
@@ -494,7 +629,8 @@ export class LocalAtomicStore implements PersistenceStore {
     maxDailyFailed = this.config.maxDailyFailedGenerations
   ): Promise<QuotaCheckResult> {
     return this.runWithLock(`quota:${subjectKey}`, () => {
-      const { dailyDate, monthlyDate } = getDateKeys();
+      const now = Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
       const prev = this.quotas.get(subjectKey);
       const dailyUsed = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
       const dailyFailed = prev && prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
@@ -543,7 +679,11 @@ export class LocalAtomicStore implements PersistenceStore {
         monthlyCount: monthlyUsed + 1,
         monthlyTokens: prev && prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
         totalTokens: prev?.totalTokens ?? 0,
-        updatedAt: new Date().toISOString(),
+        expiresAt:
+          subjectKey === GLOBAL_GEMINI_KEY
+            ? undefined
+            : computeQuotaExpiryMs(now, this.config.quotaRetentionDays),
+        updatedAt: new Date(now).toISOString(),
       };
       this.quotas.set(subjectKey, next);
       this.persistQuotas();
@@ -564,7 +704,8 @@ export class LocalAtomicStore implements PersistenceStore {
   ): Promise<void> {
     const countAsFailure = options.countAsFailure !== false;
     await this.runWithLock(`quota:${subjectKey}`, () => {
-      const { dailyDate, monthlyDate } = getDateKeys();
+      const now = Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
       const prev = this.quotas.get(subjectKey);
       if (!prev) return;
       const prevFailed = prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
@@ -575,7 +716,11 @@ export class LocalAtomicStore implements PersistenceStore {
         dailyFailedCount: countAsFailure ? prevFailed + 1 : prevFailed,
         monthlyDate,
         monthlyCount: prev.monthlyDate === monthlyDate ? Math.max(0, prev.monthlyCount - 1) : 0,
-        updatedAt: new Date().toISOString(),
+        expiresAt:
+          subjectKey === GLOBAL_GEMINI_KEY
+            ? undefined
+            : computeQuotaExpiryMs(now, this.config.quotaRetentionDays),
+        updatedAt: new Date(now).toISOString(),
       };
       this.quotas.set(subjectKey, next);
       this.persistQuotas();
@@ -586,7 +731,8 @@ export class LocalAtomicStore implements PersistenceStore {
     if (!Number.isFinite(tokens) || tokens <= 0) return;
     const rounded = Math.round(tokens);
     await this.runWithLock(`quota:${subjectKey}`, () => {
-      const { dailyDate, monthlyDate } = getDateKeys();
+      const now = Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
       const prev = this.quotas.get(subjectKey);
       const next: UsageQuotaRecord = prev
         ? {
@@ -599,7 +745,11 @@ export class LocalAtomicStore implements PersistenceStore {
             monthlyCount: prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0,
             monthlyTokens: (prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0) + rounded,
             totalTokens: prev.totalTokens + rounded,
-            updatedAt: new Date().toISOString(),
+            expiresAt:
+              subjectKey === GLOBAL_GEMINI_KEY
+                ? undefined
+                : computeQuotaExpiryMs(now, this.config.quotaRetentionDays),
+            updatedAt: new Date(now).toISOString(),
           }
         : {
             subjectKey,
@@ -611,27 +761,41 @@ export class LocalAtomicStore implements PersistenceStore {
             monthlyCount: 0,
             monthlyTokens: rounded,
             totalTokens: rounded,
-            updatedAt: new Date().toISOString(),
+            expiresAt:
+              subjectKey === GLOBAL_GEMINI_KEY
+                ? undefined
+                : computeQuotaExpiryMs(now, this.config.quotaRetentionDays),
+            updatedAt: new Date(now).toISOString(),
           };
       this.quotas.set(subjectKey, next);
       this.persistQuotas();
     });
   }
 
-  async checkAndConsumeGlobalGeminiQuota(limits: GlobalQuotaLimits): Promise<GlobalQuotaCheckResult> {
-    const globalKey = '__global_gemini__';
-    return this.runWithLock(`quota:${globalKey}`, () => {
-      const { dailyDate, monthlyDate } = getDateKeys();
-      const prev = this.quotas.get(globalKey);
+  async reserveGlobalGeminiAttemptBudget(
+    limits: GlobalQuotaLimits,
+    reserveTokens: number
+  ): Promise<GlobalBudgetReservationResult> {
+    const normalizedReserve = Number.isFinite(reserveTokens)
+      ? Math.max(0, Math.round(reserveTokens))
+      : 0;
+    return this.runWithLock(`quota:${GLOBAL_GEMINI_KEY}`, () => {
+      const now = Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+      const prev = this.quotas.get(GLOBAL_GEMINI_KEY);
       const dailyRequests = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
       const monthlyRequests = prev && prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0;
       const dailyTokens = prev && prev.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0;
       const monthlyTokens = prev && prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0;
+      const reservedDaily = prev && prev.dailyDate === dailyDate ? prev.reservedDailyTokens ?? 0 : 0;
+      const reservedMonthly = prev && prev.monthlyDate === monthlyDate ? prev.reservedMonthlyTokens ?? 0 : 0;
 
       if (dailyRequests >= limits.dailyRequestLimit) {
         return {
           allowed: false,
           reason: 'Application-wide daily AI request ceiling reached. Please try again tomorrow.',
+          reservedDailyTokens: 0,
+          reservedMonthlyTokens: 0,
           dailyRequests,
           monthlyRequests,
           dailyTokens,
@@ -642,26 +806,46 @@ export class LocalAtomicStore implements PersistenceStore {
         return {
           allowed: false,
           reason: 'Application-wide monthly AI request ceiling reached.',
+          reservedDailyTokens: 0,
+          reservedMonthlyTokens: 0,
           dailyRequests,
           monthlyRequests,
           dailyTokens,
           monthlyTokens,
         };
       }
-      if (dailyTokens >= limits.dailyTokenLimit) {
+
+      const effectiveDaily = dailyTokens + reservedDaily;
+      const effectiveMonthly = monthlyTokens + reservedMonthly;
+
+      // Allow first call cleanly when a small budget ceiling is configured below default reserve estimate
+      const reserveDaily =
+        effectiveDaily === 0 && normalizedReserve > limits.dailyTokenLimit
+          ? limits.dailyTokenLimit
+          : normalizedReserve;
+      const reserveMonthly =
+        effectiveMonthly === 0 && normalizedReserve > limits.monthlyTokenLimit
+          ? limits.monthlyTokenLimit
+          : normalizedReserve;
+
+      if (effectiveDaily + reserveDaily > limits.dailyTokenLimit) {
         return {
           allowed: false,
           reason: 'Application-wide daily AI token ceiling reached. Please try again tomorrow.',
+          reservedDailyTokens: 0,
+          reservedMonthlyTokens: 0,
           dailyRequests,
           monthlyRequests,
           dailyTokens,
           monthlyTokens,
         };
       }
-      if (monthlyTokens >= limits.monthlyTokenLimit) {
+      if (effectiveMonthly + reserveMonthly > limits.monthlyTokenLimit) {
         return {
           allowed: false,
           reason: 'Application-wide monthly AI token ceiling reached.',
+          reservedDailyTokens: 0,
+          reservedMonthlyTokens: 0,
           dailyRequests,
           monthlyRequests,
           dailyTokens,
@@ -670,22 +854,26 @@ export class LocalAtomicStore implements PersistenceStore {
       }
 
       const next: UsageQuotaRecord = {
-        subjectKey: globalKey,
+        subjectKey: GLOBAL_GEMINI_KEY,
         dailyDate,
         dailyCount: dailyRequests + 1,
         dailyFailedCount: 0,
         dailyTokens,
+        reservedDailyTokens: reservedDaily + reserveDaily,
         monthlyDate,
         monthlyCount: monthlyRequests + 1,
         monthlyTokens,
+        reservedMonthlyTokens: reservedMonthly + reserveMonthly,
         totalTokens: prev?.totalTokens ?? 0,
-        updatedAt: new Date().toISOString(),
+        updatedAt: new Date(now).toISOString(),
       };
-      this.quotas.set(globalKey, next);
+      this.quotas.set(GLOBAL_GEMINI_KEY, next);
       this.persistQuotas();
 
       return {
         allowed: true,
+        reservedDailyTokens: reserveDaily,
+        reservedMonthlyTokens: reserveMonthly,
         dailyRequests: next.dailyCount,
         monthlyRequests: next.monthlyCount,
         dailyTokens,
@@ -694,12 +882,78 @@ export class LocalAtomicStore implements PersistenceStore {
     });
   }
 
+  async reconcileGlobalGeminiAttemptBudget(params: {
+    reservedDailyTokens: number;
+    reservedMonthlyTokens: number;
+    chargedTokens: number;
+  }): Promise<void> {
+    const releaseDaily = Math.max(0, Math.round(params.reservedDailyTokens));
+    const releaseMonthly = Math.max(0, Math.round(params.reservedMonthlyTokens));
+    const charge = Math.max(0, Math.round(params.chargedTokens));
+
+    await this.runWithLock(`quota:${GLOBAL_GEMINI_KEY}`, () => {
+      const now = Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+      const prev = this.quotas.get(GLOBAL_GEMINI_KEY);
+      if (!prev) {
+        if (charge <= 0) return;
+        this.quotas.set(GLOBAL_GEMINI_KEY, {
+          subjectKey: GLOBAL_GEMINI_KEY,
+          dailyDate,
+          dailyCount: 0,
+          dailyFailedCount: 0,
+          dailyTokens: charge,
+          reservedDailyTokens: 0,
+          monthlyDate,
+          monthlyCount: 0,
+          monthlyTokens: charge,
+          reservedMonthlyTokens: 0,
+          totalTokens: charge,
+          updatedAt: new Date(now).toISOString(),
+        });
+        this.persistQuotas();
+        return;
+      }
+
+      const prevDailyReserved = prev.dailyDate === dailyDate ? prev.reservedDailyTokens ?? 0 : 0;
+      const prevMonthlyReserved = prev.monthlyDate === monthlyDate ? prev.reservedMonthlyTokens ?? 0 : 0;
+
+      const next: UsageQuotaRecord = {
+        ...prev,
+        dailyDate,
+        dailyCount: prev.dailyDate === dailyDate ? prev.dailyCount : 0,
+        dailyTokens: (prev.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0) + charge,
+        reservedDailyTokens: Math.max(0, prevDailyReserved - releaseDaily),
+        monthlyDate,
+        monthlyCount: prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0,
+        monthlyTokens: (prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0) + charge,
+        reservedMonthlyTokens: Math.max(0, prevMonthlyReserved - releaseMonthly),
+        totalTokens: prev.totalTokens + charge,
+        updatedAt: new Date(now).toISOString(),
+      };
+      this.quotas.set(GLOBAL_GEMINI_KEY, next);
+      this.persistQuotas();
+    });
+  }
+
+  async checkAndConsumeGlobalGeminiQuota(limits: GlobalQuotaLimits): Promise<GlobalQuotaCheckResult> {
+    const res = await this.reserveGlobalGeminiAttemptBudget(limits, 0);
+    return {
+      allowed: res.allowed,
+      reason: res.reason,
+      dailyRequests: res.dailyRequests,
+      monthlyRequests: res.monthlyRequests,
+      dailyTokens: res.dailyTokens,
+      monthlyTokens: res.monthlyTokens,
+    };
+  }
+
   async recordGlobalTokenUsage(tokens: number): Promise<void> {
-    await this.recordTokenUsage('__global_gemini__', tokens);
+    await this.recordTokenUsage(GLOBAL_GEMINI_KEY, tokens);
   }
 
   async getGlobalGeminiUsage() {
-    const rec = await this.getUsageQuota('__global_gemini__');
+    const rec = await this.getUsageQuota(GLOBAL_GEMINI_KEY);
     return {
       dailyDate: rec.dailyDate,
       dailyRequests: rec.dailyCount,
@@ -707,6 +961,8 @@ export class LocalAtomicStore implements PersistenceStore {
       monthlyRequests: rec.monthlyCount,
       dailyTokens: rec.dailyTokens ?? 0,
       monthlyTokens: rec.monthlyTokens ?? 0,
+      reservedDailyTokens: rec.reservedDailyTokens ?? 0,
+      reservedMonthlyTokens: rec.reservedMonthlyTokens ?? 0,
       totalTokens: rec.totalTokens,
     };
   }
@@ -818,7 +1074,6 @@ export class LocalAtomicStore implements PersistenceStore {
         if (lockExpiresAt > nowMs) {
           return { status: 'in_progress' };
         }
-        // Stale grading lock recovery: count stalled attempt as a failure against retry ceiling.
         if (session.retryCount >= maxRetries) {
           session.status = 'failed';
           session.gradingStartedAt = null;
@@ -913,78 +1168,220 @@ export class LocalAtomicStore implements PersistenceStore {
     return created;
   }
 
-  async getUserProgress(uid: string): Promise<UserServerProgress | null> {
-    return this.users.get(uid) ?? null;
+  async startCampaignSession({
+    uid,
+    roomId,
+    sessionTtlMs = this.config.campaignSessionTtlMs,
+    nowMs = Date.now(),
+  }: {
+    uid: string;
+    roomId: number;
+    sessionTtlMs?: number;
+    nowMs?: number;
+  }): Promise<StartCampaignSessionResult> {
+    if (!CAMPAIGN_ROOM_SPECS[roomId]) {
+      return { status: 'invalid_room' };
+    }
+    return this.runWithLock(`user:${uid}`, () => {
+      const profile = this.getOrCreateUser(uid);
+      if (!isRoomUnlockedForProgress(profile.completedRooms, roomId)) {
+        return { status: 'locked' };
+      }
+
+      this.pruneCampaignSessions(nowMs);
+      const session: CampaignSession = {
+        sessionId: crypto.randomUUID(),
+        uid,
+        roomId,
+        startedAt: nowMs,
+        expiresAt: nowMs + sessionTtlMs,
+        hintsRevealed: 0,
+        mistakes: 0,
+        status: 'active',
+        completedAt: null,
+      };
+      this.campaignSessions.set(session.sessionId, session);
+      this.persistCampaignSessions();
+      return { status: 'ok', session: { ...session } };
+    });
   }
 
-  async recordCampaignCompletion(params: {
+  async revealCampaignHint(
+    sessionId: string,
+    uid: string,
+    nowMs = Date.now()
+  ): Promise<CampaignHintResult> {
+    return this.runWithLock(`cs:${sessionId}`, () => {
+      const session = this.campaignSessions.get(sessionId);
+      if (!session) return { status: 'not_found' };
+      if (session.uid !== uid) return { status: 'forbidden' };
+      if (session.expiresAt <= nowMs) {
+        this.campaignSessions.delete(sessionId);
+        this.persistCampaignSessions();
+        return { status: 'expired' };
+      }
+      if (session.status === 'completed') {
+        return { status: 'locked', hintsRevealed: session.hintsRevealed };
+      }
+      if (session.hintsRevealed >= 3) {
+        return { status: 'all_revealed', hintsRevealed: 3 };
+      }
+      session.hintsRevealed += 1;
+      this.persistCampaignSessions();
+      return { status: 'ok', hintsRevealed: session.hintsRevealed };
+    });
+  }
+
+  async recordCampaignMistake(
+    sessionId: string,
+    uid: string,
+    nowMs = Date.now()
+  ): Promise<CampaignMistakeResult> {
+    return this.runWithLock(`cs:${sessionId}`, () => {
+      const session = this.campaignSessions.get(sessionId);
+      if (!session) return { status: 'not_found' };
+      if (session.uid !== uid) return { status: 'forbidden' };
+      if (session.expiresAt <= nowMs) {
+        this.campaignSessions.delete(sessionId);
+        this.persistCampaignSessions();
+        return { status: 'expired' };
+      }
+      if (session.status === 'completed') {
+        return { status: 'locked', mistakes: session.mistakes };
+      }
+      session.mistakes = Math.min(50, session.mistakes + 1);
+      this.persistCampaignSessions();
+      return { status: 'ok', mistakes: session.mistakes };
+    });
+  }
+
+  async completeVerifiedCampaignSession({
+    uid,
+    roomId,
+    sessionId,
+    callsign,
+    solutionValid,
+    nowMs = Date.now(),
+  }: {
     uid: string;
-    callsign?: string;
     roomId: number;
-    elapsedSeconds: number;
-    hintsUsed: number;
-    mistakes: number;
-  }) {
-    return this.runWithLock(`user:${params.uid}`, () => {
-      const profile = this.getOrCreateUser(params.uid);
-      if (params.callsign && isValidCallsign(params.callsign)) {
-        profile.callsign = params.callsign.trim();
-      }
+    sessionId: string;
+    callsign?: string;
+    solutionValid: boolean;
+    nowMs?: number;
+  }): Promise<CompleteVerifiedCampaignResult> {
+    return this.runWithLock(`user:${uid}`, () =>
+      this.runWithLock(`cs:${sessionId}`, () => {
+        const session = this.campaignSessions.get(sessionId);
+        if (!session) {
+          return { status: 'not_found' };
+        }
+        if (session.uid !== uid) {
+          return { status: 'forbidden' };
+        }
+        if (session.roomId !== roomId) {
+          return { status: 'room_mismatch' };
+        }
+        if (session.status === 'completed') {
+          return { status: 'already_completed' };
+        }
+        if (session.expiresAt <= nowMs) {
+          this.campaignSessions.delete(sessionId);
+          this.persistCampaignSessions();
+          return { status: 'expired' };
+        }
 
-      const roomScore = calculateCampaignRoomScore({
-        roomId: params.roomId,
-        elapsedSeconds: params.elapsedSeconds,
-        hintsUsed: params.hintsUsed,
-        mistakes: params.mistakes,
-      });
-      const safeElapsed = Math.min(86_400, Math.max(1, Math.round(params.elapsedSeconds)));
-      const safeHints = Math.min(3, Math.max(0, Math.round(params.hintsUsed)));
-      const prev = profile.completedRooms[params.roomId];
+        const profile = this.getOrCreateUser(uid);
+        if (!isRoomUnlockedForProgress(profile.completedRooms, roomId)) {
+          return { status: 'locked' };
+        }
 
-      profile.completedRooms[params.roomId] = {
-        roomId: params.roomId,
-        bestScore: prev ? Math.max(prev.bestScore, roomScore) : roomScore,
-        bestTimeSeconds: prev ? Math.min(prev.bestTimeSeconds, safeElapsed) : safeElapsed,
-        hintsUsed: prev ? Math.min(prev.hintsUsed, safeHints) : safeHints,
-        attempts: (prev?.attempts ?? 0) + 1,
-        completedAt: new Date().toISOString(),
-      };
+        if (!solutionValid) {
+          session.mistakes = Math.min(50, session.mistakes + 1);
+          this.persistCampaignSessions();
+          return { status: 'invalid_solution', mistakes: session.mistakes };
+        }
 
-      const prevAch = new Set(profile.unlockedAchievements);
-      const nextAch = computeServerAchievements(profile.completedRooms, profile.readIntelIds, {
-        roomId: params.roomId,
-        elapsedSeconds: safeElapsed,
-        hintsUsed: safeHints,
-        mistakes: params.mistakes,
-      });
-      for (const a of prevAch) {
-        if (!nextAch.includes(a)) nextAch.push(a);
-      }
-      const newlyUnlocked = nextAch.filter((a) => !prevAch.has(a));
-      profile.unlockedAchievements = nextAch;
-      profile.updatedAt = new Date().toISOString();
-      this.persistUsers();
+        // Authoritative elapsed time, hintsRevealed, and mistakes derived strictly server-side
+        const elapsedSeconds = Math.min(86_400, Math.max(1, Math.round((nowMs - session.startedAt) / 1000)));
+        const hintsUsed = Math.min(3, Math.max(0, session.hintsRevealed));
+        const mistakes = Math.min(50, Math.max(0, session.mistakes));
 
-      let leaderboardRank: number | null = null;
-      if (isValidCallsign(profile.callsign)) {
-        const entry: VerifiedLeaderboardEntry = {
-          ...summarizeProgressForLeaderboard(profile),
+        session.status = 'completed';
+        session.completedAt = nowMs;
+        this.persistCampaignSessions();
+
+        if (callsign && isValidCallsign(callsign)) {
+          profile.callsign = callsign.trim();
+        }
+
+        const roomScore = calculateCampaignRoomScore({
+          roomId,
+          elapsedSeconds,
+          hintsUsed,
+          mistakes,
+        });
+
+        const prev = profile.completedRooms[roomId];
+        const prevVerified = prev && prev.verified === true;
+        profile.completedRooms[roomId] = {
+          roomId,
+          bestScore: prevVerified ? Math.max(prev.bestScore, roomScore) : roomScore,
+          bestTimeSeconds: prevVerified ? Math.min(prev.bestTimeSeconds, elapsedSeconds) : elapsedSeconds,
+          hintsUsed: prevVerified ? Math.min(prev.hintsUsed, hintsUsed) : hintsUsed,
+          attempts: (prevVerified ? prev.attempts : 0) + 1,
+          completedAt: new Date(nowMs).toISOString(),
           verified: true,
         };
-        this.leaderboard.set(profile.uid, entry);
-        this.persistLeaderboard();
-        const sorted = sortLeaderboard(Array.from(this.leaderboard.values()));
-        const idx = sorted.findIndex((e) => e.uid === profile.uid);
-        leaderboardRank = idx >= 0 ? idx + 1 : null;
-      }
 
-      return {
-        progress: { ...profile },
-        roomScore,
-        newlyUnlocked,
-        leaderboardRank,
-      };
-    });
+        const prevAch = new Set(profile.unlockedAchievements);
+        const nextAch = computeServerAchievements(profile.completedRooms, profile.readIntelIds, {
+          roomId,
+          elapsedSeconds,
+          hintsUsed,
+          mistakes,
+        });
+        for (const a of prevAch) {
+          if (!nextAch.includes(a)) nextAch.push(a);
+        }
+        const newlyUnlocked = nextAch.filter((a) => !prevAch.has(a));
+        profile.unlockedAchievements = nextAch;
+        profile.updatedAt = new Date(nowMs).toISOString();
+        this.persistUsers();
+
+        let leaderboardRank: number | null = null;
+        if (isValidCallsign(profile.callsign)) {
+          const summary = summarizeProgressForLeaderboard(profile);
+          if (summary.verifiedRoomsCount > 0) {
+            const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+            const entry: VerifiedLeaderboardEntry = {
+              ...lbFields,
+              verified: true,
+            };
+            this.leaderboard.set(profile.uid, entry);
+            this.persistLeaderboard();
+            const sorted = sortLeaderboard(Array.from(this.leaderboard.values()));
+            const idx = sorted.findIndex((e) => e.uid === profile.uid);
+            leaderboardRank = idx >= 0 ? idx + 1 : null;
+          }
+        }
+
+        return {
+          status: 'ok',
+          progress: { ...profile },
+          roomScore,
+          elapsedSeconds,
+          hintsUsed,
+          mistakes,
+          newlyUnlocked,
+          leaderboardRank,
+        };
+      })
+    );
+  }
+
+  async getUserProgress(uid: string): Promise<UserServerProgress | null> {
+    return this.users.get(uid) ?? null;
   }
 
   async markIntelRead(uid: string, intelId: string): Promise<UserServerProgress> {
@@ -1035,7 +1432,6 @@ export class LocalAtomicStore implements PersistenceStore {
           skippedRoomsCount += 1;
           continue;
         }
-        // Never overwrite an existing server record during migration
         if (profile.completedRooms[roomId]) {
           skippedRoomsCount += 1;
           continue;
@@ -1058,6 +1454,8 @@ export class LocalAtomicStore implements PersistenceStore {
           mistakes: safeMistakes,
         });
 
+        // Migrated local rooms remain unlocked for UX convenience, but explicitly unverified
+        // so they never contaminate the competitive global leaderboard.
         profile.completedRooms[roomId] = {
           roomId,
           bestScore: serverScore,
@@ -1065,6 +1463,7 @@ export class LocalAtomicStore implements PersistenceStore {
           hintsUsed: safeHints,
           attempts: 1,
           completedAt: new Date().toISOString(),
+          verified: false,
         };
         importedRoomsCount += 1;
       }
@@ -1075,7 +1474,6 @@ export class LocalAtomicStore implements PersistenceStore {
         }
       }
 
-      // Compute achievements server-side only (never trust client-sent achievement lists)
       profile.unlockedAchievements = computeServerAchievements(
         profile.completedRooms,
         profile.readIntelIds
@@ -1084,12 +1482,17 @@ export class LocalAtomicStore implements PersistenceStore {
       profile.updatedAt = new Date().toISOString();
       this.persistUsers();
 
-      if (isValidCallsign(profile.callsign) && Object.keys(profile.completedRooms).length > 0) {
-        this.leaderboard.set(profile.uid, {
-          ...summarizeProgressForLeaderboard(profile),
-          verified: true,
-        });
-        this.persistLeaderboard();
+      // Only publish to leaderboard if verified server-validated rooms exist
+      if (isValidCallsign(profile.callsign)) {
+        const summary = summarizeProgressForLeaderboard(profile);
+        if (summary.verifiedRoomsCount > 0) {
+          const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+          this.leaderboard.set(profile.uid, {
+            ...lbFields,
+            verified: true,
+          });
+          this.persistLeaderboard();
+        }
       }
 
       return {
@@ -1109,11 +1512,16 @@ export class LocalAtomicStore implements PersistenceStore {
       profile.updatedAt = new Date().toISOString();
       this.persistUsers();
 
-      const entry: VerifiedLeaderboardEntry = {
-        ...summarizeProgressForLeaderboard(profile),
-        verified: true,
-      };
-      this.leaderboard.set(uid, entry);
+      const summary = summarizeProgressForLeaderboard(profile);
+      if (summary.verifiedRoomsCount > 0) {
+        const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+        this.leaderboard.set(uid, {
+          ...lbFields,
+          verified: true,
+        });
+      } else {
+        this.leaderboard.delete(uid);
+      }
       this.persistLeaderboard();
 
       const sorted = sortLeaderboard(Array.from(this.leaderboard.values())).slice(0, 100);
@@ -1130,8 +1538,75 @@ export class LocalAtomicStore implements PersistenceStore {
     return sortLeaderboard(Array.from(this.leaderboard.values())).slice(0, limit);
   }
 
+  async cleanupExpiredRecords(
+    options: { nowMs?: number; quotaRetentionDays?: number; maxBatch?: number } = {}
+  ): Promise<CleanupResult> {
+    const now = options.nowMs ?? Date.now();
+    const retentionDays = options.quotaRetentionDays ?? this.config.quotaRetentionDays;
+    const staleCutoffMs = now - retentionDays * 86_400_000;
+
+    let deletedDynamicSessions = 0;
+    let deletedCampaignSessions = 0;
+    let deletedRateLimits = 0;
+    let deletedUsageQuotas = 0;
+
+    await this.runWithLock('sessions:global', () => {
+      for (const [id, session] of this.sessions.entries()) {
+        if (session.expiresAt <= now) {
+          this.sessions.delete(id);
+          deletedDynamicSessions += 1;
+        }
+      }
+      if (deletedDynamicSessions > 0) this.persistSessions();
+    });
+
+    await this.runWithLock('campaignSessions:cleanup', () => {
+      for (const [id, session] of this.campaignSessions.entries()) {
+        if (session.expiresAt <= now) {
+          this.campaignSessions.delete(id);
+          deletedCampaignSessions += 1;
+        }
+      }
+      if (deletedCampaignSessions > 0) this.persistCampaignSessions();
+    });
+
+    for (const [key, bucket] of this.rateLimits.entries()) {
+      if (bucket.expiresAt <= now) {
+        this.rateLimits.delete(key);
+        deletedRateLimits += 1;
+      }
+    }
+
+    await this.runWithLock('quotas:cleanup', () => {
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+      for (const [key, quota] of this.quotas.entries()) {
+        if (key === GLOBAL_GEMINI_KEY) continue;
+        const expiredByTimestamp = typeof quota.expiresAt === 'number' && quota.expiresAt <= now;
+        const updatedAtMs = Date.parse(quota.updatedAt);
+        const obsoleteByAge =
+          quota.dailyDate !== dailyDate &&
+          quota.monthlyDate !== monthlyDate &&
+          Number.isFinite(updatedAtMs) &&
+          updatedAtMs <= staleCutoffMs;
+        if (expiredByTimestamp || obsoleteByAge) {
+          this.quotas.delete(key);
+          deletedUsageQuotas += 1;
+        }
+      }
+      if (deletedUsageQuotas > 0) this.persistQuotas();
+    });
+
+    return {
+      deletedDynamicSessions,
+      deletedCampaignSessions,
+      deletedRateLimits,
+      deletedUsageQuotas,
+    };
+  }
+
   async flush(): Promise<void> {
     this.persistSessions();
+    this.persistCampaignSessions();
     this.persistQuotas();
     this.persistUsers();
     this.persistLeaderboard();
@@ -1158,8 +1633,27 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       ? getFirestore(app, config.firebaseDatabaseId)
       : getFirestore(app);
 
-  // Delegate non-Firestore local helper logic via shared transactional Firestore methods
-  const fallback = new LocalAtomicStore(config);
+  const deleteByQuery = async (
+    query: FirebaseFirestore.Query,
+    maxBatch: number,
+    skipDocId?: string
+  ): Promise<number> => {
+    const snap = await query.limit(maxBatch).get();
+    if (snap.empty) return 0;
+    const batch = db.batch();
+    let count = 0;
+    for (const doc of snap.docs) {
+      if (skipDocId && doc.id === skipDocId) continue;
+      batch.delete(doc.ref);
+      count += 1;
+    }
+    if (count > 0) {
+      await batch.commit();
+    }
+    return count;
+  };
+
+  const globalDocId = crypto.createHash('sha256').update(GLOBAL_GEMINI_KEY).digest('hex');
 
   const firestoreStore: PersistenceStore = {
     mode: 'firestore-admin',
@@ -1174,7 +1668,13 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         const snap = await tx.get(ref);
         const data = snap.data() as { count?: number; windowStart?: number } | undefined;
         if (!data || !data.windowStart || now - data.windowStart >= windowMs) {
-          tx.set(ref, { count: 1, windowStart: now, expiresAt: new Date(now + windowMs * 2) });
+          const expiresAtMs = now + windowMs * 2;
+          tx.set(ref, {
+            count: 1,
+            windowStart: now,
+            expiresAtMs,
+            expiresAt: new Date(expiresAtMs),
+          });
           return {
             allowed: true,
             retryAfterSeconds: Math.ceil(windowMs / 1000),
@@ -1208,9 +1708,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         dailyCount: data?.dailyDate === dailyDate ? data.dailyCount ?? 0 : 0,
         dailyFailedCount: data?.dailyDate === dailyDate ? data.dailyFailedCount ?? 0 : 0,
         dailyTokens: data?.dailyDate === dailyDate ? data.dailyTokens ?? 0 : 0,
+        reservedDailyTokens: data?.dailyDate === dailyDate ? data.reservedDailyTokens ?? 0 : 0,
         monthlyDate,
         monthlyCount: data?.monthlyDate === monthlyDate ? data.monthlyCount ?? 0 : 0,
         monthlyTokens: data?.monthlyDate === monthlyDate ? data.monthlyTokens ?? 0 : 0,
+        reservedMonthlyTokens: data?.monthlyDate === monthlyDate ? data.reservedMonthlyTokens ?? 0 : 0,
         totalTokens: data?.totalTokens ?? 0,
         updatedAt: data?.updatedAt ?? new Date().toISOString(),
       };
@@ -1224,7 +1726,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       return db.runTransaction(async (tx) => {
-        const { dailyDate, monthlyDate } = getDateKeys();
+        const now = Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
         const dailyUsed = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
@@ -1260,6 +1763,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             monthlyLimit,
           };
         }
+        const expiresAtMs = computeQuotaExpiryMs(now, config.quotaRetentionDays);
         tx.set(ref, {
           subjectKey,
           dailyDate,
@@ -1270,7 +1774,10 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           monthlyCount: monthlyUsed + 1,
           monthlyTokens: prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
           totalTokens: prev?.totalTokens ?? 0,
-          updatedAt: new Date().toISOString(),
+          ...(subjectKey === GLOBAL_GEMINI_KEY
+            ? {}
+            : { expiresAt: expiresAtMs, expiresAtTimestamp: new Date(expiresAtMs) }),
+          updatedAt: new Date(now).toISOString(),
         });
         return {
           allowed: true,
@@ -1286,11 +1793,13 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       await db.runTransaction(async (tx) => {
-        const { dailyDate, monthlyDate } = getDateKeys();
+        const now = Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         if (!snap.exists) return;
         const prev = snap.data() as Partial<UsageQuotaRecord>;
         const prevFailed = prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
+        const expiresAtMs = computeQuotaExpiryMs(now, config.quotaRetentionDays);
         tx.set(
           ref,
           {
@@ -1299,7 +1808,10 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             dailyFailedCount: countAsFailure ? prevFailed + 1 : prevFailed,
             monthlyDate,
             monthlyCount: prev.monthlyDate === monthlyDate ? Math.max(0, (prev.monthlyCount ?? 0) - 1) : 0,
-            updatedAt: new Date().toISOString(),
+            ...(subjectKey === GLOBAL_GEMINI_KEY
+              ? {}
+              : { expiresAt: expiresAtMs, expiresAtTimestamp: new Date(expiresAtMs) }),
+            updatedAt: new Date(now).toISOString(),
           },
           { merge: true }
         );
@@ -1311,9 +1823,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       await db.runTransaction(async (tx) => {
-        const { dailyDate, monthlyDate } = getDateKeys();
+        const now = Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
+        const expiresAtMs = computeQuotaExpiryMs(now, config.quotaRetentionDays);
         tx.set(
           ref,
           {
@@ -1326,29 +1840,38 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             monthlyCount: prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0,
             monthlyTokens: (prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0) + rounded,
             totalTokens: (prev?.totalTokens ?? 0) + rounded,
-            updatedAt: new Date().toISOString(),
+            ...(subjectKey === GLOBAL_GEMINI_KEY
+              ? {}
+              : { expiresAt: expiresAtMs, expiresAtTimestamp: new Date(expiresAtMs) }),
+            updatedAt: new Date(now).toISOString(),
           },
           { merge: true }
         );
       });
     },
-    async checkAndConsumeGlobalGeminiQuota(limits) {
-      const globalKey = '__global_gemini__';
-      const docId = crypto.createHash('sha256').update(globalKey).digest('hex');
-      const ref = db.collection('usageQuotas').doc(docId);
+    async reserveGlobalGeminiAttemptBudget(limits, reserveTokens) {
+      const normalizedReserve = Number.isFinite(reserveTokens)
+        ? Math.max(0, Math.round(reserveTokens))
+        : 0;
+      const ref = db.collection('usageQuotas').doc(globalDocId);
       return db.runTransaction(async (tx) => {
-        const { dailyDate, monthlyDate } = getDateKeys();
+        const now = Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
         const dailyRequests = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
         const monthlyRequests = prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0;
         const dailyTokens = prev?.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0;
         const monthlyTokens = prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0;
+        const reservedDaily = prev?.dailyDate === dailyDate ? prev.reservedDailyTokens ?? 0 : 0;
+        const reservedMonthly = prev?.monthlyDate === monthlyDate ? prev.reservedMonthlyTokens ?? 0 : 0;
 
         if (dailyRequests >= limits.dailyRequestLimit) {
           return {
             allowed: false,
             reason: 'Application-wide daily AI request ceiling reached. Please try again tomorrow.',
+            reservedDailyTokens: 0,
+            reservedMonthlyTokens: 0,
             dailyRequests,
             monthlyRequests,
             dailyTokens,
@@ -1359,26 +1882,44 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           return {
             allowed: false,
             reason: 'Application-wide monthly AI request ceiling reached.',
+            reservedDailyTokens: 0,
+            reservedMonthlyTokens: 0,
             dailyRequests,
             monthlyRequests,
             dailyTokens,
             monthlyTokens,
           };
         }
-        if (dailyTokens >= limits.dailyTokenLimit) {
+
+        const effectiveDaily = dailyTokens + reservedDaily;
+        const effectiveMonthly = monthlyTokens + reservedMonthly;
+        const reserveDaily =
+          effectiveDaily === 0 && normalizedReserve > limits.dailyTokenLimit
+            ? limits.dailyTokenLimit
+            : normalizedReserve;
+        const reserveMonthly =
+          effectiveMonthly === 0 && normalizedReserve > limits.monthlyTokenLimit
+            ? limits.monthlyTokenLimit
+            : normalizedReserve;
+
+        if (effectiveDaily + reserveDaily > limits.dailyTokenLimit) {
           return {
             allowed: false,
             reason: 'Application-wide daily AI token ceiling reached. Please try again tomorrow.',
+            reservedDailyTokens: 0,
+            reservedMonthlyTokens: 0,
             dailyRequests,
             monthlyRequests,
             dailyTokens,
             monthlyTokens,
           };
         }
-        if (monthlyTokens >= limits.monthlyTokenLimit) {
+        if (effectiveMonthly + reserveMonthly > limits.monthlyTokenLimit) {
           return {
             allowed: false,
             reason: 'Application-wide monthly AI token ceiling reached.',
+            reservedDailyTokens: 0,
+            reservedMonthlyTokens: 0,
             dailyRequests,
             monthlyRequests,
             dailyTokens,
@@ -1387,19 +1928,24 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         }
 
         tx.set(ref, {
-          subjectKey: globalKey,
+          subjectKey: GLOBAL_GEMINI_KEY,
           dailyDate,
           dailyCount: dailyRequests + 1,
           dailyFailedCount: 0,
           dailyTokens,
+          reservedDailyTokens: reservedDaily + reserveDaily,
           monthlyDate,
           monthlyCount: monthlyRequests + 1,
           monthlyTokens,
+          reservedMonthlyTokens: reservedMonthly + reserveMonthly,
           totalTokens: prev?.totalTokens ?? 0,
-          updatedAt: new Date().toISOString(),
+          updatedAt: new Date(now).toISOString(),
         });
+
         return {
           allowed: true,
+          reservedDailyTokens: reserveDaily,
+          reservedMonthlyTokens: reserveMonthly,
           dailyRequests: dailyRequests + 1,
           monthlyRequests: monthlyRequests + 1,
           dailyTokens,
@@ -1407,11 +1953,53 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         };
       });
     },
+    async reconcileGlobalGeminiAttemptBudget({ reservedDailyTokens, reservedMonthlyTokens, chargedTokens }) {
+      const releaseDaily = Math.max(0, Math.round(reservedDailyTokens));
+      const releaseMonthly = Math.max(0, Math.round(reservedMonthlyTokens));
+      const charge = Math.max(0, Math.round(chargedTokens));
+      const ref = db.collection('usageQuotas').doc(globalDocId);
+      await db.runTransaction(async (tx) => {
+        const now = Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+        const snap = await tx.get(ref);
+        const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
+        const prevDailyReserved = prev?.dailyDate === dailyDate ? prev.reservedDailyTokens ?? 0 : 0;
+        const prevMonthlyReserved = prev?.monthlyDate === monthlyDate ? prev.reservedMonthlyTokens ?? 0 : 0;
+        tx.set(
+          ref,
+          {
+            subjectKey: GLOBAL_GEMINI_KEY,
+            dailyDate,
+            dailyCount: prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0,
+            dailyTokens: (prev?.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0) + charge,
+            reservedDailyTokens: Math.max(0, prevDailyReserved - releaseDaily),
+            monthlyDate,
+            monthlyCount: prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0,
+            monthlyTokens: (prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0) + charge,
+            reservedMonthlyTokens: Math.max(0, prevMonthlyReserved - releaseMonthly),
+            totalTokens: (prev?.totalTokens ?? 0) + charge,
+            updatedAt: new Date(now).toISOString(),
+          },
+          { merge: true }
+        );
+      });
+    },
+    async checkAndConsumeGlobalGeminiQuota(limits) {
+      const res = await firestoreStore.reserveGlobalGeminiAttemptBudget(limits, 0);
+      return {
+        allowed: res.allowed,
+        reason: res.reason,
+        dailyRequests: res.dailyRequests,
+        monthlyRequests: res.monthlyRequests,
+        dailyTokens: res.dailyTokens,
+        monthlyTokens: res.monthlyTokens,
+      };
+    },
     async recordGlobalTokenUsage(tokens) {
-      await firestoreStore.recordTokenUsage('__global_gemini__', tokens);
+      await firestoreStore.recordTokenUsage(GLOBAL_GEMINI_KEY, tokens);
     },
     async getGlobalGeminiUsage() {
-      const rec = await firestoreStore.getUsageQuota('__global_gemini__');
+      const rec = await firestoreStore.getUsageQuota(GLOBAL_GEMINI_KEY);
       return {
         dailyDate: rec.dailyDate,
         dailyRequests: rec.dailyCount,
@@ -1419,6 +2007,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         monthlyRequests: rec.monthlyCount,
         dailyTokens: rec.dailyTokens ?? 0,
         monthlyTokens: rec.monthlyTokens ?? 0,
+        reservedDailyTokens: rec.reservedDailyTokens ?? 0,
+        reservedMonthlyTokens: rec.reservedMonthlyTokens ?? 0,
         totalTokens: rec.totalTokens,
       };
     },
@@ -1434,12 +2024,17 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       });
     },
     async getRecentSessionTitles(limit = 6) {
+      const now = Date.now();
       const snap = await db
         .collection('dynamicSessions')
         .orderBy('createdAt', 'desc')
-        .limit(limit)
+        .limit(limit * 2)
         .get();
-      return snap.docs.map((d) => String(d.data().title || '')).filter(Boolean);
+      return snap.docs
+        .map((d) => d.data() as Partial<DynamicChallengeSession>)
+        .filter((d) => typeof d.expiresAt === 'number' && d.expiresAt > now && typeof d.title === 'string')
+        .map((d) => d.title as string)
+        .slice(0, limit);
     },
     async revealDynamicHint(sessionId, ownerType, ownerId) {
       const ref = db.collection('dynamicSessions').doc(sessionId);
@@ -1601,71 +2196,195 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         return true;
       });
     },
-    async getUserProgress(uid) {
-      const snap = await db.collection('userCampaignProgress').doc(uid).get();
-      return snap.exists ? (snap.data() as UserServerProgress) : null;
+    async startCampaignSession({
+      uid,
+      roomId,
+      sessionTtlMs = config.campaignSessionTtlMs,
+      nowMs = Date.now(),
+    }) {
+      if (!CAMPAIGN_ROOM_SPECS[roomId]) {
+        return { status: 'invalid_room' };
+      }
+      const userRef = db.collection('userCampaignProgress').doc(uid);
+      const userSnap = await userRef.get();
+      const profile = userSnap.exists ? (userSnap.data() as UserServerProgress) : null;
+      const completed = profile?.completedRooms ?? {};
+      if (!isRoomUnlockedForProgress(completed, roomId)) {
+        return { status: 'locked' };
+      }
+      const session: CampaignSession = {
+        sessionId: crypto.randomUUID(),
+        uid,
+        roomId,
+        startedAt: nowMs,
+        expiresAt: nowMs + sessionTtlMs,
+        hintsRevealed: 0,
+        mistakes: 0,
+        status: 'active',
+        completedAt: null,
+      };
+      await db.collection('campaignSessions').doc(session.sessionId).set({
+        ...session,
+        expiresAtTimestamp: new Date(session.expiresAt),
+      });
+      return { status: 'ok', session };
     },
-    async recordCampaignCompletion(params) {
-      const userRef = db.collection('userCampaignProgress').doc(params.uid);
-      const lbRef = db.collection('leaderboard').doc(params.uid);
-      const result = await db.runTransaction(async (tx) => {
-        const snap = await tx.get(userRef);
-        const profile: UserServerProgress = snap.exists
-          ? (snap.data() as UserServerProgress)
+    async revealCampaignHint(sessionId, uid, nowMs = Date.now()) {
+      const ref = db.collection('campaignSessions').doc(sessionId);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return { status: 'not_found' };
+        const session = snap.data() as CampaignSession;
+        if (session.uid !== uid) return { status: 'forbidden' };
+        if (session.expiresAt <= nowMs) {
+          tx.delete(ref);
+          return { status: 'expired' };
+        }
+        if (session.status === 'completed') {
+          return { status: 'locked', hintsRevealed: session.hintsRevealed };
+        }
+        if (session.hintsRevealed >= 3) {
+          return { status: 'all_revealed', hintsRevealed: 3 };
+        }
+        const nextHints = session.hintsRevealed + 1;
+        tx.update(ref, { hintsRevealed: nextHints });
+        return { status: 'ok', hintsRevealed: nextHints };
+      });
+    },
+    async recordCampaignMistake(sessionId, uid, nowMs = Date.now()) {
+      const ref = db.collection('campaignSessions').doc(sessionId);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return { status: 'not_found' };
+        const session = snap.data() as CampaignSession;
+        if (session.uid !== uid) return { status: 'forbidden' };
+        if (session.expiresAt <= nowMs) {
+          tx.delete(ref);
+          return { status: 'expired' };
+        }
+        if (session.status === 'completed') {
+          return { status: 'locked', mistakes: session.mistakes };
+        }
+        const nextMistakes = Math.min(50, (session.mistakes ?? 0) + 1);
+        tx.update(ref, { mistakes: nextMistakes });
+        return { status: 'ok', mistakes: nextMistakes };
+      });
+    },
+    async completeVerifiedCampaignSession({
+      uid,
+      roomId,
+      sessionId,
+      callsign,
+      solutionValid,
+      nowMs = Date.now(),
+    }) {
+      const sessionRef = db.collection('campaignSessions').doc(sessionId);
+      const userRef = db.collection('userCampaignProgress').doc(uid);
+      const lbRef = db.collection('leaderboard').doc(uid);
+
+      const txResult = await db.runTransaction(async (tx): Promise<CompleteVerifiedCampaignResult> => {
+        const [sessionSnap, userSnap] = await Promise.all([tx.get(sessionRef), tx.get(userRef)]);
+        if (!sessionSnap.exists) return { status: 'not_found' };
+        const session = sessionSnap.data() as CampaignSession;
+        if (session.uid !== uid) return { status: 'forbidden' };
+        if (session.roomId !== roomId) return { status: 'room_mismatch' };
+        if (session.status === 'completed') return { status: 'already_completed' };
+        if (session.expiresAt <= nowMs) {
+          tx.delete(sessionRef);
+          return { status: 'expired' };
+        }
+
+        const profile: UserServerProgress = userSnap.exists
+          ? (userSnap.data() as UserServerProgress)
           : {
-              uid: params.uid,
+              uid,
               callsign: '',
               completedRooms: {},
               unlockedAchievements: [],
               readIntelIds: [],
               migratedLocalAt: null,
-              updatedAt: new Date().toISOString(),
+              updatedAt: new Date(nowMs).toISOString(),
             };
-        if (params.callsign && isValidCallsign(params.callsign)) {
-          profile.callsign = params.callsign.trim();
+
+        if (!isRoomUnlockedForProgress(profile.completedRooms, roomId)) {
+          return { status: 'locked' };
+        }
+
+        if (!solutionValid) {
+          const nextMistakes = Math.min(50, (session.mistakes ?? 0) + 1);
+          tx.update(sessionRef, { mistakes: nextMistakes });
+          return { status: 'invalid_solution', mistakes: nextMistakes };
+        }
+
+        const elapsedSeconds = Math.min(86_400, Math.max(1, Math.round((nowMs - session.startedAt) / 1000)));
+        const hintsUsed = Math.min(3, Math.max(0, session.hintsRevealed ?? 0));
+        const mistakes = Math.min(50, Math.max(0, session.mistakes ?? 0));
+
+        tx.update(sessionRef, { status: 'completed', completedAt: nowMs });
+
+        if (callsign && isValidCallsign(callsign)) {
+          profile.callsign = callsign.trim();
         }
         const roomScore = calculateCampaignRoomScore({
-          roomId: params.roomId,
-          elapsedSeconds: params.elapsedSeconds,
-          hintsUsed: params.hintsUsed,
-          mistakes: params.mistakes,
+          roomId,
+          elapsedSeconds,
+          hintsUsed,
+          mistakes,
         });
-        const safeElapsed = Math.min(86_400, Math.max(1, Math.round(params.elapsedSeconds)));
-        const safeHints = Math.min(3, Math.max(0, Math.round(params.hintsUsed)));
-        const prev = profile.completedRooms[params.roomId];
-        profile.completedRooms[params.roomId] = {
-          roomId: params.roomId,
-          bestScore: prev ? Math.max(prev.bestScore, roomScore) : roomScore,
-          bestTimeSeconds: prev ? Math.min(prev.bestTimeSeconds, safeElapsed) : safeElapsed,
-          hintsUsed: prev ? Math.min(prev.hintsUsed, safeHints) : safeHints,
-          attempts: (prev?.attempts ?? 0) + 1,
-          completedAt: new Date().toISOString(),
+        const prev = profile.completedRooms[roomId];
+        const prevVerified = prev && prev.verified === true;
+        profile.completedRooms[roomId] = {
+          roomId,
+          bestScore: prevVerified ? Math.max(prev.bestScore, roomScore) : roomScore,
+          bestTimeSeconds: prevVerified ? Math.min(prev.bestTimeSeconds, elapsedSeconds) : elapsedSeconds,
+          hintsUsed: prevVerified ? Math.min(prev.hintsUsed, hintsUsed) : hintsUsed,
+          attempts: (prevVerified ? prev.attempts : 0) + 1,
+          completedAt: new Date(nowMs).toISOString(),
+          verified: true,
         };
         const prevAch = new Set(profile.unlockedAchievements);
         const nextAch = computeServerAchievements(profile.completedRooms, profile.readIntelIds, {
-          roomId: params.roomId,
-          elapsedSeconds: safeElapsed,
-          hintsUsed: safeHints,
-          mistakes: params.mistakes,
+          roomId,
+          elapsedSeconds,
+          hintsUsed,
+          mistakes,
         });
         for (const a of prevAch) {
           if (!nextAch.includes(a)) nextAch.push(a);
         }
         profile.unlockedAchievements = nextAch;
-        profile.updatedAt = new Date().toISOString();
+        profile.updatedAt = new Date(nowMs).toISOString();
         tx.set(userRef, profile);
+
         if (isValidCallsign(profile.callsign)) {
-          tx.set(lbRef, { ...summarizeProgressForLeaderboard(profile), verified: true });
+          const summary = summarizeProgressForLeaderboard(profile);
+          if (summary.verifiedRoomsCount > 0) {
+            const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+            tx.set(lbRef, { ...lbFields, verified: true });
+          }
         }
+
         return {
+          status: 'ok',
           progress: profile,
           roomScore,
+          elapsedSeconds,
+          hintsUsed,
+          mistakes,
           newlyUnlocked: nextAch.filter((a) => !prevAch.has(a)),
         };
       });
+
+      if (txResult.status !== 'ok' || !txResult.progress || !isValidCallsign(txResult.progress.callsign)) {
+        return txResult;
+      }
       const entries = await firestoreStore.getLeaderboard(100);
-      const idx = entries.findIndex((e) => e.uid === params.uid);
-      return { ...result, leaderboardRank: idx >= 0 ? idx + 1 : null };
+      const idx = entries.findIndex((e) => e.uid === uid);
+      return { ...txResult, leaderboardRank: idx >= 0 ? idx + 1 : null };
+    },
+    async getUserProgress(uid) {
+      const snap = await db.collection('userCampaignProgress').doc(uid).get();
+      return snap.exists ? (snap.data() as UserServerProgress) : null;
     },
     async markIntelRead(uid, intelId) {
       const ref = db.collection('userCampaignProgress').doc(uid);
@@ -1752,6 +2471,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             hintsUsed: safeHints,
             attempts: 1,
             completedAt: new Date().toISOString(),
+            verified: false,
           };
           importedRoomsCount += 1;
         }
@@ -1764,8 +2484,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         profile.migratedLocalAt = new Date().toISOString();
         profile.updatedAt = new Date().toISOString();
         tx.set(userRef, profile);
-        if (isValidCallsign(profile.callsign) && Object.keys(profile.completedRooms).length > 0) {
-          tx.set(lbRef, { ...summarizeProgressForLeaderboard(profile), verified: true });
+        if (isValidCallsign(profile.callsign)) {
+          const summary = summarizeProgressForLeaderboard(profile);
+          if (summary.verifiedRoomsCount > 0) {
+            const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+            tx.set(lbRef, { ...lbFields, verified: true });
+          }
         }
         return { progress: profile, importedRoomsCount, skippedRoomsCount, alreadyMigrated: false };
       });
@@ -1789,7 +2513,13 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         current.callsign = callsign.trim();
         current.updatedAt = new Date().toISOString();
         tx.set(userRef, current);
-        tx.set(lbRef, { ...summarizeProgressForLeaderboard(current), verified: true });
+        const summary = summarizeProgressForLeaderboard(current);
+        if (summary.verifiedRoomsCount > 0) {
+          const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+          tx.set(lbRef, { ...lbFields, verified: true });
+        } else {
+          tx.delete(lbRef);
+        }
         return current;
       });
       const entries = await firestoreStore.getLeaderboard(100);
@@ -1806,8 +2536,25 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         .get();
       return snap.docs.map((d) => d.data() as VerifiedLeaderboardEntry);
     },
+    async cleanupExpiredRecords(options = {}) {
+      const now = options.nowMs ?? Date.now();
+      const maxBatch = Math.min(500, Math.max(1, options.maxBatch ?? 200));
+      const [deletedDynamicSessions, deletedCampaignSessions, deletedRateLimits, deletedUsageQuotas] =
+        await Promise.all([
+          deleteByQuery(db.collection('dynamicSessions').where('expiresAt', '<=', now), maxBatch),
+          deleteByQuery(db.collection('campaignSessions').where('expiresAt', '<=', now), maxBatch),
+          deleteByQuery(db.collection('rateLimits').where('expiresAtMs', '<=', now), maxBatch),
+          deleteByQuery(db.collection('usageQuotas').where('expiresAt', '<=', now), maxBatch, globalDocId),
+        ]);
+      return {
+        deletedDynamicSessions,
+        deletedCampaignSessions,
+        deletedRateLimits,
+        deletedUsageQuotas,
+      };
+    },
     async flush() {
-      await fallback.flush();
+      // Firestore writes commit atomically per operation
     },
   };
 

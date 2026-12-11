@@ -139,21 +139,72 @@ export async function migrateLocalProgressToServer(
   };
 }
 
+export async function startServerCampaignSession(
+  roomId: number,
+  idToken: string
+): Promise<{ locked: boolean; sessionId?: string }> {
+  const res = await fetch(`/api/campaign/rooms/${roomId}/session`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({}),
+  });
+  if (res.status === 403) {
+    return { locked: true };
+  }
+  const data = (await res.json().catch(() => ({}))) as {
+    sessionId?: string;
+    error?: string;
+  };
+  if (!res.ok || !data.sessionId) {
+    throw new Error(data.error || 'Unable to start campaign room session.');
+  }
+  return { locked: false, sessionId: data.sessionId };
+}
+
+export async function revealServerCampaignHint(sessionId: string, idToken: string): Promise<void> {
+  await fetch(`/api/campaign/sessions/${encodeURIComponent(sessionId)}/hints`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({}),
+  });
+}
+
+export async function recordServerCampaignMistake(sessionId: string, idToken: string): Promise<void> {
+  await fetch(`/api/campaign/sessions/${encodeURIComponent(sessionId)}/mistake`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify({}),
+  });
+}
+
+export interface ServerVerifiedCompletionResponse {
+  progress: ServerProgressDTO;
+  roomScore: number;
+  elapsedSeconds: number;
+  hintsUsed: number;
+  mistakes: number;
+  newlyUnlocked: string[];
+  leaderboardRank: number | null;
+}
+
 export async function recordServerRoomCompletion(
   params: {
     roomId: number;
-    elapsedSeconds: number;
-    hintsUsed: number;
-    mistakes: number;
+    sessionId: string;
+    solution: Record<string, unknown>;
     callsign?: string;
   },
   idToken: string
-): Promise<{
-  progress: ServerProgressDTO;
-  roomScore: number;
-  newlyUnlocked: string[];
-  leaderboardRank: number | null;
-}> {
+): Promise<ServerVerifiedCompletionResponse> {
   const res = await fetch(`/api/campaign/rooms/${params.roomId}/complete`, {
     method: 'POST',
     headers: {
@@ -161,17 +212,12 @@ export async function recordServerRoomCompletion(
       Authorization: `Bearer ${idToken}`,
     },
     body: JSON.stringify({
-      elapsedSeconds: params.elapsedSeconds,
-      hintsUsed: params.hintsUsed,
-      mistakes: params.mistakes,
+      sessionId: params.sessionId,
+      solution: params.solution,
       callsign: params.callsign?.trim() || undefined,
     }),
   });
-  const data = (await res.json().catch(() => ({}))) as {
-    progress?: ServerProgressDTO;
-    roomScore?: number;
-    newlyUnlocked?: string[];
-    leaderboardRank?: number | null;
+  const data = (await res.json().catch(() => ({}))) as Partial<ServerVerifiedCompletionResponse> & {
     error?: string;
   };
   if (!res.ok || !data.progress) {
@@ -180,6 +226,9 @@ export async function recordServerRoomCompletion(
   return {
     progress: data.progress,
     roomScore: data.roomScore ?? 0,
+    elapsedSeconds: data.elapsedSeconds ?? 1,
+    hintsUsed: data.hintsUsed ?? 0,
+    mistakes: data.mistakes ?? 0,
     newlyUnlocked: data.newlyUnlocked ?? [],
     leaderboardRank: data.leaderboardRank ?? null,
   };

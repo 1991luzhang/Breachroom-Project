@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { AlertTriangle, CheckCircle2, KeyRound, Search } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
 interface HashRecord {
@@ -42,17 +42,18 @@ const RECORDS: HashRecord[] = [
   },
 ];
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room02Hashing({ onSolve }: Props) {
+export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
   const [crackedUsers, setCrackedUsers] = useState<Record<string, string>>({});
   const [duplicatePasswordInput, setDuplicatePasswordInput] = useState('');
   const [selectedAlgo, setSelectedAlgo] = useState<'md5' | 'sha256' | 'bcrypt' | 'argon2id'>('md5');
   const [perUserSalt, setPerUserSalt] = useState(false);
   const [workFactor, setWorkFactor] = useState(6);
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
 
   const handleRainbowLookup = (record: HashRecord) => {
@@ -71,11 +72,13 @@ export function Room02Hashing({ onSolve }: Props) {
     }
   };
 
-  const handleSubmitPolicy = () => {
+  const handleSubmitPolicy = async () => {
+    if (submitting) return;
     const cleanInput = duplicatePasswordInput.trim().toLowerCase();
     if (cleanInput !== 'password') {
       soundFX.error();
       setMistakes((m) => m + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: 'Enter the exact shared plaintext password cracked from j.miller and s.patel via the Rainbow Table.',
@@ -86,6 +89,7 @@ export function Room02Hashing({ onSolve }: Props) {
     if (selectedAlgo !== 'argon2id' && selectedAlgo !== 'bcrypt') {
       soundFX.error();
       setMistakes((m) => m + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: 'Legacy MD5 and raw SHA-256 are too fast on GPUs. Choose Argon2id or bcrypt.',
@@ -96,6 +100,7 @@ export function Room02Hashing({ onSolve }: Props) {
     if (!perUserSalt) {
       soundFX.error();
       setMistakes((m) => m + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: 'Per-user cryptographic salting must be enabled so identical passwords never produce identical hashes.',
@@ -106,6 +111,7 @@ export function Room02Hashing({ onSolve }: Props) {
     if (workFactor < 12) {
       soundFX.error();
       setMistakes((m) => m + 1);
+      onMistake?.();
       setFeedback({
         type: 'error',
         text: 'Work factor is too weak against modern GPU rigs. Raise work factor to at least 12.',
@@ -113,8 +119,32 @@ export function Room02Hashing({ onSolve }: Props) {
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(
+          {
+            duplicatePassword: duplicatePasswordInput,
+            algorithm: selectedAlgo,
+            perUserSalt,
+            workFactor,
+          },
+          payload
+        );
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((m) => m + 1);
+          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes });
+    onSolve(payload);
   };
 
   return (
@@ -250,9 +280,10 @@ export function Room02Hashing({ onSolve }: Props) {
           <button
             type="button"
             onClick={handleSubmitPolicy}
-            className="w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            disabled={submitting}
+            className="w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
           >
-            Rotate Credentials & Unlock Door
+            {submitting ? 'Verifying...' : 'Rotate Credentials & Unlock Door'}
           </button>
         </div>
       </div>

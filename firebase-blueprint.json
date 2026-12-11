@@ -134,6 +134,22 @@
       },
       "required": ["sessionId", "ownerId", "status", "hintsRevealed", "expiresAt"]
     },
+    "CampaignSession": {
+      "title": "CampaignSession",
+      "description": "Server-only campaign puzzle session tracking authoritative start time, hints, mistakes, and single-use completion state.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 64 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "roomId": { "type": "integer" },
+        "startedAt": { "type": "integer" },
+        "expiresAt": { "type": "integer" },
+        "hintsRevealed": { "type": "integer" },
+        "mistakes": { "type": "integer" },
+        "status": { "type": "string", "enum": ["active", "completed"] }
+      },
+      "required": ["sessionId", "uid", "roomId", "startedAt", "expiresAt", "hintsRevealed", "mistakes", "status"]
+    },
     "PrivateChallengeCriteria": {
       "title": "PrivateChallengeCriteria",
       "description": "Server-only expected answers and private evaluation rubrics; never client-readable.",
@@ -211,6 +227,10 @@
     "/dynamicSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/DynamicChallengeSession" },
       "description": "Server-only dynamic challenge sessions (no client access)."
+    },
+    "/campaignSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/CampaignSession" },
+      "description": "Server-only campaign puzzle sessions (no client access)."
     },
     "/privateCriteria/{sessionId}": {
       "schema": { "$ref": "#/entities/PrivateChallengeCriteria" },

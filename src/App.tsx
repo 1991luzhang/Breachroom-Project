@@ -34,8 +34,8 @@ import {
   loadProgress,
   markServerIntelRead,
   migrateLocalProgressToServer,
-  recordServerRoomCompletion,
   saveProgress,
+  type ServerVerifiedCompletionResponse,
 } from './utils/storage';
 
 type NavTab = 'rooms' | 'intel' | 'achievements' | 'leaderboard';
@@ -242,8 +242,34 @@ export default function App() {
     elapsedSeconds: number;
     hintsUsed: number;
     mistakes: number;
+    serverVerified?: ServerVerifiedCompletionResponse;
   }): string[] => {
     let unlockedNow: string[] = [];
+
+    if (result.serverVerified) {
+      const serverProgress = result.serverVerified.progress;
+      const serverAch = result.serverVerified.newlyUnlocked;
+      setProgress((prev) => ({
+        ...prev,
+        callsign: serverProgress.callsign || prev.callsign,
+        completedRooms: serverProgress.completedRooms,
+        unlockedAchievements: serverProgress.unlockedAchievements,
+        readIntelIds: serverProgress.readIntelIds,
+      }));
+      if (serverAch.length > 0) {
+        setToastAchievement(serverAch[0]);
+      }
+      const nextRecord = serverProgress.completedRooms[result.roomId];
+      if (user && nextRecord) {
+        void syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
+        void syncCampaignSummaryToFirestore(user, {
+          readIntelIds: serverProgress.readIntelIds,
+          unlockedAchievements: serverProgress.unlockedAchievements,
+          muted: progress.muted,
+        }).catch(() => {});
+      }
+      return serverAch;
+    }
 
     setProgress((prev) => {
       const existing = prev.completedRooms[result.roomId];
@@ -254,6 +280,7 @@ export default function App() {
         hintsUsed: existing ? Math.min(existing.hintsUsed, result.hintsUsed) : result.hintsUsed,
         attempts: (existing?.attempts ?? 0) + 1,
         completedAt: new Date().toISOString(),
+        verified: false,
       };
 
       const draft: PlayerProgress = {
@@ -273,19 +300,6 @@ export default function App() {
 
       if (user) {
         void (async () => {
-          const token = await getFreshToken();
-          if (token) {
-            await recordServerRoomCompletion(
-              {
-                roomId: result.roomId,
-                elapsedSeconds: result.elapsedSeconds,
-                hintsUsed: result.hintsUsed,
-                mistakes: result.mistakes,
-                callsign: updated.callsign,
-              },
-              token
-            ).catch(() => {});
-          }
           await syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
           await syncCampaignSummaryToFirestore(user, {
             readIntelIds: updated.readIntelIds,
@@ -541,6 +555,7 @@ export default function App() {
         {activeRoom ? (
           <RoomWorkspace
             room={activeRoom}
+            callsign={progress.callsign}
             muted={progress.muted}
             onToggleMute={() =>
               setProgress((prev) => ({ ...prev, muted: !prev.muted }))

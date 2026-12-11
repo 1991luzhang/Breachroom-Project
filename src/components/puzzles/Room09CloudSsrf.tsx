@@ -1,24 +1,27 @@
 import { useState } from 'react';
 import { AlertTriangle, Cloud, ShieldCheck } from 'lucide-react';
-import type { PuzzleSolvePayload } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
-interface Props {
+interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room09CloudSsrf({ onSolve }: Props) {
+export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props) {
   const [blockLinkLocal, setBlockLinkLocal] = useState(false);
   const [imdsVersion, setImdsVersion] = useState<'v1' | 'v2'>('v1');
   const [iamAction, setIamAction] = useState<'wildcard' | 's3_get'>('wildcard');
   const [iamResource, setIamResource] = useState<'wildcard' | 'specific_bucket'>('wildcard');
   const [mistakes, setMistakes] = useState(0);
+  const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const handleDeploy = () => {
+  const handleDeploy = async () => {
+    if (submitting) return;
     if (!blockLinkLocal) {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('Outbound URL fetcher still allows requests to link-local metadata CIDR 169.254.0.0/16.');
       return;
     }
@@ -26,6 +29,7 @@ export function Room09CloudSsrf({ onSolve }: Props) {
     if (imdsVersion !== 'v2') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('IMDSv1 accepts unauthenticated GET requests from SSRF payloads. Require IMDSv2 session tokens.');
       return;
     }
@@ -33,12 +37,32 @@ export function Room09CloudSsrf({ onSolve }: Props) {
     if (iamAction !== 's3_get' || iamResource !== 'specific_bucket') {
       soundFX.error();
       setMistakes((c) => c + 1);
+      onMistake?.();
       setErrorMsg('IAM role still contains wildcard permissions ("*"). Enforce least-privilege Action and Resource.');
       return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes };
+    if (onVerifySolution) {
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(
+          { blockLinkLocal, imdsVersion, iamAction, iamResource },
+          payload
+        );
+        if (!res.ok) {
+          soundFX.error();
+          setMistakes((c) => c + 1);
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+      } finally {
+        setSubmitting(false);
+      }
+    }
+
     soundFX.unlock();
-    onSolve({ mistakes });
+    onSolve(payload);
   };
 
   return (
@@ -172,10 +196,11 @@ export function Room09CloudSsrf({ onSolve }: Props) {
           <button
             type="button"
             onClick={handleDeploy}
-            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            disabled={submitting}
+            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
           >
             <ShieldCheck className="w-4 h-4" />
-            Deploy Cloud Hardening &amp; Unlock
+            {submitting ? 'Verifying...' : 'Deploy Cloud Hardening & Unlock'}
           </button>
         </div>
       </div>

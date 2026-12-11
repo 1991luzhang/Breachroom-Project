@@ -49,6 +49,7 @@ export interface RoomCompletionRecord {
   hintsUsed: number;
   attempts: number;
   completedAt: string;
+  verified?: boolean;
 }
 
 export interface AchievementDefinition {
@@ -96,6 +97,14 @@ export interface LeaderboardEntry {
 export interface PuzzleSolvePayload {
   mistakes: number;
   firstTryBonus?: boolean;
+}
+
+export interface PuzzleVerifyProps {
+  onMistake?: () => void;
+  onVerifySolution?: (
+    solution: Record<string, unknown>,
+    payload: PuzzleSolvePayload
+  ) => Promise<{ ok: boolean; error?: string }>;
 }
 
 export interface DynamicEvidenceItem {
