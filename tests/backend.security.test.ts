@@ -29,12 +29,14 @@ function makeFakeVerifier(): TokenVerifier {
 function makeFakeGemini(options: {
   missingKey?: boolean;
   delayMs?: number;
+  failGenerateTimes?: number;
   failEvaluateTimes?: number;
   leakInFeedback?: boolean;
   onEvaluateCall?: (playerAnswer: string) => void;
 } = {}): GeminiGateway & { generateCalls: number; evaluateCalls: number } {
   let generateCalls = 0;
   let evaluateCalls = 0;
+  let remainingGenerateFailures = options.failGenerateTimes ?? 0;
   let remainingFailures = options.failEvaluateTimes ?? 0;
 
   return {
@@ -48,6 +50,12 @@ function makeFakeGemini(options: {
       generateCalls += 1;
       if (options.missingKey) {
         throw new MissingApiKeyError();
+      }
+      if (remainingGenerateFailures > 0) {
+        remainingGenerateFailures -= 1;
+        const err = new Error('Generated scenario failed schema validation checks.') as Error & { status: number };
+        err.status = 502;
+        throw err;
       }
       return {
         title: `Incident-${generateCalls}: Suspicious OAuth Token Exfiltration`,
@@ -159,6 +167,26 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
     expect(res.status).toBe(503);
     expect(res.body.error).toContain('GEMINI_API_KEY');
     expect(res.body.stack).toBeUndefined();
+  });
+
+  it('refunds generation quota when upstream challenge generation fails', async () => {
+    const gemini = makeFakeGemini({ failGenerateTimes: 1 });
+    const { app } = await buildTestApp({
+      gemini,
+      configOverrides: { quotaGuestDaily: 1 },
+    });
+
+    const failed = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({ difficulty: 'Easy' });
+    expect(failed.status).toBe(502);
+
+    // Quota should have been refunded so the retry still succeeds within quotaGuestDaily=1
+    const recovered = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({ difficulty: 'Easy' });
+    expect(recovered.status).toBe(200);
+    expect(recovered.body.quotaRemainingDaily).toBe(0);
   });
 
   it('validates difficulty, domain allowlist, payload size, and answer length', async () => {
@@ -459,5 +487,16 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
     expect(lbPub.body.entries[0].score).toBe(1180);
     expect(lbPub.body.entries[0].roomsCleared).toBe(1);
     expect(lbPub.body.entries[0].verified).toBe(true);
+  });
+
+  it('resolves server defaults and firebase-applet-config.json values without optional env vars', () => {
+    const cfg = loadServerConfig();
+    expect(cfg.port).toBeGreaterThan(0);
+    expect(cfg.host).toBe('0.0.0.0');
+    expect(cfg.firestoreAdminEnabled).toBe(false);
+    expect(cfg.firebaseProjectId).toBeTruthy();
+    expect(cfg.firebaseDatabaseId).toBeTruthy();
+    expect(cfg.quotaGuestDaily).toBeGreaterThanOrEqual(1);
+    expect(cfg.rateLimitGenPerMin).toBeGreaterThanOrEqual(1);
   });
 });

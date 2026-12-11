@@ -12,13 +12,13 @@ const envConfig = {
 };
 
 const firebaseConfig = {
-  apiKey: envConfig.apiKey || appletConfig.apiKey,
-  authDomain: envConfig.authDomain || appletConfig.authDomain,
-  projectId: envConfig.projectId || appletConfig.projectId,
-  appId: envConfig.appId || appletConfig.appId,
+  apiKey: envConfig.apiKey?.trim() || appletConfig.apiKey,
+  authDomain: envConfig.authDomain?.trim() || appletConfig.authDomain,
+  projectId: envConfig.projectId?.trim() || appletConfig.projectId,
+  appId: envConfig.appId?.trim() || appletConfig.appId,
   storageBucket: appletConfig.storageBucket,
   messagingSenderId: appletConfig.messagingSenderId,
-  firestoreDatabaseId: envConfig.firestoreDatabaseId || appletConfig.firestoreDatabaseId,
+  firestoreDatabaseId: envConfig.firestoreDatabaseId?.trim() || appletConfig.firestoreDatabaseId,
 };
 
 const app = initializeApp(firebaseConfig);

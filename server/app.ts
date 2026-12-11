@@ -420,6 +420,7 @@ export async function createApp(deps: AppDependencies = {}) {
         quotaRemainingDaily: Math.max(0, quota.dailyLimit - quota.dailyUsed),
       });
     } catch (err) {
+      await store.refundGenerationQuota(actor.subjectKey).catch(() => {});
       const upstream = getUpstreamErrorDetails(err);
       logger.error('dynamic_generate_route_error', {
         requestId: req.requestId,

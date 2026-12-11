@@ -124,6 +124,7 @@ export interface PersistenceStore {
   consumeRateLimit(bucketKey: string, limit: number, windowMs: number): Promise<RateLimitResult>;
   getUsageQuota(subjectKey: string): Promise<UsageQuotaRecord>;
   checkAndConsumeGenerationQuota(subjectKey: string, dailyLimit: number, monthlyLimit: number): Promise<QuotaCheckResult>;
+  refundGenerationQuota(subjectKey: string): Promise<void>;
   recordTokenUsage(subjectKey: string, tokens: number): Promise<void>;
   getEntitlement(uid: string): Promise<SubscriptionEntitlementRecord | null>;
   createDynamicSession(session: DynamicChallengeSession): Promise<void>;
@@ -459,6 +460,22 @@ export class LocalAtomicStore implements PersistenceStore {
         monthlyUsed: next.monthlyCount,
         monthlyLimit,
       };
+    });
+  }
+
+  async refundGenerationQuota(subjectKey: string): Promise<void> {
+    await this.runWithLock(`quota:${subjectKey}`, () => {
+      const { dailyDate, monthlyDate } = getDateKeys();
+      const prev = this.quotas.get(subjectKey);
+      if (!prev) return;
+      const next: UsageQuotaRecord = {
+        ...prev,
+        dailyCount: prev.dailyDate === dailyDate ? Math.max(0, prev.dailyCount - 1) : 0,
+        monthlyCount: prev.monthlyDate === monthlyDate ? Math.max(0, prev.monthlyCount - 1) : 0,
+        updatedAt: new Date().toISOString(),
+      };
+      this.quotas.set(subjectKey, next);
+      this.persistQuotas();
     });
   }
 
@@ -981,6 +998,25 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           monthlyUsed: monthlyUsed + 1,
           monthlyLimit,
         };
+      });
+    },
+    async refundGenerationQuota(subjectKey) {
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const ref = db.collection('usageQuotas').doc(docId);
+      await db.runTransaction(async (tx) => {
+        const { dailyDate, monthlyDate } = getDateKeys();
+        const snap = await tx.get(ref);
+        if (!snap.exists) return;
+        const prev = snap.data() as Partial<UsageQuotaRecord>;
+        tx.set(
+          ref,
+          {
+            dailyCount: prev.dailyDate === dailyDate ? Math.max(0, (prev.dailyCount ?? 0) - 1) : 0,
+            monthlyCount: prev.monthlyDate === monthlyDate ? Math.max(0, (prev.monthlyCount ?? 0) - 1) : 0,
+            updatedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
       });
     },
     async recordTokenUsage(subjectKey, tokens) {

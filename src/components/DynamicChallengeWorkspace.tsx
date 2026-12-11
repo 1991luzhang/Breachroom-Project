@@ -228,7 +228,7 @@ export function DynamicChallengeWorkspace({
             <span className="text-sky-400 font-semibold">Dynamic Challenge Mode</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono tabular-nums">
-              {challengesCompleted} solved · {sessionPointsTotal.toLocaleString()} session pts
+              {challengesCompleted} solved · {(sessionPointsTotal ?? 0).toLocaleString()} session pts
             </span>
             {entitlement && (
               <>
@@ -447,7 +447,9 @@ export function DynamicChallengeWorkspace({
             <span aria-hidden="true">·</span>
             <span>{challenge.domain}</span>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">Max {challenge.maxScore.toLocaleString()} pts</span>
+            <span className="font-mono tabular-nums">
+              Max {(challenge.maxScore ?? 1000).toLocaleString()} pts
+            </span>
           </div>
 
           <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -468,18 +470,18 @@ export function DynamicChallengeWorkspace({
             </div>
           )}
 
-          {challenge.revealedHints.length > 0 && (
+          {(challenge.revealedHints ?? []).length > 0 && (
             <div className="bg-amber-950/20 border border-amber-800/60 rounded-xl p-4 space-y-2.5">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-amber-300">
-                  Beginner Hints ({challenge.hintsRevealed} of {challenge.hintsTotal} unlocked)
+                  Beginner Hints ({challenge.hintsRevealed ?? 0} of {challenge.hintsTotal ?? 3} unlocked)
                 </span>
                 <span className="font-mono text-amber-400/80 tabular-nums">
-                  -{challenge.hintsRevealed * challenge.hintPenaltyPerHint} pts server deduction
+                  -{(challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)} pts server deduction
                 </span>
               </div>
               <div className="space-y-2">
-                {challenge.revealedHints.map((hint, i) => (
+                {(challenge.revealedHints ?? []).map((hint, i) => (
                   <p key={`${challenge.sessionId}-hint-${i}`} className="text-sm text-slate-200 leading-relaxed">
                     <span className="font-mono text-xs text-amber-300 mr-2">Hint {i + 1}:</span>
                     {hint}
@@ -615,7 +617,8 @@ export function DynamicChallengeWorkspace({
                       : 'Score Awarded'}
                   </p>
                   <p className="text-2xl font-bold font-mono text-sky-300 tabular-nums">
-                    {evaluation.pointsAwarded.toLocaleString()} / {evaluation.maxScore.toLocaleString()}
+                    {(evaluation.pointsAwarded ?? evaluation.score ?? 0).toLocaleString()} /{' '}
+                    {(evaluation.maxScore ?? challenge.maxScore ?? 1000).toLocaleString()}
                   </p>
                 </div>
               </div>

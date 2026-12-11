@@ -261,4 +261,61 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Launch Dynamic Mode' }));
     expect(screen.getByText('AI-Generated Incident Lab')).toBeInTheDocument();
   });
+
+  it('renders DynamicChallengeWorkspace safely even if optional numeric or array fields are missing from API responses', async () => {
+    const { DynamicChallengeWorkspace } = await import('../src/components/DynamicChallengeWorkspace');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/account/entitlements')) {
+          return {
+            ok: true,
+            json: async () => ({
+              authenticated: false,
+              tier: 'guest',
+              status: 'none',
+              dailyUsed: 0,
+              dailyLimit: 2,
+              monthlyUsed: 0,
+              monthlyLimit: 2,
+              allowedDifficulties: ['Easy', 'Medium'],
+              currentPeriodEnd: null,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/generate')) {
+          return {
+            ok: true,
+            json: async () => ({
+              sessionId: '11111111-1111-4111-8111-111111111111',
+              title: 'Resilient Payload Test',
+              domain: 'Packet Forensics',
+              difficulty: 'Easy',
+              briefing: 'Briefing summary',
+              objective: 'Objective summary',
+              evidence: [{ id: 'ev-1', label: 'Log', category: 'Syslog', content: 'GET /admin 200' }],
+              // Intentionally omit maxScore, hintsTotal, hintsRevealed, revealedHints
+            }),
+          };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+      })
+    );
+
+    render(
+      <AuthProvider>
+        <DynamicChallengeWorkspace
+          muted={true}
+          onToggleMute={vi.fn()}
+          onBackHome={vi.fn()}
+          onRequestSignIn={vi.fn()}
+        />
+      </AuthProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Scenario' }));
+    expect(await screen.findByText('Resilient Payload Test')).toBeInTheDocument();
+    expect(screen.getByText(/Max 1,000 pts/)).toBeInTheDocument();
+  });
 });

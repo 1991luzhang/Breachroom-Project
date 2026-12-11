@@ -50,7 +50,15 @@ export async function generateDynamicChallenge(
     throw new Error(data.error || `Failed to generate challenge (${response.status}).`);
   }
 
-  return data;
+  return {
+    ...data,
+    evidence: Array.isArray(data.evidence) ? data.evidence : [],
+    hintsTotal: typeof data.hintsTotal === 'number' ? data.hintsTotal : 3,
+    hintsRevealed: typeof data.hintsRevealed === 'number' ? data.hintsRevealed : 0,
+    revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : [],
+    hintPenaltyPerHint: typeof data.hintPenaltyPerHint === 'number' ? data.hintPenaltyPerHint : 75,
+    maxScore: typeof data.maxScore === 'number' ? data.maxScore : 1000,
+  };
 }
 
 export async function revealDynamicChallengeHint(
@@ -71,7 +79,13 @@ export async function revealDynamicChallengeHint(
     throw new Error(data.error || `Failed to reveal hint (${response.status}).`);
   }
 
-  return data;
+  return {
+    ...data,
+    hintsTotal: typeof data.hintsTotal === 'number' ? data.hintsTotal : 3,
+    hintsRevealed: typeof data.hintsRevealed === 'number' ? data.hintsRevealed : 0,
+    revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : [],
+    hintPenalty: typeof data.hintPenalty === 'number' ? data.hintPenalty : 0,
+  };
 }
 
 export async function submitDynamicChallengeAnswer(
@@ -93,5 +107,15 @@ export async function submitDynamicChallengeAnswer(
     throw new Error(data.error || `Failed to evaluate answer (${response.status}).`);
   }
 
-  return data;
+  const normalizedScore = typeof data.score === 'number' ? data.score : 0;
+  return {
+    ...data,
+    score: normalizedScore,
+    pointsAwarded: typeof data.pointsAwarded === 'number' ? data.pointsAwarded : normalizedScore,
+    maxScore: typeof data.maxScore === 'number' ? data.maxScore : 1000,
+    hintsUsed: typeof data.hintsUsed === 'number' ? data.hintsUsed : 0,
+    hintPenalty: typeof data.hintPenalty === 'number' ? data.hintPenalty : 0,
+    keyPointsCovered: Array.isArray(data.keyPointsCovered) ? data.keyPointsCovered : [],
+    keyPointsMissed: Array.isArray(data.keyPointsMissed) ? data.keyPointsMissed : [],
+  };
 }

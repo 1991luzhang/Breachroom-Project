@@ -120,6 +120,7 @@ export function attachRequestContext(logger: StructuredLogger, metrics: MetricsR
 
     res.on('finish', () => {
       if (req.path === '/api/health') return;
+      if (!req.path.startsWith('/api/') && res.statusCode < 400) return;
       logger.info('http_request', {
         requestId,
         method: req.method,
