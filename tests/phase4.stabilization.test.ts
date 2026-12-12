@@ -586,15 +586,126 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
           hasThinkingConfig: Boolean(params.config?.thinkingConfig),
         });
         const req = params.config?.responseSchema?.required ?? [];
+        if (req.includes('technicalEnvironment') && req.includes('rootCause')) {
+          return {
+            text: JSON.stringify({
+              incidentId: 'INC-REF-E01',
+              domain: easyRef.domain,
+              difficulty: 'Easy',
+              severity: 'Medium',
+              title: easyRef.title,
+              technicalEnvironment: {
+                organizationType: 'Enterprise branch network',
+                vendorPlatforms: ['Cisco IOS-XE 17.x'],
+                architectureSummary: 'Branch router BR-RTR-01 authenticating VTY users via CORP-ISE-01.',
+                networkSegments: [
+                  { name: 'AAA Corp', cidr: '10.10.50.0/24', zone: 'corp', purpose: 'TACACS+ servers' },
+                ],
+              },
+              networkTopology: null,
+              intendedSecurityRequirements: ['Require TACACS+ authentication with local secret fallback'],
+              actualDeviceState: [
+                {
+                  deviceName: 'BR-RTR-01',
+                  platform: 'Cisco IOS-XE 17.x',
+                  role: 'Branch router',
+                  interfacesOrEndpoints: ['GigabitEthernet0/0'],
+                  actualConfigurationState: 'aaa authentication login default group tacacs+ none',
+                  deviationFromPolicy: 'Fallback method set to none instead of local',
+                },
+              ],
+              incidentTimeline: [
+                {
+                  timestamp: '2026-12-10T09:14:02Z',
+                  actorOrDevice: 'BR-RTR-01',
+                  event: 'TACACS+ server 10.10.50.10 unreachable',
+                  evidenceId: 'ev-2',
+                },
+              ],
+              rootCause: {
+                summary: 'AAA fallback method none permits unauthenticated logins during TACACS+ outage.',
+                mechanism: 'group tacacs+ none bypasses authentication on server unreachable',
+                primaryDeviceOrComponent: 'BR-RTR-01',
+                exploitedOrBrokenControl: 'AAA fallback authentication list',
+              },
+              evidenceRelationships: [
+                {
+                  evidenceId: 'ev-1',
+                  artifactType: 'Cisco IOS-XE Config',
+                  sourceDevice: 'BR-RTR-01',
+                  provesWhat: 'Shows aaa authentication login default group tacacs+ none',
+                  correlatesWithIds: ['ev-2'],
+                },
+                {
+                  evidenceId: 'ev-2',
+                  artifactType: 'Syslog',
+                  sourceDevice: 'BR-RTR-01',
+                  provesWhat: 'Shows unreachable TACACS+ followed by method: none login',
+                  correlatesWithIds: ['ev-1'],
+                },
+              ],
+              expectedAnswers: {
+                primaryAnswer: easyRef.expectedAnswer,
+                requiredFindings: ['aaa fallback none', 'BR-RTR-01'],
+                acceptableAlternativeAnswers: [
+                  'Configure group tacacs+ local and apply an inbound VTY access-class ACL.',
+                ],
+              },
+              remediationSteps: [
+                {
+                  stepOrder: 1,
+                  targetDeviceOrControl: 'BR-RTR-01',
+                  action: 'Replace fallback none with local',
+                  vendorCommandsOrControls: ['aaa authentication login default group tacacs+ local'],
+                  operationalImpactNote: 'Requires valid local break-glass secret before removal.',
+                },
+              ],
+              expectedPostRemediationBehavior: ['Unauthenticated VTY logins fail when TACACS+ is down.'],
+            }),
+            usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 80 },
+          };
+        }
         if (req.includes('evidence')) {
           return {
             text: JSON.stringify(easyRef),
             usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 150 },
           };
         }
-        if (req.includes('approved')) {
+        if (req.includes('derivedRootCause') && req.includes('solvableFromEvidenceAlone')) {
           return {
-            text: JSON.stringify({ approved: true, issues: [] }),
+            text: JSON.stringify({
+              derivedRootCause:
+                'BR-RTR-01 AAA authentication uses fallback method none during TACACS+ 10.10.50.10 outage.',
+              supportingEvidenceCitations: ['ev-1', 'ev-2'],
+              proposedRemediation: 'Replace fallback none with local and restrict VTY access.',
+              competingHypotheses: [],
+              missingInformationGaps: [],
+              solvableFromEvidenceAlone: true,
+              confidence: 'high',
+            }),
+            usageMetadata: { promptTokenCount: 70, candidatesTokenCount: 30 },
+          };
+        }
+        if (req.includes('blindSolveAligned') && req.includes('criteriaScores')) {
+          return {
+            text: JSON.stringify({
+              approved: true,
+              blindSolveAligned: true,
+              confidenceLevel: 'high',
+              discoveredValidAlternatives: [],
+              criteriaScores: [
+                { criterion: 'technical_accuracy', status: 'pass', rationale: 'Valid IOS-XE syntax.' },
+                { criterion: 'evidence_consistency', status: 'pass', rationale: 'Consistent.' },
+                { criterion: 'logical_reasoning', status: 'pass', rationale: 'Sound.' },
+                { criterion: 'question_clarity', status: 'pass', rationale: 'Clear.' },
+                { criterion: 'answer_correctness', status: 'pass', rationale: 'Accurate.' },
+                { criterion: 'challenge_solvability', status: 'pass', rationale: 'Solvable.' },
+                { criterion: 'operational_realism', status: 'pass', rationale: 'Realistic.' },
+                { criterion: 'difficulty_alignment', status: 'pass', rationale: 'Easy.' },
+                { criterion: 'remediation_effectiveness', status: 'pass', rationale: 'Safe.' },
+              ],
+              issues: [],
+            }),
             usageMetadata: { promptTokenCount: 90, candidatesTokenCount: 30 },
           };
         }
@@ -661,6 +772,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
       objective: generated.objective,
       evidence: generated.evidence,
       expectedAnswer: generated.expectedAnswer,
+      acceptableAlternativeAnswers: generated.acceptableAlternativeAnswers,
       evaluationCriteria: generated.evaluationCriteria,
       rubric: generated.rubric,
       playerAnswer: 'Replace none fallback with local and apply VTY ACL.',
@@ -669,13 +781,15 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     expect(evaluated.scorePercent).toBe(90);
     expect(observedCalls).toEqual([
       { model: 'gemini-2.5-flash', hasThinkingConfig: false },
+      { model: 'gemini-2.5-flash', hasThinkingConfig: false },
+      { model: 'gemini-3-flash-preview', hasThinkingConfig: true },
       { model: 'gemini-3-flash-preview', hasThinkingConfig: true },
       { model: 'gemini-2.5-pro', hasThinkingConfig: false },
     ]);
 
     const globalUsage = await store.getGlobalGeminiUsage();
-    expect(globalUsage.dailyRequests).toBe(3);
-    expect(globalUsage.dailyTokens).toBe(300 + 120 + 180);
+    expect(globalUsage.dailyRequests).toBe(5);
+    expect(globalUsage.dailyTokens).toBe(180 + 300 + 100 + 120 + 180);
   });
 
   it('consolidates frontend & backend Dynamic Challenge domains to a single canonical source while preserving legacy domain aliases', async () => {

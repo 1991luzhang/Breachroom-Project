@@ -369,6 +369,8 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       geminiFallbackModelsEvaluate: ['gemini-3.5-flash-lite'],
       geminiTimeoutMs: 500,
       aiReviewMode: 'always',
+      generationPipelineMode: 'single_pass',
+      strictQualityGate: false,
       maxScenarioQcAttempts: 1,
     });
     const metrics = new MetricsRegistry();
@@ -383,7 +385,11 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       }) => {
         calls.push(params.model);
         const req = params.config?.responseSchema?.required ?? [];
-        if (req.includes('approved')) {
+        if (
+          req.includes('approved') ||
+          req.includes('derivedRootCause') ||
+          req.includes('blindSolveAligned')
+        ) {
           // Both review models exhausted
           throw makeDailyQuotaError(params.model, '600s');
         }
@@ -410,7 +416,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
     );
 
-    // Generate fails over hydrogen -> flash-lite, review tries 2.5-pro -> 2.5-flash (both exhausted) and gracefully skips optional review!
+    // Generate fails over hydrogen -> flash-lite, review tries 2.5-pro -> 2.5-flash (both exhausted) and gracefully skips when strictQualityGate is false
     const generated = await gateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
     expect(generated.title).toBe(easyRef.title);
 
@@ -436,6 +442,27 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       'gemini-2.5-flash',
       'gemini-3.5-flash-lite',
     ]);
+
+    // When strictQualityGate is enabled (default), exhausted review models refuse to release unreviewed scenarios
+    const strictGateway = createGeminiGateway(
+      loadServerConfig({
+        dataDir,
+        geminiApiKey: 'test-key',
+        geminiModelGenerate: 'gemini-3.5-flash-lite',
+        geminiModelReview: 'gemini-2.5-pro',
+        geminiFallbackModelsReview: ['gemini-2.5-flash'],
+        generationPipelineMode: 'single_pass',
+        strictQualityGate: true,
+        aiReviewMode: 'always',
+        maxScenarioQcAttempts: 1,
+      }),
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+    await expect(
+      strictGateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] })
+    ).rejects.toBeInstanceOf(AllModelsUnavailableError);
   });
 
   it('short-circuits without hitting Gemini when all models are exhausted, degrades generation to labeled Offline Practice Challenges, and preserves global AI budget', async () => {

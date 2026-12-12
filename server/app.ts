@@ -17,6 +17,7 @@ import {
   getUpstreamErrorDetails,
   type GlobalBudgetGuard,
   GlobalBudgetExceededError,
+  ScenarioQualityGateError,
   sanitizeText,
   scrubPrivateCriteriaLeak,
   validateRequestedDomain,
@@ -943,6 +944,9 @@ export async function createApp(deps: AppDependencies = {}) {
             hints: scenarioData.hints,
             hintsRevealed: 0,
             expectedAnswer: scenarioData.expectedAnswer,
+            ...(scenarioData.acceptableAlternativeAnswers?.length
+              ? { acceptableAlternativeAnswers: scenarioData.acceptableAlternativeAnswers }
+              : {}),
             evaluationCriteria: scenarioData.evaluationCriteria,
             rubric: scenarioData.rubric,
             explanation: scenarioData.explanation,
@@ -950,6 +954,12 @@ export async function createApp(deps: AppDependencies = {}) {
             keyEvidenceSupportingSolution: scenarioData.keyEvidenceSupportingSolution,
             cybersecurityConcepts: scenarioData.cybersecurityConcepts,
             defensiveRecommendations: scenarioData.defensiveRecommendations,
+            ...(scenarioData.canonicalScenario
+              ? { canonicalScenario: scenarioData.canonicalScenario }
+              : {}),
+            ...(scenarioData.qualityAssurance
+              ? { qualityAssurance: scenarioData.qualityAssurance }
+              : {}),
             maxScore,
             attemptsUsed: 0,
             maxAttempts: config.maxDynamicAttempts,
@@ -993,6 +1003,9 @@ export async function createApp(deps: AppDependencies = {}) {
               maxScore,
               hints: scenarioData.hints,
               expectedAnswer: scenarioData.expectedAnswer,
+              ...(scenarioData.acceptableAlternativeAnswers?.length
+                ? { acceptableAlternativeAnswers: scenarioData.acceptableAlternativeAnswers }
+                : {}),
               evaluationCriteria: scenarioData.evaluationCriteria,
               rubric: scenarioData.rubric,
               explanation: scenarioData.explanation,
@@ -1000,6 +1013,12 @@ export async function createApp(deps: AppDependencies = {}) {
               keyEvidenceSupportingSolution: scenarioData.keyEvidenceSupportingSolution,
               cybersecurityConcepts: scenarioData.cybersecurityConcepts,
               defensiveRecommendations: scenarioData.defensiveRecommendations,
+              ...(scenarioData.canonicalScenario
+                ? { canonicalScenario: scenarioData.canonicalScenario }
+                : {}),
+              ...(scenarioData.qualityAssurance
+                ? { qualityAssurance: scenarioData.qualityAssurance }
+                : {}),
             };
 
             try {
@@ -1191,11 +1210,12 @@ export async function createApp(deps: AppDependencies = {}) {
           }
 
           // Do not deduct user quota or affect scorecards when challenge generation fails.
-          // Only increment daily failed-generation anti-abuse counter for validation/unknown faults.
+          // Never penalize user quota when the internal quality gate rejects an unverified scenario.
           if (consumedUserQuota) {
             const countAsFailure =
-              classified.category === 'validation_error' ||
-              classified.category === 'unknown_error';
+              !(err instanceof ScenarioQualityGateError) &&
+              (classified.category === 'validation_error' ||
+                classified.category === 'unknown_error');
             await store
               .refundGenerationQuota(actor.subjectKey, { countAsFailure })
               .catch(() => {});
@@ -1213,6 +1233,11 @@ export async function createApp(deps: AppDependencies = {}) {
             requestId: req.requestId,
             status: classified.status,
             category: classified.category,
+            qualityGateRejected: err instanceof ScenarioQualityGateError,
+            qualityGateBlockingIssues:
+              err instanceof ScenarioQualityGateError
+                ? err.blockingIssues.slice(0, 6)
+                : undefined,
             providerCode: classified.providerCode,
             providerStatus: classified.providerStatus,
             quotaId: classified.quotaId,
@@ -1234,7 +1259,10 @@ export async function createApp(deps: AppDependencies = {}) {
 
           res.status(classified.status).json({
             error: responseError,
-            errorCode: classified.category,
+            errorCode:
+              err instanceof ScenarioQualityGateError
+                ? 'quality_gate_rejected'
+                : classified.category,
             retryable: classified.retryable,
             fallbackAvailable: config.fallbackChallengePoolEnabled,
           });
@@ -1402,6 +1430,9 @@ export async function createApp(deps: AppDependencies = {}) {
           hints: scenario.hints,
           hintsRevealed: entry.hintsRevealed,
           expectedAnswer: scenario.expectedAnswer,
+          ...(scenario.acceptableAlternativeAnswers?.length
+            ? { acceptableAlternativeAnswers: scenario.acceptableAlternativeAnswers }
+            : {}),
           evaluationCriteria: scenario.evaluationCriteria,
           rubric: scenario.rubric,
           explanation: scenario.explanation,
@@ -1409,6 +1440,12 @@ export async function createApp(deps: AppDependencies = {}) {
           keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
           cybersecurityConcepts: scenario.cybersecurityConcepts,
           defensiveRecommendations: scenario.defensiveRecommendations,
+          ...(scenario.canonicalScenario
+            ? { canonicalScenario: scenario.canonicalScenario }
+            : {}),
+          ...(scenario.qualityAssurance
+            ? { qualityAssurance: scenario.qualityAssurance }
+            : {}),
           maxScore: scenario.maxScore,
           attemptsUsed: entry.attemptsCount,
           maxAttempts: entry.maxAttempts,
@@ -1503,6 +1540,9 @@ export async function createApp(deps: AppDependencies = {}) {
         hints: scenario.hints,
         hintsRevealed: 0,
         expectedAnswer: scenario.expectedAnswer,
+        ...(scenario.acceptableAlternativeAnswers?.length
+          ? { acceptableAlternativeAnswers: scenario.acceptableAlternativeAnswers }
+          : {}),
         evaluationCriteria: scenario.evaluationCriteria,
         rubric: scenario.rubric,
         explanation: scenario.explanation,
@@ -1510,6 +1550,12 @@ export async function createApp(deps: AppDependencies = {}) {
         keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
         cybersecurityConcepts: scenario.cybersecurityConcepts,
         defensiveRecommendations: scenario.defensiveRecommendations,
+        ...(scenario.canonicalScenario
+          ? { canonicalScenario: scenario.canonicalScenario }
+          : {}),
+        ...(scenario.qualityAssurance
+          ? { qualityAssurance: scenario.qualityAssurance }
+          : {}),
         maxScore: scenario.maxScore,
         attemptsUsed: 0,
         maxAttempts: entry.maxAttempts,
@@ -1936,6 +1982,7 @@ export async function createApp(deps: AppDependencies = {}) {
         objective: session.objective,
         evidence: session.evidence,
         expectedAnswer: session.expectedAnswer,
+        acceptableAlternativeAnswers: session.acceptableAlternativeAnswers,
         evaluationCriteria: session.evaluationCriteria,
         rubric: session.rubric,
         playerAnswer: answer,

@@ -101,12 +101,17 @@ export interface ServerConfig {
   geminiTimeoutMs: number;
   gradingLockTtlMs: number;
   maxConcurrentGemini: number;
+  geminiReserveTokensDesign: number;
   geminiReserveTokensGenerate: number;
+  geminiReserveTokensCorrect: number;
   geminiReserveTokensEvaluate: number;
   geminiReserveTokensReview: number;
   geminiFailureTokenFloor: number;
   aiReviewMode: 'off' | 'complex' | 'always';
+  generationPipelineMode: 'multi_stage' | 'single_pass';
+  strictQualityGate: boolean;
   maxScenarioQcAttempts: number;
+  maxScenarioCorrectionRounds: number;
   maxJsonBodySize: string;
   maxAnswerChars: number;
   maxGeminiOutputChars: number;
@@ -310,16 +315,25 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
       600_000
     ),
     maxConcurrentGemini: parsePositiveInt(process.env.MAX_CONCURRENT_GEMINI, 5, 1, 50),
+    geminiReserveTokensDesign: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_DESIGN, 1800, 100, 100_000),
     geminiReserveTokensGenerate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_GENERATE, 3400, 100, 100_000),
+    geminiReserveTokensCorrect: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_CORRECT, 2800, 100, 100_000),
     geminiReserveTokensEvaluate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_EVALUATE, 2000, 100, 100_000),
-    geminiReserveTokensReview: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_REVIEW, 1500, 100, 100_000),
+    geminiReserveTokensReview: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_REVIEW, 1800, 100, 100_000),
     geminiFailureTokenFloor: parsePositiveInt(process.env.GEMINI_FAILURE_TOKEN_FLOOR, 400, 50, 50_000),
     aiReviewMode: (() => {
-      const raw = (process.env.AI_REVIEW_MODE || 'complex').trim().toLowerCase();
+      const raw = (process.env.AI_REVIEW_MODE || 'always').trim().toLowerCase();
       if (raw === 'off' || raw === 'always' || raw === 'complex') return raw;
-      return 'complex';
+      return 'always';
     })(),
+    generationPipelineMode: (() => {
+      const raw = (process.env.GENERATION_PIPELINE_MODE || '').trim().toLowerCase();
+      if (raw === 'single_pass' || raw === 'multi_stage') return raw;
+      return 'multi_stage';
+    })(),
+    strictQualityGate: process.env.STRICT_QUALITY_GATE !== 'false',
     maxScenarioQcAttempts: parsePositiveInt(process.env.MAX_SCENARIO_QC_ATTEMPTS, 2, 1, 3),
+    maxScenarioCorrectionRounds: parsePositiveInt(process.env.MAX_SCENARIO_CORRECTION_ROUNDS, 2, 1, 3),
     maxJsonBodySize: process.env.MAX_JSON_BODY_SIZE?.trim() || '64kb',
     maxAnswerChars: parsePositiveInt(process.env.MAX_ANSWER_CHARS, 6000, 100, 16000),
     maxGeminiOutputChars: parsePositiveInt(process.env.MAX_GEMINI_OUTPUT_CHARS, 40000, 1000, 120000),
@@ -372,9 +386,20 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
       )
     : developerEmails;
 
+  const resolvedAiReviewMode = overrides?.aiReviewMode ?? base.aiReviewMode;
+  const resolvedPipelineMode =
+    overrides?.generationPipelineMode ??
+    (process.env.GENERATION_PIPELINE_MODE
+      ? base.generationPipelineMode
+      : resolvedAiReviewMode === 'off'
+        ? 'single_pass'
+        : 'multi_stage');
+
   return {
     ...base,
     ...overrides,
+    aiReviewMode: resolvedAiReviewMode,
+    generationPipelineMode: resolvedPipelineMode,
     developerEmails: normalizedOverrideDeveloperEmails,
     geminiModel: defaultGeminiModel,
     geminiModelGenerate,

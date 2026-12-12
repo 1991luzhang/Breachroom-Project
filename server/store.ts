@@ -16,6 +16,10 @@ import type {
   RubricCategoryAssessment,
   ScenarioRubricCategory,
 } from './scenarioQuality';
+import type {
+  CanonicalScenario,
+  ScenarioQualityAssuranceAudit,
+} from './scenarioPipeline';
 import {
   normalizeScenarioKey,
   SEED_FALLBACK_POOL_SCENARIOS,
@@ -131,6 +135,7 @@ export interface SavedScenarioRecord {
   maxScore: number;
   hints: [string, string, string];
   expectedAnswer: string;
+  acceptableAlternativeAnswers?: string[];
   evaluationCriteria: string[];
   rubric?: ScenarioRubricCategory[];
   explanation: string;
@@ -138,6 +143,8 @@ export interface SavedScenarioRecord {
   keyEvidenceSupportingSolution?: string[];
   cybersecurityConcepts?: string[];
   defensiveRecommendations?: string[];
+  canonicalScenario?: CanonicalScenario;
+  qualityAssurance?: ScenarioQualityAssuranceAudit;
 }
 
 export interface UserSavedChallengeEntry {
@@ -276,6 +283,7 @@ export interface DynamicChallengeSession {
   hints: [string, string, string];
   hintsRevealed: number;
   expectedAnswer: string;
+  acceptableAlternativeAnswers?: string[];
   evaluationCriteria: string[];
   rubric?: ScenarioRubricCategory[];
   explanation: string;
@@ -283,6 +291,8 @@ export interface DynamicChallengeSession {
   keyEvidenceSupportingSolution?: string[];
   cybersecurityConcepts?: string[];
   defensiveRecommendations?: string[];
+  canonicalScenario?: CanonicalScenario;
+  qualityAssurance?: ScenarioQualityAssuranceAudit;
   maxScore: number;
   attemptsUsed?: number;
   maxAttempts?: number;

@@ -439,40 +439,74 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
       dataDir,
       geminiApiKey: 'test-key-mocked',
       aiReviewMode: 'complex',
+      generationPipelineMode: 'single_pass',
       maxScenarioQcAttempts: 2,
     });
     const logger = new StructuredLogger(true);
     const metrics = new MetricsRegistry();
     const store = new LocalAtomicStore(config);
 
-    let callIndex = 0;
+    let attemptReviewCount = 0;
 
     // 1. First attempt rejected by reviewer -> second attempt approved
-    const generateContentApproveOnRetry = vi.fn(async () => {
-      callIndex += 1;
-      if (callIndex === 1 || callIndex === 3) {
-        return {
-          text: JSON.stringify(hardRef),
-          usageMetadata: { totalTokenCount: 420 },
-        };
-      }
-      if (callIndex === 2) {
+    const generateContentApproveOnRetry = vi.fn(
+      async (params: { config?: { responseSchema?: { required?: string[] } } }) => {
+        const req = params.config?.responseSchema?.required ?? [];
+        if (req.includes('evidence')) {
+          return {
+            text: JSON.stringify(hardRef),
+            usageMetadata: { totalTokenCount: 420 },
+          };
+        }
+        if (req.includes('derivedRootCause')) {
+          return {
+            text: JSON.stringify({
+              derivedRootCause: 'AS65200 leaked transit prefixes due to missing outbound prefix-list filtering.',
+              supportingEvidenceCitations: ['ev-1', 'ev-2'],
+              proposedRemediation: 'Apply outbound prefix-list and AS-path filter to eBGP peers.',
+              competingHypotheses: [],
+              missingInformationGaps: [],
+              solvableFromEvidenceAlone: true,
+              confidence: 'high',
+            }),
+            usageMetadata: { totalTokenCount: 100 },
+          };
+        }
+        attemptReviewCount += 1;
+        if (attemptReviewCount === 1) {
+          return {
+            text: JSON.stringify({
+              approved: false,
+              blindSolveAligned: true,
+              confidenceLevel: 'medium',
+              discoveredValidAlternatives: [],
+              criteriaScores: [],
+              issues: [
+                {
+                  severity: 'major',
+                  criterion: 'evidence_consistency',
+                  targetSection: 'evidence',
+                  description: 'Clarify AS-PATH loop evidence across border router logs.',
+                  suggestedFix: 'Align AS-PATH entries across ev-2 and ev-3.',
+                },
+              ],
+            }),
+            usageMetadata: { totalTokenCount: 140 },
+          };
+        }
         return {
           text: JSON.stringify({
-            approved: false,
-            issues: ['Clarify AS-PATH loop evidence across border router logs.'],
+            approved: true,
+            blindSolveAligned: true,
+            confidenceLevel: 'high',
+            discoveredValidAlternatives: [],
+            criteriaScores: [],
+            issues: [],
           }),
-          usageMetadata: { totalTokenCount: 140 },
+          usageMetadata: { totalTokenCount: 120 },
         };
       }
-      return {
-        text: JSON.stringify({
-          approved: true,
-          issues: [],
-        }),
-        usageMetadata: { totalTokenCount: 120 },
-      };
-    });
+    );
 
     const gateway = createGeminiGateway(
       config,
@@ -486,17 +520,43 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
       avoidTitles: [],
     });
     expect(generated.title).toBe(hardRef.title);
-    expect(generateContentApproveOnRetry).toHaveBeenCalledTimes(4);
+    expect(generateContentApproveOnRetry).toHaveBeenCalledTimes(6);
 
-    // 2. Always rejected -> stops cleanly after maxScenarioQcAttempts (2 * 2 = 4 calls, never loops)
+    // 2. Always rejected -> stops cleanly after maxScenarioQcAttempts (2 * 3 = 6 calls, never loops)
     const generateContentAlwaysReject = vi.fn(
       async (params: { config?: { responseSchema?: { required?: string[] } } }) => {
-        const isReview = params.config?.responseSchema?.required?.includes('approved');
-        if (isReview) {
+        const req = params.config?.responseSchema?.required ?? [];
+        if (req.includes('derivedRootCause')) {
+          return {
+            text: JSON.stringify({
+              derivedRootCause: 'BGP leak',
+              supportingEvidenceCitations: ['ev-1'],
+              proposedRemediation: 'Apply filter',
+              competingHypotheses: [],
+              missingInformationGaps: [],
+              solvableFromEvidenceAlone: true,
+              confidence: 'high',
+            }),
+            usageMetadata: { totalTokenCount: 90 },
+          };
+        }
+        if (req.includes('blindSolveAligned')) {
           return {
             text: JSON.stringify({
               approved: false,
-              issues: ['Contradictory BGP peer addresses across artifacts.'],
+              blindSolveAligned: false,
+              confidenceLevel: 'low',
+              discoveredValidAlternatives: [],
+              criteriaScores: [],
+              issues: [
+                {
+                  severity: 'critical',
+                  criterion: 'evidence_consistency',
+                  targetSection: 'evidence',
+                  description: 'Contradictory BGP peer addresses across artifacts.',
+                  suggestedFix: 'Reconcile peer IPs.',
+                },
+              ],
             }),
             usageMetadata: { totalTokenCount: 110 },
           };
@@ -521,7 +581,7 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
         avoidTitles: [],
       })
     ).rejects.toThrow(GeminiValidationError);
-    expect(generateContentAlwaysReject).toHaveBeenCalledTimes(4);
+    expect(generateContentAlwaysReject).toHaveBeenCalledTimes(6);
   });
 
   it('publishes safe topology/metadata while protecting private solution/rubric and returns rubricBreakdown, unsupportedAssumptions, and dangerousRecommendations', async () => {

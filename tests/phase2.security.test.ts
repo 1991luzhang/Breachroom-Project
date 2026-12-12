@@ -213,6 +213,7 @@ describe('Phase 2 Security & Reliability Hardening', () => {
   it('3. aborts timed-out Gemini requests and holds concurrency slots until upstream settles', async () => {
     const config = loadServerConfig({
       dataDir: createTempDir(),
+      aiReviewMode: 'off',
       geminiTimeoutMs: 50,
       maxConcurrentGemini: 1,
     });
@@ -256,8 +257,8 @@ describe('Phase 2 Security & Reliability Hardening', () => {
           briefing: 'Briefing',
           objective: 'Objective',
           evidence: [
-            { id: '1', label: 'A', category: 'Log', content: 'line1' },
-            { id: '2', label: 'B', category: 'Log', content: 'line2' },
+            { id: '1', label: 'A', category: 'Log', content: '2026-12-10T09:00:00Z event1\n2026-12-10T09:00:01Z event2' },
+            { id: '2', label: 'B', category: 'Log', content: '2026-12-10T09:00:02Z event3\n2026-12-10T09:00:03Z event4' },
           ],
           hints: ['H1', 'H2', 'H3'],
           expectedAnswer: 'Answer',

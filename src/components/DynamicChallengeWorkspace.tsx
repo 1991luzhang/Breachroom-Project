@@ -99,6 +99,25 @@ const DIFFICULTIES: Difficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 type MobileWorkspaceTab = 'evidence' | 'topology' | 'report' | 'notes';
 type DynamicSectionTab = 'generate' | 'library';
 
+const GENERATION_PROGRESS_STEPS = [
+  {
+    label: 'Designing incident architecture',
+    detail: 'Establishing the network environment, device platforms, and root cause.',
+  },
+  {
+    label: 'Building telemetry and device configs',
+    detail: 'Generating correlated logs, configurations, and supporting evidence.',
+  },
+  {
+    label: 'Running independent security review',
+    detail: 'Solving the scenario from player evidence alone and verifying technical syntax.',
+  },
+  {
+    label: 'Finalizing quality gate',
+    detail: 'Confirming answer solvability, evidence consistency, and safe remediation.',
+  },
+] as const;
+
 const INITIAL_LIBRARY_QUERY: SavedChallengeLibraryQuery = {
   q: '',
   domain: 'all',
@@ -283,6 +302,7 @@ export function DynamicChallengeWorkspace({
   const [mobileTab, setMobileTab] = useState<MobileWorkspaceTab>('evidence');
 
   const [generating, setGenerating] = useState(false);
+  const [genStageIndex, setGenStageIndex] = useState(0);
   const [genError, setGenError] = useState<string | null>(null);
   const [genErrorFallbackAvailable, setGenErrorFallbackAvailable] = useState(false);
   const [revealingHint, setRevealingHint] = useState(false);
@@ -322,6 +342,22 @@ export function DynamicChallengeWorkspace({
       setMobileTab('evidence');
     }
   }, [mobileTab, hasTopology]);
+
+  useEffect(() => {
+    if (!generating) {
+      setGenStageIndex(0);
+      return;
+    }
+    setGenStageIndex(0);
+    const t1 = window.setTimeout(() => setGenStageIndex(1), 2400);
+    const t2 = window.setTimeout(() => setGenStageIndex(2), 5400);
+    const t3 = window.setTimeout(() => setGenStageIndex(3), 8800);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+    };
+  }, [generating]);
 
   const refreshLibrary = useCallback(
     async (queryOverride?: SavedChallengeLibraryQuery) => {
@@ -515,6 +551,12 @@ export function DynamicChallengeWorkspace({
         )
       ) {
         return { message: err.message, fallbackAvailable: false };
+      }
+      if (err.errorCode === 'quality_gate_rejected') {
+        return {
+          message: err.message,
+          fallbackAvailable: err.fallbackAvailable,
+        };
       }
       return {
         message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
@@ -1644,15 +1686,65 @@ export function DynamicChallengeWorkspace({
       )}
 
       {generating && !challenge && (
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-10 text-center space-y-3">
-          <Loader2 className="w-8 h-8 text-sky-400 animate-spin mx-auto" />
-          <p className="text-sm font-semibold text-slate-100">
-            Generating &amp; validating a fresh {difficulty} cybersecurity scenario...
-          </p>
-          <p className="text-xs text-slate-400 max-w-lg mx-auto">
-            Synthesizing multi-artifact telemetry, validating network addressing and technical
-            consistency, and preparing the server-side grading rubric.
-          </p>
+        <div
+          className="bg-slate-900/75 border border-slate-800 rounded-xl p-8 sm:p-10 space-y-6"
+          aria-live="polite"
+        >
+          <div className="text-center space-y-2">
+            <Loader2 className="w-8 h-8 text-sky-400 animate-spin mx-auto" />
+            <p className="text-base font-semibold text-slate-100">
+              Generating &amp; validating a fresh {difficulty} cybersecurity scenario
+            </p>
+            <p className="text-xs text-slate-400 max-w-xl mx-auto">
+              {GENERATION_PROGRESS_STEPS[genStageIndex]?.detail}
+            </p>
+          </div>
+          <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 max-w-4xl mx-auto">
+            {GENERATION_PROGRESS_STEPS.map((step, idx) => {
+              const isDone = idx < genStageIndex;
+              const isActive = idx === genStageIndex;
+              return (
+                <li
+                  key={step.label}
+                  className={`rounded-lg border px-3.5 py-3 text-left transition-colors ${
+                    isActive
+                      ? 'border-sky-500/60 bg-sky-950/30 text-slate-100'
+                      : isDone
+                      ? 'border-emerald-500/40 bg-emerald-950/20 text-slate-200'
+                      : 'border-slate-800 bg-slate-950/40 text-slate-500'
+                  }`}
+                >
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    {isDone ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    ) : isActive ? (
+                      <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+                    ) : (
+                      <span className="w-3.5 h-3.5 text-[11px] font-mono text-slate-500 inline-flex items-center justify-center shrink-0">
+                        {idx + 1}
+                      </span>
+                    )}
+                    <span>{step.label}</span>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </div>
+      )}
+
+      {generating && challenge && (
+        <div
+          className="bg-sky-950/30 border border-sky-500/40 rounded-xl px-4 py-3 flex items-center gap-3 text-xs text-sky-100"
+          aria-live="polite"
+        >
+          <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
+          <span>
+            <strong className="font-semibold">
+              {GENERATION_PROGRESS_STEPS[genStageIndex]?.label}:
+            </strong>{' '}
+            {GENERATION_PROGRESS_STEPS[genStageIndex]?.detail}
+          </span>
         </div>
       )}
 

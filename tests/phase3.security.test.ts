@@ -395,6 +395,7 @@ describe('Phase 3 Production Hardening: Campaign Integrity, AI Budgets, Persiste
     tempDirs.push(dataDir);
     const config = loadServerConfig({
       dataDir,
+      aiReviewMode: 'off',
       globalGeminiDailyRequests: 2,
       globalGeminiMonthlyRequests: 10,
       globalGeminiDailyTokens: 2000,
@@ -482,6 +483,7 @@ describe('Phase 3 Production Hardening: Campaign Integrity, AI Budgets, Persiste
     tempDirs.push(dataDir2);
     const cfg2 = loadServerConfig({
       dataDir: dataDir2,
+      aiReviewMode: 'off',
       globalGeminiDailyRequests: 50,
       globalGeminiDailyTokens: 1000, // Reserve 700 => only 1 concurrent call fits inside 1000
       globalGeminiMonthlyTokens: 5000,
@@ -516,8 +518,8 @@ describe('Phase 3 Production Hardening: Campaign Integrity, AI Budgets, Persiste
             briefing: 'Briefing',
             objective: 'Objective',
             evidence: [
-              { id: '1', label: 'A', category: 'Log', content: 'line1' },
-              { id: '2', label: 'B', category: 'Log', content: 'line2' },
+              { id: '1', label: 'A', category: 'Log', content: '2026-12-10T09:00:00Z event1\n2026-12-10T09:00:01Z event2' },
+              { id: '2', label: 'B', category: 'Log', content: '2026-12-10T09:00:02Z event3\n2026-12-10T09:00:03Z event4' },
             ],
             hints: ['H1', 'H2', 'H3'],
             expectedAnswer: 'Answer',

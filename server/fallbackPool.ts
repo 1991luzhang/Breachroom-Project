@@ -24,6 +24,7 @@ export interface ValidatedPoolScenario {
   recommendedReportSections?: string[];
   hints: [string, string, string];
   expectedAnswer: string;
+  acceptableAlternativeAnswers?: string[];
   evaluationCriteria: string[];
   rubric?: ScenarioRubricCategory[];
   explanation: string;
@@ -67,6 +68,7 @@ export function buildPoolScenarioFromGenerated(
       generated.recommendedReportSections ?? [...DIFFICULTY_STANDARDS[difficulty].recommendedSections],
     hints: generated.hints,
     expectedAnswer: generated.expectedAnswer,
+    acceptableAlternativeAnswers: generated.acceptableAlternativeAnswers,
     evaluationCriteria: generated.evaluationCriteria,
     rubric: generated.rubric,
     explanation: generated.explanation,
@@ -95,6 +97,7 @@ export function poolScenarioToGeneratedData(scenario: ValidatedPoolScenario): Ge
       [...DIFFICULTY_STANDARDS[scenario.difficulty].recommendedSections],
     hints: scenario.hints,
     expectedAnswer: scenario.expectedAnswer,
+    acceptableAlternativeAnswers: scenario.acceptableAlternativeAnswers,
     evaluationCriteria: scenario.evaluationCriteria,
     rubric: scenario.rubric,
     explanation: scenario.explanation,

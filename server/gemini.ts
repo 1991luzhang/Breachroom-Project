@@ -14,8 +14,30 @@ import {
   type NetworkTopologyData,
   type RubricCategoryAssessment,
   type ScenarioRubricCategory,
-  validateScenarioQuality,
 } from './scenarioQuality';
+import {
+  BLIND_SOLVE_RESPONSE_SCHEMA,
+  buildCanonicalDesignSchema,
+  buildStage1DesignPrompt,
+  buildStage2ContentPrompt,
+  buildStage3ABlindSolvePrompt,
+  buildStage3BTechnicalReviewPrompt,
+  buildStage4TargetedCorrectionPrompt,
+  evaluateQualityGate,
+  mergeTargetedCorrectionPatch,
+  normalizeCriteriaScores,
+  normalizeReviewIssues,
+  runDeterministicQualityChecks,
+  TARGETED_CORRECTION_RESPONSE_SCHEMA,
+  TECHNICAL_REVIEW_RESPONSE_SCHEMA,
+  validateCanonicalScenario,
+  type BlindSolveResult,
+  type CanonicalScenario,
+  type QualityIssue,
+  type ScenarioQualityAssuranceAudit,
+  type TargetedCorrectionPatch,
+  type TechnicalReviewResult,
+} from './scenarioPipeline';
 import type { DynamicEvidenceItem } from './store';
 
 export const ALLOWED_DYNAMIC_DOMAINS = ALL_DYNAMIC_DOMAINS;
@@ -35,6 +57,7 @@ export interface GeneratedScenarioData {
   recommendedReportSections?: string[];
   hints: [string, string, string];
   expectedAnswer: string;
+  acceptableAlternativeAnswers?: string[];
   evaluationCriteria: string[];
   rubric?: ScenarioRubricCategory[];
   explanation: string;
@@ -42,6 +65,10 @@ export interface GeneratedScenarioData {
   keyEvidenceSupportingSolution?: string[];
   cybersecurityConcepts?: string[];
   defensiveRecommendations?: string[];
+  /** Server-only internal canonical source of truth. Never returned to clients. */
+  canonicalScenario?: CanonicalScenario;
+  /** Server-only internal quality gate audit metadata. Never returned to clients. */
+  qualityAssurance?: ScenarioQualityAssuranceAudit;
   tokensUsed: number;
 }
 
@@ -84,6 +111,7 @@ export interface GeminiGateway {
     objective: string;
     evidence?: DynamicEvidenceItem[];
     expectedAnswer: string;
+    acceptableAlternativeAnswers?: string[];
     evaluationCriteria: string[];
     rubric?: ScenarioRubricCategory[];
     playerAnswer: string;
@@ -133,13 +161,27 @@ export class GeminiValidationError extends Error {
   }
 }
 
+export class ScenarioQualityGateError extends GeminiValidationError {
+  public readonly blockingIssues: QualityIssue[];
+  constructor(
+    blockingIssues: QualityIssue[],
+    message = 'Generated challenge did not pass mandatory technical accuracy and quality validation.'
+  ) {
+    super(message, 502);
+    this.name = 'ScenarioQualityGateError';
+    this.blockingIssues = blockingIssues;
+  }
+}
+
+export type GeminiPipelineStage = 'design' | 'generate' | 'review' | 'correct' | 'evaluate';
+
 export class AllModelsUnavailableError extends Error {
   public readonly category: GenerationErrorCategory;
   public readonly attemptedModels: string[];
   public readonly skippedModels: string[];
   public readonly retryAfterSeconds?: number;
   public readonly lastError?: unknown;
-  public readonly stage?: 'generate' | 'review' | 'evaluate';
+  public readonly stage?: GeminiPipelineStage;
   public readonly providerCode?: number;
   public readonly providerStatus?: string;
   public readonly quotaId?: string;
@@ -153,7 +195,7 @@ export class AllModelsUnavailableError extends Error {
     skippedModels: string[];
     retryAfterSeconds?: number;
     lastError?: unknown;
-    stage?: 'generate' | 'review' | 'evaluate';
+    stage?: GeminiPipelineStage;
     providerCode?: number;
     providerStatus?: string;
     quotaId?: string;
@@ -558,6 +600,9 @@ function parseRawTopology(raw: unknown): NetworkTopologyData | null {
 export const CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE =
   'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.';
 
+export const CUSTOMER_QUALITY_GATE_FAILED_MESSAGE =
+  'We could not verify a technically accurate challenge on this attempt. Please try again shortly or play an available challenge.';
+
 export const CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE =
   'AI grading is temporarily unavailable while model capacity recovers. Your challenge, answer, notes, and progress are preserved — retry evaluation shortly without losing an attempt.';
 
@@ -808,6 +853,15 @@ export function classifyGeminiError(
       message: err.message,
       publicMessage: err.message,
       retryable: false,
+    };
+  }
+  if (err instanceof ScenarioQualityGateError) {
+    return {
+      category: 'validation_error',
+      status: err.status,
+      message: err.message,
+      publicMessage: CUSTOMER_QUALITY_GATE_FAILED_MESSAGE,
+      retryable: true,
     };
   }
   if (err instanceof GeminiValidationError) {
@@ -1158,7 +1212,7 @@ export function createGeminiGateway(
   };
 
   const runWithRetry = async <T>(opts: {
-    stage: 'generate' | 'review' | 'evaluate';
+    stage: GeminiPipelineStage;
     candidateModels: string[];
     reserveTokens: number;
     promptEstimateTokens: number;
@@ -1466,31 +1520,314 @@ export function createGeminiGateway(
     return difficulty === 'Hard' || difficulty === 'Expert';
   };
 
-  const runAiTechnicalReview = async (
+  const parseCanonicalScenarioPayload = (
+    parsed: Record<string, unknown>,
+    difficulty: ChallengeDifficulty,
+    fallbackIncidentId: string,
+    fallbackDomain?: string
+  ): CanonicalScenario => {
+    const rawEnv =
+      parsed.technicalEnvironment && typeof parsed.technicalEnvironment === 'object'
+        ? (parsed.technicalEnvironment as Record<string, unknown>)
+        : {};
+    const rawSegments = Array.isArray(rawEnv.networkSegments) ? rawEnv.networkSegments : [];
+    const networkSegments = rawSegments
+      .slice(0, 6)
+      .map((s) => {
+        const rec = (s && typeof s === 'object' ? s : {}) as Record<string, unknown>;
+        return {
+          name: sanitizeText(rec.name, 80),
+          cidr: sanitizeText(rec.cidr, 48),
+          zone: sanitizeText(rec.zone, 48),
+          purpose: sanitizeText(rec.purpose, 160),
+        };
+      })
+      .filter((s) => s.name && s.cidr);
+
+    const rawDevices = Array.isArray(parsed.actualDeviceState) ? parsed.actualDeviceState : [];
+    const actualDeviceState = rawDevices
+      .slice(0, 6)
+      .map((d) => {
+        const rec = (d && typeof d === 'object' ? d : {}) as Record<string, unknown>;
+        return {
+          deviceName: sanitizeText(rec.deviceName, 80),
+          platform: sanitizeText(rec.platform, 100),
+          role: sanitizeText(rec.role, 120),
+          interfacesOrEndpoints: sanitizeStringArray(rec.interfacesOrEndpoints, 0, 8, 100) ?? [],
+          actualConfigurationState: sanitizeText(rec.actualConfigurationState, 600),
+          deviationFromPolicy: sanitizeText(rec.deviationFromPolicy, 400),
+        };
+      })
+      .filter((d) => d.deviceName && d.actualConfigurationState);
+
+    const rawTimeline = Array.isArray(parsed.incidentTimeline) ? parsed.incidentTimeline : [];
+    const incidentTimeline = rawTimeline
+      .slice(0, 10)
+      .map((t) => {
+        const rec = (t && typeof t === 'object' ? t : {}) as Record<string, unknown>;
+        const evidenceId = sanitizeText(rec.evidenceId, 32) || undefined;
+        return {
+          timestamp: sanitizeText(rec.timestamp, 48),
+          actorOrDevice: sanitizeText(rec.actorOrDevice, 80),
+          event: sanitizeText(rec.event, 300),
+          ...(evidenceId ? { evidenceId } : {}),
+        };
+      })
+      .filter((t) => t.timestamp && t.event);
+
+    const rawRoot =
+      parsed.rootCause && typeof parsed.rootCause === 'object'
+        ? (parsed.rootCause as Record<string, unknown>)
+        : {};
+    const rawRels = Array.isArray(parsed.evidenceRelationships) ? parsed.evidenceRelationships : [];
+    const evidenceRelationships = rawRels
+      .slice(0, 10)
+      .map((r, idx) => {
+        const rec = (r && typeof r === 'object' ? r : {}) as Record<string, unknown>;
+        const distractorJustification = sanitizeText(rec.distractorJustification, 260) || undefined;
+        return {
+          evidenceId: sanitizeText(rec.evidenceId, 32) || `ev-${idx + 1}`,
+          artifactType: sanitizeText(rec.artifactType, 80) || 'Telemetry',
+          sourceDevice: sanitizeText(rec.sourceDevice, 80) || 'Device',
+          provesWhat: sanitizeText(rec.provesWhat, 300),
+          correlatesWithIds: sanitizeStringArray(rec.correlatesWithIds, 0, 8, 32) ?? [],
+          ...(rec.isDistractor === true ? { isDistractor: true } : {}),
+          ...(distractorJustification ? { distractorJustification } : {}),
+        };
+      })
+      .filter((r) => r.evidenceId && r.provesWhat);
+
+    const rawExpected =
+      parsed.expectedAnswers && typeof parsed.expectedAnswers === 'object'
+        ? (parsed.expectedAnswers as Record<string, unknown>)
+        : {};
+    const rawRemediation = Array.isArray(parsed.remediationSteps) ? parsed.remediationSteps : [];
+    const remediationSteps = rawRemediation
+      .slice(0, 6)
+      .map((step, idx) => {
+        const rec = (step && typeof step === 'object' ? step : {}) as Record<string, unknown>;
+        return {
+          stepOrder: Number.isInteger(Number(rec.stepOrder)) ? Number(rec.stepOrder) : idx + 1,
+          targetDeviceOrControl: sanitizeText(rec.targetDeviceOrControl, 100),
+          action: sanitizeText(rec.action, 350),
+          vendorCommandsOrControls: sanitizeStringArray(rec.vendorCommandsOrControls, 0, 8, 220) ?? [],
+          operationalImpactNote: sanitizeText(rec.operationalImpactNote, 240) || 'Preserves production availability.',
+        };
+      })
+      .filter((step) => step.targetDeviceOrControl && step.action);
+
+    return {
+      incidentId: sanitizeText(parsed.incidentId, 32) || fallbackIncidentId,
+      domain: sanitizeText(parsed.domain, 80) || fallbackDomain || 'Security Operations',
+      difficulty,
+      severity: normalizeSeverity(parsed.severity, difficulty),
+      title: sanitizeText(parsed.title, 140),
+      technicalEnvironment: {
+        organizationType: sanitizeText(rawEnv.organizationType, 120) || 'Enterprise Network',
+        vendorPlatforms: sanitizeStringArray(rawEnv.vendorPlatforms, 0, 5, 100) ?? [],
+        architectureSummary: sanitizeText(rawEnv.architectureSummary, 400),
+        networkSegments,
+      },
+      networkTopology: parseRawTopology(parsed.networkTopology),
+      intendedSecurityRequirements:
+        sanitizeStringArray(parsed.intendedSecurityRequirements, 0, 6, 300) ?? [],
+      actualDeviceState,
+      incidentTimeline,
+      rootCause: {
+        summary: sanitizeText(rawRoot.summary, 400),
+        mechanism: sanitizeText(rawRoot.mechanism, 500),
+        primaryDeviceOrComponent: sanitizeText(rawRoot.primaryDeviceOrComponent, 100),
+        exploitedOrBrokenControl: sanitizeText(rawRoot.exploitedOrBrokenControl, 240),
+      },
+      evidenceRelationships,
+      expectedAnswers: {
+        primaryAnswer: sanitizeText(rawExpected.primaryAnswer, 1800),
+        requiredFindings: sanitizeStringArray(rawExpected.requiredFindings, 0, 6, 300) ?? [],
+        acceptableAlternativeAnswers:
+          sanitizeStringArray(rawExpected.acceptableAlternativeAnswers, 0, 5, 350) ?? [],
+      },
+      remediationSteps,
+      expectedPostRemediationBehavior:
+        sanitizeStringArray(parsed.expectedPostRemediationBehavior, 0, 5, 280) ?? [],
+    };
+  };
+
+  // Stage 1: Canonical Scenario Design (internal source of truth)
+  const runStage1ScenarioDesign = async (params: {
+    difficulty: ChallengeDifficulty;
+    domain?: AllowedDynamicDomain;
+    incidentId: string;
+    scenarioSeed: string;
+    avoidTitles: string[];
+    priorDesignFeedback?: string[];
+  }): Promise<{ canonical: CanonicalScenario; tokensUsed: number }> => {
+    const generateModels = buildCandidateChain(
+      config.geminiModelGenerate,
+      config.geminiFallbackModelsGenerate
+    );
+    const domainDirective = params.domain
+      ? `Focus specifically on the cybersecurity domain: "${params.domain}".`
+      : `Choose a distinct cybersecurity domain from: ${ALLOWED_DYNAMIC_DOMAINS.join(', ')}.`;
+    const avoidTitlesClause =
+      params.avoidTitles.length > 0
+        ? `Do not reuse or closely imitate these recent scenario titles: ${params.avoidTitles.join(' | ')}.`
+        : '';
+    const prompt = buildStage1DesignPrompt({
+      difficulty: params.difficulty,
+      incidentId: params.incidentId,
+      scenarioSeed: params.scenarioSeed,
+      domainDirective,
+      avoidTitlesClause,
+      priorDesignFeedback: params.priorDesignFeedback,
+    });
+    const promptEstimateTokens = Math.max(
+      config.geminiFailureTokenFloor,
+      Math.ceil(prompt.length / 4)
+    );
+
+    return runWithRetry({
+      stage: 'design',
+      candidateModels: generateModels,
+      reserveTokens: config.geminiReserveTokensDesign,
+      promptEstimateTokens,
+      fn: async (abortSignal, reportObservedTokens, activeModel) => {
+        const useLowThinking = supportsLowThinking(activeModel);
+        const response = await invokeGenerateContent({
+          model: activeModel,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: {
+            abortSignal,
+            ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            systemInstruction:
+              'You are a principal network security architect designing an internally consistent canonical cybersecurity incident blueprint. Output strictly valid JSON matching the schema.',
+            responseMimeType: 'application/json',
+            responseSchema: buildCanonicalDesignSchema(params.difficulty),
+          },
+        });
+
+        const promptTokens = response.usageMetadata?.promptTokenCount ?? 0;
+        const candidateTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
+        const observedTokens = promptTokens + candidateTokens;
+        reportObservedTokens(observedTokens);
+        metrics.geminiPromptTokens += promptTokens;
+        metrics.geminiCandidateTokens += candidateTokens;
+
+        const rawText = (response.text ?? '').trim();
+        if (!rawText) {
+          throw new GeminiValidationError('Stage 1 Scenario Design returned an empty response.');
+        }
+        const parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars);
+        const canonical = parseCanonicalScenarioPayload(
+          parsed,
+          params.difficulty,
+          params.incidentId,
+          params.domain
+        );
+        return {
+          observedTokens,
+          promptTokens,
+          candidateTokens,
+          result: { canonical, tokensUsed: observedTokens },
+        };
+      },
+    });
+  };
+
+  // Stage 3A: Independent Blind Technical Solve (player-visible information ONLY — zero canonical/answer/hints)
+  const runStage3ABlindSolve = async (
     candidate: GeneratedScenarioData,
     difficulty: ChallengeDifficulty
-  ): Promise<{ approved: boolean; issues: string[]; tokensUsed: number }> => {
+  ): Promise<BlindSolveResult> => {
     const reviewModels = buildCandidateChain(
       config.geminiModelReview,
       config.geminiFallbackModelsReview
     );
-    const reviewPrompt = [
-      `Review this generated fictional cybersecurity investigation scenario for technical quality and fairness.`,
-      `Difficulty: ${difficulty} | Domain: ${candidate.domain}`,
-      `Title: ${candidate.title}`,
-      `Briefing: ${candidate.briefing}`,
-      `Objective: ${candidate.objective}`,
-      `Evidence Artifacts:\n${candidate.evidence.map((e) => `[${e.id}] ${e.label} (${e.category}):\n${e.content.slice(0, 1200)}`).join('\n\n')}`,
-      `Private Expected Answer: ${candidate.expectedAnswer}`,
-      `Private Rubric Criteria: ${candidate.evaluationCriteria.join(' | ')}`,
-      `Evaluate strictly:`,
-      `1. Are all IPs, CIDRs, ports, protocols, vendor syntax, hashes, and timestamps technically realistic and internally consistent?`,
-      `2. Can an analyst genuinely solve the objective using ONLY the provided evidence without guessing missing facts?`,
-      `3. Are there any contradictions, ambiguous objectives, impossible claims, or spoilers giving away the answer inside raw logs/topology?`,
-      `4. Is the complexity appropriate for ${difficulty} difficulty?`,
-      `Return approved=true if technically sound and fair, or approved=false with concise actionable issues.`,
-    ].join('\n');
+    const prompt = buildStage3ABlindSolvePrompt({
+      difficulty,
+      title: candidate.title,
+      domain: candidate.domain,
+      environment: candidate.environment,
+      briefing: candidate.briefing,
+      objective: candidate.objective,
+      evidence: candidate.evidence,
+      topology: candidate.topology,
+    });
+    const promptEstimateTokens = Math.max(
+      config.geminiFailureTokenFloor,
+      Math.ceil(prompt.length / 4)
+    );
 
+    return runWithRetry({
+      stage: 'review',
+      candidateModels: reviewModels,
+      reserveTokens: config.geminiReserveTokensReview,
+      promptEstimateTokens,
+      fn: async (abortSignal, reportObservedTokens, activeModel) => {
+        const useLowThinking = supportsLowThinking(activeModel);
+        const response = await invokeGenerateContent({
+          model: activeModel,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: {
+            abortSignal,
+            ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            systemInstruction:
+              'You are a senior network security engineer independently investigating an incident using ONLY the player-visible artifacts provided. Never guess undisclosed facts. Output strict JSON only.',
+            responseMimeType: 'application/json',
+            responseSchema: BLIND_SOLVE_RESPONSE_SCHEMA,
+          },
+        });
+
+        const promptTokens = response.usageMetadata?.promptTokenCount ?? 0;
+        const candidateTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
+        const observedTokens = promptTokens + candidateTokens;
+        reportObservedTokens(observedTokens);
+        metrics.geminiPromptTokens += promptTokens;
+        metrics.geminiCandidateTokens += candidateTokens;
+
+        const rawText = (response.text ?? '').trim();
+        const parsed = parseGeminiJson(rawText, 12_000);
+        const rawConf = sanitizeText(parsed.confidence, 16).toLowerCase();
+        const confidence: BlindSolveResult['confidence'] =
+          rawConf === 'high' || rawConf === 'low' ? rawConf : 'medium';
+
+        return {
+          observedTokens,
+          promptTokens,
+          candidateTokens,
+          result: {
+            derivedRootCause: sanitizeText(parsed.derivedRootCause, 1200),
+            supportingEvidenceCitations:
+              sanitizeStringArray(parsed.supportingEvidenceCitations, 0, 10, 260) ?? [],
+            proposedRemediation: sanitizeText(parsed.proposedRemediation, 1200),
+            competingHypotheses: sanitizeStringArray(parsed.competingHypotheses, 0, 6, 300) ?? [],
+            missingInformationGaps:
+              sanitizeStringArray(parsed.missingInformationGaps, 0, 6, 300) ?? [],
+            solvableFromEvidenceAlone: parsed.solvableFromEvidenceAlone !== false,
+            confidence,
+            tokensUsed: observedTokens,
+          },
+        };
+      },
+    });
+  };
+
+  // Stage 3B: Holistic Technical Accuracy, Cross-Evidence Consistency & Quality Gate Audit
+  const runStage3BTechnicalReview = async (
+    candidate: GeneratedScenarioData,
+    difficulty: ChallengeDifficulty,
+    blindSolve: BlindSolveResult,
+    canonical?: CanonicalScenario | null
+  ): Promise<TechnicalReviewResult> => {
+    const reviewModels = buildCandidateChain(
+      config.geminiModelReview,
+      config.geminiFallbackModelsReview
+    );
+    const reviewPrompt = buildStage3BTechnicalReviewPrompt({
+      difficulty,
+      canonical,
+      candidate,
+      blindSolve,
+    });
     const promptEstimateTokens = Math.max(
       config.geminiFailureTokenFloor,
       Math.ceil(reviewPrompt.length / 4)
@@ -1510,16 +1847,9 @@ export function createGeminiGateway(
             abortSignal,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
-              'You are a principal network security engineer performing QA review on a cybersecurity training scenario. Output strict JSON only.',
+              'You are a skeptical principal network security engineer performing a strict technical accuracy, cross-evidence consistency, and solvability audit. Reject any scenario with unresolved critical or major defects. Output strict JSON only.',
             responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                approved: { type: Type.BOOLEAN },
-                issues: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-              required: ['approved', 'issues'],
-            },
+            responseSchema: TECHNICAL_REVIEW_RESPONSE_SCHEMA,
           },
         });
 
@@ -1531,14 +1861,149 @@ export function createGeminiGateway(
         metrics.geminiCandidateTokens += candidateTokens;
 
         const rawText = (response.text ?? '').trim();
-        const parsed = parseGeminiJson(rawText, 8000);
+        const parsed = parseGeminiJson(rawText, 16_000);
         const approved = Boolean(parsed.approved);
-        const issues = sanitizeStringArray(parsed.issues, 0, 6, 300) ?? [];
+        const blindSolveAligned =
+          parsed.blindSolveAligned === undefined ? approved : Boolean(parsed.blindSolveAligned);
+        const rawConf = sanitizeText(parsed.confidenceLevel, 16).toLowerCase();
+        const confidenceLevel: TechnicalReviewResult['confidenceLevel'] =
+          rawConf === 'high' || rawConf === 'low' ? rawConf : 'medium';
+        const discoveredValidAlternatives =
+          sanitizeStringArray(parsed.discoveredValidAlternatives, 0, 5, 350) ?? [];
+        const criteriaScores = normalizeCriteriaScores(parsed.criteriaScores);
+        const issues = normalizeReviewIssues(parsed.issues);
+
         return {
           observedTokens,
           promptTokens,
           candidateTokens,
-          result: { approved, issues, tokensUsed: observedTokens },
+          result: {
+            approved,
+            blindSolveAligned,
+            confidenceLevel,
+            discoveredValidAlternatives,
+            criteriaScores,
+            issues,
+            tokensUsed: observedTokens,
+          },
+        };
+      },
+    });
+  };
+
+  // Stage 4: Targeted Correction (surgical patch of only affected artifacts/fields)
+  const runStage4TargetedCorrection = async (params: {
+    candidate: GeneratedScenarioData;
+    difficulty: ChallengeDifficulty;
+    blockingIssues: QualityIssue[];
+    canonical?: CanonicalScenario | null;
+    discoveredValidAlternatives?: string[];
+  }): Promise<TargetedCorrectionPatch> => {
+    const generateModels = buildCandidateChain(
+      config.geminiModelGenerate,
+      config.geminiFallbackModelsGenerate
+    );
+    const prompt = buildStage4TargetedCorrectionPrompt({
+      difficulty: params.difficulty,
+      canonical: params.canonical,
+      candidate: params.candidate,
+      blockingIssues: params.blockingIssues,
+      discoveredValidAlternatives: params.discoveredValidAlternatives,
+    });
+    const promptEstimateTokens = Math.max(
+      config.geminiFailureTokenFloor,
+      Math.ceil(prompt.length / 4)
+    );
+
+    return runWithRetry({
+      stage: 'correct',
+      candidateModels: generateModels,
+      reserveTokens: config.geminiReserveTokensCorrect,
+      promptEstimateTokens,
+      fn: async (abortSignal, reportObservedTokens, activeModel) => {
+        const useLowThinking = supportsLowThinking(activeModel);
+        const response = await invokeGenerateContent({
+          model: activeModel,
+          contents: [{ role: 'user', parts: [{ text: prompt }] }],
+          config: {
+            abortSignal,
+            ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
+            systemInstruction:
+              'You are a principal network security engineer performing surgical QA corrections on a cybersecurity training scenario. Output strictly valid JSON containing only the fields requiring correction.',
+            responseMimeType: 'application/json',
+            responseSchema: TARGETED_CORRECTION_RESPONSE_SCHEMA,
+          },
+        });
+
+        const promptTokens = response.usageMetadata?.promptTokenCount ?? 0;
+        const candidateTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
+        const observedTokens = promptTokens + candidateTokens;
+        reportObservedTokens(observedTokens);
+        metrics.geminiPromptTokens += promptTokens;
+        metrics.geminiCandidateTokens += candidateTokens;
+
+        const rawText = (response.text ?? '').trim();
+        const parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars);
+
+        const rawPatches = Array.isArray(parsed.evidencePatches) ? parsed.evidencePatches : [];
+        const evidencePatches: NonNullable<TargetedCorrectionPatch['evidencePatches']> = rawPatches
+          .slice(0, 10)
+          .map((item) => {
+            const ev = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+            const rawHint = sanitizeText(ev.formatHint, 24).toLowerCase();
+            const formatHint = VALID_EVIDENCE_FORMAT_HINTS.has(rawHint)
+              ? (rawHint as DynamicEvidenceItem['formatHint'])
+              : undefined;
+            const sourceDevice = sanitizeText(ev.sourceDevice, 80) || undefined;
+            const timezone = sanitizeText(ev.timezone, 32) || undefined;
+            return {
+              id: sanitizeText(ev.id, 32),
+              label: sanitizeText(ev.label, 120) || undefined,
+              category: sanitizeText(ev.category, 60) || undefined,
+              content: normalizeGeneratedEvidenceContent(ev.content, 4500),
+              ...(formatHint ? { formatHint } : {}),
+              ...(sourceDevice ? { sourceDevice } : {}),
+              ...(timezone ? { timezone } : {}),
+            };
+          })
+          .filter((p) => p.id && p.content);
+
+        const hintsArr = sanitizeStringArray(parsed.hints, 3, 3, 600);
+        const briefing = sanitizeText(parsed.briefing, 2400) || undefined;
+        const objective = sanitizeText(parsed.objective, 1200) || undefined;
+        const expectedAnswer = sanitizeText(parsed.expectedAnswer, 2600) || undefined;
+        const explanation = sanitizeText(parsed.explanation, 2600) || undefined;
+        const acceptableAlternativeAnswers =
+          sanitizeStringArray(parsed.acceptableAlternativeAnswers, 1, 6, 400) ?? undefined;
+        const evaluationCriteria =
+          sanitizeStringArray(parsed.evaluationCriteria, 2, 6, 450) ?? undefined;
+        const rubric = parseRubricCategories(parsed.rubric);
+        const stepByStepExplanation =
+          sanitizeStringArray(parsed.stepByStepExplanation, 1, 6, 650) ?? undefined;
+        const keyEvidenceSupportingSolution =
+          sanitizeStringArray(parsed.keyEvidenceSupportingSolution, 1, 6, 550) ?? undefined;
+        const defensiveRecommendations =
+          sanitizeStringArray(parsed.defensiveRecommendations, 1, 6, 450) ?? undefined;
+
+        return {
+          observedTokens,
+          promptTokens,
+          candidateTokens,
+          result: {
+            ...(briefing ? { briefing } : {}),
+            ...(objective ? { objective } : {}),
+            ...(evidencePatches.length > 0 ? { evidencePatches } : {}),
+            ...(hintsArr ? { hints: [hintsArr[0], hintsArr[1], hintsArr[2]] as [string, string, string] } : {}),
+            ...(expectedAnswer ? { expectedAnswer } : {}),
+            ...(acceptableAlternativeAnswers ? { acceptableAlternativeAnswers } : {}),
+            ...(evaluationCriteria ? { evaluationCriteria } : {}),
+            ...(rubric ? { rubric } : {}),
+            ...(explanation ? { explanation } : {}),
+            ...(stepByStepExplanation ? { stepByStepExplanation } : {}),
+            ...(keyEvidenceSupportingSolution ? { keyEvidenceSupportingSolution } : {}),
+            ...(defensiveRecommendations ? { defensiveRecommendations } : {}),
+            tokensUsed: observedTokens,
+          },
         };
       },
     });
@@ -1553,432 +2018,620 @@ export function createGeminiGateway(
       const spec = DIFFICULTY_STANDARDS[difficulty] ?? DIFFICULTY_STANDARDS.Medium;
       const generateModel = config.geminiModelGenerate;
       const maxQcAttempts = Math.max(1, Math.min(3, config.maxScenarioQcAttempts));
+      const maxCorrectionRounds = Math.max(1, Math.min(3, config.maxScenarioCorrectionRounds));
+      const useMultiStage = config.generationPipelineMode === 'multi_stage';
       let correctiveFeedback: string[] = [];
       let totalTokensUsed = 0;
+      let lastBlockingIssues: QualityIssue[] = [];
 
       const effectiveReserveTokens =
         difficulty === 'Easy'
           ? config.geminiReserveTokensGenerate
           : Math.max(config.geminiReserveTokensGenerate, spec.reserveTokensGenerate);
 
+      const generateCandidateFromPrompt = async (params: {
+        prompt: string;
+        incidentId: string;
+      }): Promise<GeneratedScenarioData> => {
+        const promptEstimateTokens = Math.max(
+          config.geminiFailureTokenFloor,
+          Math.ceil(params.prompt.length / 4)
+        );
+        const generateModels = buildCandidateChain(
+          generateModel,
+          config.geminiFallbackModelsGenerate
+        );
+        return runWithRetry({
+          stage: 'generate',
+          candidateModels: generateModels,
+          reserveTokens: effectiveReserveTokens,
+          promptEstimateTokens,
+          fn: async (abortSignal, reportObservedTokens, activeModel) => {
+            const activeUseLowThinking = supportsLowThinking(activeModel);
+            const response = await invokeGenerateContent({
+              model: activeModel,
+              contents: [{ role: 'user', parts: [{ text: params.prompt }] }],
+              config: {
+                abortSignal,
+                ...(activeUseLowThinking
+                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                  : {}),
+                systemInstruction:
+                  'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Always output strictly valid JSON matching the requested schema.',
+                responseMimeType: 'application/json',
+                responseSchema: {
+                  type: Type.OBJECT,
+                  properties: {
+                    incidentId: { type: Type.STRING },
+                    environment: { type: Type.STRING },
+                    severity: { type: Type.STRING, enum: ['Low', 'Medium', 'High', 'Critical'] },
+                    title: { type: Type.STRING },
+                    domain: { type: Type.STRING },
+                    briefing: { type: Type.STRING },
+                    objective: { type: Type.STRING },
+                    evidence: {
+                      type: Type.ARRAY,
+                      minItems: spec.minArtifacts,
+                      maxItems: spec.maxArtifacts,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          id: { type: Type.STRING },
+                          label: { type: Type.STRING },
+                          category: { type: Type.STRING },
+                          content: { type: Type.STRING },
+                          formatHint: {
+                            type: Type.STRING,
+                            enum: ['syslog', 'config', 'firewall', 'pcap', 'json', 'yaml', 'table', 'text'],
+                          },
+                          sourceDevice: { type: Type.STRING },
+                          timezone: { type: Type.STRING },
+                        },
+                        required: ['id', 'label', 'category', 'content'],
+                      },
+                    },
+                    topology: {
+                      type: Type.OBJECT,
+                      properties: {
+                        summary: { type: Type.STRING },
+                        nodes: {
+                          type: Type.ARRAY,
+                          items: {
+                            type: Type.OBJECT,
+                            properties: {
+                              id: { type: Type.STRING },
+                              label: { type: Type.STRING },
+                              type: {
+                                type: Type.STRING,
+                                enum: ['router', 'switch', 'firewall', 'server', 'endpoint', 'segment', 'cloud'],
+                              },
+                              ipOrCidr: { type: Type.STRING },
+                              zone: { type: Type.STRING },
+                              role: { type: Type.STRING },
+                              evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+                            },
+                            required: ['id', 'label', 'type'],
+                          },
+                        },
+                        links: {
+                          type: Type.ARRAY,
+                          items: {
+                            type: Type.OBJECT,
+                            properties: {
+                              from: { type: Type.STRING },
+                              to: { type: Type.STRING },
+                              label: { type: Type.STRING },
+                              protocol: { type: Type.STRING },
+                            },
+                            required: ['from', 'to'],
+                          },
+                        },
+                      },
+                    },
+                    hints: {
+                      type: Type.ARRAY,
+                      minItems: 3,
+                      maxItems: 3,
+                      items: { type: Type.STRING },
+                    },
+                    expectedAnswer: { type: Type.STRING },
+                    acceptableAlternativeAnswers: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    evaluationCriteria: {
+                      type: Type.ARRAY,
+                      minItems: 2,
+                      maxItems: 6,
+                      items: { type: Type.STRING },
+                    },
+                    rubric: {
+                      type: Type.ARRAY,
+                      minItems: 2,
+                      maxItems: 6,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          category: { type: Type.STRING },
+                          weight: { type: Type.INTEGER },
+                          criteria: { type: Type.STRING },
+                          evidenceRefs: {
+                            type: Type.ARRAY,
+                            minItems: 1,
+                            items: { type: Type.STRING },
+                          },
+                          acceptedAlternatives: { type: Type.ARRAY, items: { type: Type.STRING } },
+                        },
+                        required: ['category', 'weight', 'criteria', 'evidenceRefs'],
+                      },
+                    },
+                    explanation: { type: Type.STRING },
+                    stepByStepExplanation: {
+                      type: Type.ARRAY,
+                      minItems: 2,
+                      maxItems: 6,
+                      items: { type: Type.STRING },
+                    },
+                    keyEvidenceSupportingSolution: {
+                      type: Type.ARRAY,
+                      minItems: 1,
+                      maxItems: 6,
+                      items: { type: Type.STRING },
+                    },
+                    cybersecurityConcepts: {
+                      type: Type.ARRAY,
+                      minItems: 2,
+                      maxItems: 6,
+                      items: { type: Type.STRING },
+                    },
+                    defensiveRecommendations: {
+                      type: Type.ARRAY,
+                      minItems: 2,
+                      maxItems: 6,
+                      items: { type: Type.STRING },
+                    },
+                  },
+                  required: [
+                    'title',
+                    'domain',
+                    'briefing',
+                    'objective',
+                    'evidence',
+                    'hints',
+                    'expectedAnswer',
+                    'evaluationCriteria',
+                    'rubric',
+                    'explanation',
+                    'stepByStepExplanation',
+                    'keyEvidenceSupportingSolution',
+                    'cybersecurityConcepts',
+                    'defensiveRecommendations',
+                  ],
+                },
+              },
+            });
+
+            const promptTokens = response.usageMetadata?.promptTokenCount ?? 0;
+            const candidateTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
+            const observedTokens = promptTokens + candidateTokens;
+            reportObservedTokens(observedTokens);
+            metrics.geminiPromptTokens += promptTokens;
+            metrics.geminiCandidateTokens += candidateTokens;
+
+            const rawText = (response.text ?? '').trim();
+            if (!rawText) {
+              throw new GeminiValidationError('Model returned an empty response while generating the challenge.');
+            }
+
+            let parsed: Record<string, unknown>;
+            try {
+              parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars);
+            } catch (err) {
+              if (err instanceof GeminiValidationError) throw err;
+              throw new GeminiValidationError('Generated scenario was malformed JSON. Please try again.');
+            }
+
+            const title = sanitizeText(parsed.title, 140);
+            const resolvedDomain = sanitizeText(parsed.domain, 80) || domain || 'Security Operations';
+            const resolvedIncidentId = sanitizeText(parsed.incidentId, 32) || params.incidentId;
+            const environment = sanitizeText(parsed.environment, 140) || undefined;
+            const severity = normalizeSeverity(parsed.severity, difficulty);
+            const briefing = sanitizeText(parsed.briefing, 2400);
+            const objective = sanitizeText(parsed.objective, 1200);
+            const expectedAnswer = sanitizeText(parsed.expectedAnswer, 2600);
+            const explanation = sanitizeText(parsed.explanation, 2600);
+
+            const rawEvidence = Array.isArray(parsed.evidence) ? parsed.evidence : [];
+            const evidence: DynamicEvidenceItem[] = rawEvidence
+              .slice(0, spec.maxArtifacts)
+              .map((item, idx) => {
+                const ev = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
+                const rawHint = sanitizeText(ev.formatHint, 24).toLowerCase();
+                const formatHint = VALID_EVIDENCE_FORMAT_HINTS.has(rawHint)
+                  ? (rawHint as DynamicEvidenceItem['formatHint'])
+                  : undefined;
+                const sourceDevice = sanitizeText(ev.sourceDevice, 80) || undefined;
+                const timezone = sanitizeText(ev.timezone, 32) || undefined;
+                return {
+                  id: sanitizeText(ev.id, 32) || `ev-${idx + 1}`,
+                  label: sanitizeText(ev.label, 120),
+                  category: sanitizeText(ev.category, 60) || 'Artifact',
+                  content: normalizeGeneratedEvidenceContent(ev.content, 4500),
+                  ...(formatHint ? { formatHint } : {}),
+                  ...(sourceDevice ? { sourceDevice } : {}),
+                  ...(timezone ? { timezone } : {}),
+                };
+              })
+              .filter((ev) => ev.label.length > 0 && ev.content.length > 0);
+
+            const hints = sanitizeStringArray(parsed.hints, 3, 3, 600);
+            const evaluationCriteria = sanitizeStringArray(parsed.evaluationCriteria, 2, 6, 450);
+            const acceptableAlternativeAnswers =
+              sanitizeStringArray(parsed.acceptableAlternativeAnswers, 0, 6, 400) ?? [];
+
+            if (
+              !title ||
+              !briefing ||
+              !objective ||
+              evidence.length < spec.minArtifacts ||
+              evidence.length > spec.maxArtifacts ||
+              !hints ||
+              hints.length !== 3 ||
+              !expectedAnswer ||
+              !evaluationCriteria ||
+              !explanation
+            ) {
+              throw new GeminiValidationError('Generated scenario failed schema validation checks.');
+            }
+
+            const rubric = parseRubricCategories(parsed.rubric);
+            const rawTopology = parseRawTopology(parsed.topology);
+            const stepByStepExplanation =
+              sanitizeStringArray(parsed.stepByStepExplanation, 1, 6, 650) ?? [explanation];
+            const keyEvidenceSupportingSolution =
+              sanitizeStringArray(parsed.keyEvidenceSupportingSolution, 1, 6, 550) ??
+              evidence.slice(0, 3).map((ev) => `${ev.label} (${ev.category})`);
+            const cybersecurityConcepts =
+              sanitizeStringArray(parsed.cybersecurityConcepts, 1, 6, 200) ?? [resolvedDomain];
+            const defensiveRecommendations =
+              sanitizeStringArray(parsed.defensiveRecommendations, 1, 6, 450) ?? evaluationCriteria;
+
+            return {
+              observedTokens,
+              promptTokens,
+              candidateTokens,
+              result: {
+                incidentId: resolvedIncidentId,
+                environment,
+                severity,
+                title,
+                domain: resolvedDomain,
+                briefing,
+                objective,
+                evidence,
+                topology: rawTopology,
+                recommendedReportSections: [...spec.recommendedSections],
+                hints: [hints[0], hints[1], hints[2]] as [string, string, string],
+                expectedAnswer,
+                ...(acceptableAlternativeAnswers.length > 0 ? { acceptableAlternativeAnswers } : {}),
+                evaluationCriteria,
+                rubric,
+                explanation,
+                stepByStepExplanation,
+                keyEvidenceSupportingSolution,
+                cybersecurityConcepts,
+                defensiveRecommendations,
+                tokensUsed: observedTokens,
+              },
+            };
+          },
+        });
+      };
+
       try {
         for (let qcAttempt = 0; qcAttempt < maxQcAttempts; qcAttempt++) {
           const scenarioSeed = crypto.randomUUID().slice(0, 8);
           const incidentId = `INC-${difficulty.slice(0, 1).toUpperCase()}-${scenarioSeed.slice(0, 6).toUpperCase()}`;
-          const domainDirective = domain
-            ? `Focus specifically on the cybersecurity domain: "${domain}".`
-            : `Choose a distinct cybersecurity domain from: ${ALLOWED_DYNAMIC_DOMAINS.join(', ')}.`;
-          const avoidTitlesClause =
-            avoidTitles.length > 0
-              ? `Do not reuse or closely imitate these recent scenario titles: ${avoidTitles.join(' | ')}.`
-              : '';
-          const correctiveClause =
-            correctiveFeedback.length > 0
-              ? `CRITICAL CORRECTIONS FROM PREVIOUS QC CHECK (fix every issue below):\n- ${correctiveFeedback.join('\n- ')}`
-              : '';
+          const stagesCompleted: string[] = [];
+          let canonical: CanonicalScenario | null = null;
 
-          const prompt = [
-            `Create a brand-new, technically accurate, fictional cybersecurity incident investigation challenge.`,
-            `Seed: ${scenarioSeed} | Suggested Incident ID: ${incidentId}.`,
-            `Difficulty: ${difficulty}.`,
-            domainDirective,
-            avoidTitlesClause,
-            correctiveClause,
-            `Difficulty Standards (${difficulty}):`,
-            `- Provide ${spec.minArtifacts} to ${spec.maxArtifactsPrompt} (max ${spec.maxArtifacts}) realistic, self-contained evidence artifacts with unique stable IDs (ev-1, ev-2, ...).`,
-            `- Reasoning depth: ${spec.reasoningGuidance}`,
-            `- Noise & distractors: ${spec.distractorGuidance}`,
-            `- Operational realism: ${spec.operationalGuidance}`,
-            `Technical Hygiene & Realism Requirements:`,
-            `- Clearly frame this as a fictional enterprise, data-center, telecom, or cloud training environment (e.g. Cisco IOS/IOS-XE/IOS-XR, Junos, Linux, Palo Alto/ASA/nftables, Kubernetes, or Cloud IAM/VPC) with enough inline context for analysts unfamiliar with proprietary syntax.`,
-            `- Use ONLY RFC 5737 documentation public IPs (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), RFC 1918 private IPs (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), RFC 6598 (100.64.0.0/10), or link-local 169.254.0.0/16, and fictional domains (.internal, .example, .corp). Never use real-world production IPs or claim real historical breaches.`,
-            `- Ensure every IPv4 address (0-255 octets), CIDR (/0-/32), TCP/UDP port (0-65535), ISO-8601 timestamp, and cryptographic hash length (MD5=32 hex, SHA-1=40 hex, SHA-256=64 hex) is 100% valid.`,
-            `- Evidence Formatting Standards (CRITICAL for realistic SOC tooling):`,
-            `  * Use actual newline characters inside artifact content strings — NEVER emit double-escaped literal "\\n" sequences.`,
-            `  * Every artifact MUST be a realistic multiline technical record (at least 3 lines for logs, configs, ACLs, captures, flow logs, or tables) — NEVER emit a single-line prose stub.`,
-            `  * Emit one logical event per log entry (use indented continuation lines only for genuine multiline stack traces or payloads).`,
-            `  * Maintain a single consistent timestamp format within each log/capture artifact (e.g., ISO-8601 UTC or standard RFC 5424/3164 syslog).`,
-            `  * Use realistic vendor-specific syntax preserving indentation and hierarchy (Cisco IOS/ASA, Junos, nftables/iptables, AWS VPC Flow Log v2 records, or strictly valid JSON/NDJSON/YAML for CloudTrail, IAM policies, and API telemetry).`,
-            `  * Keep raw logs, configs, ACLs, captures, and JSON/YAML strictly pure — NEVER mix explanatory prose, headers like "Note:", or commentary into raw technical artifacts.`,
-            `  * Populate optional evidence metadata (formatHint, sourceDevice, timezone) whenever applicable.`,
-            `- NEVER leak the solution, rubric, or self-incriminating labels ("ALERT: ATTACKER", "Compromised Node") inside raw logs or topology nodes.`,
-            spec.includeTopologyRecommended
-              ? `- Include a structured neutral "topology" object (nodes + links) when network/host/cloud relationships aid the investigation. Link each relevant node to its evidenceIds without spoiling which node is compromised.`
-              : `- Omit or leave topology minimal unless directly helpful for this ${difficulty} incident.`,
-            `- Provide 3 progressive hints (Hint 1: subtle investigative direction, Hint 2: key artifact correlation, Hint 3: specific technical clue without dumping the full answer).`,
-            `- Provide private expectedAnswer, 3-5 evaluationCriteria, a MANDATORY structured "rubric" array (2-6 unique categories with positive integer weights totaling EXACTLY 100 — allocate 35-45% combined weight to Root Cause Identification and Evidence Correlation, and 55-65% to Impact, Safe Containment, Remediation, and Verification — with non-empty criteria, non-empty evidenceRefs referencing exact ev-N IDs, and optional acceptedAlternatives), plus stepByStepExplanation, keyEvidenceSupportingSolution, cybersecurityConcepts, and defensiveRecommendations.`,
-          ]
-            .filter(Boolean)
-            .join('\n');
+          // STAGE 1: Canonical Scenario Design (multi-stage mode)
+          if (useMultiStage) {
+            const designResult = await runStage1ScenarioDesign({
+              difficulty,
+              domain,
+              incidentId,
+              scenarioSeed,
+              avoidTitles,
+              priorDesignFeedback: correctiveFeedback.length > 0 ? correctiveFeedback : undefined,
+            });
+            totalTokensUsed += designResult.tokensUsed;
+            canonical = designResult.canonical;
+            stagesCompleted.push('scenario_design');
 
-          const promptEstimateTokens = Math.max(
-            config.geminiFailureTokenFloor,
-            Math.ceil(prompt.length / 4)
-          );
+            const canonicalIssues = validateCanonicalScenario(canonical, difficulty);
+            const blockingCanonical = canonicalIssues.filter(
+              (i) => i.severity === 'critical' || i.severity === 'major'
+            );
+            if (blockingCanonical.length > 0) {
+              logger.warn('scenario_canonical_design_qc_failed', {
+                difficulty,
+                qcAttempt: qcAttempt + 1,
+                criticalCount: blockingCanonical.filter((i) => i.severity === 'critical').length,
+                majorCount: blockingCanonical.filter((i) => i.severity === 'major').length,
+              });
+              lastBlockingIssues = blockingCanonical;
+              correctiveFeedback = blockingCanonical.map((i) => `${i.description} (${i.suggestedFix})`);
+              if (qcAttempt + 1 < maxQcAttempts) {
+                continue;
+              }
+              throw new ScenarioQualityGateError(blockingCanonical);
+            }
+          }
 
-          const generateModels = buildCandidateChain(
-            generateModel,
-            config.geminiFallbackModelsGenerate
-          );
-          const candidate = await runWithRetry({
-            stage: 'generate',
-            candidateModels: generateModels,
-            reserveTokens: effectiveReserveTokens,
-            promptEstimateTokens,
-            fn: async (abortSignal, reportObservedTokens, activeModel) => {
-              const activeUseLowThinking = supportsLowThinking(activeModel);
-              const response = await invokeGenerateContent({
-                model: activeModel,
-                contents: [{ role: 'user', parts: [{ text: prompt }] }],
-                config: {
-                  abortSignal,
-                  ...(activeUseLowThinking
-                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                    : {}),
-                  systemInstruction:
-                    'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Always output strictly valid JSON matching the requested schema.',
-                  responseMimeType: 'application/json',
-                  responseSchema: {
-                    type: Type.OBJECT,
-                    properties: {
-                      incidentId: { type: Type.STRING },
-                      environment: { type: Type.STRING },
-                      severity: { type: Type.STRING, enum: ['Low', 'Medium', 'High', 'Critical'] },
-                      title: { type: Type.STRING },
-                      domain: { type: Type.STRING },
-                      briefing: { type: Type.STRING },
-                      objective: { type: Type.STRING },
-                      evidence: {
-                        type: Type.ARRAY,
-                        minItems: spec.minArtifacts,
-                        maxItems: spec.maxArtifacts,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            id: { type: Type.STRING },
-                            label: { type: Type.STRING },
-                            category: { type: Type.STRING },
-                            content: { type: Type.STRING },
-                            formatHint: {
-                              type: Type.STRING,
-                              enum: ['syslog', 'config', 'firewall', 'pcap', 'json', 'yaml', 'table', 'text'],
-                            },
-                            sourceDevice: { type: Type.STRING },
-                            timezone: { type: Type.STRING },
-                          },
-                          required: ['id', 'label', 'category', 'content'],
-                        },
-                      },
-                      topology: {
-                        type: Type.OBJECT,
-                        properties: {
-                          summary: { type: Type.STRING },
-                          nodes: {
-                            type: Type.ARRAY,
-                            items: {
-                              type: Type.OBJECT,
-                              properties: {
-                                id: { type: Type.STRING },
-                                label: { type: Type.STRING },
-                                type: {
-                                  type: Type.STRING,
-                                  enum: ['router', 'switch', 'firewall', 'server', 'endpoint', 'segment', 'cloud'],
-                                },
-                                ipOrCidr: { type: Type.STRING },
-                                zone: { type: Type.STRING },
-                                role: { type: Type.STRING },
-                                evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-                              },
-                              required: ['id', 'label', 'type'],
-                            },
-                          },
-                          links: {
-                            type: Type.ARRAY,
-                            items: {
-                              type: Type.OBJECT,
-                              properties: {
-                                from: { type: Type.STRING },
-                                to: { type: Type.STRING },
-                                label: { type: Type.STRING },
-                                protocol: { type: Type.STRING },
-                              },
-                              required: ['from', 'to'],
-                            },
-                          },
-                        },
-                      },
-                      hints: {
-                        type: Type.ARRAY,
-                        minItems: 3,
-                        maxItems: 3,
-                        items: { type: Type.STRING },
-                      },
-                      expectedAnswer: { type: Type.STRING },
-                      evaluationCriteria: {
-                        type: Type.ARRAY,
-                        minItems: 2,
-                        maxItems: 6,
-                        items: { type: Type.STRING },
-                      },
-                      rubric: {
-                        type: Type.ARRAY,
-                        minItems: 2,
-                        maxItems: 6,
-                        items: {
-                          type: Type.OBJECT,
-                          properties: {
-                            category: { type: Type.STRING },
-                            weight: { type: Type.INTEGER },
-                            criteria: { type: Type.STRING },
-                            evidenceRefs: {
-                              type: Type.ARRAY,
-                              minItems: 1,
-                              items: { type: Type.STRING },
-                            },
-                            acceptedAlternatives: { type: Type.ARRAY, items: { type: Type.STRING } },
-                          },
-                          required: ['category', 'weight', 'criteria', 'evidenceRefs'],
-                        },
-                      },
-                      explanation: { type: Type.STRING },
-                      stepByStepExplanation: {
-                        type: Type.ARRAY,
-                        minItems: 2,
-                        maxItems: 6,
-                        items: { type: Type.STRING },
-                      },
-                      keyEvidenceSupportingSolution: {
-                        type: Type.ARRAY,
-                        minItems: 1,
-                        maxItems: 6,
-                        items: { type: Type.STRING },
-                      },
-                      cybersecurityConcepts: {
-                        type: Type.ARRAY,
-                        minItems: 2,
-                        maxItems: 6,
-                        items: { type: Type.STRING },
-                      },
-                      defensiveRecommendations: {
-                        type: Type.ARRAY,
-                        minItems: 2,
-                        maxItems: 6,
-                        items: { type: Type.STRING },
-                      },
-                    },
-                    required: [
-                      'title',
-                      'domain',
-                      'briefing',
-                      'objective',
-                      'evidence',
-                      'hints',
-                      'expectedAnswer',
-                      'evaluationCriteria',
-                      'rubric',
-                      'explanation',
-                      'stepByStepExplanation',
-                      'keyEvidenceSupportingSolution',
-                      'cybersecurityConcepts',
-                      'defensiveRecommendations',
-                    ],
-                  },
-                },
+          // STAGE 2: Content Generation (derived strictly from canonical scenario when in multi-stage mode)
+          let contentPrompt: string;
+          if (canonical) {
+            contentPrompt = buildStage2ContentPrompt({
+              canonical,
+              difficulty,
+              correctiveFeedback: correctiveFeedback.length > 0 ? correctiveFeedback : undefined,
+            });
+          } else {
+            const domainDirective = domain
+              ? `Focus specifically on the cybersecurity domain: "${domain}".`
+              : `Choose a distinct cybersecurity domain from: ${ALLOWED_DYNAMIC_DOMAINS.join(', ')}.`;
+            const avoidTitlesClause =
+              avoidTitles.length > 0
+                ? `Do not reuse or closely imitate these recent scenario titles: ${avoidTitles.join(' | ')}.`
+                : '';
+            const correctiveClause =
+              correctiveFeedback.length > 0
+                ? `CRITICAL CORRECTIONS FROM PREVIOUS QC CHECK (fix every issue below):\n- ${correctiveFeedback.join('\n- ')}`
+                : '';
+
+            contentPrompt = [
+              `Create a brand-new, technically accurate, fictional cybersecurity incident investigation challenge.`,
+              `Seed: ${scenarioSeed} | Suggested Incident ID: ${incidentId}.`,
+              `Difficulty: ${difficulty}.`,
+              domainDirective,
+              avoidTitlesClause,
+              correctiveClause,
+              `Difficulty Standards (${difficulty}):`,
+              `- Provide ${spec.minArtifacts} to ${spec.maxArtifactsPrompt} (max ${spec.maxArtifacts}) realistic, self-contained evidence artifacts with unique stable IDs (ev-1, ev-2, ...).`,
+              `- Reasoning depth: ${spec.reasoningGuidance}`,
+              `- Noise & distractors: ${spec.distractorGuidance}`,
+              `- Operational realism: ${spec.operationalGuidance}`,
+              `Technical Hygiene & Realism Requirements:`,
+              `- Clearly frame this as a fictional enterprise, data-center, telecom, or cloud training environment with enough inline context for analysts.`,
+              `- Use ONLY RFC 5737 documentation public IPs (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), RFC 1918 private IPs, RFC 6598, or link-local 169.254.0.0/16, and fictional domains (.internal, .example, .corp).`,
+              `- Ensure every IPv4 address, CIDR, TCP/UDP port, ISO-8601 timestamp, and cryptographic hash length is 100% valid.`,
+              `- Emit pure, realistic multiline technical artifacts (>= 3 lines, real newlines, never double-escaped "\\n").`,
+              `- NEVER leak the solution, rubric, or self-incriminating labels inside raw logs or topology nodes.`,
+              `- Provide 3 progressive hints, expectedAnswer, acceptableAlternativeAnswers, 3-5 evaluationCriteria, a MANDATORY structured rubric summing to 100% with valid evidenceRefs, plus explanation, stepByStepExplanation, keyEvidenceSupportingSolution, cybersecurityConcepts, and defensiveRecommendations.`,
+            ]
+              .filter(Boolean)
+              .join('\n');
+          }
+
+          let candidate = await generateCandidateFromPrompt({
+            prompt: contentPrompt,
+            incidentId: canonical?.incidentId ?? incidentId,
+          });
+          totalTokensUsed += candidate.tokensUsed;
+          stagesCompleted.push('content_generation');
+
+          // Seed acceptableAlternativeAnswers from CanonicalScenario if omitted in Stage 2 output
+          if (canonical?.expectedAnswers.acceptableAlternativeAnswers?.length) {
+            const mergedAlts = Array.from(
+              new Set([
+                ...(candidate.acceptableAlternativeAnswers ?? []),
+                ...canonical.expectedAnswers.acceptableAlternativeAnswers,
+              ])
+            );
+            candidate.acceptableAlternativeAnswers = mergedAlts;
+          }
+
+          // STAGE 3 & 4: Deterministic Validation -> Independent Blind Solve + Holistic Technical Review -> Bounded Targeted Correction & Revalidation
+          const maxRounds = useMultiStage ? maxCorrectionRounds : 0;
+          let triggerFullRedesign = false;
+
+          for (let correctionRound = 0; correctionRound <= maxRounds; correctionRound++) {
+            // 3.0 Deterministic Technical, Cross-Evidence, Question & Remediation Checks (0 AI calls)
+            const detCheck = runDeterministicQualityChecks(
+              { ...candidate, difficulty },
+              canonical
+            );
+            candidate.topology = detCheck.sanitizedTopology;
+            const detBlocking = detCheck.issues.filter(
+              (i) => i.severity === 'critical' || i.severity === 'major'
+            );
+
+            if (!stagesCompleted.includes('deterministic_validation')) {
+              stagesCompleted.push('deterministic_validation');
+            }
+
+            // If deterministic checks already found blocking issues, save AI review tokens by going straight to targeted correction
+            if (detBlocking.length > 0) {
+              logger.warn('scenario_deterministic_qc_failed', {
+                difficulty,
+                qcAttempt: qcAttempt + 1,
+                correctionRound,
+                criticalCount: detBlocking.filter((i) => i.severity === 'critical').length,
+                majorCount: detBlocking.filter((i) => i.severity === 'major').length,
+                errors: detBlocking.slice(0, 4).map((i) => i.description),
+              });
+              lastBlockingIssues = detBlocking;
+
+              if (useMultiStage && correctionRound < maxRounds) {
+                const patch = await runStage4TargetedCorrection({
+                  candidate,
+                  difficulty,
+                  blockingIssues: detBlocking,
+                  canonical,
+                });
+                totalTokensUsed += patch.tokensUsed;
+                candidate = mergeTargetedCorrectionPatch(candidate, patch, spec.maxArtifacts);
+                stagesCompleted.push(`targeted_correction_${correctionRound + 1}`);
+                continue;
+              }
+
+              correctiveFeedback = detBlocking.map((i) => `${i.description} (${i.suggestedFix})`);
+              triggerFullRedesign = true;
+              break;
+            }
+
+            // 3.1 Independent Technical Review (Stage 3A Blind Solve + Stage 3B Holistic Audit)
+            let blindSolve: BlindSolveResult | null = null;
+            let technicalReview: TechnicalReviewResult | null = null;
+
+            if (shouldRunAiReview(difficulty)) {
+              try {
+                blindSolve = await runStage3ABlindSolve(candidate, difficulty);
+                totalTokensUsed += blindSolve.tokensUsed;
+                if (!stagesCompleted.includes('independent_blind_solve')) {
+                  stagesCompleted.push('independent_blind_solve');
+                }
+
+                technicalReview = await runStage3BTechnicalReview(
+                  candidate,
+                  difficulty,
+                  blindSolve,
+                  canonical
+                );
+                totalTokensUsed += technicalReview.tokensUsed;
+                if (!stagesCompleted.includes('independent_technical_review')) {
+                  stagesCompleted.push('independent_technical_review');
+                }
+              } catch (reviewErr) {
+                const reviewDetails = classifyGeminiError(reviewErr, [config.geminiApiKey]);
+                const isModelUnavailable =
+                  reviewErr instanceof AllModelsUnavailableError ||
+                  isTransientUpstreamUnavailable(reviewErr) ||
+                  reviewDetails.category === 'provider_daily_quota' ||
+                  reviewDetails.category === 'provider_rpm_limit' ||
+                  reviewDetails.category === 'provider_token_limit';
+
+                if (isModelUnavailable && !config.strictQualityGate) {
+                  logger.warn('scenario_ai_review_skipped_model_unavailable', {
+                    difficulty,
+                    qcAttempt: qcAttempt + 1,
+                    category: reviewDetails.category,
+                  });
+                } else {
+                  throw reviewErr;
+                }
+              }
+            }
+
+            // 3.2 Authoritative Server-Side Quality Gate Verdict
+            const verdict = evaluateQualityGate({
+              deterministicIssues: detCheck.issues,
+              blindSolve,
+              technicalReview,
+            });
+
+            if (verdict.passed) {
+              // Merge any newly validated alternative solutions discovered by the independent engineer
+              if (technicalReview?.discoveredValidAlternatives?.length) {
+                const mergedAlts = Array.from(
+                  new Set([
+                    ...(candidate.acceptableAlternativeAnswers ?? []),
+                    ...technicalReview.discoveredValidAlternatives,
+                  ])
+                );
+                candidate.acceptableAlternativeAnswers = mergedAlts;
+              }
+
+              stagesCompleted.push('quality_gate_passed');
+              candidate.tokensUsed = totalTokensUsed;
+              if (canonical) {
+                candidate.canonicalScenario = canonical;
+              }
+              candidate.qualityAssurance = {
+                pipelineVersion: 2,
+                pipelineMode: useMultiStage ? 'multi_stage' : 'single_pass',
+                stagesCompleted,
+                correctionRoundsUsed: correctionRound,
+                blindSolveAligned: technicalReview ? technicalReview.blindSolveAligned : null,
+                confidenceLevel: technicalReview
+                  ? technicalReview.confidenceLevel
+                  : 'deterministic_only',
+                minorIssueCount: verdict.minorCount,
+                validatedAt: new Date().toISOString(),
+              };
+
+              logger.info('scenario_quality_gate_passed', {
+                difficulty,
+                pipelineMode: candidate.qualityAssurance.pipelineMode,
+                qcAttempt: qcAttempt + 1,
+                correctionRoundsUsed: correctionRound,
+                blindSolveAligned: candidate.qualityAssurance.blindSolveAligned,
+                confidenceLevel: candidate.qualityAssurance.confidenceLevel,
+                minorIssueCount: verdict.minorCount,
+                totalTokensUsed,
               });
 
-              const promptTokens = response.usageMetadata?.promptTokenCount ?? 0;
-              const candidateTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
-              const observedTokens = promptTokens + candidateTokens;
-              reportObservedTokens(observedTokens);
-              metrics.geminiPromptTokens += promptTokens;
-              metrics.geminiCandidateTokens += candidateTokens;
+              metrics.geminiGenerateSuccess += 1;
+              return candidate;
+            }
 
-              const rawText = (response.text ?? '').trim();
-              if (!rawText) {
-                throw new GeminiValidationError('Model returned an empty response while generating the challenge.');
-              }
-
-              let parsed: Record<string, unknown>;
-              try {
-                parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars);
-              } catch (err) {
-                if (err instanceof GeminiValidationError) throw err;
-                throw new GeminiValidationError('Generated scenario was malformed JSON. Please try again.');
-              }
-
-              const title = sanitizeText(parsed.title, 140);
-              const resolvedDomain = sanitizeText(parsed.domain, 80) || domain || 'Security Operations';
-              const resolvedIncidentId = sanitizeText(parsed.incidentId, 32) || incidentId;
-              const environment = sanitizeText(parsed.environment, 140) || undefined;
-              const severity = normalizeSeverity(parsed.severity, difficulty);
-              const briefing = sanitizeText(parsed.briefing, 2400);
-              const objective = sanitizeText(parsed.objective, 1200);
-              const expectedAnswer = sanitizeText(parsed.expectedAnswer, 2600);
-              const explanation = sanitizeText(parsed.explanation, 2600);
-
-              const rawEvidence = Array.isArray(parsed.evidence) ? parsed.evidence : [];
-              const evidence: DynamicEvidenceItem[] = rawEvidence
-                .slice(0, spec.maxArtifacts)
-                .map((item, idx) => {
-                  const ev = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
-                  const rawHint = sanitizeText(ev.formatHint, 24).toLowerCase();
-                  const formatHint = VALID_EVIDENCE_FORMAT_HINTS.has(rawHint)
-                    ? (rawHint as DynamicEvidenceItem['formatHint'])
-                    : undefined;
-                  const sourceDevice = sanitizeText(ev.sourceDevice, 80) || undefined;
-                  const timezone = sanitizeText(ev.timezone, 32) || undefined;
-                  return {
-                    id: sanitizeText(ev.id, 32) || `ev-${idx + 1}`,
-                    label: sanitizeText(ev.label, 120),
-                    category: sanitizeText(ev.category, 60) || 'Artifact',
-                    content: normalizeGeneratedEvidenceContent(ev.content, 4500),
-                    ...(formatHint ? { formatHint } : {}),
-                    ...(sourceDevice ? { sourceDevice } : {}),
-                    ...(timezone ? { timezone } : {}),
-                  };
-                })
-                .filter((ev) => ev.label.length > 0 && ev.content.length > 0);
-
-              const hints = sanitizeStringArray(parsed.hints, 3, 3, 600);
-              const evaluationCriteria = sanitizeStringArray(parsed.evaluationCriteria, 2, 6, 450);
-
-              if (
-                !title ||
-                !briefing ||
-                !objective ||
-                evidence.length < spec.minArtifacts ||
-                evidence.length > spec.maxArtifacts ||
-                !hints ||
-                hints.length !== 3 ||
-                !expectedAnswer ||
-                !evaluationCriteria ||
-                !explanation
-              ) {
-                throw new GeminiValidationError('Generated scenario failed schema validation checks.');
-              }
-
-              const rubric = parseRubricCategories(parsed.rubric);
-              const rawTopology = parseRawTopology(parsed.topology);
-              const stepByStepExplanation =
-                sanitizeStringArray(parsed.stepByStepExplanation, 1, 6, 650) ?? [explanation];
-              const keyEvidenceSupportingSolution =
-                sanitizeStringArray(parsed.keyEvidenceSupportingSolution, 1, 6, 550) ??
-                evidence.slice(0, 3).map((ev) => `${ev.label} (${ev.category})`);
-              const cybersecurityConcepts =
-                sanitizeStringArray(parsed.cybersecurityConcepts, 1, 6, 200) ?? [resolvedDomain];
-              const defensiveRecommendations =
-                sanitizeStringArray(parsed.defensiveRecommendations, 1, 6, 450) ?? evaluationCriteria;
-
-              return {
-                observedTokens,
-                promptTokens,
-                candidateTokens,
-                result: {
-                  incidentId: resolvedIncidentId,
-                  environment,
-                  severity,
-                  title,
-                  domain: resolvedDomain,
-                  briefing,
-                  objective,
-                  evidence,
-                  topology: rawTopology,
-                  recommendedReportSections: [...spec.recommendedSections],
-                  hints: [hints[0], hints[1], hints[2]] as [string, string, string],
-                  expectedAnswer,
-                  evaluationCriteria,
-                  rubric,
-                  explanation,
-                  stepByStepExplanation,
-                  keyEvidenceSupportingSolution,
-                  cybersecurityConcepts,
-                  defensiveRecommendations,
-                  tokensUsed: observedTokens,
-                },
-              };
-            },
-          });
-
-          totalTokensUsed += candidate.tokensUsed;
-
-          // Step 2: Deterministic Technical Quality-Control Validation (enforced across all difficulties)
-          const qcResult = validateScenarioQuality(
-            {
-              ...candidate,
-              difficulty,
-            },
-            { enforceDifficultyArtifactBounds: true }
-          );
-
-          if (!qcResult.valid) {
-            logger.warn('scenario_deterministic_qc_failed', {
+            // Quality gate blocked release — log structured telemetry and run targeted correction or redesign
+            lastBlockingIssues = verdict.blockingIssues;
+            logger.warn('scenario_quality_gate_blocked', {
               difficulty,
               qcAttempt: qcAttempt + 1,
-              errors: qcResult.errors.slice(0, 4),
+              correctionRound,
+              criticalCount: verdict.criticalCount,
+              majorCount: verdict.majorCount,
+              minorCount: verdict.minorCount,
+              needsFullRedesign: verdict.needsFullRedesign,
+              criteriaBlocked: Array.from(new Set(verdict.blockingIssues.map((i) => i.criterion))),
             });
-            correctiveFeedback = qcResult.errors;
-            if (qcAttempt + 1 < maxQcAttempts) {
+
+            if (verdict.needsFullRedesign) {
+              correctiveFeedback = verdict.blockingIssues.map(
+                (i) => `[${i.severity.toUpperCase()} ${i.criterion}] ${i.description} -> ${i.suggestedFix}`
+              );
+              triggerFullRedesign = true;
+              break;
+            }
+
+            if (useMultiStage && correctionRound < maxRounds) {
+              const patch = await runStage4TargetedCorrection({
+                candidate,
+                difficulty,
+                blockingIssues: verdict.blockingIssues,
+                canonical,
+                discoveredValidAlternatives: technicalReview?.discoveredValidAlternatives,
+              });
+              totalTokensUsed += patch.tokensUsed;
+              candidate = mergeTargetedCorrectionPatch(candidate, patch, spec.maxArtifacts);
+              stagesCompleted.push(`targeted_correction_${correctionRound + 1}`);
               continue;
             }
-            throw new GeminiValidationError(
-              'Generated scenario failed technical quality validation. Please try generating again.'
+
+            correctiveFeedback = verdict.blockingIssues.map(
+              (i) => `[${i.severity.toUpperCase()} ${i.criterion}] ${i.description} -> ${i.suggestedFix}`
             );
+            triggerFullRedesign = true;
+            break;
           }
 
-          candidate.topology = qcResult.sanitizedTopology;
-
-          // Step 3: Configurable Bounded AI Technical Reviewer
-          if (shouldRunAiReview(difficulty)) {
-            let review: { approved: boolean; issues: string[]; tokensUsed: number } | null = null;
-            try {
-              review = await runAiTechnicalReview(candidate, difficulty);
-            } catch (reviewErr) {
-              const reviewDetails = classifyGeminiError(reviewErr, [config.geminiApiKey]);
-              if (
-                reviewErr instanceof AllModelsUnavailableError ||
-                isTransientUpstreamUnavailable(reviewErr) ||
-                reviewDetails.category === 'provider_daily_quota' ||
-                reviewDetails.category === 'provider_rpm_limit' ||
-                reviewDetails.category === 'provider_token_limit'
-              ) {
-                logger.warn('scenario_ai_review_skipped_model_unavailable', {
-                  difficulty,
-                  qcAttempt: qcAttempt + 1,
-                  category: reviewDetails.category,
-                });
-              } else {
-                throw reviewErr;
-              }
-            }
-            if (review) {
-              totalTokensUsed += review.tokensUsed;
-              if (!review.approved) {
-                logger.warn('scenario_ai_review_rejected', {
-                  difficulty,
-                  qcAttempt: qcAttempt + 1,
-                  issueCount: review.issues.length,
-                });
-                correctiveFeedback =
-                  review.issues.length > 0
-                    ? review.issues
-                    : ['Ensure all evidence is internally consistent, unambiguous, and solvable from the artifacts alone.'];
-                if (qcAttempt + 1 < maxQcAttempts) {
-                  continue;
-                }
-                throw new GeminiValidationError(
-                  'Generated scenario did not pass technical review checks. Please try generating again.'
-                );
-              }
-            }
+          if (triggerFullRedesign && qcAttempt + 1 < maxQcAttempts) {
+            continue;
           }
 
-          // Step 4: Publish validated scenario
-          candidate.tokensUsed = totalTokensUsed;
-          metrics.geminiGenerateSuccess += 1;
-          return candidate;
+          throw new ScenarioQualityGateError(
+            lastBlockingIssues,
+            'Generated challenge could not pass mandatory technical accuracy and quality validation.'
+          );
         }
 
-        throw new GeminiValidationError('Unable to produce a validated scenario within quality limits.');
+        throw new ScenarioQualityGateError(
+          lastBlockingIssues,
+          'Unable to produce a validated scenario within quality limits.'
+        );
       } catch (err) {
         metrics.geminiGenerateFailure += 1;
         const details = classifyGeminiError(err, [config.geminiApiKey]);
@@ -2013,6 +2666,7 @@ export function createGeminiGateway(
       objective,
       evidence,
       expectedAnswer,
+      acceptableAlternativeAnswers,
       evaluationCriteria,
       rubric,
       playerAnswer,
@@ -2048,6 +2702,13 @@ export function createGeminiGateway(
             .join('\n')}`
         : `Private Grading Rubric Checkpoints:\n${evaluationCriteria.map((c, idx) => `${idx + 1}. ${c}`).join('\n')}`;
 
+      const alternativeAnswersSection =
+        acceptableAlternativeAnswers && acceptableAlternativeAnswers.length > 0
+          ? `Validated Acceptable Alternative Answers / Approaches (award full credit when technically demonstrated):\n${acceptableAlternativeAnswers
+              .map((alt, idx) => `${idx + 1}. ${alt}`)
+              .join('\n')}`
+          : '';
+
       const retryGuidance =
         attemptsRemainingAfterThis > 0
           ? `IMPORTANT: The player has ${attemptsRemainingAfterThis} attempt(s) remaining if not yet fully correct. Give constructive diagnostic guidance on missing evidence, gaps, or unsafe actions WITHOUT revealing the complete expectedAnswer or exact final remediation script.`
@@ -2062,6 +2723,7 @@ export function createGeminiGateway(
           `Objective: ${objective}`,
           `Original Scenario Evidence:\n${evidenceSummary}`,
           `Private Expected Answer (AUTHORITATIVE GROUND TRUTH — do NOT invent a contradictory root cause): ${expectedAnswer}`,
+          alternativeAnswersSection,
           rubricSection,
           retryGuidance,
           `Grading Principles:`,

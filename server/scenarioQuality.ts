@@ -940,6 +940,7 @@ export const DETERMINISTIC_REFERENCE_SCENARIOS: Record<ChallengeDifficulty, Scen
         category: 'Syslog',
         content: [
           '2026-12-10T14:04:55Z app-gw-01 prometheus[910]: Scrape latency 210ms on 10.50.1.20:9100 (within SLA)',
+          '2026-12-10T14:05:25Z app-gw-01 prometheus[910]: Target 10.50.1.20:9100 health check OK (status=up)',
         ].join('\n'),
       },
     ],
@@ -1017,6 +1018,7 @@ export const DETERMINISTIC_REFERENCE_SCENARIOS: Record<ChallengeDifficulty, Scen
         label: 'Cloud IAM Audit Log',
         category: 'Cloud Audit Log',
         content: [
+          '2026-12-10T16:10:09Z principal=arn:aws:sts::111122223333:assumed-role/eks-node-payments/i-0a9b8c7d action=sts:GetCallerIdentity resource=* srcIp=10.42.9.22',
           '2026-12-10T16:10:41Z principal=arn:aws:sts::111122223333:assumed-role/eks-node-payments/i-0a9b8c7d action=s3:GetObject resource=arn:aws:s3:::corp-settlement-vault/q4.parquet srcIp=198.51.100.99',
         ].join('\n'),
       },
