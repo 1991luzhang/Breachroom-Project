@@ -56,6 +56,12 @@ async function assertNoHorizontalOverflow(page: import('@playwright/test').Page,
 }
 
 test.describe('Responsive Desktop & Mobile Layout Audit', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.clear();
+    });
+  });
+
   test('verifies zero horizontal overflow, navigation usability, and adaptive Evidence Explorer layout across all primary views', async ({
     page,
   }, testInfo) => {
@@ -83,7 +89,7 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
       });
     });
 
-    await page.route('**/api/dynamic-challenges/generate', async (route) => {
+    await page.route('**/api/dynamic-challenges/generate*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -93,12 +99,16 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
 
     // 1. Landing Page
     await page.goto('/');
-    await expect(page.getByText('Choose your training mode.')).toBeVisible();
+    await expect(
+      page.getByRole('heading', { name: 'Train in open labs. Prove it in the campaign.' })
+    ).toBeVisible();
     await assertNoHorizontalOverflow(page, 'Landing Page');
 
     // 2. Campaign Mode & Room 01
-    await page.getByRole('button', { name: 'Enter Campaign Mode' }).click();
-    await expect(page.getByText('Guided Incident Containment Campaign')).toBeVisible();
+    await page.getByRole('button', { name: 'Prove Your Skills' }).click();
+    await expect(
+      page.getByRole('heading', { name: 'Campaign Mode · Prove Your Skills' })
+    ).toBeVisible();
     await assertNoHorizontalOverflow(page, 'Campaign Mode');
 
     await page.getByRole('button', { name: 'Enter Room' }).first().click();
@@ -107,7 +117,7 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
 
     // 3. Dynamic Challenge Mode + Evidence Explorer + Topology
     await page.getByRole('button', { name: 'Back to Campaign' }).click();
-    await page.getByRole('button', { name: 'Switch to Dynamic Mode' }).click();
+    await page.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }).click();
     await page.getByRole('button', { name: 'Generate Challenge' }).click();
     await expect(
       page.getByRole('heading', { name: RESPONSIVE_MOCK_CHALLENGE.title })
@@ -117,8 +127,11 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     if (isMobile) {
       // Mobile workspace tabs must be visible and functional
       await expect(page.getByRole('tablist', { name: 'Investigation workspace panels' })).toBeVisible();
-      // Evidence Explorer auto-defaults to Card Layout on mobile (offering "Table Layout" toggle)
+      // Open display settings drawer to verify mobile defaults to Card Layout (offering "Table Layout" toggle)
+      await page.getByRole('button', { name: 'Filters and display settings' }).click();
       await expect(page.getByRole('button', { name: 'Table Layout' })).toBeVisible();
+      await page.getByRole('button', { name: 'Filters and display settings' }).click();
+
       await page.getByRole('tab', { name: /^Topology$/i }).click();
       await expect(page.getByRole('button', { name: 'Inspect topology node VRF-GUEST' })).toBeVisible();
       await page.getByRole('tab', { name: /^Report$/i }).click();
@@ -129,8 +142,10 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
       ).toBeVisible();
       await assertNoHorizontalOverflow(page, 'Mobile Dynamic Tabs');
     } else {
-      // Desktop shows table layout by default (offering "Card Layout" toggle) and simultaneous Report panel
+      // Desktop shows table layout by default (offering "Card Layout" toggle inside Filters drawer) and simultaneous Report panel
+      await page.getByRole('button', { name: 'Filters and display settings' }).click();
       await expect(page.getByRole('button', { name: 'Card Layout' })).toBeVisible();
+      await page.getByRole('button', { name: 'Filters and display settings' }).click();
       await expect(page.getByLabel(/Your Investigation Answer/i)).toBeVisible();
       await expect(page.locator('table')).toBeVisible();
     }
@@ -164,7 +179,7 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
       });
     });
 
-    await page.route('**/api/dynamic-challenges/generate', async (route) => {
+    await page.route('**/api/dynamic-challenges/generate*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -177,7 +192,7 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     });
 
     await page.goto('/');
-    await page.getByRole('button', { name: 'Enter Dynamic Challenge Mode' }).click();
+    await page.getByRole('button', { name: 'Train Your Skills' }).click();
 
     // Verify Dynamic Challenge Mode switcher offers Generate New Challenge & Challenge Library
     const generateSectionBtn = page.getByRole('button', { name: /Generate New Challenge/i });
@@ -200,8 +215,12 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     await expect(libraryRegion.getByLabel('Search saved challenges')).toBeVisible();
     await assertNoHorizontalOverflow(page, 'Challenge Library View');
 
-    // Toggle favorite and filter by favorites
-    await libraryRegion.getByRole('button', { name: /Bookmark .* as favorite/i }).click();
+    // Toggle favorite via row actions menu and filter by favorites via Filters drawer
+    await libraryRegion
+      .getByRole('button', { name: `More actions for ${RESPONSIVE_MOCK_CHALLENGE.title}` })
+      .click();
+    await page.getByRole('menuitem', { name: 'Mark Favorite' }).click();
+    await libraryRegion.getByRole('button', { name: 'Filter and sort saved challenges' }).click();
     await libraryRegion.getByRole('button', { name: /Favorites Only/i }).click();
     await expect(libraryRegion.getByText(RESPONSIVE_MOCK_CHALLENGE.title)).toBeVisible();
 
@@ -213,7 +232,10 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
 
     // Return to library and delete via inline confirmation (never window.confirm)
     await page.getByRole('button', { name: /Challenge Library/i }).click();
-    await libraryRegion.getByRole('button', { name: /Delete/i }).click();
+    await libraryRegion
+      .getByRole('button', { name: `More actions for ${RESPONSIVE_MOCK_CHALLENGE.title}` })
+      .click();
+    await page.getByRole('menuitem', { name: `Delete ${RESPONSIVE_MOCK_CHALLENGE.title}` }).click();
     await libraryRegion.getByRole('button', { name: /Confirm Delete/i }).click();
     await expect(libraryRegion.getByText(/No Saved Challenges Yet/i)).toBeVisible();
     await assertNoHorizontalOverflow(page, 'Challenge Library Empty View');
@@ -221,4 +243,3 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     expect(pageErrors).toEqual([]);
   });
 });
-

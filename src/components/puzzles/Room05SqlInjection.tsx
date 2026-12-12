@@ -121,8 +121,6 @@ export function Room05SqlInjection({ onSolve, onMistake, onCaptureSolution, onVe
       });
     } else {
       soundFX.error();
-      setMistakes((c) => c + 1);
-      onMistake?.();
       setFeedback({
         type: 'error',
         text: `${evalResult.summary} Try a tautology (' OR '1'='1, ' OR TRUE --, ' OR 2>1 --) or comment bypass (admin' --).`,

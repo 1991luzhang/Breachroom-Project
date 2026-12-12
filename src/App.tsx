@@ -10,12 +10,15 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { AuthModal } from './components/AuthModal';
-import { CampaignModeView } from './components/CampaignModeView';
+import { CampaignModeView, type CampaignSubView } from './components/CampaignModeView';
 import {
   DynamicChallengeWorkspace,
   INITIAL_DYNAMIC_DRAFT,
 } from './components/DynamicChallengeWorkspace';
-import { RoomWorkspace } from './components/RoomWorkspace';
+import {
+  type RoomCompletionCallbackPayload,
+  RoomWorkspace,
+} from './components/RoomWorkspace';
 import { useAuth } from './contexts/AuthContext';
 import { ROOMS } from './data/levels';
 import type {
@@ -23,6 +26,7 @@ import type {
   DynamicChallengeStats,
   DynamicSessionDraft,
   PlayerProgress,
+  RoomCompletionRecord,
 } from './types/game';
 import {
   achievementIdsToTitles,
@@ -41,17 +45,14 @@ import {
 } from './utils/firestoreSync';
 import { soundFX } from './utils/sound';
 import {
-  computeSummaryStats,
   fetchAccountProgress,
   loadProgress,
   markServerIntelRead,
   migrateLocalProgressToServer,
   saveProgress,
-  type ServerVerifiedCompletionResponse,
 } from './utils/storage';
 
 type AppView = 'home' | 'campaign' | 'dynamic';
-type CampaignSubView = 'rooms' | 'leaderboard';
 
 export default function App() {
   const { authReady, user, getFreshToken, signOutUser } = useAuth();
@@ -62,7 +63,8 @@ export default function App() {
   const [campaignSubView, setCampaignSubView] = useState<CampaignSubView>('rooms');
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
-  const [practiceUnlockAll, setPracticeUnlockAll] = useState(false);
+  const [globalRank, setGlobalRank] = useState<number | null>(null);
+  const [totalRankedPlayers, setTotalRankedPlayers] = useState<number>(0);
   const [dynamicDraft, setDynamicDraft] = useState<DynamicSessionDraft>(INITIAL_DYNAMIC_DRAFT);
   const [dynamicStats, setDynamicStats] = useState<DynamicChallengeStats>(() =>
     loadLocalDynamicStats()
@@ -100,7 +102,10 @@ export default function App() {
 
   // Synchronize signed-in account progress & safely migrate local/Firestore progress once
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user) {
+      setGlobalRank(null);
+      return;
+    }
 
     let cancelled = false;
     const syncAccount = async () => {
@@ -109,11 +114,15 @@ export default function App() {
         const token = await getFreshToken();
         if (!token || cancelled) return;
 
-        const [{ progress: serverProgress }, firestoreSnapshot] = await Promise.all([
+        const [accountSnapshot, firestoreSnapshot] = await Promise.all([
           fetchAccountProgress(token),
           loadUserProgressFromFirestore(user).catch(() => null),
         ]);
         if (cancelled) return;
+
+        const { progress: serverProgress } = accountSnapshot;
+        setGlobalRank(accountSnapshot.leaderboardRank);
+        setTotalRankedPlayers(accountSnapshot.totalRankedPlayers);
 
         const localSnapshot = loadProgress();
         const combinedRooms = mergeCompletedRoomsMap(
@@ -148,9 +157,9 @@ export default function App() {
           authoritative = migrated.progress;
           if (migrated.importedRoomsCount > 0) {
             setMigrationNotice(
-              `Synced ${migrated.importedRoomsCount} local room completion${
+              `Synced ${migrated.importedRoomsCount} local room record${
                 migrated.importedRoomsCount > 1 ? 's' : ''
-              } to your verified account.`
+              } to your account.`
             );
           }
         }
@@ -187,7 +196,9 @@ export default function App() {
 
         for (const rec of Object.values(reconciled.completedRooms)) {
           if (cancelled) return;
-          await syncRoomCompletionToFirestore(user, rec).catch(() => {});
+          if (rec.verified === true) {
+            await syncRoomCompletionToFirestore(user, rec).catch(() => {});
+          }
         }
 
         if (!cancelled) {
@@ -227,7 +238,9 @@ export default function App() {
 
   const highestUnlockedRoom = (() => {
     for (let i = 1; i <= ROOMS.length; i++) {
-      if (!progress.completedRooms[i]) return i;
+      const rec = progress.completedRooms[i];
+      const completedForMode = user ? rec?.verified === true : Boolean(rec);
+      if (!completedForMode) return i;
     }
     return 10;
   })();
@@ -259,16 +272,22 @@ export default function App() {
     });
   };
 
-  const handleCompleteRoom = (result: {
-    roomId: number;
-    score: number;
-    elapsedSeconds?: number;
-    hintsUsed: number;
-    mistakes: number;
-    serverVerified?: ServerVerifiedCompletionResponse;
-  }): string[] => {
-    if (result.serverVerified) {
-      const serverProgress = result.serverVerified.progress;
+  const handleCompleteRoom = (result: RoomCompletionCallbackPayload): string[] => {
+    const serverProgress =
+      result.serverVerified?.progress ?? result.serverProgressOverride;
+    const rankUpdate =
+      result.serverVerified?.leaderboardRank ?? result.leaderboardRank;
+
+    if (rankUpdate !== undefined && rankUpdate !== null) {
+      setGlobalRank(rankUpdate);
+    }
+
+    if (serverProgress) {
+      const outcome =
+        result.outcome ??
+        serverProgress.completedRooms[result.roomId]?.outcome ??
+        (result.score === 0 ? 'unsuccessful' : 'solved');
+
       const mergedRooms = mergeCompletedRoomsMap(
         progress.completedRooms,
         serverProgress.completedRooms
@@ -291,13 +310,13 @@ export default function App() {
           elapsedSeconds: result.elapsedSeconds,
           hintsUsed: result.hintsUsed,
           mistakes: result.mistakes,
+          outcome,
         }
       );
 
+      const serverNewlyUnlocked = result.serverVerified?.newlyUnlocked ?? [];
       const serverTitles = achievementIdsToTitles(
-        result.serverVerified.newlyUnlocked.length > 0
-          ? result.serverVerified.newlyUnlocked
-          : reconciled.newlyUnlockedIds
+        serverNewlyUnlocked.length > 0 ? serverNewlyUnlocked : reconciled.newlyUnlockedIds
       );
 
       setProgress((prev) =>
@@ -316,11 +335,13 @@ export default function App() {
             elapsedSeconds: result.elapsedSeconds,
             hintsUsed: result.hintsUsed,
             mistakes: result.mistakes,
+            outcome,
           }
         ).updated
       );
+
       const nextRecord = serverProgress.completedRooms[result.roomId];
-      if (user && nextRecord) {
+      if (user && nextRecord && nextRecord.verified === true) {
         void syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
         void syncCampaignSummaryToFirestore(user, {
           readIntelIds: reconciled.updated.readIntelIds,
@@ -331,16 +352,28 @@ export default function App() {
       return serverTitles;
     }
 
+    const outcome = result.outcome ?? (result.score === 0 ? 'unsuccessful' : 'solved');
+    const evaluatedAttempts =
+      typeof result.evaluatedAttempts === 'number'
+        ? result.evaluatedAttempts
+        : outcome === 'solved'
+        ? Math.min(3, Math.max(1, result.mistakes + 1))
+        : Math.min(3, Math.max(0, result.mistakes));
+
     const existing = progress.completedRooms[result.roomId];
-    const preserveVerified = existing?.verified === true;
-    const nextRecord = preserveVerified
+    // Finalized competitive room outcomes are immutable once recorded
+    const nextRecord: RoomCompletionRecord = existing
       ? existing
       : {
           roomId: result.roomId,
-          bestScore: existing ? Math.max(existing.bestScore, result.score) : result.score,
-          bestTimeSeconds: existing?.bestTimeSeconds ?? result.elapsedSeconds ?? 1,
-          hintsUsed: existing ? Math.min(existing.hintsUsed, result.hintsUsed) : result.hintsUsed,
-          attempts: (existing?.attempts ?? 0) + 1,
+          bestScore: outcome === 'unsuccessful' ? 0 : result.score,
+          bestTimeSeconds: result.elapsedSeconds ?? 1,
+          hintsUsed: result.hintsUsed,
+          attempts: 1,
+          evaluatedAttempts,
+          outcome,
+          firstAttemptSuccess: outcome === 'solved' && evaluatedAttempts === 1,
+          forfeited: outcome === 'unsuccessful' ? Boolean(result.forfeited) : false,
           completedAt: new Date().toISOString(),
           verified: false,
         };
@@ -352,60 +385,48 @@ export default function App() {
         [result.roomId]: nextRecord,
       },
     };
-    const { updated: previewUpdated, newlyUnlockedTitles } = reconcilePlayerAchievements(
-      previewDraft,
-      result
-    );
+    const { newlyUnlockedTitles } = reconcilePlayerAchievements(previewDraft, {
+      roomId: result.roomId,
+      elapsedSeconds: result.elapsedSeconds,
+      hintsUsed: result.hintsUsed,
+      mistakes: result.mistakes,
+      outcome,
+    });
 
     setProgress((prev) => {
       const prevRec = prev.completedRooms[result.roomId];
-      const mergedRec =
-        prevRec?.verified === true
-          ? prevRec
-          : {
-              roomId: result.roomId,
-              bestScore: prevRec ? Math.max(prevRec.bestScore, result.score) : result.score,
-              bestTimeSeconds: prevRec?.bestTimeSeconds ?? result.elapsedSeconds ?? 1,
-              hintsUsed: prevRec ? Math.min(prevRec.hintsUsed, result.hintsUsed) : result.hintsUsed,
-              attempts: (prevRec?.attempts ?? 0) + 1,
-              completedAt: new Date().toISOString(),
-              verified: false,
-            };
+      const immutableRec = prevRec ?? nextRecord;
       return reconcilePlayerAchievements(
         {
           ...prev,
           completedRooms: {
             ...prev.completedRooms,
-            [result.roomId]: mergedRec,
+            [result.roomId]: immutableRec,
           },
         },
-        result
+        {
+          roomId: result.roomId,
+          elapsedSeconds: result.elapsedSeconds,
+          hintsUsed: result.hintsUsed,
+          mistakes: result.mistakes,
+          outcome,
+        }
       ).updated;
     });
-
-    if (user && !preserveVerified) {
-      void (async () => {
-        await syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
-        await syncCampaignSummaryToFirestore(user, {
-          readIntelIds: previewUpdated.readIntelIds,
-          unlockedAchievements: previewUpdated.unlockedAchievements,
-          muted: previewUpdated.muted,
-        }).catch(() => {});
-      })();
-    }
 
     return newlyUnlockedTitles;
   };
 
-  const handleResetProgress = () => {
-    soundFX.click();
-    setProgress((prev) => ({
-      ...prev,
-      completedRooms: {},
-      unlockedAchievements: [],
-      readIntelIds: [],
-    }));
-    setActiveRoomId(null);
+  const handleLaunchRoom = (roomId: number) => {
+    const isUnlocked =
+      roomId === 1 ||
+      (user
+        ? progress.completedRooms[roomId - 1]?.verified === true ||
+          progress.completedRooms[roomId]?.verified === true
+        : Boolean(progress.completedRooms[roomId - 1]) ||
+          Boolean(progress.completedRooms[roomId]));
+    if (!isUnlocked) return;
+    setActiveRoomId(roomId);
   };
 
   const activeRoom =
@@ -416,7 +437,7 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col">
       <header className="sticky top-0 z-30 bg-[#0B1120]/95 backdrop-blur border-b border-slate-800/80">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-15 flex items-center justify-between gap-3">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-15 flex items-center justify-between gap-8">
           <button
             type="button"
             onClick={() => {
@@ -430,6 +451,86 @@ export default function App() {
             <span>Breachroom</span>
           </button>
 
+          <nav
+            aria-label="Primary navigation"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300"
+          >
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setActiveView('home');
+              }}
+              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'home' ? 'text-white underline underline-offset-8 decoration-sky-400' : ''
+              }`}
+            >
+              Home
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setActiveView('dynamic');
+              }}
+              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'dynamic' ? 'text-white underline underline-offset-8 decoration-sky-400' : ''
+              }`}
+            >
+              Dynamic Challenge
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setCampaignSubView('rooms');
+                setActiveView('campaign');
+              }}
+              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'campaign' && campaignSubView === 'rooms'
+                  ? 'text-white underline underline-offset-8 decoration-sky-400'
+                  : ''
+              }`}
+            >
+              Campaign
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setCampaignSubView('profile');
+                setActiveView('campaign');
+              }}
+              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'campaign' && campaignSubView === 'profile'
+                  ? 'text-white underline underline-offset-8 decoration-sky-400'
+                  : ''
+              }`}
+            >
+              Performance Profile
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setCampaignSubView('leaderboard');
+                setActiveView('campaign');
+              }}
+              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'campaign' && campaignSubView === 'leaderboard'
+                  ? 'text-white underline underline-offset-8 decoration-sky-400'
+                  : ''
+              }`}
+            >
+              Leaderboard
+            </button>
+          </nav>
+
           <div className="flex items-center gap-2 shrink-0">
             {activeView !== 'home' && (
               <button
@@ -439,7 +540,7 @@ export default function App() {
                   setActiveView('home');
                   setActiveRoomId(null);
                 }}
-                className="px-3 py-1.5 min-h-[38px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900/90 hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="md:hidden px-3 py-1.5 min-h-[38px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900/90 hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Home
               </button>
@@ -522,11 +623,12 @@ export default function App() {
             onBack={() => setActiveRoomId(null)}
             onReadIntel={handleMarkIntelRead}
             onCompleteRoom={handleCompleteRoom}
-            onGoNextRoom={(nextId) => setActiveRoomId(nextId)}
+            onGoNextRoom={(nextId) => handleLaunchRoom(nextId)}
             onOpenLeaderboard={() => {
               setActiveRoomId(null);
               setCampaignSubView('leaderboard');
             }}
+            existingCompletion={progress.completedRooms[activeRoom.id] ?? null}
             isRoomCompletedPreviously={Boolean(progress.completedRooms[activeRoom.id])}
             onRequestSignIn={() => setAuthModalOpen(true)}
           />
@@ -537,11 +639,10 @@ export default function App() {
             onChangeSubView={setCampaignSubView}
             difficultyFilter={difficultyFilter}
             onChangeDifficultyFilter={setDifficultyFilter}
-            practiceUnlockAll={practiceUnlockAll}
-            onTogglePracticeUnlockAll={() => setPracticeUnlockAll((v) => !v)}
             highestUnlockedRoom={highestUnlockedRoom}
-            onLaunchRoom={(roomId) => setActiveRoomId(roomId)}
-            onResetProgress={handleResetProgress}
+            globalRank={globalRank}
+            totalRankedPlayers={totalRankedPlayers}
+            onLaunchRoom={handleLaunchRoom}
             onUpdateCallsign={(callsign) =>
               setProgress((prev) => ({ ...prev, callsign }))
             }
@@ -573,14 +674,14 @@ export default function App() {
         ) : (
           <div className="max-w-5xl mx-auto py-4 sm:py-10 space-y-8 sm:space-y-10">
             <section className="space-y-3 max-w-2xl">
-              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-sky-400">
+              <p className="text-xs font-semibold text-sky-400">
                 Cybersecurity Incident Response &amp; Escape Labs
               </p>
-              <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-100 leading-[1.12]">
-                Choose your training mode.
+              <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-100 leading-[1.12] [text-wrap:balance]">
+                Train in open labs. Prove it in the campaign.
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                Investigate real-world attack vectors, inspect forensic artifacts, and harden defensive controls across guided campaign rooms or fresh AI-generated scenarios.
+                Develop hands-on forensic and defensive skills with unlimited AI-generated practice in Dynamic Challenge Mode, then step into Campaign Mode to compete across 10 standardized rooms and earn a verified global ranking.
               </p>
             </section>
 
@@ -588,6 +689,54 @@ export default function App() {
               aria-label="Game Modes"
               className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 items-stretch"
             >
+              {/* Dynamic Challenge Mode: Train your skills */}
+              <div className="bg-slate-900/70 border border-slate-800/90 hover:border-emerald-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
+                <div className="space-y-3.5">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-5 h-5 text-emerald-400" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-emerald-400">Train your skills</p>
+                      <h2 className="text-xl font-bold text-slate-100">Dynamic Challenge Mode</h2>
+                    </div>
+                  </div>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Build and sharpen cybersecurity expertise on demand before entering competitive Campaign rooms.
+                  </p>
+                  <ul className="space-y-1.5 text-sm text-slate-300">
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>AI-generated scenarios across all domains and difficulty levels.</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>Untimed practice, guided Gemini tutor, hints, and partial-credit rubric feedback.</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <span>Personal learning statistics, saved challenge library, and unlimited replays.</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="pt-4 border-t border-slate-800/70">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setActiveRoomId(null);
+                      setActiveView('dynamic');
+                    }}
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Train Your Skills
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Campaign Mode: Prove your skills */}
               <div className="bg-slate-900/70 border border-slate-800/90 hover:border-sky-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
                 <div className="space-y-3.5">
                   <div className="flex items-center gap-3">
@@ -595,25 +744,25 @@ export default function App() {
                       <Shield className="w-5 h-5 text-sky-400" />
                     </div>
                     <div>
+                      <p className="text-xs font-semibold text-sky-400">Prove your skills</p>
                       <h2 className="text-xl font-bold text-slate-100">Campaign Mode</h2>
-                      <p className="text-xs text-slate-400">10 rooms · Easy to Expert</p>
                     </div>
                   </div>
                   <p className="text-sm text-slate-300 leading-relaxed">
-                    Work step-by-step through a curated sequence of hands-on cybersecurity escape rooms.
+                    Demonstrate expertise across 10 sequential standardized incident containment rooms and compete for a verified global ranking.
                   </p>
                   <ul className="space-y-1.5 text-sm text-slate-300">
                     <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                      <span>10 curated cybersecurity escape rooms.</span>
+                      <span>10 sequential rooms from Easy to Expert with no room skipping.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                      <span>Structured progression from Easy to Expert.</span>
+                      <span>Untimed evaluation with up to 3 attempts and 3 optional hints per room.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                      <span>Designed for guided learning.</span>
+                      <span>Server-verified leaderboard rankings and Campaign Performance Profile.</span>
                     </li>
                   </ul>
                 </div>
@@ -629,54 +778,8 @@ export default function App() {
                     }}
                     className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
                   >
-                    Enter Campaign Mode
+                    Prove Your Skills
                     <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div className="bg-slate-900/70 border border-slate-800/90 hover:border-sky-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
-                <div className="space-y-3.5">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0">
-                      <Sparkles className="w-5 h-5 text-emerald-400" />
-                    </div>
-                    <div>
-                      <h2 className="text-xl font-bold text-slate-100">Dynamic Challenge Mode</h2>
-                      <p className="text-xs text-slate-400">On-demand scenarios · Saved library</p>
-                    </div>
-                  </div>
-                  <p className="text-sm text-slate-300 leading-relaxed">
-                    Practice open-ended incident triage and remediation on demand with adaptive technical evaluation.
-                  </p>
-                  <ul className="space-y-1.5 text-sm text-slate-300">
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <span>Unique AI-generated cybersecurity scenarios.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <span>Selectable difficulty and cybersecurity domains.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <span>Designed for continuous practice and replayability.</span>
-                    </li>
-                  </ul>
-                </div>
-
-                <div className="pt-4 border-t border-slate-800/70">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setActiveRoomId(null);
-                      setActiveView('dynamic');
-                    }}
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Enter Dynamic Challenge Mode
-                    <ArrowRight className="w-4 h-4 text-sky-400" />
                   </button>
                 </div>
               </div>
@@ -687,8 +790,8 @@ export default function App() {
 
       <footer className="border-t border-slate-800/70 py-4 mt-8">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <span>Breachroom · Interactive Cybersecurity &amp; Network Defense Training</span>
-          <span>Campaign Mode · Dynamic Challenge Mode</span>
+          <span>Breachroom · Interactive Cybersecurity &amp; Network Defense Platform</span>
+          <span>Dynamic Challenge: Train your skills · Campaign: Prove your skills</span>
         </div>
       </footer>
 

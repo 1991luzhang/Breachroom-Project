@@ -52,9 +52,10 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toMatch(/match \/dynamicChallengeAttempts\/\{attemptId\}\s*\{\s*allow read, write: if false;\s*\}/);
   });
 
-  it('blocks client writes to leaderboard and entitlements, and keeps tutor messages immutable', () => {
+  it('blocks client writes to leaderboard and entitlements, and keeps room completions and tutor messages immutable', () => {
     expect(rulesContent).toMatch(/match \/leaderboard\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
     expect(rulesContent).toMatch(/match \/entitlements\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
+    expect(rulesContent).toMatch(/match \/rooms\/\{roomId\}[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/);
     expect(rulesContent).toMatch(/match \/tutorThreads\/\{threadId\}[\s\S]*match \/messages\/\{messageId\}[\s\S]*allow update: if false;/);
   });
 

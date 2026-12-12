@@ -4,11 +4,15 @@ import path from 'path';
 import type { ServerConfig } from './config';
 import {
   CAMPAIGN_ROOM_SPECS,
+  type CampaignRoomOutcome,
+  MAX_CAMPAIGN_ROOM_ATTEMPTS,
   type ServerRoomCompletionRecord,
   VALID_INTEL_IDS,
   calculateCampaignRoomScore,
   computeServerAchievements,
   getVerifiedCompletedRooms,
+  isFirstAttemptSolveRecord,
+  isSolvedRoomRecord,
 } from './campaignSpecs';
 import type { ChallengeDifficulty, SubscriptionEntitlementRecord } from './entitlements';
 import type {
@@ -347,8 +351,16 @@ export interface CampaignSession {
   expiresAt: number;
   hintsRevealed: number;
   mistakes: number;
+  isReplay?: boolean;
   status: CampaignSessionStatus;
   completedAt: number | null;
+}
+
+export interface ActiveCampaignRoomState {
+  roomId: number;
+  attemptsUsed: number;
+  hintsRevealed: number;
+  startedAt: number;
 }
 
 export interface UsageQuotaRecord {
@@ -372,6 +384,9 @@ export interface VerifiedLeaderboardEntry {
   callsign: string;
   score: number;
   roomsCleared: number;
+  roomsCompleted?: number;
+  unsuccessfulRooms?: number;
+  firstAttemptSolves?: number;
   totalTimeSeconds: number;
   hintsUsed: number;
   achievementsUnlocked: number;
@@ -383,6 +398,7 @@ export interface UserServerProgress {
   uid: string;
   callsign: string;
   completedRooms: Record<number, ServerRoomCompletionRecord>;
+  activeRoomStates?: Record<number, ActiveCampaignRoomState>;
   unlockedAchievements: string[];
   readIntelIds: string[];
   migratedLocalAt: string | null;
@@ -411,6 +427,9 @@ export interface GiveUpSessionResult {
 export interface StartCampaignSessionResult {
   status: 'ok' | 'locked' | 'invalid_room';
   session?: CampaignSession;
+  isReplay?: boolean;
+  finalizedRecord?: ServerRoomCompletionRecord | null;
+  maxAttempts?: number;
 }
 
 export interface CampaignHintResult {
@@ -419,13 +438,33 @@ export interface CampaignHintResult {
 }
 
 export interface CampaignMistakeResult {
-  status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'locked';
+  status: 'ok' | 'finalized_unsuccessful' | 'not_found' | 'forbidden' | 'expired' | 'locked';
   mistakes?: number;
+  attemptsUsed?: number;
+  attemptsRemaining?: number | null;
+  maxAttempts?: number;
+  isReplay?: boolean;
+  hintsUsed?: number;
+  progress?: UserServerProgress;
+  leaderboardRank?: number | null;
+}
+
+export interface ForfeitCampaignRoomResult {
+  status: 'ok' | 'already_finalized' | 'locked' | 'invalid_room';
+  progress?: UserServerProgress;
+  roomScore?: number;
+  pointsAwarded?: number;
+  outcome?: CampaignRoomOutcome;
+  forfeited?: boolean;
+  hintsUsed?: number;
+  attemptsUsed?: number;
+  leaderboardRank?: number | null;
 }
 
 export interface CompleteVerifiedCampaignResult {
   status:
     | 'ok'
+    | 'finalized_unsuccessful'
     | 'not_found'
     | 'forbidden'
     | 'room_mismatch'
@@ -437,6 +476,11 @@ export interface CompleteVerifiedCampaignResult {
   roomScore?: number;
   pointsAwarded?: number;
   isReplay?: boolean;
+  outcome?: CampaignRoomOutcome;
+  firstAttemptSuccess?: boolean;
+  attemptsUsed?: number;
+  attemptsRemaining?: number | null;
+  maxAttempts?: number;
   elapsedSeconds?: number;
   hintsUsed?: number;
   mistakes?: number;
@@ -653,6 +697,13 @@ export interface PersistenceStore {
   }): Promise<StartCampaignSessionResult>;
   revealCampaignHint(sessionId: string, uid: string, nowMs?: number): Promise<CampaignHintResult>;
   recordCampaignMistake(sessionId: string, uid: string, nowMs?: number): Promise<CampaignMistakeResult>;
+  forfeitCampaignRoom(params: {
+    uid: string;
+    roomId: number;
+    sessionId?: string;
+    callsign?: string;
+    nowMs?: number;
+  }): Promise<ForfeitCampaignRoomResult>;
   completeVerifiedCampaignSession(params: {
     uid: string;
     roomId: number;
@@ -666,7 +717,20 @@ export interface PersistenceStore {
   migrateLocalProgress(params: {
     uid: string;
     callsign?: string;
-    completedRooms: Record<string, { elapsedSeconds?: number; hintsUsed: number; mistakes?: number }>;
+    completedRooms: Record<
+      string,
+      {
+        elapsedSeconds?: number;
+        hintsUsed: number;
+        mistakes?: number;
+        bestScore?: number;
+        outcome?: CampaignRoomOutcome;
+        forfeited?: boolean;
+        evaluatedAttempts?: number;
+        firstAttemptSuccess?: boolean;
+        completedAt?: string;
+      }
+    >;
     readIntelIds: string[];
   }): Promise<{
     progress: UserServerProgress;
@@ -680,6 +744,7 @@ export interface PersistenceStore {
     progress: UserServerProgress;
   }>;
   getLeaderboard(limit?: number): Promise<VerifiedLeaderboardEntry[]>;
+  getLeaderboardRank(uid: string): Promise<{ rank: number | null; totalRankedPlayers: number }>;
   cleanupExpiredRecords(options?: { nowMs?: number; quotaRetentionDays?: number; maxBatch?: number }): Promise<CleanupResult>;
   flush(): Promise<void>;
 }
@@ -708,19 +773,50 @@ function sortLeaderboard(entries: VerifiedLeaderboardEntry[]): VerifiedLeaderboa
   });
 }
 
+export function normalizeHistoricalServerProgress(
+  profile: UserServerProgress
+): UserServerProgress {
+  const normalizedRooms: Record<number, ServerRoomCompletionRecord> = {};
+  for (const [rawId, rec] of Object.entries(profile.completedRooms ?? {})) {
+    const roomId = Number(rawId);
+    if (!CAMPAIGN_ROOM_SPECS[roomId] || !rec || typeof rec !== 'object') continue;
+    const solved = isSolvedRoomRecord(rec);
+    const outcome: CampaignRoomOutcome = solved ? 'solved' : 'unsuccessful';
+    const bestScore = solved ? Math.max(250, Math.round(Number(rec.bestScore ?? 250))) : 0;
+    const firstAttemptSuccess = solved ? isFirstAttemptSolveRecord(rec) : false;
+    normalizedRooms[roomId] = {
+      ...rec,
+      roomId,
+      bestScore,
+      outcome,
+      firstAttemptSuccess,
+      forfeited: rec.forfeited === true,
+    };
+  }
+  return {
+    ...profile,
+    completedRooms: normalizedRooms,
+  };
+}
+
 function summarizeProgressForLeaderboard(
   progress: UserServerProgress
 ): Omit<VerifiedLeaderboardEntry, 'verified'> & { verifiedRoomsCount: number } {
-  const verifiedRooms = getVerifiedCompletedRooms(progress.completedRooms);
+  const normalized = normalizeHistoricalServerProgress(progress);
+  const verifiedRooms = getVerifiedCompletedRooms(normalized.completedRooms);
   const records = Object.values(verifiedRooms);
+  const solvedRecords = records.filter((r) => isSolvedRoomRecord(r));
   return {
-    uid: progress.uid,
-    callsign: progress.callsign,
-    score: records.reduce((sum, r) => sum + r.bestScore, 0),
-    roomsCleared: records.length,
+    uid: normalized.uid,
+    callsign: normalized.callsign,
+    score: solvedRecords.reduce((sum, r) => sum + r.bestScore, 0),
+    roomsCleared: solvedRecords.length,
+    roomsCompleted: records.length,
+    unsuccessfulRooms: records.length - solvedRecords.length,
+    firstAttemptSolves: solvedRecords.filter((r) => isFirstAttemptSolveRecord(r)).length,
     totalTimeSeconds: records.reduce((sum, r) => sum + r.bestTimeSeconds, 0),
     hintsUsed: records.reduce((sum, r) => sum + r.hintsUsed, 0),
-    achievementsUnlocked: progress.unlockedAchievements.length,
+    achievementsUnlocked: normalized.unlockedAchievements.length,
     updatedAt: new Date().toISOString(),
     verifiedRoomsCount: records.length,
   };
@@ -2914,6 +3010,22 @@ export class LocalAtomicStore implements PersistenceStore {
     return created;
   }
 
+  private publishUserToLeaderboardIfEligible(profile: UserServerProgress): number | null {
+    if (!isValidCallsign(profile.callsign)) return null;
+    const summary = summarizeProgressForLeaderboard(profile);
+    if (summary.verifiedRoomsCount <= 0) return null;
+    const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+    const entry: VerifiedLeaderboardEntry = {
+      ...lbFields,
+      verified: true,
+    };
+    this.leaderboard.set(profile.uid, entry);
+    this.persistLeaderboard();
+    const sorted = sortLeaderboard(Array.from(this.leaderboard.values()));
+    const idx = sorted.findIndex((e) => e.uid === profile.uid);
+    return idx >= 0 ? idx + 1 : null;
+  }
+
   async startCampaignSession({
     uid,
     roomId,
@@ -2934,21 +3046,34 @@ export class LocalAtomicStore implements PersistenceStore {
         return { status: 'locked' };
       }
 
+      const existingRecord = profile.completedRooms[roomId];
+      const isReplay = Boolean(existingRecord && existingRecord.verified === true);
+      const activeState = !isReplay ? profile.activeRoomStates?.[roomId] : undefined;
+
       this.pruneCampaignSessions(nowMs);
       const session: CampaignSession = {
         sessionId: crypto.randomUUID(),
         uid,
         roomId,
-        startedAt: nowMs,
+        startedAt: activeState?.startedAt ?? nowMs,
         expiresAt: nowMs + sessionTtlMs,
-        hintsRevealed: 0,
-        mistakes: 0,
+        hintsRevealed: isReplay ? 0 : Math.min(3, Math.max(0, activeState?.hintsRevealed ?? 0)),
+        mistakes: isReplay
+          ? 0
+          : Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, Math.max(0, activeState?.attemptsUsed ?? 0)),
+        isReplay,
         status: 'active',
         completedAt: null,
       };
       this.campaignSessions.set(session.sessionId, session);
       this.persistCampaignSessions();
-      return { status: 'ok', session: { ...session } };
+      return {
+        status: 'ok',
+        session: { ...session },
+        isReplay,
+        finalizedRecord: isReplay ? normalizeHistoricalServerProgress(profile).completedRooms[roomId] : null,
+        maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+      };
     });
   }
 
@@ -2957,25 +3082,55 @@ export class LocalAtomicStore implements PersistenceStore {
     uid: string,
     nowMs = Date.now()
   ): Promise<CampaignHintResult> {
-    return this.runWithLock(`cs:${sessionId}`, () => {
-      const session = this.campaignSessions.get(sessionId);
-      if (!session) return { status: 'not_found' };
-      if (session.uid !== uid) return { status: 'forbidden' };
-      if (session.expiresAt <= nowMs) {
-        this.campaignSessions.delete(sessionId);
+    return this.runWithLock(`user:${uid}`, () =>
+      this.runWithLock(`cs:${sessionId}`, () => {
+        const session = this.campaignSessions.get(sessionId);
+        if (!session) return { status: 'not_found' };
+        if (session.uid !== uid) return { status: 'forbidden' };
+        if (session.expiresAt <= nowMs) {
+          this.campaignSessions.delete(sessionId);
+          this.persistCampaignSessions();
+          return { status: 'expired' };
+        }
+        if (session.status === 'completed') {
+          return { status: 'locked', hintsRevealed: session.hintsRevealed };
+        }
+
+        const profile = this.getOrCreateUser(uid);
+        const isReplay =
+          Boolean(session.isReplay) ||
+          Boolean(profile.completedRooms[session.roomId]?.verified === true);
+        const currentHints = isReplay
+          ? session.hintsRevealed
+          : Math.max(
+              session.hintsRevealed,
+              profile.activeRoomStates?.[session.roomId]?.hintsRevealed ?? 0
+            );
+        if (currentHints >= 3) {
+          session.hintsRevealed = 3;
+          this.persistCampaignSessions();
+          return { status: 'all_revealed', hintsRevealed: 3 };
+        }
+        const nextHints = currentHints + 1;
+        session.hintsRevealed = nextHints;
         this.persistCampaignSessions();
-        return { status: 'expired' };
-      }
-      if (session.status === 'completed') {
-        return { status: 'locked', hintsRevealed: session.hintsRevealed };
-      }
-      if (session.hintsRevealed >= 3) {
-        return { status: 'all_revealed', hintsRevealed: 3 };
-      }
-      session.hintsRevealed += 1;
-      this.persistCampaignSessions();
-      return { status: 'ok', hintsRevealed: session.hintsRevealed };
-    });
+
+        if (!isReplay) {
+          if (!profile.activeRoomStates) profile.activeRoomStates = {};
+          const prevActive = profile.activeRoomStates[session.roomId];
+          profile.activeRoomStates[session.roomId] = {
+            roomId: session.roomId,
+            attemptsUsed: Math.max(session.mistakes, prevActive?.attemptsUsed ?? 0),
+            hintsRevealed: nextHints,
+            startedAt: prevActive?.startedAt ?? session.startedAt,
+          };
+          profile.updatedAt = new Date(nowMs).toISOString();
+          this.persistUsers();
+        }
+
+        return { status: 'ok', hintsRevealed: nextHints };
+      })
+    );
   }
 
   async recordCampaignMistake(
@@ -2983,22 +3138,219 @@ export class LocalAtomicStore implements PersistenceStore {
     uid: string,
     nowMs = Date.now()
   ): Promise<CampaignMistakeResult> {
-    return this.runWithLock(`cs:${sessionId}`, () => {
-      const session = this.campaignSessions.get(sessionId);
-      if (!session) return { status: 'not_found' };
-      if (session.uid !== uid) return { status: 'forbidden' };
-      if (session.expiresAt <= nowMs) {
-        this.campaignSessions.delete(sessionId);
+    return this.runWithLock(`user:${uid}`, () =>
+      this.runWithLock(`cs:${sessionId}`, () => {
+        const session = this.campaignSessions.get(sessionId);
+        if (!session) return { status: 'not_found' };
+        if (session.uid !== uid) return { status: 'forbidden' };
+        if (session.expiresAt <= nowMs) {
+          this.campaignSessions.delete(sessionId);
+          this.persistCampaignSessions();
+          return { status: 'expired' };
+        }
+        if (session.status === 'completed') {
+          return { status: 'locked', mistakes: session.mistakes };
+        }
+
+        const profile = this.getOrCreateUser(uid);
+        const roomId = session.roomId;
+        const isReplay =
+          Boolean(session.isReplay) ||
+          Boolean(profile.completedRooms[roomId]?.verified === true);
+
+        if (isReplay) {
+          session.mistakes = Math.min(50, session.mistakes + 1);
+          this.persistCampaignSessions();
+          return {
+            status: 'ok',
+            mistakes: session.mistakes,
+            attemptsUsed: session.mistakes,
+            attemptsRemaining: null,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            isReplay: true,
+          };
+        }
+
+        const prevActive = profile.activeRoomStates?.[roomId];
+        const priorAttempts = Math.max(session.mistakes, prevActive?.attemptsUsed ?? 0);
+        const hintsUsed = Math.min(
+          3,
+          Math.max(session.hintsRevealed, prevActive?.hintsRevealed ?? 0)
+        );
+        const nextAttempts = Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, priorAttempts + 1);
+
+        if (nextAttempts >= MAX_CAMPAIGN_ROOM_ATTEMPTS) {
+          const startedAt = prevActive?.startedAt ?? session.startedAt;
+          const elapsedSeconds = Math.min(
+            86_400,
+            Math.max(1, Math.round((nowMs - startedAt) / 1000))
+          );
+          session.mistakes = MAX_CAMPAIGN_ROOM_ATTEMPTS;
+          session.hintsRevealed = hintsUsed;
+          session.status = 'completed';
+          session.completedAt = nowMs;
+          this.persistCampaignSessions();
+
+          profile.completedRooms[roomId] = {
+            roomId,
+            bestScore: 0,
+            bestTimeSeconds: elapsedSeconds,
+            hintsUsed,
+            attempts: 1,
+            evaluatedAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            outcome: 'unsuccessful',
+            firstAttemptSuccess: false,
+            forfeited: false,
+            completedAt: new Date(nowMs).toISOString(),
+            verified: true,
+          };
+          if (profile.activeRoomStates) {
+            delete profile.activeRoomStates[roomId];
+          }
+          profile.updatedAt = new Date(nowMs).toISOString();
+          this.persistUsers();
+
+          const leaderboardRank = this.publishUserToLeaderboardIfEligible(profile);
+          return {
+            status: 'finalized_unsuccessful',
+            mistakes: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            attemptsUsed: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            attemptsRemaining: 0,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            isReplay: false,
+            hintsUsed,
+            progress: normalizeHistoricalServerProgress({ ...profile }),
+            leaderboardRank,
+          };
+        }
+
+        session.mistakes = nextAttempts;
+        session.hintsRevealed = hintsUsed;
         this.persistCampaignSessions();
-        return { status: 'expired' };
+
+        if (!profile.activeRoomStates) profile.activeRoomStates = {};
+        profile.activeRoomStates[roomId] = {
+          roomId,
+          attemptsUsed: nextAttempts,
+          hintsRevealed: hintsUsed,
+          startedAt: prevActive?.startedAt ?? session.startedAt,
+        };
+        profile.updatedAt = new Date(nowMs).toISOString();
+        this.persistUsers();
+
+        return {
+          status: 'ok',
+          mistakes: nextAttempts,
+          attemptsUsed: nextAttempts,
+          attemptsRemaining: MAX_CAMPAIGN_ROOM_ATTEMPTS - nextAttempts,
+          maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          isReplay: false,
+          hintsUsed,
+        };
+      })
+    );
+  }
+
+  async forfeitCampaignRoom({
+    uid,
+    roomId,
+    sessionId,
+    callsign,
+    nowMs = Date.now(),
+  }: {
+    uid: string;
+    roomId: number;
+    sessionId?: string;
+    callsign?: string;
+    nowMs?: number;
+  }): Promise<ForfeitCampaignRoomResult> {
+    if (!CAMPAIGN_ROOM_SPECS[roomId]) {
+      return { status: 'invalid_room' };
+    }
+    const finalize = (): ForfeitCampaignRoomResult => {
+      const profile = this.getOrCreateUser(uid);
+      if (!isRoomUnlockedForProgress(profile.completedRooms, roomId)) {
+        return { status: 'locked' };
       }
-      if (session.status === 'completed') {
-        return { status: 'locked', mistakes: session.mistakes };
+      const existing = profile.completedRooms[roomId];
+      if (existing && existing.verified === true) {
+        const normalized = normalizeHistoricalServerProgress({ ...profile });
+        return {
+          status: 'already_finalized',
+          progress: normalized,
+          roomScore: normalized.completedRooms[roomId].bestScore,
+          pointsAwarded: 0,
+          outcome: normalized.completedRooms[roomId].outcome ?? 'solved',
+          forfeited: normalized.completedRooms[roomId].forfeited === true,
+          hintsUsed: normalized.completedRooms[roomId].hintsUsed,
+          attemptsUsed: normalized.completedRooms[roomId].evaluatedAttempts ?? 0,
+        };
       }
-      session.mistakes = Math.min(50, session.mistakes + 1);
-      this.persistCampaignSessions();
-      return { status: 'ok', mistakes: session.mistakes };
-    });
+
+      const session = sessionId ? this.campaignSessions.get(sessionId) : undefined;
+      const validSession =
+        session && session.uid === uid && session.roomId === roomId ? session : undefined;
+      const prevActive = profile.activeRoomStates?.[roomId];
+      const attemptsUsed = Math.min(
+        MAX_CAMPAIGN_ROOM_ATTEMPTS,
+        Math.max(validSession?.mistakes ?? 0, prevActive?.attemptsUsed ?? 0)
+      );
+      const hintsUsed = Math.min(
+        3,
+        Math.max(validSession?.hintsRevealed ?? 0, prevActive?.hintsRevealed ?? 0)
+      );
+      const startedAt = prevActive?.startedAt ?? validSession?.startedAt ?? nowMs;
+      const elapsedSeconds = Math.min(
+        86_400,
+        Math.max(0, Math.round((nowMs - startedAt) / 1000))
+      );
+
+      if (validSession && validSession.status !== 'completed') {
+        validSession.status = 'completed';
+        validSession.completedAt = nowMs;
+        this.persistCampaignSessions();
+      }
+
+      if (callsign && isValidCallsign(callsign)) {
+        profile.callsign = callsign.trim();
+      }
+
+      profile.completedRooms[roomId] = {
+        roomId,
+        bestScore: 0,
+        bestTimeSeconds: elapsedSeconds,
+        hintsUsed,
+        attempts: 1,
+        evaluatedAttempts: attemptsUsed,
+        outcome: 'unsuccessful',
+        firstAttemptSuccess: false,
+        forfeited: true,
+        completedAt: new Date(nowMs).toISOString(),
+        verified: true,
+      };
+      if (profile.activeRoomStates) {
+        delete profile.activeRoomStates[roomId];
+      }
+      profile.updatedAt = new Date(nowMs).toISOString();
+      this.persistUsers();
+
+      const leaderboardRank = this.publishUserToLeaderboardIfEligible(profile);
+      return {
+        status: 'ok',
+        progress: normalizeHistoricalServerProgress({ ...profile }),
+        roomScore: 0,
+        pointsAwarded: 0,
+        outcome: 'unsuccessful',
+        forfeited: true,
+        hintsUsed,
+        attemptsUsed,
+        leaderboardRank,
+      };
+    };
+
+    return this.runWithLock(`user:${uid}`, () =>
+      sessionId ? this.runWithLock(`cs:${sessionId}`, finalize) : finalize()
+    );
   }
 
   async completeVerifiedCampaignSession({
@@ -3042,19 +3394,151 @@ export class LocalAtomicStore implements PersistenceStore {
           return { status: 'locked' };
         }
 
-        if (!solutionValid) {
-          session.mistakes = Math.min(50, session.mistakes + 1);
+        const prev = profile.completedRooms[roomId];
+        const prevVerified = Boolean(prev && prev.verified === true);
+        const isReplay = Boolean(session.isReplay) || prevVerified;
+
+        if (isReplay && prevVerified) {
+          if (!solutionValid) {
+            session.mistakes = Math.min(50, session.mistakes + 1);
+            this.persistCampaignSessions();
+            return {
+              status: 'invalid_solution',
+              mistakes: session.mistakes,
+              attemptsUsed: session.mistakes,
+              attemptsRemaining: null,
+              maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              isReplay: true,
+            };
+          }
+
+          const elapsedSeconds = Math.min(
+            86_400,
+            Math.max(1, Math.round((nowMs - session.startedAt) / 1000))
+          );
+          session.status = 'completed';
+          session.completedAt = nowMs;
           this.persistCampaignSessions();
-          return { status: 'invalid_solution', mistakes: session.mistakes };
+
+          // Finalized competitive room results are strictly immutable during educational replay
+          const normalized = normalizeHistoricalServerProgress({ ...profile });
+          const lockedRecord = normalized.completedRooms[roomId];
+          return {
+            status: 'ok',
+            progress: normalized,
+            roomScore: lockedRecord.bestScore,
+            pointsAwarded: 0,
+            isReplay: true,
+            outcome: lockedRecord.outcome ?? 'solved',
+            firstAttemptSuccess: Boolean(lockedRecord.firstAttemptSuccess),
+            attemptsUsed: lockedRecord.evaluatedAttempts ?? 1,
+            attemptsRemaining: 0,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            elapsedSeconds,
+            hintsUsed: session.hintsRevealed,
+            mistakes: session.mistakes,
+            newlyUnlocked: [],
+            leaderboardRank: null,
+          };
         }
 
-        // Authoritative hintsRevealed and mistakes derived strictly server-side (untimed scoring)
-        const elapsedSeconds = Math.min(86_400, Math.max(1, Math.round((nowMs - session.startedAt) / 1000)));
-        const hintsUsed = Math.min(3, Math.max(0, session.hintsRevealed));
-        const mistakes = Math.min(50, Math.max(0, session.mistakes));
+        const prevActive = profile.activeRoomStates?.[roomId];
+        const priorFailedAttempts = Math.max(session.mistakes, prevActive?.attemptsUsed ?? 0);
+        const hintsUsed = Math.min(
+          3,
+          Math.max(session.hintsRevealed, prevActive?.hintsRevealed ?? 0)
+        );
+        const startedAt = prevActive?.startedAt ?? session.startedAt;
+        const elapsedSeconds = Math.min(
+          86_400,
+          Math.max(1, Math.round((nowMs - startedAt) / 1000))
+        );
+
+        if (!solutionValid) {
+          const nextAttempts = Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, priorFailedAttempts + 1);
+          if (nextAttempts >= MAX_CAMPAIGN_ROOM_ATTEMPTS) {
+            session.mistakes = MAX_CAMPAIGN_ROOM_ATTEMPTS;
+            session.hintsRevealed = hintsUsed;
+            session.status = 'completed';
+            session.completedAt = nowMs;
+            this.persistCampaignSessions();
+
+            if (callsign && isValidCallsign(callsign)) {
+              profile.callsign = callsign.trim();
+            }
+
+            profile.completedRooms[roomId] = {
+              roomId,
+              bestScore: 0,
+              bestTimeSeconds: elapsedSeconds,
+              hintsUsed,
+              attempts: 1,
+              evaluatedAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              outcome: 'unsuccessful',
+              firstAttemptSuccess: false,
+              forfeited: false,
+              completedAt: new Date(nowMs).toISOString(),
+              verified: true,
+            };
+            if (profile.activeRoomStates) {
+              delete profile.activeRoomStates[roomId];
+            }
+            profile.updatedAt = new Date(nowMs).toISOString();
+            this.persistUsers();
+
+            const leaderboardRank = this.publishUserToLeaderboardIfEligible(profile);
+            return {
+              status: 'finalized_unsuccessful',
+              progress: normalizeHistoricalServerProgress({ ...profile }),
+              roomScore: 0,
+              pointsAwarded: 0,
+              isReplay: false,
+              outcome: 'unsuccessful',
+              firstAttemptSuccess: false,
+              attemptsUsed: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              attemptsRemaining: 0,
+              maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              elapsedSeconds,
+              hintsUsed,
+              mistakes: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              newlyUnlocked: [],
+              leaderboardRank,
+            };
+          }
+
+          session.mistakes = nextAttempts;
+          session.hintsRevealed = hintsUsed;
+          this.persistCampaignSessions();
+
+          if (!profile.activeRoomStates) profile.activeRoomStates = {};
+          profile.activeRoomStates[roomId] = {
+            roomId,
+            attemptsUsed: nextAttempts,
+            hintsRevealed: hintsUsed,
+            startedAt,
+          };
+          profile.updatedAt = new Date(nowMs).toISOString();
+          this.persistUsers();
+
+          return {
+            status: 'invalid_solution',
+            mistakes: nextAttempts,
+            attemptsUsed: nextAttempts,
+            attemptsRemaining: MAX_CAMPAIGN_ROOM_ATTEMPTS - nextAttempts,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            isReplay: false,
+          };
+        }
+
+        // Authoritative hintsRevealed and priorFailedAttempts derived strictly server-side (untimed scoring)
+        const mistakes = Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS - 1, Math.max(0, priorFailedAttempts));
+        const evaluatedAttempts = mistakes + 1;
+        const firstAttemptSuccess = evaluatedAttempts === 1;
 
         session.status = 'completed';
         session.completedAt = nowMs;
+        session.hintsRevealed = hintsUsed;
+        session.mistakes = mistakes;
         this.persistCampaignSessions();
 
         if (callsign && isValidCallsign(callsign)) {
@@ -3067,26 +3551,22 @@ export class LocalAtomicStore implements PersistenceStore {
           mistakes,
         });
 
-        const prev = profile.completedRooms[roomId];
-        const prevVerified = Boolean(prev && prev.verified === true);
-        const pointsAwarded = prevVerified ? 0 : roomScore;
-        // Prevent replaying previously completed rooms from generating additional leaderboard points
-        profile.completedRooms[roomId] = prevVerified
-          ? {
-              ...prev,
-              roomId,
-              attempts: prev.attempts + 1,
-              verified: true,
-            }
-          : {
-              roomId,
-              bestScore: roomScore,
-              bestTimeSeconds: elapsedSeconds,
-              hintsUsed,
-              attempts: 1,
-              completedAt: new Date(nowMs).toISOString(),
-              verified: true,
-            };
+        profile.completedRooms[roomId] = {
+          roomId,
+          bestScore: roomScore,
+          bestTimeSeconds: elapsedSeconds,
+          hintsUsed,
+          attempts: 1,
+          evaluatedAttempts,
+          outcome: 'solved',
+          firstAttemptSuccess,
+          forfeited: false,
+          completedAt: new Date(nowMs).toISOString(),
+          verified: true,
+        };
+        if (profile.activeRoomStates) {
+          delete profile.activeRoomStates[roomId];
+        }
 
         const prevAch = new Set(profile.unlockedAchievements);
         const nextAch = computeServerAchievements(profile.completedRooms, profile.readIntelIds, {
@@ -3102,29 +3582,19 @@ export class LocalAtomicStore implements PersistenceStore {
         profile.updatedAt = new Date(nowMs).toISOString();
         this.persistUsers();
 
-        let leaderboardRank: number | null = null;
-        if (isValidCallsign(profile.callsign)) {
-          const summary = summarizeProgressForLeaderboard(profile);
-          if (summary.verifiedRoomsCount > 0) {
-            const { verifiedRoomsCount: _unused, ...lbFields } = summary;
-            const entry: VerifiedLeaderboardEntry = {
-              ...lbFields,
-              verified: true,
-            };
-            this.leaderboard.set(profile.uid, entry);
-            this.persistLeaderboard();
-            const sorted = sortLeaderboard(Array.from(this.leaderboard.values()));
-            const idx = sorted.findIndex((e) => e.uid === profile.uid);
-            leaderboardRank = idx >= 0 ? idx + 1 : null;
-          }
-        }
+        const leaderboardRank = this.publishUserToLeaderboardIfEligible(profile);
 
         return {
           status: 'ok',
-          progress: { ...profile },
+          progress: normalizeHistoricalServerProgress({ ...profile }),
           roomScore,
-          pointsAwarded,
-          isReplay: prevVerified,
+          pointsAwarded: roomScore,
+          isReplay: false,
+          outcome: 'solved',
+          firstAttemptSuccess,
+          attemptsUsed: evaluatedAttempts,
+          attemptsRemaining: Math.max(0, MAX_CAMPAIGN_ROOM_ATTEMPTS - evaluatedAttempts),
+          maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
           elapsedSeconds,
           hintsUsed,
           mistakes,
@@ -3136,7 +3606,8 @@ export class LocalAtomicStore implements PersistenceStore {
   }
 
   async getUserProgress(uid: string): Promise<UserServerProgress | null> {
-    return this.users.get(uid) ?? null;
+    const existing = this.users.get(uid);
+    return existing ? normalizeHistoricalServerProgress({ ...existing }) : null;
   }
 
   async markIntelRead(uid: string, intelId: string): Promise<UserServerProgress> {
@@ -3153,21 +3624,34 @@ export class LocalAtomicStore implements PersistenceStore {
         profile.updatedAt = new Date().toISOString();
         this.persistUsers();
       }
-      return { ...profile };
+      return normalizeHistoricalServerProgress({ ...profile });
     });
   }
 
   async migrateLocalProgress(params: {
     uid: string;
     callsign?: string;
-    completedRooms: Record<string, { elapsedSeconds?: number; hintsUsed: number; mistakes?: number }>;
+    completedRooms: Record<
+      string,
+      {
+        elapsedSeconds?: number;
+        hintsUsed: number;
+        mistakes?: number;
+        bestScore?: number;
+        outcome?: CampaignRoomOutcome;
+        forfeited?: boolean;
+        evaluatedAttempts?: number;
+        firstAttemptSuccess?: boolean;
+        completedAt?: string;
+      }
+    >;
     readIntelIds: string[];
   }) {
     return this.runWithLock(`user:${params.uid}`, () => {
       const profile = this.getOrCreateUser(params.uid);
       if (profile.migratedLocalAt) {
         return {
-          progress: { ...profile },
+          progress: normalizeHistoricalServerProgress({ ...profile }),
           importedRoomsCount: 0,
           skippedRoomsCount: Object.keys(params.completedRooms).length,
           alreadyMigrated: true,
@@ -3194,7 +3678,7 @@ export class LocalAtomicStore implements PersistenceStore {
 
         const rawElapsed = item.elapsedSeconds !== undefined ? Number(item.elapsedSeconds) : 1;
         const safeElapsed =
-          Number.isFinite(rawElapsed) && rawElapsed >= 1 && rawElapsed <= 86_400
+          Number.isFinite(rawElapsed) && rawElapsed >= 0 && rawElapsed <= 86_400
             ? Math.round(rawElapsed)
             : 1;
         const hints = Number(item.hintsUsed ?? 0);
@@ -3202,21 +3686,42 @@ export class LocalAtomicStore implements PersistenceStore {
 
         const safeHints = Number.isFinite(hints) ? Math.min(3, Math.max(0, Math.round(hints))) : 0;
         const safeMistakes = Number.isFinite(mistakes) ? Math.min(50, Math.max(0, Math.round(mistakes))) : 0;
-        const serverScore = calculateCampaignRoomScore({
-          roomId,
-          hintsUsed: safeHints,
-          mistakes: safeMistakes,
-        });
+        const isUnsuccessful =
+          item.outcome === 'unsuccessful' ||
+          item.forfeited === true ||
+          (typeof item.bestScore === 'number' && item.bestScore <= 0);
+        const serverScore = isUnsuccessful
+          ? 0
+          : calculateCampaignRoomScore({
+              roomId,
+              hintsUsed: safeHints,
+              mistakes: safeMistakes,
+            });
+        const parsedEvaluated =
+          typeof item.evaluatedAttempts === 'number' && Number.isFinite(item.evaluatedAttempts)
+            ? Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, Math.max(0, Math.round(item.evaluatedAttempts)))
+            : isUnsuccessful
+            ? item.forfeited
+              ? safeMistakes
+              : MAX_CAMPAIGN_ROOM_ATTEMPTS
+            : Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, safeMistakes + 1);
+        const validCompletedAt =
+          typeof item.completedAt === 'string' && !Number.isNaN(Date.parse(item.completedAt))
+            ? new Date(item.completedAt).toISOString()
+            : new Date().toISOString();
 
-        // Migrated local rooms remain unlocked for UX convenience, but explicitly unverified
-        // so they never contaminate the competitive global leaderboard.
+        // Migrated local rooms remain unverified so local storage edits never forge competitive leaderboard standing
         profile.completedRooms[roomId] = {
           roomId,
           bestScore: serverScore,
           bestTimeSeconds: safeElapsed,
           hintsUsed: safeHints,
           attempts: 1,
-          completedAt: new Date().toISOString(),
+          evaluatedAttempts: parsedEvaluated,
+          outcome: isUnsuccessful ? 'unsuccessful' : 'solved',
+          firstAttemptSuccess: !isUnsuccessful && parsedEvaluated === 1,
+          forfeited: item.forfeited === true,
+          completedAt: validCompletedAt,
           verified: false,
         };
         importedRoomsCount += 1;
@@ -3228,29 +3733,21 @@ export class LocalAtomicStore implements PersistenceStore {
         }
       }
 
-      profile.unlockedAchievements = computeServerAchievements(
-        profile.completedRooms,
-        profile.readIntelIds
+      profile.unlockedAchievements = Array.from(
+        new Set([
+          ...profile.unlockedAchievements,
+          ...computeServerAchievements(profile.completedRooms, profile.readIntelIds),
+        ])
       );
       profile.migratedLocalAt = new Date().toISOString();
       profile.updatedAt = new Date().toISOString();
       this.persistUsers();
 
       // Only publish to leaderboard if verified server-validated rooms exist
-      if (isValidCallsign(profile.callsign)) {
-        const summary = summarizeProgressForLeaderboard(profile);
-        if (summary.verifiedRoomsCount > 0) {
-          const { verifiedRoomsCount: _unused, ...lbFields } = summary;
-          this.leaderboard.set(profile.uid, {
-            ...lbFields,
-            verified: true,
-          });
-          this.persistLeaderboard();
-        }
-      }
+      this.publishUserToLeaderboardIfEligible(profile);
 
       return {
-        progress: { ...profile },
+        progress: normalizeHistoricalServerProgress({ ...profile }),
         importedRoomsCount,
         skippedRoomsCount,
         alreadyMigrated: false,
@@ -3278,18 +3775,27 @@ export class LocalAtomicStore implements PersistenceStore {
       }
       this.persistLeaderboard();
 
-      const sorted = sortLeaderboard(Array.from(this.leaderboard.values())).slice(0, 100);
-      const idx = sorted.findIndex((e) => e.uid === uid);
+      const allSorted = sortLeaderboard(Array.from(this.leaderboard.values()));
+      const idx = allSorted.findIndex((e) => e.uid === uid);
       return {
-        entries: sorted,
+        entries: allSorted.slice(0, 100),
         rank: idx >= 0 ? idx + 1 : null,
-        progress: { ...profile },
+        progress: normalizeHistoricalServerProgress({ ...profile }),
       };
     });
   }
 
   async getLeaderboard(limit = 100): Promise<VerifiedLeaderboardEntry[]> {
     return sortLeaderboard(Array.from(this.leaderboard.values())).slice(0, limit);
+  }
+
+  async getLeaderboardRank(uid: string): Promise<{ rank: number | null; totalRankedPlayers: number }> {
+    const allSorted = sortLeaderboard(Array.from(this.leaderboard.values()));
+    const idx = allSorted.findIndex((e) => e.uid === uid);
+    return {
+      rank: idx >= 0 ? idx + 1 : null,
+      totalRankedPlayers: allSorted.length,
+    };
   }
 
   async cleanupExpiredRecords(
@@ -4565,14 +5071,20 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       if (!isRoomUnlockedForProgress(completed, roomId)) {
         return { status: 'locked' };
       }
+      const existingRecord = completed[roomId];
+      const isReplay = Boolean(existingRecord && existingRecord.verified === true);
+      const activeState = !isReplay ? profile?.activeRoomStates?.[roomId] : undefined;
       const session: CampaignSession = {
         sessionId: crypto.randomUUID(),
         uid,
         roomId,
-        startedAt: nowMs,
+        startedAt: activeState?.startedAt ?? nowMs,
         expiresAt: nowMs + sessionTtlMs,
-        hintsRevealed: 0,
-        mistakes: 0,
+        hintsRevealed: isReplay ? 0 : Math.min(3, Math.max(0, activeState?.hintsRevealed ?? 0)),
+        mistakes: isReplay
+          ? 0
+          : Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, Math.max(0, activeState?.attemptsUsed ?? 0)),
+        isReplay,
         status: 'active',
         completedAt: null,
       };
@@ -4580,12 +5092,20 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ...session,
         expiresAtTimestamp: new Date(session.expiresAt),
       });
-      return { status: 'ok', session };
+      return {
+        status: 'ok',
+        session,
+        isReplay,
+        finalizedRecord:
+          isReplay && profile ? normalizeHistoricalServerProgress(profile).completedRooms[roomId] : null,
+        maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+      };
     },
     async revealCampaignHint(sessionId, uid, nowMs = Date.now()) {
       const ref = db.collection('campaignSessions').doc(sessionId);
+      const userRef = db.collection('userCampaignProgress').doc(uid);
       return db.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
+        const [snap, userSnap] = await Promise.all([tx.get(ref), tx.get(userRef)]);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as CampaignSession;
         if (session.uid !== uid) return { status: 'forbidden' };
@@ -4596,18 +5116,57 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (session.status === 'completed') {
           return { status: 'locked', hintsRevealed: session.hintsRevealed };
         }
-        if (session.hintsRevealed >= 3) {
+        const profile: UserServerProgress = userSnap.exists
+          ? (userSnap.data() as UserServerProgress)
+          : {
+              uid,
+              callsign: '',
+              completedRooms: {},
+              unlockedAchievements: [],
+              readIntelIds: [],
+              migratedLocalAt: null,
+              updatedAt: new Date(nowMs).toISOString(),
+            };
+        const isReplay =
+          Boolean(session.isReplay) ||
+          Boolean(profile.completedRooms[session.roomId]?.verified === true);
+        const currentHints = isReplay
+          ? session.hintsRevealed ?? 0
+          : Math.max(
+              session.hintsRevealed ?? 0,
+              profile.activeRoomStates?.[session.roomId]?.hintsRevealed ?? 0
+            );
+        if (currentHints >= 3) {
+          tx.update(ref, { hintsRevealed: 3 });
           return { status: 'all_revealed', hintsRevealed: 3 };
         }
-        const nextHints = session.hintsRevealed + 1;
+        const nextHints = currentHints + 1;
         tx.update(ref, { hintsRevealed: nextHints });
+        if (!isReplay) {
+          const activeRoomStates = { ...(profile.activeRoomStates ?? {}) };
+          const prevActive = activeRoomStates[session.roomId];
+          activeRoomStates[session.roomId] = {
+            roomId: session.roomId,
+            attemptsUsed: Math.max(session.mistakes ?? 0, prevActive?.attemptsUsed ?? 0),
+            hintsRevealed: nextHints,
+            startedAt: prevActive?.startedAt ?? session.startedAt,
+          };
+          tx.set(userRef, {
+            ...profile,
+            activeRoomStates,
+            updatedAt: new Date(nowMs).toISOString(),
+          });
+        }
         return { status: 'ok', hintsRevealed: nextHints };
       });
     },
     async recordCampaignMistake(sessionId, uid, nowMs = Date.now()) {
       const ref = db.collection('campaignSessions').doc(sessionId);
-      return db.runTransaction(async (tx) => {
-        const snap = await tx.get(ref);
+      const userRef = db.collection('userCampaignProgress').doc(uid);
+      const lbRef = db.collection('leaderboard').doc(uid);
+
+      const txResult = await db.runTransaction(async (tx): Promise<CampaignMistakeResult> => {
+        const [snap, userSnap] = await Promise.all([tx.get(ref), tx.get(userRef)]);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as CampaignSession;
         if (session.uid !== uid) return { status: 'forbidden' };
@@ -4618,10 +5177,255 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (session.status === 'completed') {
           return { status: 'locked', mistakes: session.mistakes };
         }
-        const nextMistakes = Math.min(50, (session.mistakes ?? 0) + 1);
-        tx.update(ref, { mistakes: nextMistakes });
-        return { status: 'ok', mistakes: nextMistakes };
+
+        const profile: UserServerProgress = userSnap.exists
+          ? (userSnap.data() as UserServerProgress)
+          : {
+              uid,
+              callsign: '',
+              completedRooms: {},
+              unlockedAchievements: [],
+              readIntelIds: [],
+              migratedLocalAt: null,
+              updatedAt: new Date(nowMs).toISOString(),
+            };
+        const roomId = session.roomId;
+        const isReplay =
+          Boolean(session.isReplay) ||
+          Boolean(profile.completedRooms[roomId]?.verified === true);
+        if (isReplay) {
+          const nextMistakes = Math.min(50, (session.mistakes ?? 0) + 1);
+          tx.update(ref, { mistakes: nextMistakes });
+          return {
+            status: 'ok',
+            mistakes: nextMistakes,
+            attemptsUsed: nextMistakes,
+            attemptsRemaining: null,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            isReplay: true,
+          };
+        }
+
+        const prevActive = profile.activeRoomStates?.[roomId];
+        const priorAttempts = Math.max(session.mistakes ?? 0, prevActive?.attemptsUsed ?? 0);
+        const hintsUsed = Math.min(
+          3,
+          Math.max(session.hintsRevealed ?? 0, prevActive?.hintsRevealed ?? 0)
+        );
+        const nextAttempts = Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, priorAttempts + 1);
+
+        if (nextAttempts >= MAX_CAMPAIGN_ROOM_ATTEMPTS) {
+          const startedAt = prevActive?.startedAt ?? session.startedAt;
+          const elapsedSeconds = Math.min(
+            86_400,
+            Math.max(1, Math.round((nowMs - startedAt) / 1000))
+          );
+          tx.update(ref, {
+            mistakes: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            hintsRevealed: hintsUsed,
+            status: 'completed',
+            completedAt: nowMs,
+          });
+          const activeRoomStates = { ...(profile.activeRoomStates ?? {}) };
+          delete activeRoomStates[roomId];
+          profile.completedRooms = {
+            ...profile.completedRooms,
+            [roomId]: {
+              roomId,
+              bestScore: 0,
+              bestTimeSeconds: elapsedSeconds,
+              hintsUsed,
+              attempts: 1,
+              evaluatedAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              outcome: 'unsuccessful',
+              firstAttemptSuccess: false,
+              forfeited: false,
+              completedAt: new Date(nowMs).toISOString(),
+              verified: true,
+            },
+          };
+          profile.activeRoomStates = activeRoomStates;
+          profile.updatedAt = new Date(nowMs).toISOString();
+          tx.set(userRef, profile);
+
+          if (isValidCallsign(profile.callsign)) {
+            const summary = summarizeProgressForLeaderboard(profile);
+            if (summary.verifiedRoomsCount > 0) {
+              const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+              tx.set(lbRef, { ...lbFields, verified: true });
+            }
+          }
+
+          return {
+            status: 'finalized_unsuccessful',
+            mistakes: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            attemptsUsed: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            attemptsRemaining: 0,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            isReplay: false,
+            hintsUsed,
+            progress: normalizeHistoricalServerProgress(profile),
+          };
+        }
+
+        tx.update(ref, { mistakes: nextAttempts, hintsRevealed: hintsUsed });
+        const activeRoomStates = { ...(profile.activeRoomStates ?? {}) };
+        activeRoomStates[roomId] = {
+          roomId,
+          attemptsUsed: nextAttempts,
+          hintsRevealed: hintsUsed,
+          startedAt: prevActive?.startedAt ?? session.startedAt,
+        };
+        profile.activeRoomStates = activeRoomStates;
+        profile.updatedAt = new Date(nowMs).toISOString();
+        tx.set(userRef, profile);
+
+        return {
+          status: 'ok',
+          mistakes: nextAttempts,
+          attemptsUsed: nextAttempts,
+          attemptsRemaining: MAX_CAMPAIGN_ROOM_ATTEMPTS - nextAttempts,
+          maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          isReplay: false,
+          hintsUsed,
+        };
       });
+
+      if (
+        txResult.status !== 'finalized_unsuccessful' ||
+        !txResult.progress ||
+        !isValidCallsign(txResult.progress.callsign)
+      ) {
+        return txResult;
+      }
+      const { rank } = await firestoreStore.getLeaderboardRank(uid);
+      return { ...txResult, leaderboardRank: rank };
+    },
+    async forfeitCampaignRoom({
+      uid,
+      roomId,
+      sessionId,
+      callsign,
+      nowMs = Date.now(),
+    }) {
+      if (!CAMPAIGN_ROOM_SPECS[roomId]) {
+        return { status: 'invalid_room' };
+      }
+      const userRef = db.collection('userCampaignProgress').doc(uid);
+      const lbRef = db.collection('leaderboard').doc(uid);
+      const sessionRef = sessionId ? db.collection('campaignSessions').doc(sessionId) : null;
+
+      const txResult = await db.runTransaction(async (tx): Promise<ForfeitCampaignRoomResult> => {
+        const [userSnap, sessionSnap] = await Promise.all([
+          tx.get(userRef),
+          sessionRef ? tx.get(sessionRef) : Promise.resolve(null),
+        ]);
+        const profile: UserServerProgress = userSnap.exists
+          ? (userSnap.data() as UserServerProgress)
+          : {
+              uid,
+              callsign: '',
+              completedRooms: {},
+              unlockedAchievements: [],
+              readIntelIds: [],
+              migratedLocalAt: null,
+              updatedAt: new Date(nowMs).toISOString(),
+            };
+        if (!isRoomUnlockedForProgress(profile.completedRooms, roomId)) {
+          return { status: 'locked' };
+        }
+        const existing = profile.completedRooms[roomId];
+        if (existing && existing.verified === true) {
+          const normalized = normalizeHistoricalServerProgress(profile);
+          return {
+            status: 'already_finalized',
+            progress: normalized,
+            roomScore: normalized.completedRooms[roomId].bestScore,
+            pointsAwarded: 0,
+            outcome: normalized.completedRooms[roomId].outcome ?? 'solved',
+            forfeited: normalized.completedRooms[roomId].forfeited === true,
+            hintsUsed: normalized.completedRooms[roomId].hintsUsed,
+            attemptsUsed: normalized.completedRooms[roomId].evaluatedAttempts ?? 0,
+          };
+        }
+
+        const session =
+          sessionSnap && sessionSnap.exists ? (sessionSnap.data() as CampaignSession) : undefined;
+        const validSession =
+          session && session.uid === uid && session.roomId === roomId ? session : undefined;
+        const prevActive = profile.activeRoomStates?.[roomId];
+        const attemptsUsed = Math.min(
+          MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          Math.max(validSession?.mistakes ?? 0, prevActive?.attemptsUsed ?? 0)
+        );
+        const hintsUsed = Math.min(
+          3,
+          Math.max(validSession?.hintsRevealed ?? 0, prevActive?.hintsRevealed ?? 0)
+        );
+        const startedAt = prevActive?.startedAt ?? validSession?.startedAt ?? nowMs;
+        const elapsedSeconds = Math.min(
+          86_400,
+          Math.max(0, Math.round((nowMs - startedAt) / 1000))
+        );
+
+        if (sessionRef && validSession && validSession.status !== 'completed') {
+          tx.update(sessionRef, { status: 'completed', completedAt: nowMs });
+        }
+        if (callsign && isValidCallsign(callsign)) {
+          profile.callsign = callsign.trim();
+        }
+
+        const activeRoomStates = { ...(profile.activeRoomStates ?? {}) };
+        delete activeRoomStates[roomId];
+        profile.completedRooms = {
+          ...profile.completedRooms,
+          [roomId]: {
+            roomId,
+            bestScore: 0,
+            bestTimeSeconds: elapsedSeconds,
+            hintsUsed,
+            attempts: 1,
+            evaluatedAttempts: attemptsUsed,
+            outcome: 'unsuccessful',
+            firstAttemptSuccess: false,
+            forfeited: true,
+            completedAt: new Date(nowMs).toISOString(),
+            verified: true,
+          },
+        };
+        profile.activeRoomStates = activeRoomStates;
+        profile.updatedAt = new Date(nowMs).toISOString();
+        tx.set(userRef, profile);
+
+        if (isValidCallsign(profile.callsign)) {
+          const summary = summarizeProgressForLeaderboard(profile);
+          if (summary.verifiedRoomsCount > 0) {
+            const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+            tx.set(lbRef, { ...lbFields, verified: true });
+          }
+        }
+
+        return {
+          status: 'ok',
+          progress: normalizeHistoricalServerProgress(profile),
+          roomScore: 0,
+          pointsAwarded: 0,
+          outcome: 'unsuccessful',
+          forfeited: true,
+          hintsUsed,
+          attemptsUsed,
+        };
+      });
+
+      if (
+        txResult.status !== 'ok' ||
+        !txResult.progress ||
+        !isValidCallsign(txResult.progress.callsign)
+      ) {
+        return txResult;
+      }
+      const { rank } = await firestoreStore.getLeaderboardRank(uid);
+      return { ...txResult, leaderboardRank: rank };
     },
     async completeVerifiedCampaignSession({
       uid,
@@ -4663,17 +5467,152 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           return { status: 'locked' };
         }
 
-        if (!solutionValid) {
-          const nextMistakes = Math.min(50, (session.mistakes ?? 0) + 1);
-          tx.update(sessionRef, { mistakes: nextMistakes });
-          return { status: 'invalid_solution', mistakes: nextMistakes };
+        const prev = profile.completedRooms[roomId];
+        const prevVerified = Boolean(prev && prev.verified === true);
+        const isReplay = Boolean(session.isReplay) || prevVerified;
+
+        if (isReplay && prevVerified) {
+          if (!solutionValid) {
+            const nextMistakes = Math.min(50, (session.mistakes ?? 0) + 1);
+            tx.update(sessionRef, { mistakes: nextMistakes });
+            return {
+              status: 'invalid_solution',
+              mistakes: nextMistakes,
+              attemptsUsed: nextMistakes,
+              attemptsRemaining: null,
+              maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              isReplay: true,
+            };
+          }
+
+          const elapsedSeconds = Math.min(
+            86_400,
+            Math.max(1, Math.round((nowMs - session.startedAt) / 1000))
+          );
+          tx.update(sessionRef, { status: 'completed', completedAt: nowMs });
+          const normalized = normalizeHistoricalServerProgress(profile);
+          const lockedRecord = normalized.completedRooms[roomId];
+          return {
+            status: 'ok',
+            progress: normalized,
+            roomScore: lockedRecord.bestScore,
+            pointsAwarded: 0,
+            isReplay: true,
+            outcome: lockedRecord.outcome ?? 'solved',
+            firstAttemptSuccess: Boolean(lockedRecord.firstAttemptSuccess),
+            attemptsUsed: lockedRecord.evaluatedAttempts ?? 1,
+            attemptsRemaining: 0,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            elapsedSeconds,
+            hintsUsed: session.hintsRevealed ?? 0,
+            mistakes: session.mistakes ?? 0,
+            newlyUnlocked: [],
+          };
         }
 
-        const elapsedSeconds = Math.min(86_400, Math.max(1, Math.round((nowMs - session.startedAt) / 1000)));
-        const hintsUsed = Math.min(3, Math.max(0, session.hintsRevealed ?? 0));
-        const mistakes = Math.min(50, Math.max(0, session.mistakes ?? 0));
+        const prevActive = profile.activeRoomStates?.[roomId];
+        const priorFailedAttempts = Math.max(session.mistakes ?? 0, prevActive?.attemptsUsed ?? 0);
+        const hintsUsed = Math.min(
+          3,
+          Math.max(session.hintsRevealed ?? 0, prevActive?.hintsRevealed ?? 0)
+        );
+        const startedAt = prevActive?.startedAt ?? session.startedAt;
+        const elapsedSeconds = Math.min(
+          86_400,
+          Math.max(1, Math.round((nowMs - startedAt) / 1000))
+        );
 
-        tx.update(sessionRef, { status: 'completed', completedAt: nowMs });
+        if (!solutionValid) {
+          const nextAttempts = Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, priorFailedAttempts + 1);
+          if (nextAttempts >= MAX_CAMPAIGN_ROOM_ATTEMPTS) {
+            tx.update(sessionRef, {
+              mistakes: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              hintsRevealed: hintsUsed,
+              status: 'completed',
+              completedAt: nowMs,
+            });
+            if (callsign && isValidCallsign(callsign)) {
+              profile.callsign = callsign.trim();
+            }
+            const activeRoomStates = { ...(profile.activeRoomStates ?? {}) };
+            delete activeRoomStates[roomId];
+            profile.completedRooms = {
+              ...profile.completedRooms,
+              [roomId]: {
+                roomId,
+                bestScore: 0,
+                bestTimeSeconds: elapsedSeconds,
+                hintsUsed,
+                attempts: 1,
+                evaluatedAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+                outcome: 'unsuccessful',
+                firstAttemptSuccess: false,
+                forfeited: false,
+                completedAt: new Date(nowMs).toISOString(),
+                verified: true,
+              },
+            };
+            profile.activeRoomStates = activeRoomStates;
+            profile.updatedAt = new Date(nowMs).toISOString();
+            tx.set(userRef, profile);
+
+            if (isValidCallsign(profile.callsign)) {
+              const summary = summarizeProgressForLeaderboard(profile);
+              if (summary.verifiedRoomsCount > 0) {
+                const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+                tx.set(lbRef, { ...lbFields, verified: true });
+              }
+            }
+
+            return {
+              status: 'finalized_unsuccessful',
+              progress: normalizeHistoricalServerProgress(profile),
+              roomScore: 0,
+              pointsAwarded: 0,
+              isReplay: false,
+              outcome: 'unsuccessful',
+              firstAttemptSuccess: false,
+              attemptsUsed: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              attemptsRemaining: 0,
+              maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              elapsedSeconds,
+              hintsUsed,
+              mistakes: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+              newlyUnlocked: [],
+            };
+          }
+
+          tx.update(sessionRef, { mistakes: nextAttempts, hintsRevealed: hintsUsed });
+          const activeRoomStates = { ...(profile.activeRoomStates ?? {}) };
+          activeRoomStates[roomId] = {
+            roomId,
+            attemptsUsed: nextAttempts,
+            hintsRevealed: hintsUsed,
+            startedAt,
+          };
+          profile.activeRoomStates = activeRoomStates;
+          profile.updatedAt = new Date(nowMs).toISOString();
+          tx.set(userRef, profile);
+          return {
+            status: 'invalid_solution',
+            mistakes: nextAttempts,
+            attemptsUsed: nextAttempts,
+            attemptsRemaining: MAX_CAMPAIGN_ROOM_ATTEMPTS - nextAttempts,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            isReplay: false,
+          };
+        }
+
+        const mistakes = Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS - 1, Math.max(0, priorFailedAttempts));
+        const evaluatedAttempts = mistakes + 1;
+        const firstAttemptSuccess = evaluatedAttempts === 1;
+
+        tx.update(sessionRef, {
+          status: 'completed',
+          completedAt: nowMs,
+          hintsRevealed: hintsUsed,
+          mistakes,
+        });
 
         if (callsign && isValidCallsign(callsign)) {
           profile.callsign = callsign.trim();
@@ -4683,26 +5622,25 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           hintsUsed,
           mistakes,
         });
-        const prev = profile.completedRooms[roomId];
-        const prevVerified = Boolean(prev && prev.verified === true);
-        const pointsAwarded = prevVerified ? 0 : roomScore;
-        // Prevent replaying previously completed rooms from generating additional leaderboard points
-        profile.completedRooms[roomId] = prevVerified
-          ? {
-              ...prev,
-              roomId,
-              attempts: prev.attempts + 1,
-              verified: true,
-            }
-          : {
-              roomId,
-              bestScore: roomScore,
-              bestTimeSeconds: elapsedSeconds,
-              hintsUsed,
-              attempts: 1,
-              completedAt: new Date(nowMs).toISOString(),
-              verified: true,
-            };
+        const activeRoomStates = { ...(profile.activeRoomStates ?? {}) };
+        delete activeRoomStates[roomId];
+        profile.completedRooms = {
+          ...profile.completedRooms,
+          [roomId]: {
+            roomId,
+            bestScore: roomScore,
+            bestTimeSeconds: elapsedSeconds,
+            hintsUsed,
+            attempts: 1,
+            evaluatedAttempts,
+            outcome: 'solved',
+            firstAttemptSuccess,
+            forfeited: false,
+            completedAt: new Date(nowMs).toISOString(),
+            verified: true,
+          },
+        };
+        profile.activeRoomStates = activeRoomStates;
         const prevAch = new Set(profile.unlockedAchievements);
         const nextAch = computeServerAchievements(profile.completedRooms, profile.readIntelIds, {
           roomId,
@@ -4726,10 +5664,15 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
 
         return {
           status: 'ok',
-          progress: profile,
+          progress: normalizeHistoricalServerProgress(profile),
           roomScore,
-          pointsAwarded,
-          isReplay: prevVerified,
+          pointsAwarded: roomScore,
+          isReplay: false,
+          outcome: 'solved',
+          firstAttemptSuccess,
+          attemptsUsed: evaluatedAttempts,
+          attemptsRemaining: Math.max(0, MAX_CAMPAIGN_ROOM_ATTEMPTS - evaluatedAttempts),
+          maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
           elapsedSeconds,
           hintsUsed,
           mistakes,
@@ -4737,16 +5680,19 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         };
       });
 
-      if (txResult.status !== 'ok' || !txResult.progress || !isValidCallsign(txResult.progress.callsign)) {
+      if (
+        (txResult.status !== 'ok' && txResult.status !== 'finalized_unsuccessful') ||
+        !txResult.progress ||
+        !isValidCallsign(txResult.progress.callsign)
+      ) {
         return txResult;
       }
-      const entries = await firestoreStore.getLeaderboard(100);
-      const idx = entries.findIndex((e) => e.uid === uid);
-      return { ...txResult, leaderboardRank: idx >= 0 ? idx + 1 : null };
+      const { rank } = await firestoreStore.getLeaderboardRank(uid);
+      return { ...txResult, leaderboardRank: rank };
     },
     async getUserProgress(uid) {
       const snap = await db.collection('userCampaignProgress').doc(uid).get();
-      return snap.exists ? (snap.data() as UserServerProgress) : null;
+      return snap.exists ? normalizeHistoricalServerProgress(snap.data() as UserServerProgress) : null;
     },
     async markIntelRead(uid, intelId) {
       const ref = db.collection('userCampaignProgress').doc(uid);
@@ -4774,7 +5720,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           profile.updatedAt = new Date().toISOString();
           tx.set(ref, profile);
         }
-        return profile;
+        return normalizeHistoricalServerProgress(profile);
       });
     },
     async migrateLocalProgress(params) {
@@ -4795,7 +5741,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             };
         if (profile.migratedLocalAt) {
           return {
-            progress: profile,
+            progress: normalizeHistoricalServerProgress(profile),
             importedRoomsCount: 0,
             skippedRoomsCount: Object.keys(params.completedRooms).length,
             alreadyMigrated: true,
@@ -4814,24 +5760,46 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           }
           const rawElapsed = item.elapsedSeconds !== undefined ? Number(item.elapsedSeconds) : 1;
           const safeElapsed =
-            Number.isFinite(rawElapsed) && rawElapsed >= 1 && rawElapsed <= 86_400
+            Number.isFinite(rawElapsed) && rawElapsed >= 0 && rawElapsed <= 86_400
               ? Math.round(rawElapsed)
               : 1;
           const hints = Number(item.hintsUsed ?? 0);
           const mistakes = Number(item.mistakes ?? 0);
           const safeHints = Number.isFinite(hints) ? Math.min(3, Math.max(0, Math.round(hints))) : 0;
           const safeMistakes = Number.isFinite(mistakes) ? Math.min(50, Math.max(0, Math.round(mistakes))) : 0;
+          const isUnsuccessful =
+            item.outcome === 'unsuccessful' ||
+            item.forfeited === true ||
+            (typeof item.bestScore === 'number' && item.bestScore <= 0);
+          const parsedEvaluated =
+            typeof item.evaluatedAttempts === 'number' && Number.isFinite(item.evaluatedAttempts)
+              ? Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, Math.max(0, Math.round(item.evaluatedAttempts)))
+              : isUnsuccessful
+              ? item.forfeited
+                ? safeMistakes
+                : MAX_CAMPAIGN_ROOM_ATTEMPTS
+              : Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, safeMistakes + 1);
+          const validCompletedAt =
+            typeof item.completedAt === 'string' && !Number.isNaN(Date.parse(item.completedAt))
+              ? new Date(item.completedAt).toISOString()
+              : new Date().toISOString();
           profile.completedRooms[roomId] = {
             roomId,
-            bestScore: calculateCampaignRoomScore({
-              roomId,
-              hintsUsed: safeHints,
-              mistakes: safeMistakes,
-            }),
+            bestScore: isUnsuccessful
+              ? 0
+              : calculateCampaignRoomScore({
+                  roomId,
+                  hintsUsed: safeHints,
+                  mistakes: safeMistakes,
+                }),
             bestTimeSeconds: safeElapsed,
             hintsUsed: safeHints,
             attempts: 1,
-            completedAt: new Date().toISOString(),
+            evaluatedAttempts: parsedEvaluated,
+            outcome: isUnsuccessful ? 'unsuccessful' : 'solved',
+            firstAttemptSuccess: !isUnsuccessful && parsedEvaluated === 1,
+            forfeited: item.forfeited === true,
+            completedAt: validCompletedAt,
             verified: false,
           };
           importedRoomsCount += 1;
@@ -4841,7 +5809,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             profile.readIntelIds.push(intelId);
           }
         }
-        profile.unlockedAchievements = computeServerAchievements(profile.completedRooms, profile.readIntelIds);
+        profile.unlockedAchievements = Array.from(
+          new Set([
+            ...profile.unlockedAchievements,
+            ...computeServerAchievements(profile.completedRooms, profile.readIntelIds),
+          ])
+        );
         profile.migratedLocalAt = new Date().toISOString();
         profile.updatedAt = new Date().toISOString();
         tx.set(userRef, profile);
@@ -4852,7 +5825,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             tx.set(lbRef, { ...lbFields, verified: true });
           }
         }
-        return { progress: profile, importedRoomsCount, skippedRoomsCount, alreadyMigrated: false };
+        return {
+          progress: normalizeHistoricalServerProgress(profile),
+          importedRoomsCount,
+          skippedRoomsCount,
+          alreadyMigrated: false,
+        };
       });
     },
     async updateCallsignAndPublish(uid, callsign) {
@@ -4883,9 +5861,15 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         }
         return current;
       });
-      const entries = await firestoreStore.getLeaderboard(100);
-      const idx = entries.findIndex((e) => e.uid === uid);
-      return { entries, rank: idx >= 0 ? idx + 1 : null, progress: profile };
+      const [entries, rankInfo] = await Promise.all([
+        firestoreStore.getLeaderboard(100),
+        firestoreStore.getLeaderboardRank(uid),
+      ]);
+      return {
+        entries,
+        rank: rankInfo.rank,
+        progress: normalizeHistoricalServerProgress(profile),
+      };
     },
     async getLeaderboard(limit = 100) {
       try {
@@ -4901,6 +5885,14 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         const snap = await db.collection('leaderboard').limit(Math.max(limit, 500)).get();
         return sortLeaderboard(snap.docs.map((d) => d.data() as VerifiedLeaderboardEntry)).slice(0, limit);
       }
+    },
+    async getLeaderboardRank(uid: string) {
+      const entries = await firestoreStore.getLeaderboard(500);
+      const idx = entries.findIndex((e) => e.uid === uid);
+      return {
+        rank: idx >= 0 ? idx + 1 : null,
+        totalRankedPlayers: entries.length,
+      };
     },
     async cleanupExpiredRecords(options = {}) {
       const now = options.nowMs ?? Date.now();

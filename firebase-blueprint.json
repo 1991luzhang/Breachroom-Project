@@ -90,7 +90,7 @@
     },
     "RoomCompletion": {
       "title": "RoomCompletion",
-      "description": "Per-room campaign completion record stored under users/{userId}/rooms/{roomId}.",
+      "description": "Immutable per-room finalized campaign outcome stored under users/{userId}/rooms/{roomId}.",
       "type": "object",
       "properties": {
         "uid": {
@@ -113,6 +113,19 @@
         },
         "attempts": {
           "type": "integer"
+        },
+        "evaluatedAttempts": {
+          "type": "integer"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": ["solved", "unsuccessful"]
+        },
+        "firstAttemptSuccess": {
+          "type": "boolean"
+        },
+        "forfeited": {
+          "type": "boolean"
         },
         "completedAt": {
           "type": "string",
@@ -200,6 +213,9 @@
         "callsign": { "type": "string", "minLength": 2, "maxLength": 24, "pattern": "^[a-zA-Z0-9 _.-]{2,24}$" },
         "score": { "type": "integer" },
         "roomsCleared": { "type": "integer" },
+        "roomsCompleted": { "type": "integer" },
+        "unsuccessfulRooms": { "type": "integer" },
+        "firstAttemptSolves": { "type": "integer" },
         "totalTimeSeconds": { "type": "integer" },
         "hintsUsed": { "type": "integer" },
         "achievementsUnlocked": { "type": "integer" },

@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import { Type } from '@google/genai';
 import type { ChallengeDifficulty } from './entitlements';
 import {
@@ -1972,6 +1973,141 @@ export function mergeTargetedCorrectionPatch<
   };
 }
 
+const LABELED_DIGEST_SCAN_REGEX =
+  /(?<![a-zA-Z0-9])(sha-?256|sha-?1|md5)(?:\([^)\n]{1,80}\))?["']?\s*[:=]\s*["']?([0-9a-fA-F]{8,128})(\.\.\.|…)?/gi;
+
+const NON_CONTENT_METADATA_KEYS = new Set([
+  'id',
+  'evidenceId',
+  'evidenceRefs',
+  'evidenceIds',
+  'correlatesWithIds',
+  'incidentId',
+  'formatHint',
+  'severity',
+  'difficulty',
+  'domain',
+  'timezone',
+  'type',
+  'from',
+  'to',
+]);
+
+export function expandDeterministicDigestHex(
+  algo: 'sha256' | 'sha1' | 'md5',
+  rawHex: string
+): string {
+  const targetLen = algo === 'sha256' ? 64 : algo === 'sha1' ? 40 : 32;
+  if (rawHex.length === targetLen) return rawHex;
+  if (rawHex.length > targetLen) return rawHex.slice(0, targetLen);
+  const isUpper = /[A-F]/.test(rawHex) && !/[a-f]/.test(rawHex);
+  const seed = `${algo}:${rawHex.toLowerCase()}`;
+  const padA = crypto.createHash('sha256').update(seed).digest('hex');
+  const padB = crypto.createHash('sha256').update(`${seed}:2`).digest('hex');
+  const pad = isUpper ? (padA + padB).toUpperCase() : padA + padB;
+  return (rawHex + pad).slice(0, targetLen);
+}
+
+function collectInvalidLabeledDigests(
+  node: unknown,
+  replacements: Map<string, string>,
+  parentKey?: string
+): void {
+  if (parentKey && NON_CONTENT_METADATA_KEYS.has(parentKey)) return;
+  if (typeof node === 'string') {
+    LABELED_DIGEST_SCAN_REGEX.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = LABELED_DIGEST_SCAN_REGEX.exec(node)) !== null) {
+      const [, rawAlgo, hexVal, ellipsis] = match;
+      if (ellipsis) continue;
+      const algoNorm = rawAlgo.toLowerCase().replace(/-/g, '') as 'sha256' | 'sha1' | 'md5';
+      const targetLen = algoNorm === 'sha256' ? 64 : algoNorm === 'sha1' ? 40 : 32;
+      if (hexVal.length !== targetLen && !replacements.has(hexVal)) {
+        replacements.set(hexVal, expandDeterministicDigestHex(algoNorm, hexVal));
+      }
+    }
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectInvalidLabeledDigests(item, replacements, parentKey);
+    }
+    return;
+  }
+  if (node && typeof node === 'object') {
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      collectInvalidLabeledDigests(v, replacements, k);
+    }
+  }
+}
+
+function applyDigestReplacements<T>(
+  node: T,
+  orderedPairs: Array<{ regex: RegExp; fullHex: string }>,
+  parentKey?: string
+): T {
+  if (parentKey && NON_CONTENT_METADATA_KEYS.has(parentKey)) return node;
+  if (typeof node === 'string') {
+    let next: string = node;
+    for (const { regex, fullHex } of orderedPairs) {
+      next = next.replace(regex, fullHex);
+    }
+    return next as unknown as T;
+  }
+  if (Array.isArray(node)) {
+    return node.map((item) => applyDigestReplacements(item, orderedPairs, parentKey)) as unknown as T;
+  }
+  if (node && typeof node === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(node as Record<string, unknown>)) {
+      out[k] = applyDigestReplacements(v, orderedPairs, k);
+    }
+    return out as T;
+  }
+  return node;
+}
+
+/**
+ * Deterministically canonicalizes any abbreviated or mis-sized cryptographic digests
+ * explicitly labeled as SHA-256, SHA-1, or MD5 (when omitted trailing "..." ellipsis)
+ * consistently across both candidate scenario fields and canonical blueprint fields.
+ */
+export function canonicalizeLabeledDigestsInScenario<T>(
+  candidate: T,
+  canonical?: CanonicalScenario | null
+): { candidate: T; canonical?: CanonicalScenario | null; replacedCount: number } {
+  const replacements = new Map<string, string>();
+  if (canonical) {
+    collectInvalidLabeledDigests(canonical, replacements);
+  }
+  collectInvalidLabeledDigests(candidate, replacements);
+
+  if (replacements.size === 0) {
+    return { candidate, canonical, replacedCount: 0 };
+  }
+
+  const orderedPairs = Array.from(replacements.entries())
+    .sort((a, b) => b[0].length - a[0].length)
+    .map(([shortHex, fullHex]) => {
+      const escaped = shortHex.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      return {
+        regex: new RegExp(`(?<![0-9a-fA-F])${escaped}(?![0-9a-fA-F]|\\.\\.\\.|…)`, 'g'),
+        fullHex,
+      };
+    });
+
+  const nextCandidate = applyDigestReplacements(candidate, orderedPairs);
+  const nextCanonical = canonical
+    ? applyDigestReplacements(canonical, orderedPairs)
+    : canonical;
+
+  return {
+    candidate: nextCandidate,
+    canonical: nextCanonical,
+    replacedCount: replacements.size,
+  };
+}
+
 // ============================================================================
 // Stage Schemas & Prompt Builders
 // ============================================================================
@@ -2438,6 +2574,7 @@ export function buildStage1DesignPrompt(params: {
     `- Specify exact vendor platforms/versions (e.g., Cisco IOS-XE 17.9, Cisco ASA 9.18, Juniper Junos 22.4, Linux nftables/Ubuntu 24.04, PAN-OS 11.1, Kubernetes 1.30, AWS IAM/VPC).`,
     `- Use ONLY RFC 5737 public IPs (192.0.2.x, 198.51.100.x, 203.0.113.x), RFC 1918 private IPs, RFC 6598 (100.64.0.0/10), or 169.254.0.0/16, and fictional domains (.internal, .corp, .example).`,
     `- Every incidentTimeline timestamp MUST be valid ISO-8601 UTC in strict chronological order (3-6 events).`,
+    `- Any cryptographic hash labeled SHA-256, SHA-1, or MD5 MUST use exact valid hex length (64, 40, or 32 hex chars) or append "..." when abbreviated (e.g., sha256: 7a8b9c0d1e2f...).`,
     `- Keep every field crisp (1-2 sentences max, 2-4 devices, 2-4 remediation steps). Neutral topology labels only (no "Compromised"/"Attacker"/"Malicious").`,
     `- Actual device state MUST unambiguously cause the observed symptoms; remediation MUST use valid, safe vendor commands.`,
   ]
@@ -2463,6 +2600,7 @@ export function buildStage2ContentPrompt(params: {
     `Strict Generation & Conciseness Rules:`,
     `- Emit EVERY planned evidenceId (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) as pure, realistic multiline technical artifacts: EXACTLY 5 to 12 distinct lines per artifact separated by \\n (never 1 line, never >15 lines, zero prose commentary inside artifacts).`,
     `- Match exact vendor syntax (Cisco IOS ACLs = wildcard masks; Cisco ASA ACLs = subnet masks; JSON/NDJSON must parse cleanly with JSON.parse).`,
+    `- Any cryptographic hash labeled SHA-256, SHA-1, or MD5 MUST use exact valid hex length (64, 40, or 32 hex chars) or append "..." when abbreviated (e.g., sha256: 7a8b9c0d1e2f...).`,
     `- Every IPv4 address, CIDR, hostname, or indicator mentioned in briefing or expectedAnswer MUST appear verbatim in at least one evidence artifact.`,
     `- Keep text tight and high-signal: briefing 3-5 sentences, objective 2-3 neutral sentences (no spoilers), 3 progressive hints (1-2 sentences each; Hint 1/2 must NOT reveal root cause or fix), concise expectedAnswer & explanation.`,
     `- Populate acceptableAlternativeAnswers, 3-5 evaluationCriteria, rubric (2-5 categories with positive integer weights summing to EXACTLY 100 and valid evidenceRefs), and all 9 semantically distinct Solution & Analysis fields:`,
@@ -2692,7 +2830,7 @@ export function buildStage4TargetedCorrectionPrompt(params: {
     params.discoveredValidAlternatives && params.discoveredValidAlternatives.length > 0
       ? `VALID ALTERNATIVE ANSWERS TO INCORPORATE:\n- ${params.discoveredValidAlternatives.join('\n- ')}`
       : '',
-    `Rules: if updating rubric, positive integer weights must sum to EXACTLY 100 with valid evidenceRefs. Format evidencePatches[*].content as 5-12 concise lines separated by \\n (or valid JSON / single-line NDJSON for JSON artifacts). When patching an evidence artifact, preserve ALL existing IP addresses, CIDRs, hostnames, ports, timestamps, and indicators referenced by briefing, expectedAnswer, or rootCause. Never delete an IP/CIDR/indicator from briefing/topology/evidence if expectedAnswer, rootCause, or rubric depends on it — corroborate it in evidence instead. Keep rootCause strictly causal (never remediation commands), use human-readable artifact labels in supportingEvidence (never raw ev-N IDs), and keep each Solution & Analysis section semantically distinct without leading step numbers.`,
+    `Rules: if updating rubric, positive integer weights must sum to EXACTLY 100 with valid evidenceRefs. Format evidencePatches[*].content as 5-12 concise lines separated by \\n (or valid JSON / single-line NDJSON for JSON artifacts). Any hash labeled SHA-256, SHA-1, or MD5 must be full valid hex length (64, 40, or 32 hex chars) or suffixed with "...". When patching an evidence artifact, preserve ALL existing IP addresses, CIDRs, hostnames, ports, timestamps, and indicators referenced by briefing, expectedAnswer, or rootCause. Never delete an IP/CIDR/indicator from briefing/topology/evidence if expectedAnswer, rootCause, or rubric depends on it — corroborate it in evidence instead. Keep rootCause strictly causal (never remediation commands), use human-readable artifact labels in supportingEvidence (never raw ev-N IDs), and keep each Solution & Analysis section semantically distinct without leading step numbers.`,
   ]
     .filter(Boolean)
     .join('\n');

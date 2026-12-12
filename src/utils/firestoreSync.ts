@@ -138,12 +138,23 @@ export async function loadUserProgressFromFirestore(
       const data = d.data() as Record<string, unknown>;
       const roomId = Number(data.roomId ?? d.id);
       if (!Number.isInteger(roomId) || roomId < 1 || roomId > 10) continue;
+      const rawOutcome = data.outcome === 'unsuccessful' ? 'unsuccessful' : 'solved';
+      const rawScore = Number(data.bestScore ?? (rawOutcome === 'unsuccessful' ? 0 : 250));
+      const outcome = rawOutcome === 'unsuccessful' || rawScore <= 0 ? 'unsuccessful' : 'solved';
       completedRooms[roomId] = {
         roomId,
-        bestScore: Number(data.bestScore ?? 250),
-        bestTimeSeconds: Number(data.bestTimeSeconds ?? 120),
+        bestScore: outcome === 'unsuccessful' ? 0 : Math.max(250, rawScore),
+        bestTimeSeconds: Math.max(0, Number(data.bestTimeSeconds ?? 120)),
         hintsUsed: Number(data.hintsUsed ?? 0),
         attempts: Number(data.attempts ?? 1),
+        ...(typeof data.evaluatedAttempts === 'number'
+          ? { evaluatedAttempts: Math.min(3, Math.max(0, Math.round(data.evaluatedAttempts))) }
+          : {}),
+        outcome,
+        ...(typeof data.firstAttemptSuccess === 'boolean'
+          ? { firstAttemptSuccess: outcome === 'solved' && data.firstAttemptSuccess }
+          : {}),
+        ...(typeof data.forfeited === 'boolean' ? { forfeited: data.forfeited } : {}),
         completedAt: toIsoString(data.completedAt),
         verified: false,
       };
@@ -227,29 +238,31 @@ export async function syncRoomCompletionToFirestore(
   try {
     const existing = await getDoc(ref);
     if (!existing.exists()) {
+      const isUnsuccessful = record.outcome === 'unsuccessful' || record.bestScore <= 0;
+      const outcome = isUnsuccessful ? 'unsuccessful' : 'solved';
+      const safeEvaluated =
+        typeof record.evaluatedAttempts === 'number' && Number.isFinite(record.evaluatedAttempts)
+          ? Math.min(3, Math.max(0, Math.round(record.evaluatedAttempts)))
+          : isUnsuccessful
+          ? record.forfeited
+            ? 0
+            : 3
+          : 1;
       await setDoc(ref, {
         uid: user.uid,
         roomId: record.roomId,
-        bestScore: Math.min(3500, Math.max(250, Math.round(record.bestScore))),
-        bestTimeSeconds: Math.min(86400, Math.max(1, Math.round(record.bestTimeSeconds ?? 1))),
+        bestScore: isUnsuccessful ? 0 : Math.min(3500, Math.max(250, Math.round(record.bestScore))),
+        bestTimeSeconds: Math.min(86400, Math.max(0, Math.round(record.bestTimeSeconds ?? 1))),
         hintsUsed: Math.min(3, Math.max(0, Math.round(record.hintsUsed))),
-        attempts: Math.max(1, Math.round(record.attempts)),
-        completedAt: serverTimestamp(),
-      });
-    } else {
-      const prev = existing.data() as Partial<RoomCompletionRecord>;
-      const preservedBestTime =
-        typeof prev.bestTimeSeconds === 'number' && prev.bestTimeSeconds >= 1
-          ? Math.min(86400, Math.round(prev.bestTimeSeconds))
-          : Math.min(86400, Math.max(1, Math.round(record.bestTimeSeconds ?? 1)));
-      await updateDoc(ref, {
-        bestScore: Math.min(3500, Math.max(prev.bestScore ?? 250, Math.round(record.bestScore))),
-        bestTimeSeconds: preservedBestTime,
-        hintsUsed: Math.min(prev.hintsUsed ?? 3, Math.max(0, Math.round(record.hintsUsed))),
-        attempts: Math.max((prev.attempts ?? 0) + 1, Math.round(record.attempts)),
+        attempts: Math.max(1, Math.round(record.attempts || 1)),
+        evaluatedAttempts: safeEvaluated,
+        outcome,
+        firstAttemptSuccess: outcome === 'solved' && Boolean(record.firstAttemptSuccess ?? safeEvaluated === 1),
+        forfeited: isUnsuccessful && Boolean(record.forfeited),
         completedAt: serverTimestamp(),
       });
     }
+    // Once a room completion document exists, its finalized competitive outcome is immutable.
   } catch (err) {
     if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
     handleFirestoreError(err, OperationType.WRITE, path);

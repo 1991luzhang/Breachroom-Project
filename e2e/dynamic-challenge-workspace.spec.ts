@@ -109,6 +109,21 @@ const MOCK_DYNAMIC_CHALLENGE = {
   unlimitedQuota: false,
 };
 
+async function selectEvidenceArtifact(page: Page, labelRegex: RegExp, isMobile: boolean) {
+  if (isMobile) {
+    await page.getByRole('button', { name: 'Select evidence artifact' }).click();
+    await page
+      .getByRole('tablist', { name: 'Forensic artifacts mobile selector' })
+      .getByRole('tab', { name: labelRegex })
+      .click();
+  } else {
+    await page
+      .getByRole('tablist', { name: 'Forensic artifacts' })
+      .getByRole('tab', { name: labelRegex })
+      .click();
+  }
+}
+
 async function installDynamicMocks(
   page: Page,
   options?: {
@@ -151,19 +166,23 @@ async function installDynamicMocks(
         challengesAttempted,
         challengesSolved,
         totalPoints,
-        averageScorePercent: challengesAttempted > 0 ? Math.round((totalPoints / (challengesAttempted * 1350)) * 100) : 0,
+        averageScorePercent:
+          challengesAttempted > 0
+            ? Math.round((totalPoints / (challengesAttempted * 1350)) * 100)
+            : 0,
       }),
     });
   });
 
-  await page.route('**/api/dynamic-challenges/generate', async (route) => {
+  await page.route('**/api/dynamic-challenges/generate*', async (route) => {
     genCount += 1;
     if (options?.failFirstGenerateWith502 && genCount === 1) {
       await route.fulfill({
         status: 502,
         contentType: 'application/json',
         body: JSON.stringify({
-          error: 'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.',
+          error:
+            'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.',
           errorCode: 'service_outage',
           retryable: true,
           fallbackAvailable: true,
@@ -230,12 +249,26 @@ async function installDynamicMocks(
           hintPenalty: hintCount * 75,
           feedback: 'The submitted diagnosis does not match the observed syslog or ACL evidence.',
           whatYouGotRight: [],
-          whatYouMissed: ['Did not identify AAA fallback "none" or WAN-IN rule 10 permitting TCP/22 from any.'],
+          whatYouMissed: [
+            'Did not identify AAA fallback "none" or WAN-IN rule 10 permitting TCP/22 from any.',
+          ],
           unsupportedAssumptions: ['No evidence supports a printer cable fault.'],
           recommendedNextSteps: ['Inspect EDGE-R1 Running Config and Perimeter Inbound ACL.'],
           rubricBreakdown: [
-            { category: 'Root-cause identification', scorePercent: 10, maxWeight: 40, assessment: 'incorrect', rationale: 'Missed AAA fallback and ACL exposure.' },
-            { category: 'Remediation & verification', scorePercent: 10, maxWeight: 60, assessment: 'missing', rationale: 'No valid remediation provided.' },
+            {
+              category: 'Root-cause identification',
+              scorePercent: 10,
+              maxWeight: 40,
+              assessment: 'incorrect',
+              rationale: 'Missed AAA fallback and ACL exposure.',
+            },
+            {
+              category: 'Remediation & verification',
+              scorePercent: 10,
+              maxWeight: 60,
+              assessment: 'missing',
+              rationale: 'No valid remediation provided.',
+            },
           ],
           attemptsUsed: 1,
           maxAttempts: 3,
@@ -245,7 +278,12 @@ async function installDynamicMocks(
           gaveUp: false,
           solutionBreakdown: null,
           alreadySubmitted: false,
-          dynamicStats: { challengesAttempted: 1, challengesSolved: 0, totalPoints: 60, averageScorePercent: 10 },
+          dynamicStats: {
+            challengesAttempted: 1,
+            challengesSolved: 0,
+            totalPoints: 60,
+            averageScorePercent: 10,
+          },
         }),
       });
       return;
@@ -267,13 +305,30 @@ async function installDynamicMocks(
           maxScore: 1350,
           hintsUsed: hintCount,
           hintPenalty: hintCount * 75,
-          feedback: 'You accurately identified the AAA fallback issue but omitted ACL remediation and verification.',
+          feedback:
+            'You accurately identified the AAA fallback issue but omitted ACL remediation and verification.',
           whatYouGotRight: ['Identified AAA fallback method "none" on EDGE-R1.'],
-          whatYouMissed: ['Missing restriction of WAN-IN rule 10 (permit tcp any any eq 22) and verification steps.'],
-          recommendedNextSteps: ['Restrict SSH access to management CIDRs and keep HTTPS TCP/443 permitted.'],
+          whatYouMissed: [
+            'Missing restriction of WAN-IN rule 10 (permit tcp any any eq 22) and verification steps.',
+          ],
+          recommendedNextSteps: [
+            'Restrict SSH access to management CIDRs and keep HTTPS TCP/443 permitted.',
+          ],
           rubricBreakdown: [
-            { category: 'Root-cause identification', scorePercent: 90, maxWeight: 40, assessment: 'strong', rationale: 'Correctly cited AAA fallback none.' },
-            { category: 'Remediation & verification', scorePercent: 23, maxWeight: 60, assessment: 'partial', rationale: 'Did not address WAN-IN ACL hardening.' },
+            {
+              category: 'Root-cause identification',
+              scorePercent: 90,
+              maxWeight: 40,
+              assessment: 'strong',
+              rationale: 'Correctly cited AAA fallback none.',
+            },
+            {
+              category: 'Remediation & verification',
+              scorePercent: 23,
+              maxWeight: 60,
+              assessment: 'partial',
+              rationale: 'Did not address WAN-IN ACL hardening.',
+            },
           ],
           attemptsUsed: 2,
           maxAttempts: 3,
@@ -283,7 +338,12 @@ async function installDynamicMocks(
           gaveUp: false,
           solutionBreakdown: null,
           alreadySubmitted: false,
-          dynamicStats: { challengesAttempted: 1, challengesSolved: 0, totalPoints: 600, averageScorePercent: 50 },
+          dynamicStats: {
+            challengesAttempted: 1,
+            challengesSolved: 0,
+            totalPoints: 600,
+            averageScorePercent: 50,
+          },
         }),
       });
       return;
@@ -313,8 +373,20 @@ async function installDynamicMocks(
         whatYouMissed: [],
         recommendedNextSteps: ['Review the official debrief below.'],
         rubricBreakdown: [
-          { category: 'Root-cause identification', scorePercent: 95, maxWeight: 40, assessment: 'strong', rationale: 'Correlated syslog, config, and pcap accurately.' },
-          { category: 'Remediation & verification', scorePercent: 93, maxWeight: 60, assessment: 'strong', rationale: 'Safe AAA local fallback + scoped SSH ACL + verification.' },
+          {
+            category: 'Root-cause identification',
+            scorePercent: 95,
+            maxWeight: 40,
+            assessment: 'strong',
+            rationale: 'Correlated syslog, config, and pcap accurately.',
+          },
+          {
+            category: 'Remediation & verification',
+            scorePercent: 93,
+            maxWeight: 60,
+            assessment: 'strong',
+            rationale: 'Safe AAA local fallback + scoped SSH ACL + verification.',
+          },
         ],
         attemptsUsed: 3,
         maxAttempts: 3,
@@ -323,18 +395,44 @@ async function installDynamicMocks(
         completed: true,
         gaveUp: false,
         solutionBreakdown: {
+          incidentSummary:
+            'An unauthorized SSH session succeeded on EDGE-R1 during a TACACS+ outage due to permissive WAN-IN rule 10 and AAA fallback method none.',
+          rootCause:
+            'EDGE-R1 configured aaa authentication login default group tacacs+ none while WAN-IN rule 10 permitted TCP/22 from any external IP.',
           correctSolution:
             'Replace AAA fallback "none" with "local", scope WAN-IN rule 10 to trusted admin VPN CIDRs, keep HTTPS 443 allowed, and verify VTY access.',
           stepByStepExplanation: [
             'Correlate TACACS+ unreachable event with method: none login from 198.51.100.22.',
             'Harden AAA fallback and perimeter ACL rule 10.',
           ],
-          keyEvidence: ['ev-syslog shows method: none privilege 15 login', 'ev-acl rule 10 permits TCP/22 from any'],
-          cybersecurityConcepts: ['AAA Fail-Safe Defaults', 'Firewall Least Privilege'],
-          defensiveRecommendations: ['Use local encrypted break-glass credentials and out-of-band management ACLs.'],
+          supportingEvidence: [
+            {
+              evidenceId: 'ev-syslog',
+              artifactLabel: 'EDGE-R1 Syslog Telemetry',
+              finding: 'Shows method: none privilege 15 login from 198.51.100.22.',
+            },
+            {
+              evidenceId: 'ev-acl',
+              artifactLabel: 'Perimeter Inbound ACL',
+              finding: 'Rule 10 permits TCP/22 from any source.',
+            },
+          ],
+          containmentSteps: ['Terminate active VTY session vty0-8831 from 198.51.100.22.'],
+          remediationSteps: [
+            'Replace AAA fallback none with local break-glass authentication and restrict WAN-IN rule 10 to management VPN CIDRs.',
+          ],
+          verificationSteps: [
+            'Confirm untrusted WAN SSH connections are denied while HTTPS TCP/443 remains reachable.',
+          ],
+          keyTakeaways: ['AAA Fail-Safe Defaults', 'Firewall Least Privilege'],
         },
         alreadySubmitted: false,
-        dynamicStats: { challengesAttempted: 1, challengesSolved: 1, totalPoints: 1200, averageScorePercent: 94 },
+        dynamicStats: {
+          challengesAttempted: 1,
+          challengesSolved: 1,
+          totalPoints: 1200,
+          averageScorePercent: 94,
+        },
       }),
     });
   });
@@ -364,20 +462,38 @@ async function installDynamicMocks(
         completed: true,
         gaveUp: true,
         solutionBreakdown: {
-          correctSolution: 'Replace AAA fallback "none" with "local" and restrict WAN-IN SSH access.',
+          incidentSummary:
+            'External SSH login succeeded on EDGE-R1 during a TACACS+ server outage.',
+          rootCause:
+            'EDGE-R1 fell back to AAA method none while WAN-IN rule 10 exposed TCP/22 to the internet.',
+          correctSolution:
+            'Replace AAA fallback "none" with "local" and restrict WAN-IN SSH access.',
           stepByStepExplanation: ['Inspect AAA config and WAN-IN rule 10.'],
           keyEvidence: ['ev-syslog', 'ev-config', 'ev-acl'],
-          cybersecurityConcepts: ['AAA Fallback Hardening'],
-          defensiveRecommendations: ['Restrict management plane access to VPN CIDRs.'],
+          remediationSteps: [
+            'Replace AAA fallback "none" with "local" and restrict WAN-IN SSH access.',
+          ],
+          keyTakeaways: ['AAA Fallback Hardening'],
         },
         alreadySubmitted: false,
-        dynamicStats: { challengesAttempted: 1, challengesSolved: 0, totalPoints: 0, averageScorePercent: 0 },
+        dynamicStats: {
+          challengesAttempted: 1,
+          challengesSolved: 0,
+          totalPoints: 0,
+          averageScorePercent: 0,
+        },
       }),
     });
   });
 }
 
-test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, Hints, Errors & Session Preservation', () => {
+test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, Hints, Errors, Live Preview Combos & Session Preservation', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => {
+      window.localStorage.clear();
+    });
+  });
+
   test('verifies Evidence Explorer formatting across all 5 artifact types, search/filters/views, API error recovery, answer tiers, and mode-switch draft preservation', async ({
     page,
   }, testInfo) => {
@@ -391,7 +507,7 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     });
 
     await page.goto('/');
-    await page.getByRole('button', { name: 'Enter Dynamic Challenge Mode' }).click();
+    await page.getByRole('button', { name: 'Train Your Skills' }).click();
 
     // 1. First generation fails with 502 -> customer-safe error banner + Play Available Challenge + Try Again recovers
     await page.getByRole('button', { name: 'Generate Challenge' }).click();
@@ -403,14 +519,12 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     ).toBeVisible();
     await expect(page.getByRole('button', { name: 'Play Available Challenge' })).toBeVisible();
     await page.getByRole('button', { name: 'Try Again' }).click();
-    await expect(
-      page.getByRole('heading', { name: MOCK_DYNAMIC_CHALLENGE.title })
-    ).toBeVisible();
+    await expect(page.getByRole('heading', { name: MOCK_DYNAMIC_CHALLENGE.title })).toBeVisible();
 
     // 2. Verify Evidence Explorer auto-formatting across all 5 artifacts
-    // 2a. Syslog formatted view, chronological sort, multiline expand, search navigation, Raw toggle, Fullscreen
-    await expect(page.getByText('Formatted View')).toBeVisible();
-    await expect(page.getByText('EDGE-R1').first()).toBeVisible();
+    await expect(
+      page.locator('[data-evidence-line]').filter({ hasText: 'EDGE-R1' }).first()
+    ).toBeVisible();
 
     // Verify readable monospace font size >= 14px in evidence surface
     const computedMonoSize = await page
@@ -419,34 +533,42 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
       .evaluate((el) => Number.parseFloat(window.getComputedStyle(el).fontSize));
     expect(computedMonoSize).toBeGreaterThanOrEqual(14);
 
-    // Mark line 1 & switch Formatted -> Raw -> Formatted verifying mark persists
+    // Mark line 1 & switch Formatted -> Raw -> Formatted inside Filters and display settings drawer
     await page.getByRole('button', { name: /Mark line 1 suspicious/i }).first().click();
+    await page.getByRole('button', { name: 'Filters and display settings' }).click();
+    await expect(page.getByRole('button', { name: 'Formatted View' })).toBeVisible();
     await page.getByRole('button', { name: 'Raw View' }).click();
-    await expect(page.getByText('Marked (1)')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Marked (1)', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Formatted View' }).click();
-    await expect(page.getByText('Marked (1)')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Marked (1)', exact: true })).toBeVisible();
 
-    // Test keyword search & Prev/Next navigation
+    // Test keyword search & Prev/Next navigation + Reset Filters
     await page.getByLabel('Search evidence lines').fill('EDGE-R1');
-    await expect(page.getByText(/1 \/ \d+ matches/)).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Next search match' })).toBeVisible();
     await page.getByRole('button', { name: 'Next search match' }).click();
+    await page.getByRole('button', { name: 'Previous search match' }).click();
     await page.getByRole('button', { name: 'Reset Filters' }).click();
+    await page.getByRole('button', { name: 'Filters and display settings' }).click();
 
     // Test Fullscreen & Escape
-    await page.getByRole('button', { name: 'Fullscreen' }).click();
+    await page.getByRole('button', { name: 'Open fullscreen view' }).click();
     await expect(page.getByRole('dialog')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
-    // 2b. Switch across Config, ACL, PCAP, JSON tabs and confirm formatted views render cleanly
-    await page.getByRole('tab', { name: /EDGE-R1 Running Config/i }).click();
-    await expect(page.getByText('aaa authentication login default group tacacs+ none')).toBeVisible();
+    // 2b. Switch across Config, ACL, PCAP, JSON artifacts and confirm formatted views render cleanly
+    await selectEvidenceArtifact(page, /EDGE-R1 Running Config/i, isMobileProject);
+    await expect(
+      page.getByText('aaa authentication login default group tacacs+ none')
+    ).toBeVisible();
 
-    await page.getByRole('tab', { name: /Perimeter Inbound ACL/i }).click();
+    await selectEvidenceArtifact(page, /Perimeter Inbound ACL/i, isMobileProject);
     await expect(page.getByText('WAN-IN')).toBeVisible();
-    await expect(page.locator('[data-evidence-line]').filter({ hasText: 'PERMIT' }).first()).toBeVisible();
+    await expect(
+      page.locator('[data-evidence-line]').filter({ hasText: 'PERMIT' }).first()
+    ).toBeVisible();
 
-    await page.getByRole('tab', { name: /WAN Capture Excerpt/i }).click();
+    await selectEvidenceArtifact(page, /WAN Capture Excerpt/i, isMobileProject);
     await expect(
       page.locator('[data-evidence-line]').filter({ hasText: '198.51.100.22.54102' }).first()
     ).toBeVisible();
@@ -456,13 +578,13 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
       await page.getByRole('button', { name: 'Expand packet 1' }).click();
     }
 
-    await page.getByRole('tab', { name: /IAM Audit Webhook Response/i }).click();
+    await selectEvidenceArtifact(page, /IAM Audit Webhook Response/i, isMobileProject);
     await expect(page.getByText('Formatted JSON Tree')).toBeVisible();
 
-    // 3. Test progressive hint reveal
-    await page.getByRole('button', { name: 'Reveal Hint (0/3)' }).click();
-    await expect(page.getByText('Investigation Hints (1 of 3 unlocked)')).toBeVisible();
-    await expect(page.getByText('-75 pts server deduction')).toBeVisible();
+    // 3. Test progressive hint reveal (desktop header button vs mobile quick-actions bar)
+    await page.getByRole('button', { name: /Hint \(0\/3\)/i }).click();
+    await expect(page.getByText('Hints (1/3)')).toBeVisible();
+    await expect(page.getByText('-75 pts')).toBeVisible();
 
     // On mobile, switch to Report tab before interacting with submission form
     if (isMobileProject) {
@@ -479,13 +601,20 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     // 5. Retry -> returns Incorrect (no solution leak, canRetry: true)
     await page.getByRole('button', { name: 'Retry Evaluation' }).click();
     await expect(page.getByText('Result: Incorrect')).toBeVisible();
-    await expect(page.getByText('Official Solution & Technical Debrief')).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Solution & Analysis' })).toHaveCount(0);
 
     // 6. Test mode-switching preserves active dynamic session & typed draft
     await answerBox.fill('Partial analysis: EDGE-R1 AAA fallback uses method none.');
-    await page.getByRole('button', { name: 'Switch to Campaign Mode' }).click();
-    await expect(page.getByText('Guided Incident Containment Campaign')).toBeVisible();
-    await page.getByRole('button', { name: 'Switch to Dynamic Mode' }).click();
+    if (isMobileProject) {
+      await page.getByRole('button', { name: 'Challenge details and actions' }).click();
+      await page.getByRole('menuitem', { name: 'Switch to Campaign Mode' }).click();
+    } else {
+      await page.getByRole('button', { name: 'Switch to Campaign Mode' }).click();
+    }
+    await expect(
+      page.getByRole('heading', { name: 'Campaign Mode · Prove Your Skills' })
+    ).toBeVisible();
+    await page.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }).click();
     await expect(page.getByRole('heading', { name: MOCK_DYNAMIC_CHALLENGE.title })).toBeVisible();
     if (isMobileProject) {
       await page.getByRole('tab', { name: /^Report$/i }).click();
@@ -493,19 +622,22 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     await expect(answerBox).toHaveValue('Partial analysis: EDGE-R1 AAA fallback uses method none.');
 
     // 7. Submit Partially Correct -> verifies Rubric Breakdown & still NO solution leak
-    await page.getByRole('button', { name: 'Revise & Resubmit' }).click();
+    await page.getByRole('button', { name: /Revise (& Resubmit|Answer)/i }).click();
     await expect(page.getByText('Result: Partially Correct')).toBeVisible();
-    await expect(page.getByRole('region', { name: 'Rubric Breakdown' })).toBeVisible();
-    await expect(page.getByText('Official Solution & Technical Debrief')).toHaveCount(0);
+    await expect(page.getByText('Rubric Breakdown')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Solution & Analysis' })).toHaveCount(0);
 
-    // 8. Submit Complete Correct answer -> verifies Result: Correct, Official Debrief, & Scorecard update
+    // 8. Submit Complete Correct answer -> verifies Result: Correct, Solution & Analysis, & Scorecard update
     await answerBox.fill(
       'EDGE-R1 uses AAA fallback "none" and WAN-IN rule 10 allows TCP/22 from any. Replace "none" with "local", scope SSH to admin VPN CIDR, preserve HTTPS 443, and verify.'
     );
-    await page.getByRole('button', { name: 'Revise & Resubmit' }).click();
+    await page.getByRole('button', { name: /Revise (& Resubmit|Answer)/i }).click();
     await expect(page.getByText('Result: Correct')).toBeVisible();
-    await expect(page.getByText('Official Solution & Technical Debrief')).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Solution & Analysis' })).toBeVisible();
 
+    // Open Setup -> Statistics, Quota & How It Works to verify Dynamic Challenge Mode Scorecard updated
+    await page.getByRole('button', { name: 'Start Another Challenge' }).click();
+    await page.getByText('Statistics, Quota & How It Works').click();
     const dynScorecard = page.getByRole('region', { name: 'Dynamic Challenge Mode Scorecard' });
     await expect(dynScorecard.getByText('1,200')).toBeVisible();
     expect(pageErrors).toEqual([]);
@@ -518,7 +650,7 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     await installDynamicMocks(page);
 
     await page.goto('/');
-    await page.getByRole('button', { name: 'Enter Dynamic Challenge Mode' }).click();
+    await page.getByRole('button', { name: 'Train Your Skills' }).click();
     await page.getByRole('button', { name: 'Generate Challenge' }).click();
     await expect(page.getByRole('heading', { name: MOCK_DYNAMIC_CHALLENGE.title })).toBeVisible();
 
@@ -528,10 +660,280 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
 
     await page.getByRole('button', { name: /^View Solution$/ }).click();
     await expect(page.getByText(/Viewing the solution will end this challenge/i)).toBeVisible();
+    await page.getByRole('button', { name: 'Keep Investigating' }).click();
+    await expect(page.getByRole('dialog', { name: 'Confirm viewing solution' })).toHaveCount(0);
+
+    await page.getByRole('button', { name: /^View Solution$/ }).click();
     await page.getByRole('button', { name: 'Confirm & View Solution' }).click();
-    await expect(page.getByText('Official Solution & Technical Debrief')).toBeVisible();
+    const solutionSection = page.getByRole('region', { name: 'Solution & Analysis' });
+    await expect(solutionSection).toBeVisible();
     await expect(
-      page.getByText('Replace AAA fallback "none" with "local" and restrict WAN-IN SSH access.')
+      solutionSection.getByText(
+        'Replace AAA fallback "none" with "local" and restrict WAN-IN SSH access.'
+      )
     ).toBeVisible();
+  });
+
+  test('live preview end-to-end: exercises every Dynamic Challenge Setup, Live Generation, Evidence Explorer, Topology, Structured/Free-Form Report, Live Ask Gemini, Live Grading/Give-Up, and Challenge Library button & combo', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(180_000);
+    const isMobile = testInfo.project.name === 'mobile-chromium';
+    const randomOctet = Math.floor(20 + Math.random() * 200);
+    const simulatedIp = `198.51.100.${isMobile ? randomOctet : (randomOctet % 200) + 1}`;
+    await page.route('**/api/**', async (route) => {
+      await route.continue({
+        headers: {
+          ...route.request().headers(),
+          'x-forwarded-for': simulatedIp,
+        },
+      });
+    });
+
+    const pageErrors: string[] = [];
+    const server5xxErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    page.on('response', (res) => {
+      if (res.url().includes('/api/') && res.status() >= 500) {
+        server5xxErrors.push(`${res.status()} ${res.request().method()} ${res.url()}`);
+      }
+    });
+
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Train Your Skills' }).click();
+    await expect(
+      page.getByRole('heading', { name: /Dynamic Challenge Mode · Train Your Skills/i })
+    ).toBeVisible();
+
+    // 1. Setup Audio Mute / Unmute
+    await page.getByRole('button', { name: 'Mute audio' }).click();
+    await page.getByRole('button', { name: 'Unmute audio' }).click();
+
+    // 2. Statistics, Quota & How It Works disclosure + Sign In Free →
+    await page.getByText('Statistics, Quota & How It Works').click();
+    await expect(page.getByRole('region', { name: 'Dynamic Challenge Mode Scorecard' })).toBeVisible();
+    await page.getByRole('button', { name: 'Sign In Free →' }).click();
+    await page.getByRole('button', { name: 'Close sign in dialog' }).click();
+    await page.getByText('Statistics, Quota & How It Works').click();
+
+    // 3. Locked Hard & Expert Difficulty combos as guest -> quota alert & Sign In prompts -> switch Medium -> Easy
+    const configSection = page.getByRole('region', { name: 'Challenge configuration' });
+    await configSection.getByRole('button', { name: 'Hard' }).click();
+    await expect(page.getByRole('alert')).toContainText('Hard difficulty requires a signed-in account');
+    await page.getByRole('button', { name: 'Sign In for Hard' }).click();
+    await page.getByRole('button', { name: 'Close sign in dialog' }).click();
+
+    await configSection.getByRole('button', { name: 'Expert' }).click();
+    await expect(page.getByRole('alert')).toContainText('Expert difficulty requires a signed-in account');
+    await page.getByRole('button', { name: 'Sign In Free', exact: true }).click();
+    await page.getByRole('button', { name: 'Close sign in dialog' }).click();
+
+    await configSection.getByRole('button', { name: 'Medium' }).click();
+    await configSection.getByRole('button', { name: 'Easy' }).click();
+
+    // 4. Domain Category Pills + Select Dropdown + Random Domain combos
+    for (const catLabel of [
+      'Routing & Core',
+      'Perimeter & Traffic',
+      'Identity & PKI',
+      'Cloud & Zero Trust',
+      'SOC & AppSec',
+      'All Categories',
+    ]) {
+      await configSection.getByRole('button', { name: catLabel, exact: true }).click();
+    }
+    await configSection.getByRole('button', { name: 'Random Domain' }).click();
+    await page.locator('#dynamic-domain-select').selectOption('Firewall and ACL Security');
+
+    // 5. LIVE Unmocked Challenge Generation (/api/dynamic-challenges/generate-stream)
+    await configSection.getByRole('button', { name: 'Generate Challenge' }).click();
+    await expect(page.getByText(/Attempts remaining: 3\/3/i)).toBeVisible({ timeout: 110_000 });
+
+    const generatedTitle = (await page.locator('main h1').first().textContent())?.trim() ?? '';
+    expect(generatedTitle.length).toBeGreaterThan(3);
+
+    // 6. Setup <-> Return to Active Challenge, Briefing toggle, Header overflow menu
+    await page.getByRole('button', { name: 'Setup', exact: true }).click();
+    await page.getByRole('button', { name: 'Return to Active Challenge →' }).click();
+    await expect(page.getByRole('heading', { name: generatedTitle })).toBeVisible();
+
+    const briefingBtn = page.getByRole('button', { name: /Hide Briefing|Incident Briefing/i });
+    await briefingBtn.click();
+    await briefingBtn.click();
+
+    await page.getByRole('button', { name: 'Challenge details and actions' }).click();
+    await page.getByRole('menuitem', { name: 'Mute Sound Effects' }).click();
+    await page.getByRole('button', { name: 'Challenge details and actions' }).click();
+    await page.getByRole('menuitem', { name: 'Unmute Sound Effects' }).click();
+
+    // 7. Live Hint Reveal
+    await page.getByRole('button', { name: /Hint \(0\/3\)/i }).click();
+    await expect(page.getByText('Hints (1/3)')).toBeVisible({ timeout: 15_000 });
+
+    // 8. Evidence Explorer Controls: Artifact actions (Bookmark, Copy, Ask Gemini), Settings drawer (Formatted/Raw, font sizes, Wrap, Marked/Bookmarked, Reset), Expand/Collapse, Fullscreen
+    await page.getByRole('button', { name: /Mark line 1 suspicious/i }).first().click();
+
+    await page.getByRole('button', { name: 'Artifact actions' }).click();
+    await page.getByRole('menuitem', { name: 'Bookmark Artifact' }).click();
+    await page.getByRole('button', { name: 'Artifact actions' }).click();
+    await page.getByRole('menuitem', { name: 'Copy Artifact' }).click();
+
+    await page.getByRole('button', { name: 'Filters and display settings' }).click();
+    await page.getByRole('button', { name: 'Set font size to 15px' }).click();
+    await page.getByRole('button', { name: 'Set font size to 16px' }).click();
+    await page.getByRole('button', { name: 'Set font size to 14px' }).click();
+    await page.getByRole('button', { name: 'Wrap' }).click();
+    await page.getByRole('button', { name: 'Wrap' }).click();
+    await page.getByRole('button', { name: 'Raw View' }).click();
+    if (await page.getByRole('button', { name: 'Formatted View' }).isVisible()) {
+      await page.getByRole('button', { name: 'Formatted View' }).click();
+    }
+    await page.getByRole('button', { name: 'Marked (1)', exact: true }).click();
+    await page.getByRole('button', { name: 'Bookmarked (1)', exact: true }).click();
+    await page.getByRole('button', { name: 'Reset Filters' }).click();
+    await page.getByRole('button', { name: 'Filters and display settings' }).click();
+
+    if (!isMobile) {
+      await page.getByRole('button', { name: 'Expand evidence workspace' }).click();
+      await page.getByRole('button', { name: 'Collapse evidence workspace' }).click();
+    }
+
+    await page.getByRole('button', { name: 'Open fullscreen view' }).click();
+    await expect(page.getByRole('dialog')).toBeVisible();
+    await page.getByRole('button', { name: 'Exit fullscreen view' }).click();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+
+    // 9. Live Ask Gemini with Attached Artifact Context
+    await page.getByRole('button', { name: 'Artifact actions' }).click();
+    await page.getByRole('menuitem', { name: 'Ask Gemini about artifact' }).click();
+    const tutorDrawer = page.getByRole('dialog', { name: 'Ask Gemini Cybersecurity Tutor' });
+    await expect(tutorDrawer).toBeVisible();
+    await expect(tutorDrawer.getByText(/Focused:/i)).toBeVisible();
+    await tutorDrawer.getByRole('button', { name: 'Remove attached evidence' }).click();
+    await expect(tutorDrawer.getByText(/Focused:/i)).toHaveCount(0);
+
+    if (!isMobile) {
+      await tutorDrawer.getByRole('button', { name: 'Close Ask Gemini' }).click();
+      await page.getByRole('button', { name: 'Artifact actions' }).click();
+      await page.getByRole('menuitem', { name: 'Ask Gemini about artifact' }).click();
+      await expect(tutorDrawer.getByText(/Focused:/i)).toBeVisible();
+      await tutorDrawer
+        .getByLabel('Ask Gemini about this challenge')
+        .fill('In one short sentence, what type of telemetry is shown in this focused artifact?');
+      await tutorDrawer.getByRole('button', { name: 'Send question to Ask Gemini' }).click();
+      await expect(tutorDrawer.getByRole('button', { name: 'Copy tutor response' })).toBeVisible({
+        timeout: 45_000,
+      });
+    }
+    await tutorDrawer.getByRole('button', { name: 'Close Ask Gemini' }).click();
+
+    // 10. Network Topology Tab (when scenario includes topology)
+    const topologyTab = page.getByRole('tab', { name: /^Topology$/i });
+    if (await topologyTab.isVisible()) {
+      await topologyTab.click();
+      const inspectJump = page
+        .getByRole('region', { name: 'Network Topology' })
+        .getByRole('button', { name: /^Inspect: /i })
+        .first();
+      if (await inspectJump.isVisible()) {
+        await inspectJump.click();
+      } else {
+        await page.getByRole('tab', { name: /^Evidence/i }).click();
+      }
+    }
+
+    // 11. Notes & Structured vs Free-Form Report + Live Submit Answer + Live View Solution
+    if (isMobile) {
+      await page.getByRole('tab', { name: /^Notes$/i }).click();
+      await page.locator('#investigation-notebook-input').fill('Correlating ACL rule order and logs.');
+      await page.getByRole('tab', { name: /^Report$/i }).click();
+    } else {
+      const sidePanelControls = page.getByRole('group', { name: 'Side panel controls' });
+      await sidePanelControls.getByRole('button', { name: 'Notes' }).click();
+      await page.locator('#investigation-notebook-input').fill('Correlating ACL rule order and logs.');
+      await sidePanelControls.getByRole('button', { name: 'Report' }).click();
+    }
+
+    await page.getByRole('button', { name: 'Structured Report' }).click();
+    await page.locator('#structured-rootCause').fill('Initial hypothesis: checking firewall rule order.');
+    await page.locator('#structured-supportingEvidence').fill('Reviewed primary firewall and log artifacts.');
+    await page.locator('#structured-impactAssessment').fill('Edge segment exposure under investigation.');
+    await page.locator('#structured-containment').fill('Block untrusted source IP at perimeter.');
+    await page.locator('#structured-remediation').fill('Reorder and tighten permissive ACL entries.');
+    await page.locator('#structured-verification').fill('Re-test allowed and denied flows.');
+
+    // Switch to Free-Form and back to Structured Report to confirm non-destructive toggle
+    await page.getByRole('button', { name: 'Free-Form' }).click();
+    await page.getByRole('button', { name: 'Structured Report' }).click();
+
+    if (!isMobile) {
+      // Live Submit Answer against real Gemini evaluator
+      await page.getByRole('button', { name: 'Submit Answer' }).click();
+      const evalRegion = page.getByRole('region', { name: 'Evaluation Results' });
+      await expect(evalRegion).toBeVisible({ timeout: 60_000 });
+      await evalRegion.getByText('Detailed Feedback & Next Steps').click();
+    }
+
+    // If still active (not completed on 1st attempt), test live View Solution (/give-up) + Solution & Analysis clickable evidence jump
+    const viewSolutionBtn = page.getByRole('button', { name: /^View Solution$/ });
+    if (await viewSolutionBtn.isVisible()) {
+      await viewSolutionBtn.click();
+      await page.getByRole('button', { name: 'Keep Investigating' }).click();
+      await viewSolutionBtn.click();
+      await page.getByRole('button', { name: 'Confirm & View Solution' }).click();
+    }
+
+    const liveSolution = page.getByRole('region', { name: 'Solution & Analysis' });
+    await expect(liveSolution).toBeVisible({ timeout: 30_000 });
+    const clickableEvidenceBtn = liveSolution.locator('ul button').first();
+    if (await clickableEvidenceBtn.isVisible()) {
+      await clickableEvidenceBtn.click();
+    }
+
+    // 12. Challenge Library: Search, Filters, Sort, Favorites, Review, Back to Library, Delete Cancel & Confirm Delete
+    await page
+      .getByRole('region', { name: 'Evaluation Results' })
+      .getByRole('button', { name: 'Challenge Library' })
+      .click();
+    const lib = page.getByRole('region', { name: 'Saved Challenges Library' });
+    await expect(lib).toBeVisible();
+    await expect(lib.getByText(generatedTitle)).toBeVisible();
+
+    await lib.getByRole('button', { name: 'Sign In for Durable Library' }).click();
+    await page.getByRole('button', { name: 'Close sign in dialog' }).click();
+
+    await lib.getByLabel('Search saved challenges').fill(generatedTitle.slice(0, 8));
+    await expect(lib.getByText(generatedTitle)).toBeVisible();
+
+    await lib.getByRole('button', { name: 'Filter and sort saved challenges' }).click();
+    await lib.getByLabel('Filter by difficulty').selectOption('Easy');
+    await lib.getByLabel('Filter by completion status').selectOption('completed');
+    await lib.getByLabel('Filter by generated date').selectOption('7d');
+    await lib.getByLabel('Sort saved challenges', { exact: true }).selectOption('bestScore');
+    await lib.getByRole('button', { name: 'Reset filters' }).click();
+    await lib.getByRole('button', { name: 'Refresh saved challenges' }).click();
+
+    // Mark Favorite -> Favorites Only -> Review -> Back to Library -> Delete -> Cancel -> Delete -> Confirm Delete
+    await lib.getByRole('button', { name: `More actions for ${generatedTitle}` }).click();
+    await page.getByRole('menuitem', { name: 'Mark Favorite' }).click();
+    await lib.getByRole('button', { name: 'Favorites Only' }).click();
+    await expect(lib.getByText(generatedTitle)).toBeVisible();
+
+    await lib.getByRole('button', { name: 'Review' }).click();
+    await expect(page.getByText(/Completed Investigation Review/i)).toBeVisible();
+    await page.getByRole('button', { name: 'Back to Library' }).click();
+
+    await lib.getByRole('button', { name: `More actions for ${generatedTitle}` }).click();
+    await page.getByRole('menuitem', { name: `Delete ${generatedTitle}` }).click();
+    await lib.getByRole('button', { name: 'Cancel' }).click();
+    await expect(lib.getByText(generatedTitle)).toBeVisible();
+
+    await lib.getByRole('button', { name: `More actions for ${generatedTitle}` }).click();
+    await page.getByRole('menuitem', { name: `Delete ${generatedTitle}` }).click();
+    await lib.getByRole('button', { name: 'Confirm Delete' }).click();
+    await expect(lib.getByText(/No Saved Challenges Yet|No Challenges Match Your Filters/i)).toBeVisible();
+
+    expect(server5xxErrors).toEqual([]);
+    expect(pageErrors).toEqual([]);
   });
 });

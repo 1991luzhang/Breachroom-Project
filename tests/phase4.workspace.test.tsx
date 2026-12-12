@@ -325,7 +325,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(within(modesSection).getAllByRole('button')).toHaveLength(2);
 
     // Campaign Mode runs in unified untimed mode -> no mode toggles and no visible room elapsed timer
-    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
     expect(screen.queryByRole('button', { name: 'Learning Mode' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Timed Mode' })).not.toBeInTheDocument();
 
@@ -336,7 +336,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
 
     // Switch to Dynamic Challenge Mode, generate a challenge, mark a line + type draft answer, switch to Campaign & back -> state preserved!
     fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Switch to Dynamic Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }));
     fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
     expect(
       await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
@@ -348,9 +348,9 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
 
     fireEvent.click(screen.getByRole('button', { name: 'Challenge details and actions' }));
     fireEvent.click(screen.getByRole('menuitem', { name: 'Switch to Campaign Mode' }));
-    expect(screen.getByText('Guided Incident Containment Campaign')).toBeInTheDocument();
+    expect(screen.getByText('Campaign Mode · Prove Your Skills')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Switch to Dynamic Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }));
     expect(
       (screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement).value
     ).toBe('Preserved investigation draft');
@@ -408,7 +408,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(await screen.findByText('1 / 10')).toBeInTheDocument();
     expect(screen.getByText('1,000')).toBeInTheDocument();
     expect(screen.queryByText('Elapsed Time')).not.toBeInTheDocument();
-    expect(screen.getByText(/1 local or unranked completion is excluded/i)).toBeInTheDocument();
+    expect(screen.getByText(/1 local unverified completion is excluded/i)).toBeInTheDocument();
     unmount();
 
     // Sequential Campaign progression: Room 2 local completion still unlocks Room 3
@@ -421,11 +421,8 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
           onChangeSubView={vi.fn()}
           difficultyFilter="All"
           onChangeDifficultyFilter={vi.fn()}
-          practiceUnlockAll={false}
-          onTogglePracticeUnlockAll={vi.fn()}
           highestUnlockedRoom={3}
           onLaunchRoom={onLaunchRoom}
-          onResetProgress={vi.fn()}
           onUpdateCallsign={vi.fn()}
           onBackHome={vi.fn()}
           onSwitchToDynamic={vi.fn()}

@@ -360,7 +360,7 @@ export function DynamicChallengeWorkspace({
     return () => mq.removeEventListener?.('change', onChange);
   }, []);
 
-  // Detect mobile virtual keyboard so bottom action bar never overlaps inputs
+  // Detect mobile virtual keyboard via actual visualViewport shrinkage so bottom action bar never disappears without an on-screen keyboard
   useEffect(() => {
     if (!isMobileViewport || typeof window === 'undefined') {
       setVirtualKeyboardOpen(false);
@@ -368,32 +368,25 @@ export function DynamicChallengeWorkspace({
     }
     const vv = window.visualViewport;
     const checkViewport = () => {
-      if (vv) {
-        const shrunk = vv.height < window.innerHeight * 0.78;
-        setVirtualKeyboardOpen(shrunk);
+      if (!vv) {
+        setVirtualKeyboardOpen(false);
+        return;
       }
+      const shrunk =
+        window.innerHeight - vv.height > 120 || vv.height < window.innerHeight * 0.8;
+      setVirtualKeyboardOpen(shrunk);
     };
-    const handleFocusIn = (e: FocusEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === 'TEXTAREA' || tag === 'INPUT') {
-        setVirtualKeyboardOpen(true);
-      }
+    const handleFocusChange = () => {
+      window.setTimeout(checkViewport, 100);
     };
-    const handleFocusOut = () => {
-      window.setTimeout(() => {
-        const activeTag = document.activeElement?.tagName;
-        if (activeTag !== 'TEXTAREA' && activeTag !== 'INPUT') {
-          setVirtualKeyboardOpen(false);
-        }
-      }, 120);
-    };
+    checkViewport();
     vv?.addEventListener('resize', checkViewport);
-    document.addEventListener('focusin', handleFocusIn);
-    document.addEventListener('focusout', handleFocusOut);
+    document.addEventListener('focusin', handleFocusChange);
+    document.addEventListener('focusout', handleFocusChange);
     return () => {
       vv?.removeEventListener('resize', checkViewport);
-      document.removeEventListener('focusin', handleFocusIn);
-      document.removeEventListener('focusout', handleFocusOut);
+      document.removeEventListener('focusin', handleFocusChange);
+      document.removeEventListener('focusout', handleFocusChange);
     };
   }, [isMobileViewport]);
 
@@ -1778,7 +1771,7 @@ export function DynamicChallengeWorkspace({
 
               <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                 <h1 className="text-xl sm:text-2xl font-bold text-slate-100">
-                  AI-Generated Incident Lab
+                  Dynamic Challenge Mode · Train Your Skills
                 </h1>
                 {entitlement && (
                   <span className="text-xs font-mono tabular-nums text-slate-400">
@@ -1796,6 +1789,9 @@ export function DynamicChallengeWorkspace({
                   </span>
                 )}
               </div>
+              <p className="text-xs text-slate-400">
+                Untimed AI-generated practice scenarios · Guided Gemini tutor · Personal learning statistics. Build your investigation skills here before competing in Campaign Mode.
+              </p>
             </div>
 
             <div className="flex items-center gap-2">
@@ -2787,7 +2783,7 @@ export function DynamicChallengeWorkspace({
                       setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
                     }
                     showNotebookInline={false}
-                    hideSubmitButton={isMobileViewport}
+                    hideSubmitButton={isMobileViewport && !virtualKeyboardOpen}
                     attemptsUsed={attemptsUsed}
                     maxAttempts={maxAttempts}
                     isCompleted={isCompleted}

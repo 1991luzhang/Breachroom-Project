@@ -167,9 +167,9 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
     expect(replayComplete.status).toBe(200);
     expect(replayComplete.body.isReplay).toBe(true);
     expect(replayComplete.body.pointsAwarded).toBe(0);
-    expect(replayComplete.body.roomScore).toBe(1000);
+    expect(replayComplete.body.roomScore).toBe(925);
     expect(replayComplete.body.progress.completedRooms[1].bestScore).toBe(925);
-    expect(replayComplete.body.progress.completedRooms[1].attempts).toBe(2);
+    expect(replayComplete.body.progress.completedRooms[1].attempts).toBe(1);
 
     // Beta completes Room 1 with 0 hints and 0 mistakes -> 1000 pts, ranks ahead of Alpha on leaderboard
     const betaStart = await request(app)

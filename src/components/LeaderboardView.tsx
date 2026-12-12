@@ -5,7 +5,7 @@ import type { LeaderboardEntry, PlayerProgress } from '../types/game';
 import { soundFX } from '../utils/sound';
 import {
   computeSummaryStats,
-  fetchLeaderboard,
+  fetchLeaderboardOverview,
   publishCallsignToLeaderboard,
 } from '../utils/storage';
 
@@ -20,6 +20,7 @@ interface Props {
 export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }: Props) {
   const { user, getFreshToken } = useAuth();
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
+  const [userRank, setUserRank] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -48,8 +49,10 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchLeaderboard();
-      setEntries(data);
+      const token = user ? await getFreshToken() : null;
+      const overview = await fetchLeaderboardOverview(token);
+      setEntries(overview.entries);
+      setUserRank(overview.userRank);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to fetch leaderboard.');
     } finally {
@@ -59,7 +62,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
 
   useEffect(() => {
     void loadEntries();
-  }, []);
+  }, [user?.uid]);
 
   const handleSubmitRun = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -88,6 +91,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
       }
       const result = await publishCallsignToLeaderboard(trimmed, token);
       setEntries(result.entries);
+      setUserRank(result.rank);
       setStatusMessage(
         result.rank
           ? `Verified callsign published. Current Global Rank: #${result.rank}`
@@ -108,11 +112,11 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
         <div className="space-y-1.5">
           <div className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400">
             <ShieldCheck className="w-3.5 h-3.5" />
-            <span>Server-Verified Campaign Rankings</span>
+            <span>Official Verified Campaign Rankings</span>
           </div>
           <h2 className="text-2xl sm:text-3xl font-bold text-slate-100">Campaign Leaderboard</h2>
           <p className="text-sm text-slate-400">
-            Rankings are calculated server-side from verified campaign completions—sorted by rooms cleared, cumulative score, and fewest hints used.
+            Authenticated accounts compete across Breachroom&apos;s 10 sequential rooms—ranked server-side by verified rooms solved, total score, and fewest hints used.
           </p>
         </div>
 
@@ -134,23 +138,35 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
         className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4"
       >
         <div className="space-y-2 flex-1">
-          <div className="grid grid-cols-3 gap-4">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
             <div>
-              <p className="text-xs text-slate-400">Ranked Rooms</p>
-              <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{rankedStats.roomsCleared} / 10</p>
+              <p className="text-xs text-slate-400">Rooms Solved</p>
+              <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">
+                {rankedStats.roomsSolved} / 10
+              </p>
             </div>
             <div>
-              <p className="text-xs text-slate-400">Ranked Score</p>
-              <p className="text-lg font-bold font-mono text-sky-400 tabular-nums">{rankedStats.totalScore.toLocaleString()}</p>
+              <p className="text-xs text-slate-400">Verified Score</p>
+              <p className="text-lg font-bold font-mono text-sky-400 tabular-nums">
+                {rankedStats.totalScore.toLocaleString()}
+              </p>
             </div>
             <div>
               <p className="text-xs text-slate-400">Hints Used</p>
-              <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{rankedStats.hintsUsed}</p>
+              <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">
+                {rankedStats.hintsUsed}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-slate-400">Your Global Rank</p>
+              <p className="text-lg font-bold font-mono text-emerald-400 tabular-nums">
+                {userRank !== null ? `#${userRank}` : 'Unranked'}
+              </p>
             </div>
           </div>
           {unrankedRoomsCount > 0 && (
             <p className="text-xs text-slate-400">
-              {unrankedRoomsCount} local or unranked completion{unrankedRoomsCount > 1 ? 's are' : ' is'} excluded from ranked totals. Complete campaign rooms while signed in to record verified leaderboard scores.
+              {unrankedRoomsCount} local unverified completion{unrankedRoomsCount > 1 ? 's are' : ' is'} excluded from official rankings. Complete Campaign rooms while signed in with a verified account to record official scores.
             </p>
           )}
         </div>
@@ -177,7 +193,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
         ) : (
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
             <span className="text-xs text-slate-400">
-              Guest stats are local-only until verified by signing in.
+              Authenticated accounts are required for official leaderboard participation.
             </span>
             <button
               type="button"
@@ -185,7 +201,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <LogIn className="w-4 h-4" />
-              Sign In to Publish
+              Sign In to Compete
             </button>
           </div>
         )}
@@ -213,7 +229,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
             <Trophy className="w-8 h-8 text-slate-600 mx-auto" />
             <p className="text-sm font-medium text-slate-200">No verified runs published yet</p>
             <p className="text-xs text-slate-400">
-              Sign in, clear campaign rooms, and publish your analyst callsign above to claim Rank #1 on the verified global board.
+              Sign in, complete Campaign rooms, and publish your analyst callsign above to claim Rank #1 on the official Campaign Leaderboard.
             </p>
           </div>
         ) : (
@@ -223,7 +239,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
                 <tr>
                   <th className="py-3 px-4 font-medium">Rank</th>
                   <th className="py-3 px-4 font-medium">Callsign</th>
-                  <th className="py-3 px-4 font-medium">Rooms</th>
+                  <th className="py-3 px-4 font-medium">Solved</th>
                   <th className="py-3 px-4 font-medium">Score</th>
                   <th className="py-3 px-4 font-medium">Hints</th>
                 </tr>
@@ -247,11 +263,15 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
                           {isYou && <span className="text-xs text-sky-400">(You)</span>}
                         </span>
                       </td>
-                      <td className="py-3 px-4 font-mono text-slate-200 tabular-nums">{entry.roomsCleared} / 10</td>
+                      <td className="py-3 px-4 font-mono text-slate-200 tabular-nums">
+                        {entry.roomsCleared} / 10
+                      </td>
                       <td className="py-3 px-4 font-mono font-semibold text-sky-300 tabular-nums">
                         {entry.score.toLocaleString()}
                       </td>
-                      <td className="py-3 px-4 font-mono text-slate-400 tabular-nums">{entry.hintsUsed}</td>
+                      <td className="py-3 px-4 font-mono text-slate-400 tabular-nums">
+                        {entry.hintsUsed}
+                      </td>
                     </tr>
                   );
                 })}

@@ -22,14 +22,50 @@ export const VALID_INTEL_IDS = new Set<string>(
   Object.values(CAMPAIGN_ROOM_SPECS).map((spec) => spec.intelId)
 );
 
+export const MAX_CAMPAIGN_ROOM_ATTEMPTS = 3;
+
+export type CampaignRoomOutcome = 'solved' | 'unsuccessful';
+
 export interface ServerRoomCompletionRecord {
   roomId: number;
   bestScore: number;
   bestTimeSeconds: number;
   hintsUsed: number;
   attempts: number;
+  evaluatedAttempts?: number;
+  outcome?: CampaignRoomOutcome;
+  firstAttemptSuccess?: boolean;
+  forfeited?: boolean;
   completedAt: string;
   verified?: boolean;
+}
+
+export function isSolvedRoomRecord(
+  rec: Pick<ServerRoomCompletionRecord, 'outcome' | 'bestScore'> | null | undefined
+): boolean {
+  if (!rec) return false;
+  if (rec.outcome === 'unsuccessful') return false;
+  return Number(rec.bestScore ?? 0) > 0;
+}
+
+export function isFirstAttemptSolveRecord(
+  rec: ServerRoomCompletionRecord | null | undefined
+): boolean {
+  if (!rec || !isSolvedRoomRecord(rec)) return false;
+  if (typeof rec.firstAttemptSuccess === 'boolean') {
+    return rec.firstAttemptSuccess;
+  }
+  if (typeof rec.evaluatedAttempts === 'number') {
+    return rec.evaluatedAttempts === 1;
+  }
+  const spec = CAMPAIGN_ROOM_SPECS[rec.roomId];
+  if (!spec) return rec.attempts === 1;
+  const zeroMistakeScore = calculateCampaignRoomScore({
+    roomId: rec.roomId,
+    hintsUsed: rec.hintsUsed ?? 0,
+    mistakes: 0,
+  });
+  return rec.attempts === 1 && rec.bestScore >= zeroMistakeScore;
 }
 
 export function getVerifiedCompletedRooms(
@@ -69,24 +105,40 @@ export function computeServerAchievements(
 ): string[] {
   const unlocked = new Set<string>();
 
-  if (completed[1]) unlocked.add('first_breach');
-  if (completed[2] && completed[2].hintsUsed === 0) unlocked.add('hash_whisperer');
-  if (completed[4]) unlocked.add('packet_surgeon');
-  if ([1, 2, 3, 4, 5].every((id) => Boolean(completed[id]))) unlocked.add('perimeter_architect');
-  if (completed[7]) unlocked.add('shadowban_slayer');
-  if (latestSolve?.roomId === 8 && latestSolve.mistakes === 0) unlocked.add('containment_commander');
-  if (completed[9]) unlocked.add('least_privilege');
-  if (completed[10]) unlocked.add('apt_hunter');
+  if (isSolvedRoomRecord(completed[1])) unlocked.add('first_breach');
+  if (isSolvedRoomRecord(completed[2]) && completed[2].hintsUsed === 0) unlocked.add('hash_whisperer');
+  if (isSolvedRoomRecord(completed[4])) unlocked.add('packet_surgeon');
+  if ([1, 2, 3, 4, 5].every((id) => isSolvedRoomRecord(completed[id]))) {
+    unlocked.add('perimeter_architect');
+  }
+  if (isSolvedRoomRecord(completed[7])) unlocked.add('shadowban_slayer');
+  if (
+    latestSolve?.roomId === 8 &&
+    latestSolve.mistakes === 0 &&
+    isSolvedRoomRecord(completed[8])
+  ) {
+    unlocked.add('containment_commander');
+  }
+  if (isSolvedRoomRecord(completed[9])) unlocked.add('least_privilege');
+  if (isSolvedRoomRecord(completed[10])) unlocked.add('apt_hunter');
 
-  const zeroHintRooms = Object.values(completed).filter((r) => r.hintsUsed === 0).length;
+  const solvedRecords = Object.values(completed).filter((r) => isSolvedRoomRecord(r));
+  const zeroHintRooms = solvedRecords.filter((r) => r.hintsUsed === 0).length;
   if (zeroHintRooms >= 5) unlocked.add('ghost_protocol');
 
   // Preserve historical 'speedrunner' achievement ID while unlocking via untimed precision (0 hints, 0 mistakes)
-  if (latestSolve && latestSolve.hintsUsed === 0 && latestSolve.mistakes === 0) {
+  if (
+    latestSolve &&
+    latestSolve.hintsUsed === 0 &&
+    latestSolve.mistakes === 0 &&
+    isSolvedRoomRecord(completed[latestSolve.roomId])
+  ) {
     unlocked.add('speedrunner');
   }
   if (readIntelIds.length >= 5) unlocked.add('threat_analyst');
-  if (Object.keys(completed).length === 10) unlocked.add('grand_escape');
+  if ([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].every((id) => isSolvedRoomRecord(completed[id]))) {
+    unlocked.add('grand_escape');
+  }
 
   return Array.from(unlocked);
 }

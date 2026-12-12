@@ -87,7 +87,7 @@ service cloud.firestore {
 
     function isValidRoomCompletion(data, userId, roomIdStr) {
       return data.keys().hasAll(['uid', 'roomId', 'bestScore', 'bestTimeSeconds', 'hintsUsed', 'attempts', 'completedAt'])
-        && data.keys().hasOnly(['uid', 'roomId', 'bestScore', 'bestTimeSeconds', 'hintsUsed', 'attempts', 'completedAt'])
+        && data.keys().hasOnly(['uid', 'roomId', 'bestScore', 'bestTimeSeconds', 'hintsUsed', 'attempts', 'evaluatedAttempts', 'outcome', 'firstAttemptSuccess', 'forfeited', 'completedAt'])
         && data.uid is string
         && data.uid == userId
         && data.uid == request.auth.uid
@@ -96,10 +96,10 @@ service cloud.firestore {
         && data.roomId <= 10
         && string(data.roomId) == roomIdStr
         && data.bestScore is int
-        && data.bestScore >= 250
+        && data.bestScore >= 0
         && data.bestScore <= 3500
         && data.bestTimeSeconds is int
-        && data.bestTimeSeconds >= 1
+        && data.bestTimeSeconds >= 0
         && data.bestTimeSeconds <= 86400
         && data.hintsUsed is int
         && data.hintsUsed >= 0
@@ -107,6 +107,15 @@ service cloud.firestore {
         && data.attempts is int
         && data.attempts >= 1
         && data.attempts <= 10000
+        && (!('evaluatedAttempts' in data) || (data.evaluatedAttempts is int && data.evaluatedAttempts >= 0 && data.evaluatedAttempts <= 3))
+        && (!('outcome' in data) || data.outcome in ['solved', 'unsuccessful'])
+        && (!('firstAttemptSuccess' in data) || data.firstAttemptSuccess is bool)
+        && (!('forfeited' in data) || data.forfeited is bool)
+        && (
+          ('outcome' in data && data.outcome == 'unsuccessful')
+            ? (data.bestScore == 0 && (!('firstAttemptSuccess' in data) || data.firstAttemptSuccess == false))
+            : (data.bestScore >= 250 && (!('forfeited' in data) || data.forfeited == false))
+        )
         && data.completedAt is timestamp;
     }
 
@@ -224,31 +233,21 @@ service cloud.firestore {
 
       match /rooms/{roomId} {
         allow get: if isValidId(userId) && isValidId(roomId) && isOwner(userId);
-        allow list: if isValidId(userId) && isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(roomId)
           && isOwner(userId)
           && isVerifiedUser()
           && isValidRoomCompletion(incoming(), userId, roomId)
           && incoming().completedAt == request.time;
-        allow update: if isValidId(userId)
-          && isValidId(roomId)
-          && isOwner(userId)
-          && isVerifiedUser()
-          && isValidRoomCompletion(incoming(), userId, roomId)
-          && incoming().uid == existing().uid
-          && incoming().roomId == existing().roomId
-          && incoming().bestScore >= existing().bestScore
-          && incoming().bestTimeSeconds <= existing().bestTimeSeconds
-          && incoming().attempts >= existing().attempts
-          && incoming().completedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['bestScore', 'bestTimeSeconds', 'hintsUsed', 'attempts', 'completedAt']);
+        // Terminal State Locking: finalized competitive room outcomes are immutable once created
+        allow update: if false;
         allow delete: if false;
       }
 
       match /tutorThreads/{threadId} {
         allow get: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser();
-        allow list: if isValidId(userId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+        allow list: if isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(threadId)
           && isOwner(userId)
@@ -271,7 +270,7 @@ service cloud.firestore {
 
         match /messages/{messageId} {
           allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId) && isVerifiedUser();
-          allow list: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+          allow list: if isValidId(threadId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
           allow create: if isValidId(userId)
             && isValidId(threadId)
             && isValidId(messageId)

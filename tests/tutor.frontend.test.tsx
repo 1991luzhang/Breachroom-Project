@@ -376,7 +376,7 @@ describe('Ask Gemini Frontend Components & Integration', () => {
     await waitFor(() => {
       expect(screen.getByLabelText('Ask Gemini Cybersecurity Tutor')).toBeInTheDocument();
     });
-    expect(screen.getByText(/Guided Tutor \(No Spoilers\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Conceptual Guidance Only \(Competitive Room\)/)).toBeInTheDocument();
   });
 
   it('renders identical shared Ask Gemini primary button across Campaign Mode and Dynamic Challenge Mode on desktop and mobile', () => {

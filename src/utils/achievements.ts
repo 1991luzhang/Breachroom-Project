@@ -1,9 +1,28 @@
-import { ACHIEVEMENTS } from '../data/levels';
+import { ACHIEVEMENTS, ROOMS } from '../data/levels';
 import type { PlayerProgress, RoomCompletionRecord } from '../types/game';
 
 const VALID_ACHIEVEMENT_IDS = new Set(ACHIEVEMENTS.map((a) => a.id));
 const TITLE_TO_ID = new Map(ACHIEVEMENTS.map((a) => [a.title.toLowerCase(), a.id]));
 const ID_TO_TITLE = new Map(ACHIEVEMENTS.map((a) => [a.id, a.title]));
+const ROOM_BASE_POINTS = new Map(ROOMS.map((r) => [r.id, r.basePoints]));
+
+export function isSolvedRoomCompletion(rec: RoomCompletionRecord | null | undefined): boolean {
+  if (!rec) return false;
+  if (rec.outcome === 'unsuccessful') return false;
+  return rec.bestScore > 0;
+}
+
+export function isFirstAttemptRoomSolve(rec: RoomCompletionRecord | null | undefined): boolean {
+  if (!rec || !isSolvedRoomCompletion(rec)) return false;
+  if (typeof rec.firstAttemptSuccess === 'boolean') return rec.firstAttemptSuccess;
+  if (typeof rec.evaluatedAttempts === 'number') return rec.evaluatedAttempts === 1;
+  const basePoints = ROOM_BASE_POINTS.get(rec.roomId);
+  if (typeof basePoints === 'number') {
+    const zeroMistakeScore = Math.max(250, basePoints - rec.hintsUsed * 75);
+    return rec.bestScore >= zeroMistakeScore;
+  }
+  return rec.attempts === 1;
+}
 
 export function normalizeAchievementIds(rawIds: string[]): string[] {
   const normalized = new Set<string>();
@@ -38,30 +57,29 @@ export function mergeCompletedRoomsMap(
       if (!Number.isInteger(roomId) || roomId < 1 || roomId > 10 || !rec || typeof rec !== 'object') {
         continue;
       }
+      const normalizedIncoming: RoomCompletionRecord = {
+        ...rec,
+        roomId,
+        outcome: rec.outcome === 'unsuccessful' || rec.bestScore === 0 ? 'unsuccessful' : 'solved',
+        bestScore: rec.outcome === 'unsuccessful' ? 0 : rec.bestScore,
+      };
       const existing = merged[roomId];
       if (!existing) {
-        merged[roomId] = { ...rec, roomId };
+        merged[roomId] = normalizedIncoming;
         continue;
       }
       const existingVerified = existing.verified === true;
-      const incomingVerified = rec.verified === true;
+      const incomingVerified = normalizedIncoming.verified === true;
       if (incomingVerified && !existingVerified) {
-        merged[roomId] = { ...rec, roomId };
+        merged[roomId] = normalizedIncoming;
       } else if (existingVerified && !incomingVerified) {
         merged[roomId] = existing;
+      } else if (existingVerified && incomingVerified) {
+        // Authoritative server record (passed last in merge order) takes precedence cleanly
+        merged[roomId] = normalizedIncoming;
       } else {
-        merged[roomId] = {
-          roomId,
-          bestScore: Math.max(existing.bestScore, rec.bestScore),
-          bestTimeSeconds:
-            existing.bestTimeSeconds && rec.bestTimeSeconds
-              ? Math.min(existing.bestTimeSeconds, rec.bestTimeSeconds)
-              : existing.bestTimeSeconds ?? rec.bestTimeSeconds ?? 1,
-          hintsUsed: Math.min(existing.hintsUsed, rec.hintsUsed),
-          attempts: Math.max(existing.attempts, rec.attempts),
-          completedAt: rec.completedAt || existing.completedAt,
-          verified: existingVerified || incomingVerified,
-        };
+        // Both unverified local records: preserve first finalized competitive result (immutable)
+        merged[roomId] = existing;
       }
     }
   }
@@ -70,7 +88,13 @@ export function mergeCompletedRoomsMap(
 
 export function reconcilePlayerAchievements(
   nextProgress: PlayerProgress,
-  latestSolve?: { roomId: number; elapsedSeconds?: number; hintsUsed: number; mistakes: number }
+  latestSolve?: {
+    roomId: number;
+    elapsedSeconds?: number;
+    hintsUsed: number;
+    mistakes: number;
+    outcome?: 'solved' | 'unsuccessful';
+  }
 ): {
   updated: PlayerProgress;
   newlyUnlockedIds: string[];
@@ -90,24 +114,37 @@ export function reconcilePlayerAchievements(
   };
 
   const completed = nextProgress.completedRooms;
+  const latestWasSolved = latestSolve ? latestSolve.outcome !== 'unsuccessful' : false;
 
-  if (completed[1]) unlock('first_breach');
-  if (completed[2] && completed[2].hintsUsed === 0) unlock('hash_whisperer');
-  if (completed[4]) unlock('packet_surgeon');
-  if ([1, 2, 3, 4, 5].every((id) => Boolean(completed[id]))) unlock('perimeter_architect');
-  if (completed[7]) unlock('shadowban_slayer');
-  if (latestSolve?.roomId === 8 && latestSolve.mistakes === 0) unlock('containment_commander');
-  if (completed[9]) unlock('least_privilege');
-  if (completed[10]) unlock('apt_hunter');
+  if (isSolvedRoomCompletion(completed[1])) unlock('first_breach');
+  if (isSolvedRoomCompletion(completed[2]) && completed[2].hintsUsed === 0) unlock('hash_whisperer');
+  if (isSolvedRoomCompletion(completed[4])) unlock('packet_surgeon');
+  if ([1, 2, 3, 4, 5].every((id) => isSolvedRoomCompletion(completed[id]))) {
+    unlock('perimeter_architect');
+  }
+  if (isSolvedRoomCompletion(completed[7])) unlock('shadowban_slayer');
+  if (
+    isSolvedRoomCompletion(completed[8]) &&
+    ((latestWasSolved && latestSolve?.roomId === 8 && latestSolve.mistakes === 0) ||
+      isFirstAttemptRoomSolve(completed[8]))
+  ) {
+    unlock('containment_commander');
+  }
+  if (isSolvedRoomCompletion(completed[9])) unlock('least_privilege');
+  if (isSolvedRoomCompletion(completed[10])) unlock('apt_hunter');
 
-  const zeroHintRooms = Object.values(completed).filter((r) => r.hintsUsed === 0).length;
-  if (zeroHintRooms >= 5) unlock('ghost_protocol');
+  const solvedRooms = Object.values(completed).filter((r) => isSolvedRoomCompletion(r));
+  const zeroHintSolvedRooms = solvedRooms.filter((r) => r.hintsUsed === 0).length;
+  if (zeroHintSolvedRooms >= 5) unlock('ghost_protocol');
 
-  if (latestSolve && latestSolve.hintsUsed === 0 && latestSolve.mistakes === 0) {
+  if (
+    (latestWasSolved && latestSolve && latestSolve.hintsUsed === 0 && latestSolve.mistakes === 0) ||
+    solvedRooms.some((r) => r.hintsUsed === 0 && isFirstAttemptRoomSolve(r))
+  ) {
     unlock('speedrunner');
   }
   if (nextProgress.readIntelIds.length >= 5) unlock('threat_analyst');
-  if (Object.keys(completed).length === 10) unlock('grand_escape');
+  if (solvedRooms.length === 10) unlock('grand_escape');
 
   return {
     updated: {

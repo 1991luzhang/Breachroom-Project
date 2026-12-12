@@ -66,12 +66,18 @@ export interface RoomDefinition {
   solutionAnalysis: UnifiedSolutionAnalysis;
 }
 
+export type CampaignRoomOutcome = 'solved' | 'unsuccessful';
+
 export interface RoomCompletionRecord {
   roomId: number;
   bestScore: number;
   bestTimeSeconds?: number;
   hintsUsed: number;
   attempts: number;
+  evaluatedAttempts?: number;
+  outcome?: CampaignRoomOutcome;
+  firstAttemptSuccess?: boolean;
+  forfeited?: boolean;
   completedAt: string;
   verified?: boolean;
 }
@@ -111,6 +117,9 @@ export interface LeaderboardEntry {
   callsign: string;
   score: number;
   roomsCleared: number;
+  roomsCompleted?: number;
+  unsuccessfulRooms?: number;
+  firstAttemptSolves?: number;
   totalTimeSeconds?: number;
   hintsUsed: number;
   achievementsUnlocked: number;

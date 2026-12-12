@@ -5,7 +5,9 @@ import path from 'path';
 import { createAuthMiddleware, createFirebaseTokenVerifier, type TokenVerifier } from './auth';
 import {
   CAMPAIGN_ROOM_SPECS,
+  type CampaignRoomOutcome,
   CAMPAIGN_TUTOR_SPECS,
+  MAX_CAMPAIGN_ROOM_ATTEMPTS,
   VALID_INTEL_IDS,
   verifyCampaignRoomSolution,
 } from './campaignSpecs';
@@ -575,8 +577,11 @@ export async function createApp(deps: AppDependencies = {}) {
     requireAuth,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
-      const progress = await store.getUserProgress(uid);
-      const entRecord = await store.getEntitlement(uid);
+      const [progress, entRecord, rankInfo] = await Promise.all([
+        store.getUserProgress(uid),
+        store.getEntitlement(uid),
+        store.getLeaderboardRank(uid),
+      ]);
       const entitlement = resolveEffectiveEntitlement(uid, entRecord, config, req.authUser ?? null);
 
       res.json({
@@ -590,6 +595,8 @@ export async function createApp(deps: AppDependencies = {}) {
           updatedAt: new Date().toISOString(),
         },
         entitlement,
+        leaderboardRank: rankInfo.rank,
+        totalRankedPlayers: rankInfo.totalRankedPlayers,
       });
     })
   );
@@ -615,19 +622,59 @@ export async function createApp(deps: AppDependencies = {}) {
       return;
     }
 
-    const sanitizedRooms: Record<string, { elapsedSeconds?: number; hintsUsed: number; mistakes?: number }> = {};
+    const sanitizedRooms: Record<
+      string,
+      {
+        elapsedSeconds?: number;
+        hintsUsed: number;
+        mistakes?: number;
+        bestScore?: number;
+        outcome?: CampaignRoomOutcome;
+        forfeited?: boolean;
+        evaluatedAttempts?: number;
+        firstAttemptSuccess?: boolean;
+        completedAt?: string;
+      }
+    > = {};
     for (const [k, v] of Object.entries(rawRooms as Record<string, unknown>)) {
       if (!/^(10|[1-9])$/.test(k) || !v || typeof v !== 'object' || Array.isArray(v)) continue;
       const rec = v as Record<string, unknown>;
       const rawElapsed = rec.bestTimeSeconds ?? rec.elapsedSeconds;
       const parsedElapsed = rawElapsed !== undefined ? Number(rawElapsed) : 1;
       const elapsedSeconds =
-        Number.isFinite(parsedElapsed) && parsedElapsed >= 1 && parsedElapsed <= 86_400
+        Number.isFinite(parsedElapsed) && parsedElapsed >= 0 && parsedElapsed <= 86_400
           ? Math.round(parsedElapsed)
           : 1;
       const hintsUsed = Number(rec.hintsUsed ?? 0);
       const mistakes = Number(rec.mistakes ?? 0);
-      sanitizedRooms[k] = { elapsedSeconds, hintsUsed, mistakes };
+      const bestScore =
+        rec.bestScore !== undefined && Number.isFinite(Number(rec.bestScore))
+          ? Number(rec.bestScore)
+          : undefined;
+      const outcome: CampaignRoomOutcome | undefined =
+        rec.outcome === 'unsuccessful'
+          ? 'unsuccessful'
+          : rec.outcome === 'solved'
+          ? 'solved'
+          : undefined;
+      const evaluatedAttempts =
+        rec.evaluatedAttempts !== undefined && Number.isFinite(Number(rec.evaluatedAttempts))
+          ? Number(rec.evaluatedAttempts)
+          : undefined;
+      const completedAt =
+        typeof rec.completedAt === 'string' ? sanitizeText(rec.completedAt, 64) : undefined;
+      sanitizedRooms[k] = {
+        elapsedSeconds,
+        hintsUsed,
+        mistakes,
+        bestScore,
+        outcome,
+        forfeited: rec.forfeited === true,
+        evaluatedAttempts,
+        firstAttemptSuccess:
+          typeof rec.firstAttemptSuccess === 'boolean' ? rec.firstAttemptSuccess : undefined,
+        completedAt,
+      };
     }
 
     const rawIntel = Array.isArray(body.readIntelIds) ? body.readIntelIds : [];
@@ -689,6 +736,13 @@ export async function createApp(deps: AppDependencies = {}) {
         expiresAt: new Date(started.session.expiresAt).toISOString(),
         hintsRevealed: started.session.hintsRevealed,
         mistakes: started.session.mistakes,
+        attemptsUsed: started.session.mistakes,
+        attemptsRemaining: started.isReplay
+          ? null
+          : Math.max(0, MAX_CAMPAIGN_ROOM_ATTEMPTS - started.session.mistakes),
+        maxAttempts: started.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+        isReplay: Boolean(started.isReplay),
+        finalizedRecord: started.finalizedRecord ?? null,
       });
     })
   );
@@ -716,6 +770,7 @@ export async function createApp(deps: AppDependencies = {}) {
       if (result.status === 'not_found' || result.status === 'expired') {
         res.status(result.status === 'expired' ? 410 : 404).json({
           error: 'Campaign room session expired or not found.',
+          errorCode: result.status === 'expired' ? 'session_expired' : undefined,
         });
         return;
       }
@@ -755,6 +810,7 @@ export async function createApp(deps: AppDependencies = {}) {
       if (result.status === 'not_found' || result.status === 'expired') {
         res.status(result.status === 'expired' ? 410 : 404).json({
           error: 'Campaign room session expired or not found.',
+          errorCode: result.status === 'expired' ? 'session_expired' : undefined,
         });
         return;
       }
@@ -763,15 +819,84 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
+      const finalized = result.status === 'finalized_unsuccessful';
       res.json({
         sessionId,
         mistakes: result.mistakes ?? 0,
-        locked: result.status === 'locked',
+        attemptsUsed: result.attemptsUsed ?? result.mistakes ?? 0,
+        attemptsRemaining: result.attemptsRemaining ?? null,
+        maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+        isReplay: Boolean(result.isReplay),
+        locked: result.status === 'locked' || finalized,
+        finalized,
+        outcome: finalized ? 'unsuccessful' : undefined,
+        roomScore: finalized ? 0 : undefined,
+        progress: result.progress,
+        leaderboardRank: result.leaderboardRank ?? null,
       });
     })
   );
 
-  // Authoritative Campaign room completion (server-validated solution & server-tracked timing/hints/mistakes)
+  app.post(
+    '/api/campaign/rooms/:roomId/forfeit',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(`campaign:${uid}`, 30, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many room actions. Please wait a moment.' });
+        return;
+      }
+
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rawSessionId = sanitizeText(body.sessionId, 64);
+      const sessionId = rawSessionId && UUID_REGEX.test(rawSessionId) ? rawSessionId : undefined;
+      const callsign =
+        typeof body.callsign === 'string' && isValidCallsign(body.callsign)
+          ? body.callsign.trim()
+          : undefined;
+
+      const result = await store.forfeitCampaignRoom({
+        uid,
+        roomId,
+        sessionId,
+        callsign,
+      });
+
+      if (result.status === 'invalid_room') {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+      if (result.status === 'locked') {
+        res.status(403).json({
+          error: 'Finalize the preceding campaign room before accessing this room.',
+        });
+        return;
+      }
+
+      res.json({
+        progress: result.progress,
+        roomScore: result.roomScore ?? 0,
+        pointsAwarded: 0,
+        outcome: result.outcome ?? 'unsuccessful',
+        forfeited: Boolean(result.forfeited),
+        alreadyFinalized: result.status === 'already_finalized',
+        hintsUsed: result.hintsUsed ?? 0,
+        attemptsUsed: result.attemptsUsed ?? 0,
+        leaderboardRank: result.leaderboardRank ?? null,
+      });
+    })
+  );
+
+  // Authoritative Campaign room completion (server-validated solution & server-tracked hints/attempts)
   app.post(
     '/api/campaign/rooms/:roomId/complete',
     requireAuth,
@@ -818,7 +943,7 @@ export async function createApp(deps: AppDependencies = {}) {
       }
       if (result.status === 'expired') {
         res.status(410).json({
-          error: 'Your security session timed out. Refreshing session so you can complete the room without losing progress.',
+          error: 'Your security session timed out. Refreshing session so you can continue without losing progress.',
           errorCode: 'session_expired',
         });
         return;
@@ -835,10 +960,34 @@ export async function createApp(deps: AppDependencies = {}) {
         res.status(409).json({ error: 'This campaign session has already been completed and rewarded.' });
         return;
       }
+      if (result.status === 'finalized_unsuccessful') {
+        res.status(422).json({
+          error:
+            verification.reason ||
+            'Maximum of 3 evaluated attempts reached. Room finalized as unsuccessful with 0 competitive points.',
+          errorCode: 'attempts_exhausted',
+          finalized: true,
+          outcome: 'unsuccessful',
+          roomScore: 0,
+          pointsAwarded: 0,
+          mistakes: result.mistakes ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          attemptsUsed: result.attemptsUsed ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          attemptsRemaining: 0,
+          maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          hintsUsed: result.hintsUsed ?? 0,
+          progress: result.progress,
+          leaderboardRank: result.leaderboardRank ?? null,
+        });
+        return;
+      }
       if (result.status === 'invalid_solution') {
         res.status(422).json({
           error: verification.reason || 'Submitted puzzle solution did not pass verification.',
           mistakes: result.mistakes ?? 0,
+          attemptsUsed: result.attemptsUsed ?? result.mistakes ?? 0,
+          attemptsRemaining: result.attemptsRemaining ?? null,
+          maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          isReplay: Boolean(result.isReplay),
         });
         return;
       }
@@ -848,6 +997,11 @@ export async function createApp(deps: AppDependencies = {}) {
         roomScore: result.roomScore,
         pointsAwarded: result.pointsAwarded,
         isReplay: Boolean(result.isReplay),
+        outcome: result.outcome ?? 'solved',
+        firstAttemptSuccess: Boolean(result.firstAttemptSuccess),
+        attemptsUsed: result.attemptsUsed ?? 1,
+        attemptsRemaining: result.attemptsRemaining ?? 0,
+        maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
         elapsedSeconds: result.elapsedSeconds,
         hintsUsed: result.hintsUsed,
         mistakes: result.mistakes,
@@ -875,8 +1029,18 @@ export async function createApp(deps: AppDependencies = {}) {
   // Verified Global Leaderboard (read public, write authenticated & server-computed only)
   app.get(
     '/api/leaderboard',
-    asyncHandler(async (_req, res) => {
+    optionalAuth,
+    asyncHandler(async (req, res) => {
       const entries = await store.getLeaderboard(100);
+      if (req.authUser?.uid) {
+        const rankInfo = await store.getLeaderboardRank(req.authUser.uid);
+        res.json({
+          entries,
+          userRank: rankInfo.rank,
+          totalRankedPlayers: rankInfo.totalRankedPlayers,
+        });
+        return;
+      }
       res.json({ entries });
     })
   );
@@ -2812,8 +2976,8 @@ export async function createApp(deps: AppDependencies = {}) {
         body.clientProgress && typeof body.clientProgress === 'object' && !Array.isArray(body.clientProgress)
           ? (body.clientProgress as Record<string, unknown>)
           : {};
-      const playerNotes = sanitizeText(clientProgress.notes ?? body.notes, 2500);
-      const playerAnswerDraft = sanitizeText(clientProgress.answerDraft ?? body.answerDraft, 3000);
+      let playerNotes = sanitizeText(clientProgress.notes ?? body.notes, 2500);
+      let playerAnswerDraft = sanitizeText(clientProgress.answerDraft ?? body.answerDraft, 3000);
 
       let threadKey = '';
       let challengeTitle = '';
@@ -3021,21 +3185,32 @@ export async function createApp(deps: AppDependencies = {}) {
         challengeTitle = spec.title;
         domain = spec.domain;
         difficulty = spec.difficulty;
-        briefing = spec.briefing;
-        objective = spec.objective;
-        evidence = spec.visibleArtifacts;
-        topologySummary = spec.topologySummary;
-
-        const hintsCountRaw = Number(clientProgress.revealedHintsCount ?? body.revealedHintsCount ?? 0);
-        const hintsCount = Number.isInteger(hintsCountRaw)
-          ? Math.min(3, Math.max(0, hintsCountRaw))
-          : 0;
-        revealedHints = spec.hints.slice(0, hintsCount);
         privateExpectedAnswer = spec.expectedSolution;
         privateEvaluationCriteria = spec.remediationChecklist;
+
         if (isCompleted) {
+          briefing = spec.briefing;
+          objective = spec.objective;
+          evidence = spec.visibleArtifacts;
+          topologySummary = spec.topologySummary;
+          const hintsCountRaw = Number(clientProgress.revealedHintsCount ?? body.revealedHintsCount ?? 0);
+          const hintsCount = Number.isInteger(hintsCountRaw)
+            ? Math.min(3, Math.max(0, hintsCountRaw))
+            : 0;
+          revealedHints = spec.hints.slice(0, hintsCount);
           postCompletionSolution = spec.expectedSolution;
           postCompletionRecommendations = spec.remediationChecklist;
+        } else {
+          // Active competitive Campaign room: restrict context strictly to domain-level concepts
+          // so room-specific artifacts, candidate drafts, and answers cannot be evaluated or leaked.
+          briefing = `Competitive Campaign domain: ${spec.domain}. General conceptual guidance only while the competitive room outcome is active.`;
+          objective = 'Provide general cybersecurity conceptual explanations without revealing or evaluating room-specific artifacts or answers.';
+          evidence = [];
+          topologySummary = null;
+          revealedHints = [];
+          selectedEvidence = null;
+          playerNotes = '';
+          playerAnswerDraft = '';
         }
         threadKey = `campaign:room-${roomId}`;
       }

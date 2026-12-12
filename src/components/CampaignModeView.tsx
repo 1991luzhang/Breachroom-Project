@@ -1,30 +1,35 @@
 import {
   ArrowLeft,
   ArrowRight,
+  Award,
   CheckCircle2,
   Lock,
-  RotateCcw,
   Shield,
+  Sparkles,
   Trophy,
-  Unlock,
+  XCircle,
 } from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
 import { ROOMS } from '../data/levels';
 import type { Difficulty, PlayerProgress } from '../types/game';
+import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from '../utils/achievements';
 import { soundFX } from '../utils/sound';
 import { computeSummaryStats } from '../utils/storage';
+import { CampaignPerformanceProfile } from './CampaignPerformanceProfile';
 import { LeaderboardView } from './LeaderboardView';
+
+export type CampaignSubView = 'rooms' | 'profile' | 'leaderboard';
 
 interface Props {
   progress: PlayerProgress;
-  subView: 'rooms' | 'leaderboard';
-  onChangeSubView: (view: 'rooms' | 'leaderboard') => void;
+  subView: CampaignSubView;
+  onChangeSubView: (view: CampaignSubView) => void;
   difficultyFilter: 'All' | Difficulty;
   onChangeDifficultyFilter: (filter: 'All' | Difficulty) => void;
-  practiceUnlockAll: boolean;
-  onTogglePracticeUnlockAll: () => void;
   highestUnlockedRoom: number;
+  globalRank?: number | null;
+  totalRankedPlayers?: number;
   onLaunchRoom: (roomId: number) => void;
-  onResetProgress: () => void;
   onUpdateCallsign: (callsign: string) => void;
   onBackHome: () => void;
   onSwitchToDynamic: () => void;
@@ -37,25 +42,43 @@ export function CampaignModeView({
   onChangeSubView,
   difficultyFilter,
   onChangeDifficultyFilter,
-  practiceUnlockAll,
-  onTogglePracticeUnlockAll,
   highestUnlockedRoom,
+  globalRank = null,
+  totalRankedPlayers = 0,
   onLaunchRoom,
-  onResetProgress,
   onUpdateCallsign,
   onBackHome,
   onSwitchToDynamic,
   onRequestSignIn,
 }: Props) {
-  const stats = computeSummaryStats(progress);
-  const completionPercent = Math.round((stats.roomsCleared / ROOMS.length) * 100);
+  const { user } = useAuth();
+  const isSignedIn = Boolean(user);
+
+  const scopedProgress: PlayerProgress = isSignedIn
+    ? {
+        ...progress,
+        completedRooms: Object.fromEntries(
+          Object.entries(progress.completedRooms).filter(([, rec]) => rec?.verified === true)
+        ),
+      }
+    : progress;
+
+  const stats = computeSummaryStats(scopedProgress);
   const visibleRooms = ROOMS.filter(
     (r) => difficultyFilter === 'All' || r.difficulty === difficultyFilter
   );
 
+  const isRoomFinalizedForCurrentMode = (roomId: number) => {
+    const rec = progress.completedRooms[roomId];
+    if (!rec) return false;
+    return isSignedIn ? rec.verified === true : true;
+  };
+
   const isRoomUnlocked = (roomId: number) => {
-    if (practiceUnlockAll || roomId === 1) return true;
-    return Boolean(progress.completedRooms[roomId - 1]) || Boolean(progress.completedRooms[roomId]);
+    if (roomId === 1) return true;
+    return (
+      isRoomFinalizedForCurrentMode(roomId - 1) || isRoomFinalizedForCurrentMode(roomId)
+    );
   };
 
   return (
@@ -69,7 +92,7 @@ export function CampaignModeView({
                 soundFX.click();
                 onBackHome();
               }}
-              className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-100 transition-colors"
+              className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Home
@@ -83,18 +106,18 @@ export function CampaignModeView({
                 soundFX.click();
                 onSwitchToDynamic();
               }}
-              className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300 transition-colors"
+              className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap shrink-0"
             >
-              Switch to Dynamic Mode
+              Train in Dynamic Challenge Mode
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
           <h1 className="text-xl sm:text-2xl font-bold text-slate-100 tracking-tight">
-            Guided Incident Containment Campaign
+            Campaign Mode · Prove Your Skills
           </h1>
           <p className="text-xs text-slate-400">
-            Campaign Mode · 10 Curated Cybersecurity Escape Rooms · Easy to Expert
+            10 Sequential Standardized Rooms · Max 3 Attempts per Room · Untimed · Official Verified Rankings
           </p>
         </div>
 
@@ -107,8 +130,10 @@ export function CampaignModeView({
             }}
             className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
-            {stats.roomsCleared === 0
-              ? 'Start Campaign'
+            {stats.roomsCompleted === 0
+              ? 'Start Campaign (Room 01)'
+              : stats.roomsCompleted >= ROOMS.length
+              ? 'Replay Campaign Rooms'
               : `Continue Campaign (Room ${String(highestUnlockedRoom).padStart(2, '0')})`}
             <ArrowRight className="w-4 h-4" />
           </button>
@@ -122,7 +147,13 @@ export function CampaignModeView({
         <div>
           <p className="text-[11px] text-slate-400">Rooms Completed</p>
           <p className="text-lg sm:text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
-            {stats.roomsCleared} / 10
+            {stats.roomsCompleted} / 10
+          </p>
+        </div>
+        <div>
+          <p className="text-[11px] text-slate-400">Rooms Solved</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-emerald-400 tabular-nums mt-0.5">
+            {stats.roomsSolved}
           </p>
         </div>
         <div>
@@ -132,20 +163,33 @@ export function CampaignModeView({
           </p>
         </div>
         <div>
-          <p className="text-[11px] text-slate-400">Total Hints Used</p>
+          <p className="text-[11px] text-slate-400">First-Attempt Rate</p>
           <p className="text-lg sm:text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
-            {stats.hintsUsed}
-          </p>
-        </div>
-        <div>
-          <p className="text-[11px] text-slate-400">Campaign Completion</p>
-          <p className="text-lg sm:text-xl font-bold font-mono text-emerald-400 tabular-nums mt-0.5">
-            {completionPercent}%
+            {stats.firstAttemptSuccessRate !== null ? `${stats.firstAttemptSuccessRate}%` : '—'}
           </p>
         </div>
       </section>
 
-      <div className="flex items-center gap-1 border-b border-slate-800/80">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 rounded-xl border border-slate-800 bg-slate-900/50 text-xs text-slate-300">
+        <div className="flex items-center gap-2 min-w-0">
+          <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <span>
+            Developing fundamentals or warming up before official rooms? Practice untimed AI-generated scenarios in Dynamic Challenge Mode first.
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.click();
+            onSwitchToDynamic();
+          }}
+          className="text-emerald-400 hover:text-emerald-300 font-semibold whitespace-nowrap shrink-0"
+        >
+          Train Your Skills →
+        </button>
+      </div>
+
+      <div className="flex items-center gap-1 border-b border-slate-800/80 overflow-x-auto">
         <button
           type="button"
           onClick={() => {
@@ -159,7 +203,23 @@ export function CampaignModeView({
           }`}
         >
           <Shield className="w-3.5 h-3.5" />
-          Escape Rooms (10)
+          Campaign Rooms (10)
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.click();
+            onChangeSubView('profile');
+          }}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 ${
+            subView === 'profile'
+              ? 'border-sky-400 text-sky-300'
+              : 'border-transparent text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          <Award className="w-3.5 h-3.5" />
+          Performance Profile
         </button>
 
         <button
@@ -185,9 +245,18 @@ export function CampaignModeView({
           onUpdateCallsign={onUpdateCallsign}
           onRequestSignIn={onRequestSignIn}
         />
+      ) : subView === 'profile' ? (
+        <CampaignPerformanceProfile
+          progress={scopedProgress}
+          initialGlobalRank={globalRank}
+          initialTotalRankedPlayers={totalRankedPlayers}
+          onOpenLeaderboard={() => onChangeSubView('leaderboard')}
+          onLaunchRoom={onLaunchRoom}
+          onRequestSignIn={onRequestSignIn}
+        />
       ) : (
         <section className="space-y-4">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900/80 border border-slate-800/90 rounded-lg w-fit">
               {(['All', 'Easy', 'Medium', 'Hard', 'Expert'] as const).map((level) => (
                 <button
@@ -208,51 +277,27 @@ export function CampaignModeView({
               ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  onTogglePracticeUnlockAll();
-                }}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                  practiceUnlockAll
-                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                    : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:text-white'
-                }`}
-              >
-                {practiceUnlockAll ? (
-                  <Unlock className="w-3.5 h-3.5" />
-                ) : (
-                  <Lock className="w-3.5 h-3.5" />
-                )}
-                {practiceUnlockAll ? 'Practice Mode: All Open' : 'Unlock All (Practice)'}
-              </button>
-
-              {stats.roomsCleared > 0 && (
-                <button
-                  type="button"
-                  onClick={onResetProgress}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset Run
-                </button>
-              )}
-            </div>
+            <p className="text-xs text-slate-400">
+              Sequential progression · Up to 3 evaluated attempts &amp; 3 optional hints per room
+            </p>
           </div>
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {visibleRooms.map((room) => {
-              const record = progress.completedRooms[room.id];
+              const rawRecord = progress.completedRooms[room.id];
+              const record = isRoomFinalizedForCurrentMode(room.id) ? rawRecord : undefined;
               const unlocked = isRoomUnlocked(room.id);
+              const solved = record ? isSolvedRoomCompletion(record) : false;
+              const firstTry = record ? isFirstAttemptRoomSolve(record) : false;
 
               return (
                 <div
                   key={room.id}
                   className={`p-4 sm:p-5 rounded-xl border transition-colors flex flex-col justify-between gap-3.5 ${
                     record
-                      ? 'bg-slate-900/70 border-emerald-800/45'
+                      ? solved
+                        ? 'bg-slate-900/70 border-emerald-800/45'
+                        : 'bg-slate-900/70 border-amber-800/45'
                       : unlocked
                       ? 'bg-slate-900/70 border-slate-800/90 hover:border-slate-700'
                       : 'bg-slate-900/35 border-slate-800/60 opacity-75'
@@ -261,7 +306,7 @@ export function CampaignModeView({
                   <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
                       <div className="flex items-center gap-1.5 min-w-0 truncate">
-                        <span className="font-mono font-semibold text-sky-400 shrink-0">
+                        <span className="font-mono font-semibold text-sky-400 tabular-nums shrink-0">
                           Room {String(room.id).padStart(2, '0')}
                         </span>
                         <span aria-hidden="true">·</span>
@@ -270,9 +315,15 @@ export function CampaignModeView({
                         <span className="truncate">{room.domain}</span>
                       </div>
                       {record ? (
-                        <span className="inline-flex items-center gap-1 font-medium text-emerald-400 shrink-0">
-                          <CheckCircle2 className="w-3.5 h-3.5" /> Completed
-                        </span>
+                        solved ? (
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-400 shrink-0">
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Solved
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 font-medium text-amber-300 shrink-0">
+                            <XCircle className="w-3.5 h-3.5" /> Unsuccessful
+                          </span>
+                        )
                       ) : unlocked ? (
                         <span className="text-sky-400 font-medium shrink-0">Ready</span>
                       ) : (
@@ -297,7 +348,9 @@ export function CampaignModeView({
                   <div className="pt-3 border-t border-slate-800/70 flex items-center justify-between gap-3">
                     <div className="text-xs font-mono text-slate-400 tabular-nums truncate">
                       {record
-                        ? `Best: ${record.bestScore.toLocaleString()} pts · ${room.threatIntel.mitreId}`
+                        ? solved
+                          ? `Official: ${record.bestScore.toLocaleString()} pts${firstTry ? ' · 1st Attempt' : ''} · ${room.threatIntel.mitreId}`
+                          : `Official: 0 pts · Replay unlocked · ${room.threatIntel.mitreId}`
                         : `Base: ${room.basePoints.toLocaleString()} pts · ${room.threatIntel.mitreId}`}
                     </div>
 
@@ -316,7 +369,7 @@ export function CampaignModeView({
                           : 'bg-slate-900 border border-slate-800 text-slate-500 cursor-not-allowed'
                       }`}
                     >
-                      {record ? 'Replay Room' : unlocked ? 'Enter Room' : 'Clear Previous'}
+                      {record ? 'Replay Room' : unlocked ? 'Enter Room' : 'Complete Previous'}
                       {unlocked && <ArrowRight className="w-3.5 h-3.5" />}
                     </button>
                   </div>

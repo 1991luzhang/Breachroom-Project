@@ -1,68 +1,112 @@
 import { expect, test } from '@playwright/test';
 
 /**
- * Automated DOM & Accessibility Integrity Audit (Read-Only QA Checks)
+ * Automated DOM & Accessibility Integrity Audit
  *
- * Detects structural HTML/ARIA defects such as:
+ * Detects structural HTML/ARIA defects across Campaign and Dynamic Challenge modes:
  *  - Duplicate element `id` attributes in the active DOM (WCAG 4.1.1 / label association collisions)
  *  - Nested interactive controls (`button` or `[role="button"]` nested inside another `button` or `[role="button"]`)
- *
- * When a genuine application defect is detected, Playwright intentionally fails the audit assertion
- * and captures a failure screenshot under `test-results/playwright/` for the QA Defect Register.
  */
 test.describe('QA DOM & Accessibility Integrity Audit', () => {
-  test('verifies zero nested interactive button controls across all 10 Campaign rooms', async ({
+  test('verifies zero nested interactive button controls and zero duplicate DOM IDs across all 10 Campaign rooms', async ({
     page,
   }) => {
+    // Seed local completedRooms 1..9 so sequential progression unlocks all 10 rooms legitimately for DOM inspection
     await page.addInitScript(() => {
       window.localStorage.clear();
+      const completedRooms: Record<number, unknown> = {};
+      for (let id = 1; id <= 9; id++) {
+        completedRooms[id] = {
+          roomId: id,
+          bestScore: 1000,
+          bestTimeSeconds: 30,
+          hintsUsed: 0,
+          attempts: 1,
+          evaluatedAttempts: 1,
+          outcome: 'solved',
+          firstAttemptSuccess: true,
+          forfeited: false,
+          completedAt: new Date().toISOString(),
+          verified: false,
+        };
+      }
+      window.localStorage.setItem(
+        'breachroom_progress_v1',
+        JSON.stringify({
+          playerId: 'dom-audit-local',
+          callsign: '',
+          completedRooms,
+          unlockedAchievements: [],
+          readIntelIds: [],
+          muted: true,
+        })
+      );
     });
 
     await page.goto('/');
-    await page.getByRole('button', { name: 'Enter Campaign Mode' }).click();
-    await page.getByRole('button', { name: 'Unlock All (Practice)' }).click();
+    await page.getByRole('button', { name: 'Prove Your Skills' }).click();
 
-    const violations: Array<{ roomNumber: number; outerText: string; innerText: string }> = [];
+    const nestedViolations: Array<{ roomNumber: number; outerText: string; innerText: string }> = [];
+    const duplicateIdViolations: Array<{ roomNumber: number; id: string; count: number }> = [];
 
     for (let roomIndex = 0; roomIndex < 10; roomIndex++) {
-      await page.getByRole('button', { name: 'Enter Room' }).nth(roomIndex).click();
+      // Rooms 1..9 show "Replay Room", Room 10 shows "Enter Room"
+      const roomCards = page.locator('section').filter({ hasText: 'Sequential progression' });
+      await roomCards
+        .getByRole('button', { name: /Replay Room|Enter Room/ })
+        .nth(roomIndex)
+        .click();
       await page.waitForSelector('main h1');
 
-      const roomViolations = await page.evaluate(() => {
+      const audit = await page.evaluate(() => {
         const interactiveSelector = 'button, [role="button"]';
         const elements = Array.from(document.querySelectorAll(interactiveSelector));
-        const found: Array<{ outerText: string; innerText: string }> = [];
+        const nested: Array<{ outerText: string; innerText: string }> = [];
 
         for (const el of elements) {
           const parentInteractive = el.parentElement?.closest(interactiveSelector);
           if (parentInteractive) {
-            found.push({
+            nested.push({
               outerText: (parentInteractive.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
               innerText: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
             });
           }
         }
-        return found;
+
+        const counts = new Map<string, number>();
+        for (const el of Array.from(document.querySelectorAll('[id]'))) {
+          const id = el.getAttribute('id');
+          if (!id) continue;
+          counts.set(id, (counts.get(id) ?? 0) + 1);
+        }
+        const duplicateIds = Array.from(counts.entries())
+          .filter(([, count]) => count > 1)
+          .map(([id, count]) => ({ id, count }));
+
+        return { nested, duplicateIds };
       });
 
-      for (const v of roomViolations) {
-        violations.push({ roomNumber: roomIndex + 1, ...v });
+      for (const v of audit.nested) {
+        nestedViolations.push({ roomNumber: roomIndex + 1, ...v });
+      }
+      for (const d of audit.duplicateIds) {
+        duplicateIdViolations.push({ roomNumber: roomIndex + 1, ...d });
       }
 
       await page.getByRole('button', { name: 'Back to Campaign' }).click();
     }
 
-    const summary = violations
-      .map((v) => `Room ${String(v.roomNumber).padStart(2, '0')}: inner "${v.innerText}" nested inside "${v.outerText}"`)
-      .join('\n');
-
     expect(
-      violations,
-      `Detected ${violations.length} nested interactive button violation(s) (violates HTML5/WAI-ARIA nested interactive content rules):\n${summary}`
+      nestedViolations,
+      `Detected nested interactive button violation(s): ${JSON.stringify(nestedViolations)}`
+    ).toEqual([]);
+    expect(
+      duplicateIdViolations,
+      `Detected duplicate DOM id(s) in Campaign rooms: ${JSON.stringify(duplicateIdViolations)}`
     ).toEqual([]);
   });
 
-  test('verifies zero duplicate DOM element IDs in Dynamic Challenge Workspace', async ({
+  test('verifies zero duplicate DOM element IDs and zero nested buttons in Dynamic Challenge Workspace', async ({
     page,
   }) => {
     await page.route('**/api/account/entitlements', async (route) => {
@@ -98,7 +142,7 @@ test.describe('QA DOM & Accessibility Integrity Audit', () => {
       });
     });
 
-    await page.route('**/api/dynamic-challenges/generate', async (route) => {
+    await page.route('**/api/dynamic-challenges/generate*', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -106,7 +150,7 @@ test.describe('QA DOM & Accessibility Integrity Audit', () => {
           sessionId: 'dom-audit-session-01',
           incidentId: 'INC-DOM-01',
           title: 'DOM Audit Reference Scenario',
-          domain: 'Network Security',
+          domain: 'Firewall ACL and Rule-Order Security',
           difficulty: 'Easy',
           severity: 'Medium',
           environment: 'Enterprise Core',
@@ -115,55 +159,69 @@ test.describe('QA DOM & Accessibility Integrity Audit', () => {
           evidence: [
             {
               id: 'ev-1',
-              title: 'Router Syslog',
-              type: 'Syslog',
+              label: 'Router Syslog',
+              category: 'Syslog',
+              formatHint: 'syslog',
               content: '2026-04-12T10:00:00Z CORE-R1 %SYS-5-CONFIG_I: Configured from console',
             },
           ],
           topology: {
             summary: 'Core router to firewall',
             nodes: [
-              { id: 'n1', label: 'CORE-R1', role: 'router', ipOrSubnet: '10.0.0.1/30', zone: 'Core' },
+              { id: 'n1', label: 'CORE-R1', type: 'router', ipOrCidr: '10.0.0.1/30', evidenceIds: ['ev-1'] },
             ],
             links: [],
           },
-          answerPrompt: 'State the root cause and remediation.',
-          maxPoints: 1000,
+          maxScore: 1000,
           hintsTotal: 3,
           hintsRevealed: 0,
           revealedHints: [],
-          hintPenalty: 0,
+          hintPenaltyPerHint: 75,
           attemptsUsed: 0,
           maxAttempts: 3,
           attemptsRemaining: 3,
-          completed: false,
-          gaveUp: false,
-          lastEvaluation: null,
-          solutionBreakdown: null,
         }),
       });
     });
 
     await page.goto('/');
-    await page.getByRole('button', { name: 'Enter Dynamic Challenge Mode' }).click();
+    await page.getByRole('button', { name: 'Train Your Skills' }).click();
     await page.getByRole('button', { name: 'Generate Challenge' }).click();
     await expect(page.getByRole('heading', { name: 'DOM Audit Reference Scenario' })).toBeVisible();
 
-    const duplicateIds = await page.evaluate(() => {
+    const audit = await page.evaluate(() => {
       const counts = new Map<string, number>();
       for (const el of Array.from(document.querySelectorAll('[id]'))) {
         const id = el.getAttribute('id');
         if (!id) continue;
         counts.set(id, (counts.get(id) ?? 0) + 1);
       }
-      return Array.from(counts.entries())
+      const duplicateIds = Array.from(counts.entries())
         .filter(([, count]) => count > 1)
         .map(([id, count]) => ({ id, count }));
+
+      const interactiveSelector = 'button, [role="button"]';
+      const elements = Array.from(document.querySelectorAll(interactiveSelector));
+      const nested: Array<{ outerText: string; innerText: string }> = [];
+      for (const el of elements) {
+        const parentInteractive = el.parentElement?.closest(interactiveSelector);
+        if (parentInteractive) {
+          nested.push({
+            outerText: (parentInteractive.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+            innerText: (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60),
+          });
+        }
+      }
+      return { duplicateIds, nested };
     });
 
     expect(
-      duplicateIds,
-      `Detected duplicate HTML element id(s) in Dynamic Challenge Workspace DOM: ${JSON.stringify(duplicateIds)}`
+      audit.duplicateIds,
+      `Detected duplicate HTML element id(s) in Dynamic Challenge Workspace DOM: ${JSON.stringify(audit.duplicateIds)}`
+    ).toEqual([]);
+    expect(
+      audit.nested,
+      `Detected nested interactive button(s) in Dynamic Challenge Workspace DOM: ${JSON.stringify(audit.nested)}`
     ).toEqual([]);
   });
 });

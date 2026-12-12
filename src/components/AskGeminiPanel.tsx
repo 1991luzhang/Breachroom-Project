@@ -248,6 +248,8 @@ export function AskGeminiPanel({
 
   const activeMode: TutorConversationMode = isCompleted ? 'post_completion' : 'active_learning';
 
+  const isCompetitiveActiveCampaign = challengeType === 'campaign' && !isCompleted;
+
   const starterPrompts = useMemo(() => {
     if (isCompleted) {
       return [
@@ -257,13 +259,21 @@ export function AskGeminiPanel({
         `What SIEM or syslog alerts detect this pattern earlier?`,
       ];
     }
+    if (isCompetitiveActiveCampaign) {
+      return [
+        `Explain the core security concepts behind ${domain || 'this domain'}.`,
+        `How do defenders evaluate trade-offs in ${domain || 'this security domain'}?`,
+        `What industry standards or protocols govern ${domain || 'this control area'}?`,
+        `Explain common architectural pitfalls in ${domain || 'this domain'} conceptually.`,
+      ];
+    }
     return [
       `Explain the core security concepts in ${domain || 'this scenario'}.`,
       `What should I examine first in the evidence?`,
       `How do I interpret the log or config syntax shown here?`,
       `Check my current investigation approach without spoiling the answer.`,
     ];
-  }, [isCompleted, domain, challengeTitle]);
+  }, [isCompleted, isCompetitiveActiveCampaign, domain, challengeTitle]);
 
   const submitQuestion = async (rawQuestion: string) => {
     const trimmed = rawQuestion.trim();
@@ -541,7 +551,11 @@ export function AskGeminiPanel({
           </div>
           <p className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
             <span className={isCompleted ? 'text-emerald-300 font-medium' : 'text-sky-300 font-medium'}>
-              {isCompleted ? 'Post-Completion Debrief' : 'Guided Tutor (No Spoilers)'}
+              {isCompleted
+                ? 'Post-Completion Debrief'
+                : isCompetitiveActiveCampaign
+                ? 'Conceptual Guidance Only (Competitive Room)'
+                : 'Guided Tutor (No Spoilers)'}
             </span>
             {quotaRemainingText && (
               <>
@@ -636,11 +650,15 @@ export function AskGeminiPanel({
                   <p className="text-xs font-semibold text-slate-100">
                     {isCompleted
                       ? 'Post-Completion Debrief Ready'
+                      : isCompetitiveActiveCampaign
+                      ? 'Conceptual Reference (Competitive Integrity Active)'
                       : 'Challenge-Aware Cybersecurity Tutor'}
                   </p>
                   <p className="text-xs text-slate-400 leading-relaxed">
                     {isCompleted
                       ? 'Ask about the root cause, missed indicators, remediation trade-offs, or hardening steps for this scenario.'
+                      : isCompetitiveActiveCampaign
+                      ? 'During an active Campaign room, Ask Gemini provides general conceptual cybersecurity explanations only and will not inspect room artifacts or reveal room-specific answers. Full debrief discussion unlocks once the room outcome is finalized.'
                       : 'Ask about protocols, vendor syntax, log entries, or your current hypothesis. Challenge evidence and briefing context are already loaded—no copy-pasting needed.'}
                   </p>
                 </div>
@@ -842,6 +860,8 @@ export function AskGeminiPanel({
                 placeholder={
                   isCompleted
                     ? 'Ask about root cause, hardening, or debrief takeaways...'
+                    : isCompetitiveActiveCampaign
+                    ? 'Ask a general cybersecurity concept question...'
                     : 'Ask about logs, configs, protocols, or your theory...'
                 }
                 className="flex-1 min-w-0 px-3 py-2 bg-slate-900 border border-slate-700/80 rounded-lg text-xs sm:text-sm text-slate-100 placeholder:text-slate-400 focus:border-sky-500 resize-none disabled:opacity-60"

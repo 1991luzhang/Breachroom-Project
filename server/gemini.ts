@@ -23,6 +23,7 @@ import {
   buildStage3ABlindSolvePrompt,
   buildStage3BTechnicalReviewPrompt,
   buildStage4TargetedCorrectionPrompt,
+  canonicalizeLabeledDigestsInScenario,
   classifyCorrectionImpact,
   evaluateQualityGate,
   isCorrectionStagnated,
@@ -1388,7 +1389,13 @@ export function buildTutorSystemPrompt(params: TutorQuestionParams): string {
   if (params.mode === 'post_completion') {
     baseRules.push(
       'TUTOR MODE: POST-COMPLETION DEBRIEF.',
-      'The learner has already solved, completed, or unlocked the walkthrough for this challenge. You MAY discuss the complete root cause, exact expected remediation steps, why alternative configurations fail, and how each piece of evidence proves the answer.'
+      'The learner has already solved, completed, or finalized the competitive result for this challenge. You MAY discuss the complete root cause, exact expected remediation steps, why alternative configurations fail, and how each piece of evidence proves the answer.'
+    );
+  } else if (params.challengeType === 'campaign') {
+    baseRules.push(
+      'TUTOR MODE: COMPETITIVE CAMPAIGN — GENERAL CONCEPTUAL EXPLANATIONS ONLY.',
+      'This is an active competitive Campaign room. You MUST ONLY provide general, textbook cybersecurity and networking conceptual explanations about the domain (for example, how SPF/DKIM/DMARC authentication works in general, how Argon2id memory-hard hashing parameters work conceptually, how stateful first-match firewall ACL evaluation operates, or how parameterized prepared statements prevent SQL injection).',
+      'STRICT PROHIBITION: Do NOT reveal, guess, classify, or confirm challenge-specific answers, artifact verdicts, specific IOCs/domains/hashes/keys, firewall rule orders, packet frames, or puzzle selections. Do NOT confirm or deny whether a candidate answer or hypothesis is right or wrong. If asked for the room answer or to evaluate a specific room item, state briefly that active Campaign rooms restrict Ask Gemini to general conceptual explanations until the competitive room result is finalized, and then explain the underlying security concept in general terms.'
     );
   } else {
     baseRules.push(
@@ -2439,12 +2446,13 @@ export function createGeminiGateway(
           throw new GeminiValidationError('Stage 1 Scenario Design returned an empty response.');
         }
         const parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars);
-        const canonical = parseCanonicalScenarioPayload(
+        const rawCanonical = parseCanonicalScenarioPayload(
           parsed,
           params.difficulty,
           params.incidentId,
           params.domain
         );
+        const { candidate: canonical } = canonicalizeLabeledDigestsInScenario(rawCanonical);
         return {
           observedTokens,
           promptTokens,
@@ -3564,7 +3572,7 @@ export function createGeminiGateway(
               `Technical Hygiene & Realism Requirements:`,
               `- Clearly frame this as a fictional enterprise, data-center, telecom, or cloud training environment with enough inline context for analysts.`,
               `- Use ONLY RFC 5737 documentation public IPs (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), RFC 1918 private IPs, RFC 6598, or link-local 169.254.0.0/16, and fictional domains (.internal, .example, .corp).`,
-              `- Ensure every IPv4 address, CIDR, TCP/UDP port, ISO-8601 timestamp, and cryptographic hash length is 100% valid.`,
+              `- Ensure every IPv4 address, CIDR, TCP/UDP port, ISO-8601 timestamp, and cryptographic hash length (SHA-256 = 64 hex chars, SHA-1 = 40 hex chars, MD5 = 32 hex chars, or suffixed with "..." when abbreviated) is 100% valid.`,
               `- Emit pure, realistic multiline technical artifacts (5-12 distinct lines per artifact separated by standard JSON \\n line breaks — one log entry, config line, or table row per line; never concatenate multiple entries on a single line).`,
               `- NEVER leak the solution, rubric, or self-incriminating labels inside raw logs or topology nodes.`,
               `- Provide 3 progressive hints, expectedAnswer, acceptableAlternativeAnswers, 3-5 evaluationCriteria, a MANDATORY structured rubric summing to 100% with valid evidenceRefs, plus explanation, stepByStepExplanation, keyEvidenceSupportingSolution, cybersecurityConcepts, and defensiveRecommendations.`,
@@ -3596,6 +3604,12 @@ export function createGeminiGateway(
               ])
             );
             candidate.acceptableAlternativeAnswers = mergedAlts;
+          }
+
+          const initialDigestNorm = canonicalizeLabeledDigestsInScenario(candidate, canonical);
+          candidate = initialDigestNorm.candidate;
+          if (initialDigestNorm.canonical) {
+            canonical = initialDigestNorm.canonical;
           }
 
           // STAGE 3 & 4: Deterministic Validation -> Independent Blind Solve + Holistic Technical Review -> Bounded Targeted Correction & Revalidation
@@ -3674,7 +3688,7 @@ export function createGeminiGateway(
                 correctionRound,
                 criticalCount: detBlocking.filter((i) => i.severity === 'critical').length,
                 majorCount: detBlocking.filter((i) => i.severity === 'major').length,
-                errors: detBlocking.slice(0, 4).map((i) => i.description),
+                findings: detBlocking.slice(0, 4).map((i) => i.description),
               };
               if (willAutoCorrect) {
                 logger.info('scenario_deterministic_qc_retry', detLogPayload);
@@ -3725,6 +3739,11 @@ export function createGeminiGateway(
                   lastVerifiedBlindSolve = null;
                 }
                 candidate = mergeTargetedCorrectionPatch(candidate, patch, spec.maxArtifacts);
+                const detPatchNorm = canonicalizeLabeledDigestsInScenario(candidate, canonical);
+                candidate = detPatchNorm.candidate;
+                if (detPatchNorm.canonical) {
+                  canonical = detPatchNorm.canonical;
+                }
                 stagesCompleted.push(`targeted_correction_${correctionRound + 1}`);
                 continue;
               }
@@ -3983,6 +4002,11 @@ export function createGeminiGateway(
                 lastVerifiedBlindSolve = null;
               }
               candidate = mergeTargetedCorrectionPatch(candidate, patch, spec.maxArtifacts);
+              const revPatchNorm = canonicalizeLabeledDigestsInScenario(candidate, canonical);
+              candidate = revPatchNorm.candidate;
+              if (revPatchNorm.canonical) {
+                canonical = revPatchNorm.canonical;
+              }
               stagesCompleted.push(`targeted_correction_${correctionRound + 1}`);
               continue;
             }
