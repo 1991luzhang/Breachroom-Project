@@ -83,7 +83,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [activeId, setActiveId] = useState<string>(SESSIONS[1].id);
   const [decodedIds, setDecodedIds] = useState<string[]>([]);
   const [revokedIds, setRevokedIds] = useState<string[]>([]);
@@ -163,11 +163,12 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
     }
 
     const payload: PuzzleSolvePayload = { mistakes };
+    const solution = { revokedIds, jwtPolicy, validateClaims, mfaPolicy, rotateCredentials };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
         const res = await onVerifySolution(
-          { revokedIds, jwtPolicy, validateClaims, mfaPolicy, rotateCredentials },
+          solution,
           payload
         );
         if (!res.ok) {
@@ -181,6 +182,7 @@ export function Room07JwtMfa({ onSolve, onMistake, onVerifySolution }: Props) {
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };

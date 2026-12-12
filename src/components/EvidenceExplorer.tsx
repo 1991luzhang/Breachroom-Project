@@ -4,6 +4,7 @@ import {
   ArrowUp,
   ArrowUpDown,
   Bookmark,
+  Bot,
   Check,
   Code2,
   Copy,
@@ -18,7 +19,7 @@ import {
   WrapText,
   X,
 } from 'lucide-react';
-import type { DynamicEvidenceItem } from '../types/game';
+import type { DynamicEvidenceItem, TutorSelectedEvidence } from '../types/game';
 import {
   getFormatDisplayLabel,
   parseEvidenceArtifact,
@@ -47,6 +48,8 @@ interface EvidenceExplorerProps {
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   expanded?: boolean;
   onToggleExpanded?: () => void;
+  onAskGeminiAboutEvidence?: (evidence: TutorSelectedEvidence) => void;
+  focusTarget?: { artifactId: string; lineNumber?: number; nonce: number } | null;
 }
 
 type ViewMode = 'formatted' | 'raw';
@@ -62,6 +65,8 @@ export function EvidenceExplorer({
   onToggleMarkLine,
   expanded = false,
   onToggleExpanded,
+  onAskGeminiAboutEvidence,
+  focusTarget,
 }: EvidenceExplorerProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeMatchIndex, setActiveMatchIndex] = useState(0);
@@ -104,6 +109,10 @@ export function EvidenceExplorer({
   const [sortOrder, setSortOrder] = useState<SortOrder>('original');
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [citationHighlight, setCitationHighlight] = useState<{
+    artifactId: string;
+    lineNumber: number;
+  } | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const savedScrollPositions = useRef<Record<string, number>>({});
 
@@ -157,6 +166,42 @@ export function EvidenceExplorer({
       scrollContainerRef.current.scrollTop = savedScrollPositions.current[id] ?? 0;
     }
   }, [activeArtifact?.id]);
+
+  // Focus & scroll to an artifact/line when triggered from an Ask Gemini citation
+  useEffect(() => {
+    if (!focusTarget) return;
+    const exists = evidence.some((item) => item.id === focusTarget.artifactId);
+    if (!exists) return;
+
+    setShowBookmarkedOnly(false);
+    setSearchQuery('');
+    setShowMarkedOnly(false);
+    setHostnameFilter('');
+    setSeverityFilter('');
+    setFacilityFilter('');
+    setProtocolFilter('');
+    setActionFilter('');
+    setHostEndpointFilter('');
+    setSortOrder('original');
+
+    if (activeArtifactId !== focusTarget.artifactId) {
+      onSelectArtifact(focusTarget.artifactId);
+    }
+
+    if (focusTarget.lineNumber && focusTarget.lineNumber >= 1) {
+      const targetLine = focusTarget.lineNumber;
+      setCitationHighlight({ artifactId: focusTarget.artifactId, lineNumber: targetLine });
+      const raf = window.requestAnimationFrame(() => {
+        const el = scrollContainerRef.current?.querySelector<HTMLElement>(
+          `[data-evidence-line="${targetLine}"]`
+        );
+        el?.scrollIntoView?.({ block: 'center', behavior: 'smooth' });
+      });
+      return () => window.cancelAnimationFrame(raf);
+    } else {
+      setCitationHighlight(null);
+    }
+  }, [focusTarget?.nonce, focusTarget?.artifactId, focusTarget?.lineNumber, evidence, activeArtifactId, onSelectArtifact]);
 
   // Escape key exits fullscreen cleanly
   useEffect(() => {
@@ -353,6 +398,24 @@ export function EvidenceExplorer({
       // Clipboard may be unavailable in restricted frames
     }
   }, []);
+
+  const handleAskAboutLine = useCallback(
+    (lineNumber: number, lineText: string) => {
+      if (!activeArtifact || !onAskGeminiAboutEvidence) return;
+      const start = Math.max(0, lineNumber - 2);
+      const end = Math.min(rawLines.length, lineNumber + 1);
+      const windowExcerpt = rawLines.slice(start, end).join('\n').trim() || lineText;
+      onAskGeminiAboutEvidence({
+        artifactId: activeArtifact.id,
+        label: activeArtifact.label,
+        category: activeArtifact.category,
+        formatHint: activeArtifact.formatHint,
+        lineNumber,
+        excerpt: windowExcerpt.slice(0, 1200),
+      });
+    },
+    [activeArtifact, onAskGeminiAboutEvidence, rawLines]
+  );
 
   const hasActiveFilters = Boolean(
     searchQuery.trim() ||
@@ -717,6 +780,26 @@ export function EvidenceExplorer({
                     </>
                   )}
                 </button>
+
+                {onAskGeminiAboutEvidence && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      onAskGeminiAboutEvidence({
+                        artifactId: activeArtifact.id,
+                        label: activeArtifact.label,
+                        category: activeArtifact.category,
+                        formatHint: activeArtifact.formatHint,
+                        excerpt: activeArtifact.content.slice(0, 1200),
+                      });
+                    }}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <Bot className="w-3.5 h-3.5 text-sky-300" />
+                    Ask Gemini
+                  </button>
+                )}
               </div>
             </div>
 
@@ -1042,12 +1125,18 @@ export function EvidenceExplorer({
                   artifactId={activeArtifact.id}
                   lines={filteredRawLines}
                   searchQuery={searchQuery}
-                  activeMatchLine={activeMatchLine}
+                  activeMatchLine={
+                    activeMatchLine ??
+                    (citationHighlight?.artifactId === activeArtifact.id
+                      ? citationHighlight.lineNumber
+                      : null)
+                  }
                   fontSize={fontSize}
                   wordWrap={wordWrap}
                   copiedKey={copiedKey}
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
+                  onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
                 />
               ) : parsedEvidence.format === 'syslog' ? (
                 <SyslogRenderer
@@ -1056,13 +1145,19 @@ export function EvidenceExplorer({
                   entries={filteredSyslogEntries}
                   markedSet={activeMarkedSet}
                   searchQuery={searchQuery}
-                  activeMatchLine={activeMatchLine}
+                  activeMatchLine={
+                    activeMatchLine ??
+                    (citationHighlight?.artifactId === activeArtifact.id
+                      ? citationHighlight.lineNumber
+                      : null)
+                  }
                   fontSize={fontSize}
                   wordWrap={wordWrap}
                   cardMode={effectiveCardMode}
                   copiedKey={copiedKey}
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
+                  onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
                 />
               ) : parsedEvidence.format === 'config' ? (
                 <ConfigRenderer
@@ -1071,12 +1166,18 @@ export function EvidenceExplorer({
                   markedSet={activeMarkedSet}
                   showMarkedOnly={showMarkedOnly}
                   searchQuery={searchQuery}
-                  activeMatchLine={activeMatchLine}
+                  activeMatchLine={
+                    activeMatchLine ??
+                    (citationHighlight?.artifactId === activeArtifact.id
+                      ? citationHighlight.lineNumber
+                      : null)
+                  }
                   fontSize={fontSize}
                   wordWrap={wordWrap}
                   copiedKey={copiedKey}
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
+                  onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
                 />
               ) : parsedEvidence.format === 'firewall' ? (
                 <FirewallRenderer
@@ -1085,13 +1186,19 @@ export function EvidenceExplorer({
                   rules={filteredFirewallRules}
                   markedSet={activeMarkedSet}
                   searchQuery={searchQuery}
-                  activeMatchLine={activeMatchLine}
+                  activeMatchLine={
+                    activeMatchLine ??
+                    (citationHighlight?.artifactId === activeArtifact.id
+                      ? citationHighlight.lineNumber
+                      : null)
+                  }
                   fontSize={fontSize}
                   wordWrap={wordWrap}
                   cardMode={effectiveCardMode}
                   copiedKey={copiedKey}
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
+                  onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
                 />
               ) : parsedEvidence.format === 'pcap' ? (
                 <PcapRenderer
@@ -1099,13 +1206,19 @@ export function EvidenceExplorer({
                   packets={filteredPackets}
                   markedSet={activeMarkedSet}
                   searchQuery={searchQuery}
-                  activeMatchLine={activeMatchLine}
+                  activeMatchLine={
+                    activeMatchLine ??
+                    (citationHighlight?.artifactId === activeArtifact.id
+                      ? citationHighlight.lineNumber
+                      : null)
+                  }
                   fontSize={fontSize}
                   wordWrap={wordWrap}
                   cardMode={effectiveCardMode}
                   copiedKey={copiedKey}
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
+                  onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
                 />
               ) : parsedEvidence.format === 'json' ? (
                 <JsonRenderer
@@ -1120,12 +1233,18 @@ export function EvidenceExplorer({
                   markedSet={activeMarkedSet}
                   showMarkedOnly={showMarkedOnly}
                   searchQuery={searchQuery}
-                  activeMatchLine={activeMatchLine}
+                  activeMatchLine={
+                    activeMatchLine ??
+                    (citationHighlight?.artifactId === activeArtifact.id
+                      ? citationHighlight.lineNumber
+                      : null)
+                  }
                   fontSize={fontSize}
                   wordWrap={wordWrap}
                   copiedKey={copiedKey}
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
+                  onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
                 />
               ) : (
                 <GenericTableRenderer
@@ -1134,13 +1253,19 @@ export function EvidenceExplorer({
                   rows={filteredTableRows}
                   markedSet={activeMarkedSet}
                   searchQuery={searchQuery}
-                  activeMatchLine={activeMatchLine}
+                  activeMatchLine={
+                    activeMatchLine ??
+                    (citationHighlight?.artifactId === activeArtifact.id
+                      ? citationHighlight.lineNumber
+                      : null)
+                  }
                   fontSize={fontSize}
                   wordWrap={wordWrap}
                   cardMode={effectiveCardMode}
                   copiedKey={copiedKey}
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
+                  onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
                 />
               )}
             </div>

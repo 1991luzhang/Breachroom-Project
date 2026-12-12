@@ -53,7 +53,10 @@ export function mergeCompletedRoomsMap(
         merged[roomId] = {
           roomId,
           bestScore: Math.max(existing.bestScore, rec.bestScore),
-          bestTimeSeconds: Math.min(existing.bestTimeSeconds, rec.bestTimeSeconds),
+          bestTimeSeconds:
+            existing.bestTimeSeconds && rec.bestTimeSeconds
+              ? Math.min(existing.bestTimeSeconds, rec.bestTimeSeconds)
+              : existing.bestTimeSeconds ?? rec.bestTimeSeconds ?? 1,
           hintsUsed: Math.min(existing.hintsUsed, rec.hintsUsed),
           attempts: Math.max(existing.attempts, rec.attempts),
           completedAt: rec.completedAt || existing.completedAt,
@@ -67,7 +70,7 @@ export function mergeCompletedRoomsMap(
 
 export function reconcilePlayerAchievements(
   nextProgress: PlayerProgress,
-  latestSolve?: { roomId: number; elapsedSeconds: number; hintsUsed: number; mistakes: number }
+  latestSolve?: { roomId: number; elapsedSeconds?: number; hintsUsed: number; mistakes: number }
 ): {
   updated: PlayerProgress;
   newlyUnlockedIds: string[];
@@ -100,8 +103,9 @@ export function reconcilePlayerAchievements(
   const zeroHintRooms = Object.values(completed).filter((r) => r.hintsUsed === 0).length;
   if (zeroHintRooms >= 5) unlock('ghost_protocol');
 
-  const anySub45 = Object.values(completed).some((r) => r.bestTimeSeconds < 45);
-  if (anySub45 || (latestSolve && latestSolve.elapsedSeconds < 45)) unlock('speedrunner');
+  if (latestSolve && latestSolve.hintsUsed === 0 && latestSolve.mistakes === 0) {
+    unlock('speedrunner');
+  }
   if (nextProgress.readIntelIds.length >= 5) unlock('threat_analyst');
   if (Object.keys(completed).length === 10) unlock('grand_escape');
 

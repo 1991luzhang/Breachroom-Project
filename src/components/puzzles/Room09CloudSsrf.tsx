@@ -7,7 +7,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room09CloudSsrf({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [blockLinkLocal, setBlockLinkLocal] = useState(false);
   const [imdsVersion, setImdsVersion] = useState<'v1' | 'v2'>('v1');
   const [revokeCompromisedCreds, setRevokeCompromisedCreds] = useState(false);
@@ -54,11 +54,12 @@ export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props)
     }
 
     const payload: PuzzleSolvePayload = { mistakes };
+    const solution = { blockLinkLocal, imdsVersion, revokeCompromisedCreds, iamAction, iamResource };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
         const res = await onVerifySolution(
-          { blockLinkLocal, imdsVersion, revokeCompromisedCreds, iamAction, iamResource },
+          solution,
           payload
         );
         if (!res.ok) {
@@ -72,6 +73,7 @@ export function Room09CloudSsrf({ onSolve, onMistake, onVerifySolution }: Props)
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };

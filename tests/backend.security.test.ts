@@ -483,9 +483,8 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
         score: 999999,
       });
     expect(comp.status).toBe(200);
-    // Room 01: server elapsed <= 2s -> basePoints 1000 + (120 - elapsed)*2 (ignoring forged score=999999)
-    expect(comp.body.roomScore).toBeGreaterThanOrEqual(1234);
-    expect(comp.body.roomScore).toBeLessThanOrEqual(1238);
+    // Room 01: untimed basePoints 1000 with 0 hints and 0 mistakes (ignoring forged score=999999)
+    expect(comp.body.roomScore).toBe(1000);
     expect(comp.body.newlyUnlocked).toContain('first_breach');
 
     // Publishing callsign ignores forged score/roomsCleared

@@ -30,6 +30,14 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('match /savedScenarios/{challengeId}');
     expect(rulesContent).toContain('match /userSavedChallenges/{entryId}');
     expect(rulesContent).toContain('match /dynamicChallengeAttempts/{attemptId}');
+    expect(rulesContent).toContain('match /tutorThreads/{threadId}');
+    expect(rulesContent).toContain('match /messages/{messageId}');
+    expect(collectionPaths).toEqual(
+      expect.arrayContaining([
+        '/users/{userId}/tutorThreads/{threadId}',
+        '/users/{userId}/tutorThreads/{threadId}/messages/{messageId}',
+      ])
+    );
   });
 
   it('denies all client reads and writes to private criteria, dynamic sessions, campaign sessions, saved library collections, system health, and usage quotas', () => {
@@ -44,9 +52,10 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toMatch(/match \/dynamicChallengeAttempts\/\{attemptId\}\s*\{\s*allow read, write: if false;\s*\}/);
   });
 
-  it('blocks client writes to leaderboard and entitlements', () => {
+  it('blocks client writes to leaderboard and entitlements, and keeps tutor messages immutable', () => {
     expect(rulesContent).toMatch(/match \/leaderboard\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
     expect(rulesContent).toMatch(/match \/entitlements\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
+    expect(rulesContent).toMatch(/match \/tutorThreads\/\{threadId\}[\s\S]*match \/messages\/\{messageId\}[\s\S]*allow update: if false;/);
   });
 
   it('requires email_verified, strict keys, request.time timestamps, and owner UID immutability', () => {
@@ -68,7 +77,7 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(lbIndex?.fields.map((f) => `${f.fieldPath}:${f.order}`)).toEqual([
       'roomsCleared:DESCENDING',
       'score:DESCENDING',
-      'totalTimeSeconds:ASCENDING',
+      'hintsUsed:ASCENDING',
     ]);
     const ttlCollections = indexesJson.fieldOverrides
       .filter((f) => f.ttl === true)

@@ -110,6 +110,50 @@ service cloud.firestore {
         && data.completedAt is timestamp;
     }
 
+    function isValidTutorThread(data, userId, threadId) {
+      return isValidId(threadId)
+        && data.keys().hasAll(['uid', 'threadKey', 'challengeType', 'challengeTitle', 'domain', 'messageCount', 'lastMode', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'threadKey', 'challengeType', 'challengeTitle', 'domain', 'messageCount', 'lastMode', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.threadKey is string
+        && data.threadKey.size() >= 1
+        && data.threadKey.size() <= 160
+        && data.challengeType in ['dynamic', 'campaign']
+        && data.challengeTitle is string
+        && data.challengeTitle.size() >= 1
+        && data.challengeTitle.size() <= 160
+        && data.domain is string
+        && data.domain.size() <= 80
+        && data.messageCount is int
+        && data.messageCount >= 0
+        && data.messageCount <= 500
+        && data.lastMode in ['active_learning', 'post_completion']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTutorMessage(data, userId, threadId) {
+      return isValidId(threadId)
+        && data.keys().hasAll(['uid', 'threadId', 'role', 'text', 'mode', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'threadId', 'role', 'text', 'mode', 'selectedEvidenceArtifactId', 'selectedEvidenceLabel', 'selectedEvidenceLine', 'createdAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.threadId is string
+        && data.threadId == threadId
+        && data.role in ['user', 'assistant']
+        && data.text is string
+        && data.text.size() >= 1
+        && data.text.size() <= 12000
+        && data.mode in ['active_learning', 'post_completion']
+        && (!('selectedEvidenceArtifactId' in data) || (data.selectedEvidenceArtifactId is string && data.selectedEvidenceArtifactId.size() <= 64))
+        && (!('selectedEvidenceLabel' in data) || (data.selectedEvidenceLabel is string && data.selectedEvidenceLabel.size() <= 160))
+        && (!('selectedEvidenceLine' in data) || (data.selectedEvidenceLine is int && data.selectedEvidenceLine >= 1 && data.selectedEvidenceLine <= 100000))
+        && data.createdAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // User Profiles, PII Isolation & Campaign Progress
     // -------------------------------------------------------------------------
@@ -200,6 +244,46 @@ service cloud.firestore {
           && incoming().completedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['bestScore', 'bestTimeSeconds', 'hintsUsed', 'attempts', 'completedAt']);
         allow delete: if false;
+      }
+
+      match /tutorThreads/{threadId} {
+        allow get: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser();
+        allow list: if isValidId(userId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(threadId)
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidTutorThread(incoming(), userId, threadId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(threadId)
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidTutorThread(incoming(), userId, threadId)
+          && incoming().uid == existing().uid
+          && incoming().threadKey == existing().threadKey
+          && incoming().challengeType == existing().challengeType
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['challengeTitle', 'domain', 'messageCount', 'lastMode', 'updatedAt']);
+        allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser();
+
+        match /messages/{messageId} {
+          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId) && isVerifiedUser();
+          allow list: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+          allow create: if isValidId(userId)
+            && isValidId(threadId)
+            && isValidId(messageId)
+            && isOwner(userId)
+            && isVerifiedUser()
+            && isValidTutorMessage(incoming(), userId, threadId)
+            && incoming().createdAt == request.time
+            && existsAfter(/databases/$(database)/documents/users/$(userId)/tutorThreads/$(threadId))
+            && getAfter(/databases/$(database)/documents/users/$(userId)/tutorThreads/$(threadId)).data.uid == request.auth.uid;
+          allow update: if false;
+          allow delete: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId) && isVerifiedUser();
+        }
       }
     }
 

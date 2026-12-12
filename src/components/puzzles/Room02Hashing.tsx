@@ -46,7 +46,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [crackedUsers, setCrackedUsers] = useState<Record<string, string>>({});
   const [duplicatePasswordInput, setDuplicatePasswordInput] = useState('');
   const [selectedAlgo, setSelectedAlgo] = useState<'md5' | 'sha256' | 'bcrypt' | 'argon2id'>('md5');
@@ -174,6 +174,7 @@ export function Room02Hashing({ onSolve, onMistake, onVerifySolution }: Props) {
       }
     }
 
+    onCaptureSolution?.(solutionData);
     soundFX.unlock();
     onSolve(payload);
   };

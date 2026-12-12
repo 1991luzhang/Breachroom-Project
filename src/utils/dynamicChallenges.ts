@@ -318,6 +318,30 @@ export class GenerateChallengeError extends Error {
   }
 }
 
+export class DynamicChallengeApiError extends Error {
+  public readonly status: number;
+  public readonly errorCode?: string;
+  public readonly attemptConsumed?: boolean;
+  public readonly answerPreserved?: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      status: number;
+      errorCode?: string;
+      attemptConsumed?: boolean;
+      answerPreserved?: boolean;
+    }
+  ) {
+    super(message);
+    this.name = 'DynamicChallengeApiError';
+    this.status = options.status;
+    this.errorCode = options.errorCode;
+    this.attemptConsumed = options.attemptConsumed;
+    this.answerPreserved = options.answerPreserved;
+  }
+}
+
 export async function generateDynamicChallenge(
   payload: GenerateDynamicChallengeRequest,
   idToken?: string | null
@@ -381,10 +405,21 @@ export async function revealDynamicChallengeHint(
 
   const data = (await response.json().catch(() => ({}))) as DynamicHintRevealResponse & {
     error?: string;
+    errorCode?: string;
+    attemptConsumed?: boolean;
+    answerPreserved?: boolean;
   };
 
   if (!response.ok) {
-    throw new Error(data.error || `Failed to reveal hint (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Failed to reveal hint (${response.status}).`,
+      {
+        status: response.status,
+        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
+        attemptConsumed: typeof data.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
+        answerPreserved: typeof data.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+      }
+    );
   }
 
   return {
@@ -409,10 +444,21 @@ export async function submitDynamicChallengeAnswer(
 
   const data = (await response.json().catch(() => ({}))) as DynamicChallengeEvaluation & {
     error?: string;
+    errorCode?: string;
+    attemptConsumed?: boolean;
+    answerPreserved?: boolean;
   };
 
   if (!response.ok) {
-    throw new Error(data.error || `Failed to evaluate answer (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Failed to evaluate answer (${response.status}).`,
+      {
+        status: response.status,
+        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
+        attemptConsumed: typeof data.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
+        answerPreserved: typeof data.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+      }
+    );
   }
 
   return normalizeEvaluationResponse(data);
@@ -430,10 +476,21 @@ export async function giveUpDynamicChallenge(
 
   const data = (await response.json().catch(() => ({}))) as DynamicChallengeEvaluation & {
     error?: string;
+    errorCode?: string;
+    attemptConsumed?: boolean;
+    answerPreserved?: boolean;
   };
 
   if (!response.ok) {
-    throw new Error(data.error || `Failed to end challenge (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Failed to end challenge (${response.status}).`,
+      {
+        status: response.status,
+        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
+        attemptConsumed: typeof data.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
+        answerPreserved: typeof data.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+      }
+    );
   }
 
   return normalizeEvaluationResponse(data);
@@ -601,14 +658,18 @@ export async function reviewSavedChallenge(
 export async function saveChallengeDraftToServer(
   challengeId: string,
   draft: SavedInvestigationDraft,
-  idToken: string
+  idToken: string,
+  activeSessionId?: string
 ): Promise<{ ok: boolean; updatedAt: string }> {
   const response = await fetch(
     `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/draft`,
     {
       method: 'PUT',
       headers: buildHeaders(idToken),
-      body: JSON.stringify(draft),
+      body: JSON.stringify({
+        ...draft,
+        ...(activeSessionId ? { activeSessionId } : {}),
+      }),
     }
   );
   const data = (await response.json().catch(() => ({}))) as {

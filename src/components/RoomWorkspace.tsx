@@ -2,8 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   CheckCircle2,
-  Clock,
   Lightbulb,
   Radar,
   RotateCcw,
@@ -11,15 +11,19 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
-import type { PlayMode, PuzzleSolvePayload, RoomDefinition } from '../types/game';
+import type { PuzzleSolvePayload, RoomDefinition, TutorQuotaSummary } from '../types/game';
+import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import { soundFX } from '../utils/sound';
 import {
+  CampaignApiError,
   recordServerCampaignMistake,
   recordServerRoomCompletion,
   revealServerCampaignHint,
   type ServerVerifiedCompletionResponse,
   startServerCampaignSession,
 } from '../utils/storage';
+import { buildCampaignTutorThreadKey } from '../utils/tutorStorage';
+import { AskGeminiPanel } from './AskGeminiPanel';
 import { Room01Phishing } from './puzzles/Room01Phishing';
 import { Room02Hashing } from './puzzles/Room02Hashing';
 import { Room03Firewall } from './puzzles/Room03Firewall';
@@ -33,7 +37,6 @@ import { Room10SupplyChain } from './puzzles/Room10SupplyChain';
 
 interface Props {
   room: RoomDefinition;
-  playMode?: PlayMode;
   callsign?: string;
   muted: boolean;
   onToggleMute: () => void;
@@ -42,7 +45,7 @@ interface Props {
   onCompleteRoom: (result: {
     roomId: number;
     score: number;
-    elapsedSeconds: number;
+    elapsedSeconds?: number;
     hintsUsed: number;
     mistakes: number;
     firstTryBonus?: boolean;
@@ -50,11 +53,12 @@ interface Props {
   }) => string[];
   onGoNextRoom: (nextRoomId: number) => void;
   onOpenLeaderboard: () => void;
+  isRoomCompletedPreviously?: boolean;
+  onRequestSignIn?: () => void;
 }
 
 export function RoomWorkspace({
   room,
-  playMode = 'learning',
   callsign,
   muted,
   onToggleMute,
@@ -63,39 +67,47 @@ export function RoomWorkspace({
   onCompleteRoom,
   onGoNextRoom,
   onOpenLeaderboard,
+  isRoomCompletedPreviously = false,
+  onRequestSignIn,
 }: Props) {
   const { user, getFreshToken } = useAuth();
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const getFreshTokenRef = useRef(getFreshToken);
+  getFreshTokenRef.current = getFreshToken;
+
   const [hintsRevealed, setHintsRevealed] = useState(0);
   const [showIntel, setShowIntel] = useState(false);
+  const [showTutor, setShowTutor] = useState(false);
   const [resetSeed, setResetSeed] = useState(0);
   const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
   const [unrankedPractice, setUnrankedPractice] = useState(false);
+  const [verifiedSolution, setVerifiedSolution] = useState<Record<string, unknown> | null>(null);
+  const [tutorQuota, setTutorQuota] = useState<TutorQuotaSummary | null>(null);
   const verifiedResultRef = useRef<{
     roomId: number;
     data: ServerVerifiedCompletionResponse;
   } | null>(null);
   const [solvedSummary, setSolvedSummary] = useState<{
     score: number;
-    elapsedSeconds: number;
     hintsUsed: number;
+    verified: boolean;
+    isReplay: boolean;
     newAchievements: string[];
   } | null>(null);
 
   useEffect(() => {
-    setElapsedSeconds(0);
     setHintsRevealed(0);
     setShowIntel(false);
     setSolvedSummary(null);
+    setVerifiedSolution(null);
     setCampaignSessionId(null);
     setUnrankedPractice(false);
     verifiedResultRef.current = null;
 
-    if (!user || playMode !== 'timed') return;
+    if (!user) return;
     let cancelled = false;
     const initSession = async () => {
       try {
-        const token = await getFreshToken();
+        const token = await getFreshTokenRef.current();
         if (!token || cancelled) return;
         const started = await startServerCampaignSession(room.id, token);
         if (cancelled) return;
@@ -112,21 +124,22 @@ export function RoomWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [room.id, resetSeed, user?.uid, playMode, getFreshToken]);
+  }, [room.id, resetSeed, user?.uid]);
 
   useEffect(() => {
-    if (solvedSummary || playMode !== 'timed') return;
-    const timer = window.setInterval(() => {
-      setElapsedSeconds((s) => s + 1);
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [solvedSummary, room.id, resetSeed, playMode]);
-
-  const formatDuration = (sec: number) => {
-    const mins = Math.floor(sec / 60);
-    const rem = sec % 60;
-    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
-  };
+    let cancelled = false;
+    void getFreshTokenRef.current()
+      .then((token) => fetchAccountEntitlements(token))
+      .then((ent) => {
+        if (!cancelled && ent.tutorQuota) {
+          setTutorQuota(ent.tutorQuota);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.uid]);
 
   const handleRevealHint = () => {
     if (hintsRevealed >= 3) return;
@@ -154,26 +167,56 @@ export function RoomWorkspace({
 
   const handleVerifySolution = async (
     solution: Record<string, unknown>,
-    _payload: PuzzleSolvePayload
+    payload: PuzzleSolvePayload
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!user || !campaignSessionId) {
+      setVerifiedSolution(solution);
       return { ok: true };
     }
     try {
-      const token = await getFreshToken();
+      const token = await getFreshTokenRef.current();
       if (!token) {
         return { ok: false, error: 'Authentication session expired. Sign in again to record your ranked completion.' };
       }
-      const res = await recordServerRoomCompletion(
-        {
-          roomId: room.id,
-          sessionId: campaignSessionId,
-          solution,
-          callsign,
-        },
-        token
-      );
+
+      const submitWithSession = (sid: string) =>
+        recordServerRoomCompletion(
+          {
+            roomId: room.id,
+            sessionId: sid,
+            solution,
+            callsign,
+          },
+          token
+        );
+
+      let res: ServerVerifiedCompletionResponse;
+      try {
+        res = await submitWithSession(campaignSessionId);
+      } catch (err) {
+        if (err instanceof CampaignApiError && err.status === 410) {
+          // Transparently refresh an expired security session without losing player progress
+          const refreshed = await startServerCampaignSession(room.id, token);
+          if (refreshed.locked || !refreshed.sessionId) {
+            setVerifiedSolution(solution);
+            return { ok: true };
+          }
+          const freshId = refreshed.sessionId;
+          setCampaignSessionId(freshId);
+          for (let i = 0; i < hintsRevealed; i += 1) {
+            await revealServerCampaignHint(freshId, token).catch(() => {});
+          }
+          for (let i = 0; i < (payload.mistakes ?? 0); i += 1) {
+            await recordServerCampaignMistake(freshId, token).catch(() => {});
+          }
+          res = await submitWithSession(freshId);
+        } else {
+          throw err;
+        }
+      }
+
       verifiedResultRef.current = { roomId: room.id, data: res };
+      setVerifiedSolution(solution);
       return { ok: true };
     } catch (err) {
       return {
@@ -212,24 +255,22 @@ export function RoomWorkspace({
 
       setSolvedSummary({
         score: serverVerified.roomScore,
-        elapsedSeconds: serverVerified.elapsedSeconds,
         hintsUsed: serverVerified.hintsUsed,
+        verified: true,
+        isReplay: Boolean(serverVerified.isReplay),
         newAchievements:
           serverVerified.newlyUnlocked.length > 0 ? serverVerified.newlyUnlocked : newlyUnlocked,
       });
       return;
     }
 
-    const speedBonus =
-      playMode === 'timed' ? Math.max(0, (room.parSeconds - elapsedSeconds) * 2) : 0;
-    const hintPenalty = playMode === 'timed' ? hintsRevealed * 75 : 0;
+    const hintPenalty = hintsRevealed * 75;
     const mistakePenalty = payload.mistakes * 40;
-    const finalScore = Math.max(250, room.basePoints + speedBonus - hintPenalty - mistakePenalty);
+    const finalScore = Math.max(250, room.basePoints - hintPenalty - mistakePenalty);
 
     const newlyUnlocked = onCompleteRoom({
       roomId: room.id,
       score: finalScore,
-      elapsedSeconds,
       hintsUsed: hintsRevealed,
       mistakes: payload.mistakes,
       firstTryBonus: payload.firstTryBonus,
@@ -237,21 +278,20 @@ export function RoomWorkspace({
 
     setSolvedSummary({
       score: finalScore,
-      elapsedSeconds,
       hintsUsed: hintsRevealed,
+      verified: false,
+      isReplay: isRoomCompletedPreviously,
       newAchievements: newlyUnlocked,
     });
   };
 
   const renderPuzzle = () => {
     const key = `${room.id}-${resetSeed}`;
-    const verifyProps =
-      user && campaignSessionId
-        ? {
-            onMistake: handleServerMistake,
-            onVerifySolution: handleVerifySolution,
-          }
-        : {};
+    const verifyProps = {
+      onMistake: handleServerMistake,
+      onCaptureSolution: setVerifiedSolution,
+      onVerifySolution: user && campaignSessionId ? handleVerifySolution : undefined,
+    };
 
     switch (room.id) {
       case 1:
@@ -301,11 +341,7 @@ export function RoomWorkspace({
             <span>{room.domain}</span>
             <span aria-hidden="true">·</span>
             <span className="font-mono">{room.threatIntel.mitreId}</span>
-            <span aria-hidden="true">·</span>
-            <span className={playMode === 'learning' ? 'text-emerald-400' : 'text-sky-300'}>
-              {playMode === 'learning' ? 'Learning Mode (Unranked)' : 'Timed Mode'}
-            </span>
-            {unrankedPractice && playMode === 'timed' && (
+            {unrankedPractice && (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-amber-300">Practice Mode (Unranked)</span>
@@ -316,15 +352,6 @@ export function RoomWorkspace({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {playMode === 'timed' && (
-            <div
-              aria-label="Room elapsed timer"
-              className="inline-flex items-center gap-2 px-3.5 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-slate-200 tabular-nums"
-            >
-              <Clock className="w-3.5 h-3.5 text-sky-400" />
-              <span>{formatDuration(elapsedSeconds)}</span>
-            </div>
-          )}
 
           <button
             type="button"
@@ -347,6 +374,23 @@ export function RoomWorkspace({
           >
             <Lightbulb className="w-3.5 h-3.5" />
             {hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setShowTutor((v) => !v);
+            }}
+            aria-pressed={showTutor}
+            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              showTutor
+                ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
+                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-sky-300'
+            }`}
+          >
+            <Bot className="w-3.5 h-3.5" />
+            Ask Gemini
           </button>
 
           <button
@@ -414,9 +458,7 @@ export function RoomWorkspace({
           <div className="flex items-center justify-between text-xs">
             <span className="font-semibold text-amber-300">Beginner Hints ({hintsRevealed} of 3 unlocked)</span>
             <span className="font-mono text-amber-400/80 tabular-nums">
-              {playMode === 'learning'
-                ? 'No score deduction in Learning Mode'
-                : `-${hintsRevealed * 75} pts deduction`}
+              -{hintsRevealed * 75} pts deduction
             </span>
           </div>
           <div className="space-y-2">
@@ -430,87 +472,111 @@ export function RoomWorkspace({
         </div>
       )}
 
-      {solvedSummary ? (
-        <div className="bg-slate-900 border border-emerald-700/60 rounded-xl p-6 sm:p-8 space-y-6">
-          <div className="flex items-start gap-4">
-            <div className="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
-              <CheckCircle2 className="w-6 h-6 text-emerald-400" />
-            </div>
-            <div className="space-y-1">
-              <p className="text-xs font-semibold text-emerald-400">
-                Room {String(room.id).padStart(2, '0')} Escaped
-              </p>
-              <h2 className="text-2xl font-bold text-slate-100">{room.title} Contained</h2>
-              <p className="text-sm text-slate-300">{room.threatIntel.defenseTakeaway}</p>
-            </div>
-          </div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className={showTutor ? 'lg:col-span-8 min-w-0 space-y-6' : 'lg:col-span-12 min-w-0 space-y-6'}>
+          {solvedSummary ? (
+            <div className="bg-slate-900 border border-emerald-700/60 rounded-xl p-6 sm:p-8 space-y-6">
+              <div className="flex items-start gap-4">
+                <div className="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                  <CheckCircle2 className="w-6 h-6 text-emerald-400" />
+                </div>
+                <div className="space-y-1">
+                  <p className="text-xs font-semibold text-emerald-400">
+                    Room {String(room.id).padStart(2, '0')} Escaped
+                  </p>
+                  <h2 className="text-2xl font-bold text-slate-100">{room.title} Contained</h2>
+                  <p className="text-sm text-slate-300">{room.threatIntel.defenseTakeaway}</p>
+                </div>
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
-            <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
-              <p className="text-xs text-slate-400">
-                {playMode === 'learning' ? 'Practice Score (Unranked)' : 'Room Score'}
-              </p>
-              <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
-                {solvedSummary.score.toLocaleString()}
-              </p>
-            </div>
-            <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
-              <p className="text-xs text-slate-400">
-                {playMode === 'learning' ? 'Session Mode' : 'Clear Time'}
-              </p>
-              <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
-                {playMode === 'learning'
-                  ? 'Learning'
-                  : formatDuration(solvedSummary.elapsedSeconds)}
-              </p>
-            </div>
-            <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
-              <p className="text-xs text-slate-400">Hints Used</p>
-              <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
-                {solvedSummary.hintsUsed} / 3
-              </p>
-            </div>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
+                <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
+                  <p className="text-xs text-slate-400">Room Score</p>
+                  <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
+                    {solvedSummary.score.toLocaleString()}
+                  </p>
+                </div>
+                <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
+                  <p className="text-xs text-slate-400">Hints Used</p>
+                  <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
+                    {solvedSummary.hintsUsed} / 3
+                  </p>
+                </div>
+                <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
+                  <p className="text-xs text-slate-400">Leaderboard Status</p>
+                  <p className="text-base font-semibold text-slate-100 mt-1.5">
+                    {solvedSummary.isReplay
+                      ? 'Replay (Score Locked)'
+                      : solvedSummary.verified
+                      ? 'Verified Ranked'
+                      : 'Local Practice'}
+                  </p>
+                </div>
+              </div>
 
-          {playMode === 'learning' && (
-            <p className="text-xs text-slate-400">
-              Completed in Learning Mode (unranked practice). Switch to Timed Mode in Campaign Mode to earn speed bonuses and record ranked leaderboard scores.
-            </p>
-          )}
+              {solvedSummary.isReplay && (
+                <p className="text-xs text-slate-400">
+                  This room was previously completed. Your original verified leaderboard score remains preserved.
+                </p>
+              )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-            <button
-              type="button"
-              onClick={() => setResetSeed((s) => s + 1)}
-              className="px-4 py-2.5 text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Replay Room
-            </button>
-
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={onOpenLeaderboard}
-                className="px-4 py-2.5 text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Campaign Leaderboard
-              </button>
-              {room.id < 10 && (
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
                 <button
                   type="button"
-                  onClick={() => onGoNextRoom(room.id + 1)}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  onClick={() => setResetSeed((s) => s + 1)}
+                  className="px-4 py-2.5 text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
-                  Next Room
-                  <ArrowRight className="w-4 h-4" />
+                  Replay Room
                 </button>
-              )}
+
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={onOpenLeaderboard}
+                    className="px-4 py-2.5 text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Campaign Leaderboard
+                  </button>
+                  {room.id < 10 && (
+                    <button
+                      type="button"
+                      onClick={() => onGoNextRoom(room.id + 1)}
+                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Next Room
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
-          </div>
+          ) : (
+            renderPuzzle()
+          )}
         </div>
-      ) : (
-        renderPuzzle()
-      )}
+
+        {showTutor && (
+          <div className="lg:col-span-4 lg:sticky lg:top-6 min-w-0">
+            <AskGeminiPanel
+              challengeType="campaign"
+              threadKey={buildCampaignTutorThreadKey(room.id)}
+              challengeTitle={room.title}
+              domain={room.domain}
+              difficulty={room.difficulty}
+              roomId={room.id}
+              isCompleted={Boolean(
+                solvedSummary || verifiedSolution || isRoomCompletedPreviously
+              )}
+              solvedProof={verifiedSolution ?? undefined}
+              revealedHintsCount={hintsRevealed}
+              quota={tutorQuota}
+              onQuotaUpdate={setTutorQuota}
+              onRequestSignIn={onRequestSignIn}
+              onClose={() => setShowTutor(false)}
+            />
+          </div>
+        )}
+      </div>
     </div>
   );
 }

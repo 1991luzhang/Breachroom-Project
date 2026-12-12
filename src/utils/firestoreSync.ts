@@ -5,14 +5,22 @@ import {
   getDoc,
   getDocs,
   limit,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
 } from 'firebase/firestore';
-import type { RoomCompletionRecord } from '../types/game';
+import type {
+  RoomCompletionRecord,
+  TutorChallengeType,
+  TutorConversationMode,
+  TutorMessageRecord,
+  TutorThreadSummary,
+} from '../types/game';
 import { db, handleFirestoreError, isFirestoreOfflineError, OperationType } from './firebase';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
@@ -189,16 +197,20 @@ export async function syncRoomCompletionToFirestore(
         uid: user.uid,
         roomId: record.roomId,
         bestScore: Math.min(3500, Math.max(250, Math.round(record.bestScore))),
-        bestTimeSeconds: Math.min(86400, Math.max(1, Math.round(record.bestTimeSeconds))),
+        bestTimeSeconds: Math.min(86400, Math.max(1, Math.round(record.bestTimeSeconds ?? 1))),
         hintsUsed: Math.min(3, Math.max(0, Math.round(record.hintsUsed))),
         attempts: Math.max(1, Math.round(record.attempts)),
         completedAt: serverTimestamp(),
       });
     } else {
       const prev = existing.data() as Partial<RoomCompletionRecord>;
+      const preservedBestTime =
+        typeof prev.bestTimeSeconds === 'number' && prev.bestTimeSeconds >= 1
+          ? Math.min(86400, Math.round(prev.bestTimeSeconds))
+          : Math.min(86400, Math.max(1, Math.round(record.bestTimeSeconds ?? 1)));
       await updateDoc(ref, {
         bestScore: Math.min(3500, Math.max(prev.bestScore ?? 250, Math.round(record.bestScore))),
-        bestTimeSeconds: Math.min(prev.bestTimeSeconds ?? 86400, Math.max(1, Math.round(record.bestTimeSeconds))),
+        bestTimeSeconds: preservedBestTime,
         hintsUsed: Math.min(prev.hintsUsed ?? 3, Math.max(0, Math.round(record.hintsUsed))),
         attempts: Math.max((prev.attempts ?? 0) + 1, Math.round(record.attempts)),
         completedAt: serverTimestamp(),
@@ -248,3 +260,225 @@ export async function syncCampaignSummaryToFirestore(
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
+
+export function toFirestoreThreadDocId(threadKey: string): string {
+  const sanitized = threadKey.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '');
+  return (sanitized || 'thread').slice(0, 128);
+}
+
+export async function loadTutorThreadFromFirestore(
+  user: User,
+  threadKey: string
+): Promise<{ thread: TutorThreadSummary | null; messages: TutorMessageRecord[] }> {
+  if (!user.emailVerified) {
+    return { thread: null, messages: [] };
+  }
+  const threadId = toFirestoreThreadDocId(threadKey);
+  const threadPath = `users/${user.uid}/tutorThreads/${threadId}`;
+  const messagesPath = `users/${user.uid}/tutorThreads/${threadId}/messages`;
+  let thread: TutorThreadSummary | null = null;
+
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid, 'tutorThreads', threadId));
+    if (!snap.exists()) {
+      return { thread: null, messages: [] };
+    }
+    const data = snap.data() as Record<string, unknown>;
+    thread = {
+      threadKey: typeof data.threadKey === 'string' ? data.threadKey : threadKey,
+      challengeType: data.challengeType === 'campaign' ? 'campaign' : 'dynamic',
+      challengeTitle: typeof data.challengeTitle === 'string' ? data.challengeTitle : 'Challenge',
+      domain: typeof data.domain === 'string' ? data.domain : '',
+      lastMode: data.lastMode === 'post_completion' ? 'post_completion' : 'active_learning',
+      messageCount: Number(data.messageCount ?? 0),
+      updatedAt: toIsoString(data.updatedAt),
+    };
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) return { thread: null, messages: [] };
+    handleFirestoreError(err, OperationType.GET, threadPath);
+  }
+
+  const messages: TutorMessageRecord[] = [];
+  try {
+    const msgQuery = query(
+      collection(db, 'users', user.uid, 'tutorThreads', threadId, 'messages'),
+      where('uid', '==', user.uid),
+      orderBy('createdAt', 'asc'),
+      limit(100)
+    );
+    const snap = await getDocs(msgQuery);
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const role = data.role === 'assistant' ? 'assistant' : 'user';
+      const text = typeof data.text === 'string' ? data.text : '';
+      if (!text) continue;
+      const mode: TutorConversationMode =
+        data.mode === 'post_completion' ? 'post_completion' : 'active_learning';
+      const artifactId =
+        typeof data.selectedEvidenceArtifactId === 'string'
+          ? data.selectedEvidenceArtifactId
+          : undefined;
+      const label =
+        typeof data.selectedEvidenceLabel === 'string' ? data.selectedEvidenceLabel : undefined;
+      const lineNum =
+        typeof data.selectedEvidenceLine === 'number' ? data.selectedEvidenceLine : undefined;
+
+      messages.push({
+        id: d.id,
+        role,
+        text,
+        mode,
+        createdAt: toIsoString(data.createdAt),
+        ...(artifactId && label
+          ? {
+              selectedEvidence: {
+                artifactId,
+                label,
+                ...(lineNum ? { lineNumber: lineNum } : {}),
+              },
+            }
+          : {}),
+      });
+    }
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) return { thread, messages: [] };
+    handleFirestoreError(err, OperationType.LIST, messagesPath);
+  }
+
+  return { thread, messages };
+}
+
+export async function saveTutorTurnToFirestore(
+  user: User,
+  params: {
+    threadKey: string;
+    challengeType: TutorChallengeType;
+    challengeTitle: string;
+    domain: string;
+    mode: TutorConversationMode;
+    userMessage: TutorMessageRecord;
+    assistantMessage: TutorMessageRecord;
+  }
+): Promise<void> {
+  if (!user.emailVerified) return;
+  const threadId = toFirestoreThreadDocId(params.threadKey);
+  const threadRef = doc(db, 'users', user.uid, 'tutorThreads', threadId);
+  const threadPath = `users/${user.uid}/tutorThreads/${threadId}`;
+
+  try {
+    const existingSnap = await getDoc(threadRef);
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as { messageCount?: unknown })
+      : null;
+    const prevCount = existingData ? Number(existingData.messageCount ?? 0) : 0;
+    const nextCount = Math.min(500, Math.max(0, prevCount) + 2);
+
+    const safeTitle = params.challengeTitle.trim().slice(0, 160) || 'Challenge';
+    const safeDomain = params.domain.trim().slice(0, 80);
+
+    const batch = writeBatch(db);
+    if (!existingSnap.exists()) {
+      batch.set(threadRef, {
+        uid: user.uid,
+        threadKey: params.threadKey.slice(0, 160),
+        challengeType: params.challengeType,
+        challengeTitle: safeTitle,
+        domain: safeDomain,
+        messageCount: nextCount,
+        lastMode: params.mode,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(threadRef, {
+        challengeTitle: safeTitle,
+        domain: safeDomain,
+        messageCount: nextCount,
+        lastMode: params.mode,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const buildMsgPayload = (msg: TutorMessageRecord) => {
+      const sel = msg.selectedEvidence;
+      return {
+        uid: user.uid,
+        threadId,
+        role: msg.role,
+        text: msg.text.slice(0, 12000),
+        mode: msg.mode,
+        ...(sel?.artifactId ? { selectedEvidenceArtifactId: sel.artifactId.slice(0, 64) } : {}),
+        ...(sel?.label ? { selectedEvidenceLabel: sel.label.slice(0, 160) } : {}),
+        ...(typeof sel?.lineNumber === 'number' && Number.isInteger(sel.lineNumber) && sel.lineNumber >= 1
+          ? { selectedEvidenceLine: sel.lineNumber }
+          : {}),
+        createdAt: serverTimestamp(),
+      };
+    };
+
+    const userMsgId = toFirestoreThreadDocId(params.userMessage.id || `u_${Date.now()}`);
+    const assistantMsgId = toFirestoreThreadDocId(
+      params.assistantMessage.id || `a_${Date.now()}`
+    );
+
+    batch.set(
+      doc(db, 'users', user.uid, 'tutorThreads', threadId, 'messages', userMsgId),
+      buildMsgPayload(params.userMessage)
+    );
+    batch.set(
+      doc(db, 'users', user.uid, 'tutorThreads', threadId, 'messages', assistantMsgId),
+      buildMsgPayload(params.assistantMessage)
+    );
+
+    await batch.commit();
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
+    handleFirestoreError(err, OperationType.WRITE, threadPath);
+  }
+}
+
+export async function clearTutorThreadInFirestore(
+  user: User,
+  threadKey: string
+): Promise<void> {
+  if (!user.emailVerified) return;
+  const threadId = toFirestoreThreadDocId(threadKey);
+  const threadRef = doc(db, 'users', user.uid, 'tutorThreads', threadId);
+  const threadPath = `users/${user.uid}/tutorThreads/${threadId}`;
+
+  try {
+    const msgQuery = query(
+      collection(db, 'users', user.uid, 'tutorThreads', threadId, 'messages'),
+      where('uid', '==', user.uid),
+      limit(500)
+    );
+    const msgSnap = await getDocs(msgQuery);
+    const docs = msgSnap.docs;
+    for (let i = 0; i < docs.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const d of docs.slice(i, i + 400)) {
+        batch.delete(d.ref);
+      }
+      if (i + 400 >= docs.length) {
+        batch.delete(threadRef);
+      }
+      await batch.commit();
+    }
+    if (docs.length === 0) {
+      const batch = writeBatch(db);
+      batch.delete(threadRef);
+      await batch.commit();
+    }
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) return;
+    handleFirestoreError(err, OperationType.DELETE, threadPath);
+  }
+}
+
+export async function deleteTutorThreadFromFirestore(
+  user: User,
+  threadKey: string
+): Promise<void> {
+  await clearTutorThreadInFirestore(user, threadKey);
+}
+

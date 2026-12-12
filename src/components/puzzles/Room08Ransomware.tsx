@@ -123,7 +123,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [selectedNodeId, setSelectedNodeId] = useState<string>('ws04');
   const [isolatedIds, setIsolatedIds] = useState<string[]>([]);
   const [shadowCmd, setShadowCmd] = useState('');
@@ -174,11 +174,12 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
     }
 
     const payload: PuzzleSolvePayload = { mistakes, firstTryBonus: mistakes === 0 };
+    const solution = { isolatedIds, shadowCmd, preserveEvidence, validateBackups };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
         const res = await onVerifySolution(
-          { isolatedIds, shadowCmd, preserveEvidence, validateBackups },
+          solution,
           payload
         );
         if (!res.ok) {
@@ -192,6 +193,7 @@ export function Room08Ransomware({ onSolve, onMistake, onVerifySolution }: Props
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };

@@ -72,9 +72,9 @@ export const ACHIEVEMENTS: AchievementDefinition[] = [
   },
   {
     id: 'speedrunner',
-    title: 'Rapid Responder',
-    description: 'Contain any campaign escape room in under 45 seconds.',
-    category: 'Speed',
+    title: 'Precision Responder',
+    description: 'Contain any campaign escape room with zero hints and zero mistakes.',
+    category: 'Mastery',
     iconName: 'zap',
   },
   {

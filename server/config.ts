@@ -91,10 +91,12 @@ export interface ServerConfig {
   geminiModelGenerate: string;
   geminiModelReview: string;
   geminiModelEvaluate: string;
+  geminiModelTutor: string;
   geminiFallbackModels: string[];
   geminiFallbackModelsGenerate: string[];
   geminiFallbackModelsReview: string[];
   geminiFallbackModelsEvaluate: string[];
+  geminiFallbackModelsTutor: string[];
   geminiDailyQuotaCooldownMs: number;
   geminiTransientCooldownMs: number;
   geminiOutageCooldownMs: number;
@@ -106,6 +108,7 @@ export interface ServerConfig {
   geminiReserveTokensCorrect: number;
   geminiReserveTokensEvaluate: number;
   geminiReserveTokensReview: number;
+  geminiReserveTokensTutor: number;
   geminiFailureTokenFloor: number;
   aiReviewMode: 'off' | 'complex' | 'always';
   generationPipelineMode: 'multi_stage' | 'single_pass';
@@ -127,11 +130,17 @@ export interface ServerConfig {
   rateLimitHintPerMin: number;
   rateLimitLibraryPerMin: number;
   rateLimitLeaderboardPerMin: number;
+  rateLimitTutorPerMin: number;
   quotaGuestDaily: number;
   quotaFreeDaily: number;
   quotaFreeMonthly: number;
   quotaProDaily: number;
   quotaProMonthly: number;
+  quotaTutorGuestDaily: number;
+  quotaTutorFreeDaily: number;
+  quotaTutorFreeMonthly: number;
+  quotaTutorProDaily: number;
+  quotaTutorProMonthly: number;
   globalGeminiDailyRequests: number;
   globalGeminiMonthlyRequests: number;
   globalGeminiDailyTokens: number;
@@ -228,6 +237,10 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     overrides?.geminiModelEvaluate?.trim() ||
     process.env.GEMINI_MODEL_EVALUATE?.trim() ||
     defaultGeminiModel;
+  const geminiModelTutor =
+    overrides?.geminiModelTutor?.trim() ||
+    process.env.GEMINI_MODEL_TUTOR?.trim() ||
+    defaultGeminiModel;
 
   const sharedFallbackInput =
     overrides?.geminiFallbackModels !== undefined
@@ -275,6 +288,18 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
           : undefined
   ).models;
 
+  const geminiFallbackModelsTutor = resolveFallbackModelList(
+    geminiModelTutor,
+    overrides?.geminiFallbackModelsTutor !== undefined
+      ? overrides.geminiFallbackModelsTutor
+      : process.env.GEMINI_FALLBACK_MODELS_TUTOR !== undefined &&
+          process.env.GEMINI_FALLBACK_MODELS_TUTOR.trim() !== ''
+        ? process.env.GEMINI_FALLBACK_MODELS_TUTOR
+        : sharedFallbackInput !== undefined
+          ? sharedFallbacks
+          : undefined
+  ).models;
+
   const base: ServerConfig = {
     port: parsePositiveInt(process.env.PORT, 3000, 1, 65535),
     host: process.env.HOST?.trim() || '0.0.0.0',
@@ -285,10 +310,12 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiModelGenerate,
     geminiModelReview,
     geminiModelEvaluate,
+    geminiModelTutor,
     geminiFallbackModels: sharedFallbacks,
     geminiFallbackModelsGenerate,
     geminiFallbackModelsReview,
     geminiFallbackModelsEvaluate,
+    geminiFallbackModelsTutor,
     geminiDailyQuotaCooldownMs: parsePositiveInt(
       process.env.GEMINI_DAILY_QUOTA_COOLDOWN_MS,
       15 * 60 * 1000,
@@ -320,6 +347,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiReserveTokensCorrect: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_CORRECT, 2800, 100, 100_000),
     geminiReserveTokensEvaluate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_EVALUATE, 2000, 100, 100_000),
     geminiReserveTokensReview: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_REVIEW, 1800, 100, 100_000),
+    geminiReserveTokensTutor: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_TUTOR, 1500, 100, 100_000),
     geminiFailureTokenFloor: parsePositiveInt(process.env.GEMINI_FAILURE_TOKEN_FLOOR, 400, 50, 50_000),
     aiReviewMode: (() => {
       const raw = (process.env.AI_REVIEW_MODE || 'always').trim().toLowerCase();
@@ -349,11 +377,17 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     rateLimitHintPerMin: parsePositiveInt(process.env.RATE_LIMIT_HINT_PER_MIN, 20, 1, 300),
     rateLimitLibraryPerMin: parsePositiveInt(process.env.RATE_LIMIT_LIBRARY_PER_MIN, 60, 1, 600),
     rateLimitLeaderboardPerMin: parsePositiveInt(process.env.RATE_LIMIT_LEADERBOARD_PER_MIN, 20, 1, 300),
+    rateLimitTutorPerMin: parsePositiveInt(process.env.RATE_LIMIT_TUTOR_PER_MIN, 20, 1, 300),
     quotaGuestDaily: parsePositiveInt(process.env.QUOTA_GUEST_DAILY, 2, 0, 1000),
     quotaFreeDaily: parsePositiveInt(process.env.QUOTA_FREE_DAILY, 5, 1, 1000),
     quotaFreeMonthly: parsePositiveInt(process.env.QUOTA_FREE_MONTHLY, 40, 1, 10000),
     quotaProDaily: parsePositiveInt(process.env.QUOTA_PRO_DAILY, 50, 1, 5000),
     quotaProMonthly: parsePositiveInt(process.env.QUOTA_PRO_MONTHLY, 500, 1, 50000),
+    quotaTutorGuestDaily: parsePositiveInt(process.env.QUOTA_TUTOR_GUEST_DAILY, 10, 0, 1000),
+    quotaTutorFreeDaily: parsePositiveInt(process.env.QUOTA_TUTOR_FREE_DAILY, 25, 1, 2000),
+    quotaTutorFreeMonthly: parsePositiveInt(process.env.QUOTA_TUTOR_FREE_MONTHLY, 200, 1, 20000),
+    quotaTutorProDaily: parsePositiveInt(process.env.QUOTA_TUTOR_PRO_DAILY, 150, 1, 5000),
+    quotaTutorProMonthly: parsePositiveInt(process.env.QUOTA_TUTOR_PRO_MONTHLY, 1500, 1, 50000),
     globalGeminiDailyRequests: parsePositiveInt(process.env.GLOBAL_GEMINI_DAILY_REQUESTS, 500, 1, 1_000_000),
     globalGeminiMonthlyRequests: parsePositiveInt(process.env.GLOBAL_GEMINI_MONTHLY_REQUESTS, 10_000, 1, 10_000_000),
     globalGeminiDailyTokens: parsePositiveInt(process.env.GLOBAL_GEMINI_DAILY_TOKENS, 1_000_000, 100, 100_000_000),
@@ -405,10 +439,12 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiModelGenerate,
     geminiModelReview,
     geminiModelEvaluate,
+    geminiModelTutor,
     geminiFallbackModels: sharedFallbacks,
     geminiFallbackModelsGenerate,
     geminiFallbackModelsReview,
     geminiFallbackModelsEvaluate,
+    geminiFallbackModelsTutor,
   };
 }
 

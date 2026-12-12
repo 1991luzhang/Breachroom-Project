@@ -123,7 +123,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [selectedId, setSelectedId] = useState<number>(1);
   const [flagged, setFlagged] = useState<number[]>([]);
   const [overrideInput, setOverrideInput] = useState('');
@@ -164,11 +164,12 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
     }
 
     const payload: PuzzleSolvePayload = { mistakes };
+    const solution = { flaggedFrameIds: flagged, overrideKey: overrideInput };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
         const res = await onVerifySolution(
-          { flaggedFrameIds: flagged, overrideKey: overrideInput },
+          solution,
           payload
         );
         if (!res.ok) {
@@ -182,6 +183,7 @@ export function Room04PacketForensics({ onSolve, onMistake, onVerifySolution }: 
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };

@@ -366,7 +366,7 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
       screen.getByText('Weak TACACS+ Fallback to Local None Authentication')
     ).toBeInTheDocument();
 
-    // 1. Resume unfinished challenge -> restores draft answer, notes, timer, and hint
+    // 1. Resume unfinished challenge -> restores draft answer, notes, and hint (legacy timed draft loads cleanly with no timer)
     fireEvent.click(screen.getByRole('button', { name: /^Resume$/i }));
     await waitFor(() => {
       expect(
@@ -374,7 +374,8 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
       ).toBeInTheDocument();
     });
     expect(screen.getByText(/Inspect outbound route-map on neighbor 198.51.100.2/i)).toBeInTheDocument();
-    expect(screen.getByText('02:05')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Elapsed challenge timer')).not.toBeInTheDocument();
+    expect(screen.queryByText('02:05')).not.toBeInTheDocument();
 
     // 2. Return to Library and open Review on completed challenge (0 generate/submit calls)
     fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));

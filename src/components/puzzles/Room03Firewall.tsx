@@ -82,7 +82,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room03Firewall({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [rules, setRules] = useState<FirewallRule[]>(INITIAL_RULES);
   const [results, setResults] = useState<{ probe: PacketProbe; actual: 'ALLOW' | 'DENY'; matchedRule: string; pass: boolean }[] | null>(null);
   const [mistakes, setMistakes] = useState(0);
@@ -132,11 +132,12 @@ export function Room03Firewall({ onSolve, onMistake, onVerifySolution }: Props) 
     }
 
     const payload: PuzzleSolvePayload = { mistakes };
+    const solution = { rules: rules.map(({ id, action }) => ({ id, action })) };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
         const res = await onVerifySolution(
-          { rules: rules.map(({ id, action }) => ({ id, action })) },
+          solution,
           payload
         );
         if (!res.ok) {
@@ -150,6 +151,7 @@ export function Room03Firewall({ onSolve, onMistake, onVerifySolution }: Props) 
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };

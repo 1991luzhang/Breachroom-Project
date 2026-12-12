@@ -273,6 +273,101 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["attemptId", "challengeId", "sessionId", "uid", "runMode", "attemptNumber", "createdAt"]
+    },
+    "TutorThread": {
+      "title": "TutorThread",
+      "description": "Per-challenge Ask Gemini tutor conversation thread metadata owned by a verified user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "threadKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "challengeType": {
+          "type": "string",
+          "enum": ["dynamic", "campaign"]
+        },
+        "challengeTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "domain": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "messageCount": {
+          "type": "integer"
+        },
+        "lastMode": {
+          "type": "string",
+          "enum": ["active_learning", "post_completion"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "threadKey", "challengeType", "challengeTitle", "domain", "messageCount", "lastMode", "createdAt", "updatedAt"]
+    },
+    "TutorMessage": {
+      "title": "TutorMessage",
+      "description": "Individual Ask Gemini conversation turn stored under users/{userId}/tutorThreads/{threadId}/messages/{messageId}.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "threadId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "assistant"]
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 12000
+        },
+        "mode": {
+          "type": "string",
+          "enum": ["active_learning", "post_completion"]
+        },
+        "selectedEvidenceArtifactId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "selectedEvidenceLabel": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "selectedEvidenceLine": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "threadId", "role", "text", "mode", "createdAt"]
     }
   },
   "firestore": {
@@ -291,6 +386,14 @@
     "/users/{userId}/rooms/{roomId}": {
       "schema": { "$ref": "#/entities/RoomCompletion" },
       "description": "Per-room completion stats for rooms 1..10."
+    },
+    "/users/{userId}/tutorThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/TutorThread" },
+      "description": "Owner-only Ask Gemini tutor thread metadata per challenge."
+    },
+    "/users/{userId}/tutorThreads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/TutorMessage" },
+      "description": "Owner-only immutable Ask Gemini conversation messages."
     },
     "/dynamicSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/DynamicChallengeSession" },

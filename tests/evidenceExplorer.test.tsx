@@ -365,4 +365,23 @@ describe('Evidence Explorer — Parsers, Visualization, Investigation Tools & In
     const alreadyMultiline = 'line1\n{"msg":"keep\\\\nliteral"}';
     expect(normalizeGeneratedEvidenceContent(alreadyMultiline, 1000)).toBe(alreadyMultiline);
   });
+
+  it('recovers multiline structure for flattened single-line firewall configs, timestamped logs, and minified JSON', () => {
+    const flatPanConfig =
+      'set rulebase security rules allow-web from untrust to dmz action allow set rulebase security rules deny-all from any to any action deny';
+    expect(normalizeGeneratedEvidenceContent(flatPanConfig, 2000).split('\n')).toHaveLength(2);
+
+    const flatTrafficLog =
+      '1,2026/12/12 10:00:01,001801,TRAFFIC,end,198.51.100.10,10.20.30.5,deny 1,2026/12/12 10:00:05,001801,TRAFFIC,end,198.51.100.10,10.20.30.5,allow';
+    expect(normalizeGeneratedEvidenceContent(flatTrafficLog, 2000).split('\n')).toHaveLength(2);
+
+    const flatSyslog =
+      'Dec 12 10:00:01 fw-edge-01 SYSTEM commit succeeded Dec 12 10:00:09 fw-edge-01 SYSTEM policy reload complete';
+    expect(normalizeGeneratedEvidenceContent(flatSyslog, 2000).split('\n')).toHaveLength(2);
+
+    const minifiedJson = '{"device":"fw-edge-01","rules":[{"name":"allow-web","action":"allow"}]}';
+    const prettyJson = normalizeGeneratedEvidenceContent(minifiedJson, 2000);
+    expect(prettyJson.split('\n').length).toBeGreaterThanOrEqual(4);
+    expect(() => JSON.parse(prettyJson)).not.toThrow();
+  });
 });

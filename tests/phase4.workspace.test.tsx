@@ -82,7 +82,7 @@ const SAMPLE_MEDIUM_CHALLENGE = {
   attemptsRemaining: 3,
 };
 
-describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Learning/Timed Play Modes', () => {
+describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Unified Untimed Mode', () => {
   beforeEach(() => {
     window.localStorage.clear();
   });
@@ -209,11 +209,10 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
     ).toBeInTheDocument();
     expect(screen.getByText('INC-2026-4402')).toBeInTheDocument();
 
-    // Learning mode default hides elapsed timer
+    // Unified untimed mode has no Learning/Timed Mode selector or elapsed timer
+    expect(screen.queryByRole('button', { name: 'Learning Mode' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Timed Mode' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Elapsed challenge timer')).not.toBeInTheDocument();
-    // Switch to Timed Mode -> elapsed timer appears
-    fireEvent.click(screen.getByRole('button', { name: 'Timed Mode' }));
-    expect(screen.getByLabelText('Elapsed challenge timer')).toBeInTheDocument();
 
     // 2. EvidenceExplorer: defaults to Formatted View (table) for CSV, zero lines auto-marked; user marks line 3 suspicious, bookmarks, switches Raw View & back
     const evidenceSection = screen.getByRole('region', { name: 'Evidence Explorer' });
@@ -265,7 +264,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
     expect(screen.getByText('Operational & Safety Warnings')).toBeInTheDocument();
   });
 
-  it('defaults Campaign Mode to Learning Mode (no timer), supports switching to Timed Mode, and preserves Dynamic draft state when switching modes in App', async () => {
+  it('runs Campaign Mode and Dynamic Challenge Mode in unified untimed mode without timers or play-mode toggles, and preserves Dynamic draft state when switching modes in App', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
@@ -313,21 +312,19 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
       </AuthProvider>
     );
 
-    // Landing page still presents only the 2 primary modes
+    // Landing page presents only the 2 primary modes
     const modesSection = screen.getByRole('region', { name: 'Game Modes' });
     expect(within(modesSection).getAllByRole('button')).toHaveLength(2);
 
-    // Campaign Mode defaults to Learning Mode -> no visible room elapsed timer
+    // Campaign Mode runs in unified untimed mode -> no mode toggles and no visible room elapsed timer
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign Mode' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
-    expect(screen.getByText('Learning Mode (Unranked)')).toBeInTheDocument();
-    expect(screen.queryByLabelText('Room elapsed timer')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Learning Mode' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Timed Mode' })).not.toBeInTheDocument();
 
-    // Switch Campaign Mode to Timed Mode -> visible room elapsed timer appears
-    fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Timed Mode' }));
     fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
-    expect(screen.getByLabelText('Room elapsed timer')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Room elapsed timer')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Learning Mode/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Timed Mode/i)).not.toBeInTheDocument();
 
     // Switch to Dynamic Challenge Mode, generate a challenge, mark a line + type draft answer, switch to Campaign & back -> state preserved!
     fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
@@ -351,7 +348,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
     expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
   });
 
-  it('keeps Learning Mode completions unranked on Campaign Leaderboard while preserving sequential room progression', async () => {
+  it('displays untimed Campaign Leaderboard totals without elapsed time columns while preserving sequential room progression', async () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async () => ({
@@ -366,7 +363,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
       completedRooms: {
         1: {
           roomId: 1,
-          bestScore: 1120,
+          bestScore: 1000,
           bestTimeSeconds: 60,
           hintsUsed: 0,
           attempts: 1,
@@ -376,11 +373,10 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
         2: {
           roomId: 2,
           bestScore: 1100,
-          bestTimeSeconds: 0,
           hintsUsed: 0,
           attempts: 1,
           completedAt: '2026-12-10T10:15:00Z',
-          verified: false, // Learning Mode completion
+          verified: false, // Local guest completion
         },
       },
       unlockedAchievements: ['first_breach'],
@@ -398,20 +394,19 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Lea
       </AuthProvider>
     );
 
-    // Ranked summary counts ONLY verified Timed Mode Room 1 (1 / 10, 1,120 pts) and excludes unranked Room 2
+    // Ranked summary counts ONLY verified Room 1 (1 / 10, 1,000 pts), has no Elapsed Time metric, and excludes local Room 2
     expect(await screen.findByText('1 / 10')).toBeInTheDocument();
-    expect(screen.getByText('1,120')).toBeInTheDocument();
-    expect(screen.getByText(/1 Learning Mode \/ unranked completion is excluded/i)).toBeInTheDocument();
+    expect(screen.getByText('1,000')).toBeInTheDocument();
+    expect(screen.queryByText('Elapsed Time')).not.toBeInTheDocument();
+    expect(screen.getByText(/1 local or unranked completion is excluded/i)).toBeInTheDocument();
     unmount();
 
-    // Sequential Campaign progression: Room 2 unranked Learning completion still unlocks Room 3!
+    // Sequential Campaign progression: Room 2 local completion still unlocks Room 3
     const onLaunchRoom = vi.fn();
     render(
       <AuthProvider>
         <CampaignModeView
           progress={mixedProgress}
-          playMode="learning"
-          onChangePlayMode={vi.fn()}
           subView="rooms"
           onChangeSubView={vi.fn()}
           difficultyFilter="All"

@@ -5,13 +5,12 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Bot,
   CheckCircle2,
-  Clock,
   Compass,
   FileSearch,
   FileText,
   FolderArchive,
-  GraduationCap,
   HelpCircle,
   History,
   Lightbulb,
@@ -27,7 +26,6 @@ import {
   ShieldCheck,
   Shuffle,
   Sparkles,
-  Timer,
   Volume2,
   VolumeX,
   XCircle,
@@ -47,15 +45,17 @@ import type {
   DynamicChallengeStats,
   DynamicSessionDraft,
   EvaluationResultStatus,
-  PlayMode,
   RubricCategoryAssessment,
   SavedChallengeLibraryQuery,
   SavedChallengeLibraryResponse,
   StructuredReportDraft,
+  TutorCitationTarget,
+  TutorSelectedEvidence,
 } from '../types/game';
 import {
   CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
   deleteSavedChallengeFromServer,
+  DynamicChallengeApiError,
   EMPTY_DYNAMIC_STATS,
   fetchAccountEntitlements,
   fetchChallengeLibrary,
@@ -73,6 +73,7 @@ import {
   submitDynamicChallengeAnswer,
   toggleSavedChallengeFavorite,
 } from '../utils/dynamicChallenges';
+import { deleteTutorThreadFromFirestore } from '../utils/firestoreSync';
 import {
   deleteGuestChallenge,
   getGuestChallengeRecord,
@@ -84,6 +85,8 @@ import {
   updateGuestChallengeHints,
 } from '../utils/guestChallengeLibrary';
 import { soundFX } from '../utils/sound';
+import { buildDynamicTutorThreadKey, clearLocalTutorThread } from '../utils/tutorStorage';
+import { AskGeminiPanel } from './AskGeminiPanel';
 import { DynamicChallengeLibrary } from './DynamicChallengeLibrary';
 import { EvidenceExplorer } from './EvidenceExplorer';
 import {
@@ -96,7 +99,7 @@ import { NetworkTopologyViewer } from './NetworkTopologyViewer';
 
 const DIFFICULTIES: Difficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 
-type MobileWorkspaceTab = 'evidence' | 'topology' | 'report' | 'notes';
+type MobileWorkspaceTab = 'evidence' | 'topology' | 'report' | 'notes' | 'tutor';
 type DynamicSectionTab = 'generate' | 'library';
 
 const GENERATION_PROGRESS_STEPS = [
@@ -134,7 +137,6 @@ const INITIAL_LIBRARY_QUERY: SavedChallengeLibraryQuery = {
 export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   difficulty: 'Easy',
   selectedDomain: 'Any Domain',
-  playMode: 'learning',
   challenge: null,
   answer: '',
   answerFormat: 'freeform',
@@ -143,7 +145,6 @@ export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   bookmarkedEvidenceIds: [],
   markedLines: {},
   evaluation: null,
-  elapsedSeconds: 0,
   isReviewMode: false,
   reviewEntry: null,
   attemptHistory: [],
@@ -266,9 +267,7 @@ export function DynamicChallengeWorkspace({
     challenge,
     answer,
     evaluation,
-    elapsedSeconds,
   } = activeDraft;
-  const playMode: PlayMode = activeDraft.playMode ?? 'learning';
   const answerFormat = activeDraft.answerFormat ?? 'freeform';
   const structuredReport: StructuredReportDraft =
     activeDraft.structuredReport ?? EMPTY_STRUCTURED_REPORT;
@@ -300,6 +299,14 @@ export function DynamicChallengeWorkspace({
   );
   const [evidenceExpanded, setEvidenceExpanded] = useState(false);
   const [mobileTab, setMobileTab] = useState<MobileWorkspaceTab>('evidence');
+  const [showTutor, setShowTutor] = useState(false);
+  const [tutorSelectedEvidence, setTutorSelectedEvidence] =
+    useState<TutorSelectedEvidence | null>(null);
+  const [evidenceFocusTarget, setEvidenceFocusTarget] = useState<{
+    artifactId: string;
+    lineNumber?: number;
+    nonce: number;
+  } | null>(null);
 
   const [generating, setGenerating] = useState(false);
   const [genStageIndex, setGenStageIndex] = useState(0);
@@ -325,6 +332,11 @@ export function DynamicChallengeWorkspace({
   const hasTopology = Boolean(
     challenge?.topology && challenge.topology.nodes.length >= 2
   );
+
+  useEffect(() => {
+    setTutorSelectedEvidence(null);
+    setEvidenceFocusTarget(null);
+  }, [challenge?.sessionId]);
 
   useEffect(() => {
     if (!challenge) {
@@ -415,16 +427,6 @@ export function DynamicChallengeWorkspace({
     void refreshLibrary(libraryQuery);
   }, [refreshLibrary, libraryQuery, user?.uid]);
 
-  useEffect(() => {
-    if (!challenge || isCompleted || isReviewMode || playMode !== 'timed') return;
-    const timer = window.setInterval(() => {
-      setActiveDraft((prev) =>
-        prev.challenge ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 } : prev
-      );
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [challenge?.sessionId, isCompleted, isReviewMode, playMode, setActiveDraft]);
-
   // Debounced auto-save for investigation drafts (works even when Gemini quota is exhausted)
   const draftSignature = useMemo(() => {
     if (!challenge || isReviewMode || challenge.isReplay) return null;
@@ -435,8 +437,6 @@ export function DynamicChallengeWorkspace({
       notes,
       bookmarkedEvidenceIds,
       markedLines,
-      elapsedSeconds,
-      playMode,
     });
   }, [
     challenge?.sessionId,
@@ -448,8 +448,6 @@ export function DynamicChallengeWorkspace({
     notes,
     bookmarkedEvidenceIds,
     markedLines,
-    elapsedSeconds,
-    playMode,
   ]);
 
   useEffect(() => {
@@ -462,8 +460,6 @@ export function DynamicChallengeWorkspace({
         notes,
         bookmarkedEvidenceIds,
         markedLines,
-        elapsedSeconds,
-        playMode,
       };
       if (user && challenge.challengeId && challenge.savedToLibrary) {
         setDraftSyncState('saving');
@@ -498,20 +494,12 @@ export function DynamicChallengeWorkspace({
     notes,
     bookmarkedEvidenceIds,
     markedLines,
-    elapsedSeconds,
-    playMode,
   ]);
 
   const scrollToEvaluation = () => {
     window.setTimeout(() => {
       evaluationRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }, 40);
-  };
-
-  const formatDuration = (sec: number) => {
-    const mins = Math.floor(sec / 60);
-    const rem = sec % 60;
-    return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
   };
 
   const isDifficultyAllowed =
@@ -618,7 +606,6 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds: [],
         markedLines: {},
         evaluation: null,
-        elapsedSeconds: 0,
         isReviewMode: false,
         reviewEntry: null,
         attemptHistory: [],
@@ -626,6 +613,8 @@ export function DynamicChallengeWorkspace({
       setActiveArtifactId(next.evidence[0]?.id ?? null);
       setMobileTab('evidence');
       setEvidenceExpanded(false);
+      setTutorSelectedEvidence(null);
+      setEvidenceFocusTarget(null);
       void refreshDynamicMetadata();
       void refreshLibrary();
     } catch (err) {
@@ -642,6 +631,28 @@ export function DynamicChallengeWorkspace({
     }
   };
 
+  const recoverExpiredDynamicSession = async (token: string | null): Promise<string | null> => {
+    if (!challenge || !user || !token || !challenge.challengeId || !challenge.savedToLibrary) {
+      return null;
+    }
+    const data = challenge.isReplay
+      ? await replaySavedChallenge(challenge.challengeId, token)
+      : await resumeSavedChallenge(challenge.challengeId, token);
+    const freshSessionId = data.challenge.sessionId;
+    setActiveDraft((prev) =>
+      prev.challenge
+        ? {
+            ...prev,
+            challenge: {
+              ...prev.challenge,
+              sessionId: freshSessionId,
+            },
+          }
+        : prev
+    );
+    return freshSessionId;
+  };
+
   const handleRevealHint = async () => {
     if (
       !challenge ||
@@ -656,7 +667,18 @@ export function DynamicChallengeWorkspace({
     setHintError(null);
     try {
       const token = await getFreshToken();
-      const res = await revealDynamicChallengeHint(challenge.sessionId, token);
+      let res;
+      try {
+        res = await revealDynamicChallengeHint(challenge.sessionId, token);
+      } catch (err) {
+        if (err instanceof DynamicChallengeApiError && err.status === 410) {
+          const freshSessionId = await recoverExpiredDynamicSession(token);
+          if (!freshSessionId) throw err;
+          res = await revealDynamicChallengeHint(freshSessionId, token);
+        } else {
+          throw err;
+        }
+      }
       soundFX.hint();
       if (!user) {
         updateGuestChallengeHints(
@@ -706,11 +728,26 @@ export function DynamicChallengeWorkspace({
 
     try {
       const token = await getFreshToken();
-      const result = await submitDynamicChallengeAnswer(
-        challenge.sessionId,
-        { answer: trimmed },
-        token
-      );
+      let result: DynamicChallengeEvaluation;
+      try {
+        result = await submitDynamicChallengeAnswer(
+          challenge.sessionId,
+          { answer: trimmed },
+          token
+        );
+      } catch (err) {
+        if (err instanceof DynamicChallengeApiError && err.status === 410) {
+          const freshSessionId = await recoverExpiredDynamicSession(token);
+          if (!freshSessionId) throw err;
+          result = await submitDynamicChallengeAnswer(
+            freshSessionId,
+            { answer: trimmed },
+            token
+          );
+        } else {
+          throw err;
+        }
+      }
       setActiveDraft((prev) => ({
         ...prev,
         evaluation: result,
@@ -775,7 +812,18 @@ export function DynamicChallengeWorkspace({
 
     try {
       const token = await getFreshToken();
-      const result = await giveUpDynamicChallenge(challenge.sessionId, token);
+      let result: DynamicChallengeEvaluation;
+      try {
+        result = await giveUpDynamicChallenge(challenge.sessionId, token);
+      } catch (err) {
+        if (err instanceof DynamicChallengeApiError && err.status === 410) {
+          const freshSessionId = await recoverExpiredDynamicSession(token);
+          if (!freshSessionId) throw err;
+          result = await giveUpDynamicChallenge(freshSessionId, token);
+        } else {
+          throw err;
+        }
+      }
       setActiveDraft((prev) => ({
         ...prev,
         evaluation: result,
@@ -834,7 +882,6 @@ export function DynamicChallengeWorkspace({
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: localRec.challenge.difficulty,
-        playMode: localRec.draftState?.playMode ?? prev.playMode ?? 'learning',
         challenge: localRec.challenge,
         answer: localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '',
         answerFormat: localRec.draftState?.answerFormat ?? 'freeform',
@@ -843,7 +890,6 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds: localRec.draftState?.bookmarkedEvidenceIds ?? [],
         markedLines: localRec.draftState?.markedLines ?? {},
         evaluation: localRec.latestEvaluation,
-        elapsedSeconds: localRec.draftState?.elapsedSeconds ?? 0,
         isReviewMode: false,
         reviewEntry: null,
         attemptHistory: localRec.attemptHistory,
@@ -863,7 +909,6 @@ export function DynamicChallengeWorkspace({
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
-        playMode: data.draftState?.playMode ?? prev.playMode ?? 'learning',
         challenge: data.challenge,
         answer: data.draftState?.answer ?? data.lastSubmittedAnswer ?? '',
         answerFormat: data.draftState?.answerFormat ?? 'freeform',
@@ -872,7 +917,6 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds: data.draftState?.bookmarkedEvidenceIds ?? [],
         markedLines: data.draftState?.markedLines ?? {},
         evaluation: data.latestEvaluation,
-        elapsedSeconds: data.draftState?.elapsedSeconds ?? 0,
         isReviewMode: false,
         reviewEntry: data.entry,
         attemptHistory: data.attemptHistory,
@@ -920,7 +964,6 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds: [],
         markedLines: {},
         evaluation: null,
-        elapsedSeconds: 0,
         isReviewMode: false,
         reviewEntry: data.entry,
         attemptHistory: [],
@@ -956,7 +999,6 @@ export function DynamicChallengeWorkspace({
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: localRec.challenge.difficulty,
-        playMode: localRec.draftState?.playMode ?? prev.playMode ?? 'learning',
         challenge: localRec.challenge,
         answer: localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '',
         answerFormat: localRec.draftState?.answerFormat ?? 'freeform',
@@ -965,7 +1007,6 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds: localRec.draftState?.bookmarkedEvidenceIds ?? [],
         markedLines: localRec.draftState?.markedLines ?? {},
         evaluation: localRec.latestEvaluation,
-        elapsedSeconds: localRec.draftState?.elapsedSeconds ?? 0,
         isReviewMode: true,
         reviewEntry: null,
         attemptHistory: localRec.attemptHistory,
@@ -1018,7 +1059,6 @@ export function DynamicChallengeWorkspace({
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
-        playMode: data.draftState?.playMode ?? prev.playMode ?? 'learning',
         challenge: data.challenge,
         answer: data.draftState?.answer ?? data.lastSubmittedAnswer ?? '',
         answerFormat: data.draftState?.answerFormat ?? 'freeform',
@@ -1027,7 +1067,6 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds: data.draftState?.bookmarkedEvidenceIds ?? [],
         markedLines: data.draftState?.markedLines ?? {},
         evaluation: evaluationWithSolution,
-        elapsedSeconds: data.draftState?.elapsedSeconds ?? 0,
         isReviewMode: true,
         reviewEntry: data.entry,
         attemptHistory: data.attemptHistory,
@@ -1065,8 +1104,10 @@ export function DynamicChallengeWorkspace({
 
   const handleDeleteFromLibrary = async (challengeId: string) => {
     soundFX.click();
+    const tutorKey = buildDynamicTutorThreadKey(challengeId);
     if (!user) {
       deleteGuestChallenge(challengeId);
+      clearLocalTutorThread(tutorKey, null);
       setLibraryData(queryGuestChallengeLibrary(libraryQuery));
       return;
     }
@@ -1076,6 +1117,10 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       if (!token) return;
       await deleteSavedChallengeFromServer(challengeId, token);
+      clearLocalTutorThread(tutorKey, user.uid);
+      if (user.emailVerified) {
+        void deleteTutorThreadFromFirestore(user, tutorKey).catch(() => {});
+      }
       if (challenge?.challengeId === challengeId) {
         setActiveDraft((prev) => ({
           ...prev,
@@ -1124,6 +1169,26 @@ export function DynamicChallengeWorkspace({
   const handleInspectEvidenceFromTopology = (evidenceId: string) => {
     setActiveArtifactId(evidenceId);
     setMobileTab('evidence');
+  };
+
+  const handleAskGeminiAboutEvidence = (evidenceItem: TutorSelectedEvidence) => {
+    setTutorSelectedEvidence(evidenceItem);
+    setEvidenceExpanded(false);
+    setShowTutor(true);
+    setMobileTab('tutor');
+  };
+
+  const handleCiteEvidenceFromTutor = (target: TutorCitationTarget) => {
+    soundFX.click();
+    setEvidenceFocusTarget({
+      artifactId: target.artifactId,
+      lineNumber: target.lineNumber,
+      nonce: Date.now(),
+    });
+    setActiveArtifactId(target.artifactId);
+    if (mobileTab === 'tutor') {
+      setMobileTab('evidence');
+    }
   };
 
   const maxAttempts = evaluation?.maxAttempts ?? challenge?.maxAttempts ?? 3;
@@ -1196,10 +1261,6 @@ export function DynamicChallengeWorkspace({
 
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span className="text-sky-400 font-semibold">Dynamic Challenge Mode</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-slate-300">
-              {playMode === 'learning' ? 'Learning Mode (No Timer)' : 'Timed Mode'}
-            </span>
             {entitlement && (
               <>
                 <span aria-hidden="true">·</span>
@@ -1228,16 +1289,6 @@ export function DynamicChallengeWorkspace({
         <div className="flex flex-wrap items-center gap-2.5">
           {challenge && (
             <>
-              {playMode === 'timed' && (
-                <div
-                  aria-label="Elapsed challenge timer"
-                  className="inline-flex items-center gap-2 px-3.5 py-2 min-h-[40px] bg-slate-900 border border-slate-800 rounded-lg text-xs font-mono text-slate-200 tabular-nums"
-                >
-                  <Clock className="w-3.5 h-3.5 text-sky-400" />
-                  <span>{formatDuration(elapsedSeconds)}</span>
-                </div>
-              )}
-
               <button
                 type="button"
                 onClick={handleRevealHint}
@@ -1254,6 +1305,30 @@ export function DynamicChallengeWorkspace({
                   : challenge.hintsRevealed >= challenge.hintsTotal
                   ? 'All Hints Shown'
                   : `Reveal Hint (${challenge.hintsRevealed}/${challenge.hintsTotal})`}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  const next = !showTutor;
+                  setShowTutor(next);
+                  if (next) {
+                    setEvidenceExpanded(false);
+                    setMobileTab('tutor');
+                  } else if (mobileTab === 'tutor') {
+                    setMobileTab('evidence');
+                  }
+                }}
+                aria-pressed={showTutor}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  showTutor
+                    ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-sky-300'
+                }`}
+              >
+                <Bot className="w-3.5 h-3.5" />
+                Ask Gemini
               </button>
             </>
           )}
@@ -1397,7 +1472,7 @@ export function DynamicChallengeWorkspace({
         />
       ) : (
         <>
-      {/* Scenario Generator Controls: Difficulty, Play Mode, Categorized Domains */}
+      {/* Scenario Generator Controls: Difficulty & Categorized Domains */}
       <section
         aria-label="Challenge configuration"
         className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-5"
@@ -1439,49 +1514,6 @@ export function DynamicChallengeWorkspace({
                     </button>
                   );
                 })}
-              </div>
-            </div>
-
-            {/* Play Mode selector */}
-            <div className="space-y-1.5">
-              <span className="block text-xs font-medium text-slate-400">Session Mode</span>
-              <div
-                role="group"
-                aria-label="Dynamic session play mode"
-                className="inline-flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg"
-              >
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setActiveDraft((prev) => ({ ...prev, playMode: 'learning' }));
-                  }}
-                  aria-pressed={playMode === 'learning'}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    playMode === 'learning'
-                      ? 'bg-emerald-500/20 border border-emerald-500/50 text-emerald-300 font-semibold'
-                      : 'text-slate-400 hover:text-slate-100'
-                  }`}
-                >
-                  <GraduationCap className="w-3.5 h-3.5" />
-                  Learning Mode
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setActiveDraft((prev) => ({ ...prev, playMode: 'timed' }));
-                  }}
-                  aria-pressed={playMode === 'timed'}
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                    playMode === 'timed'
-                      ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-400 hover:text-slate-100'
-                  }`}
-                >
-                  <Timer className="w-3.5 h-3.5" />
-                  Timed Mode
-                </button>
               </div>
             </div>
           </div>
@@ -1756,8 +1788,8 @@ export function DynamicChallengeWorkspace({
           </h2>
           <p className="text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
             Every Dynamic Challenge builds a quality-checked security incident with realistic
-            artifacts and evidence-grounded rubric grading. Choose your difficulty, play mode, and
-            domain above, then select{' '}
+            artifacts and evidence-grounded rubric grading. Choose your difficulty and domain above,
+            then select{' '}
             <span className="text-slate-200 font-medium">Generate Challenge</span> to begin.
           </p>
         </div>
@@ -2117,114 +2149,189 @@ export function DynamicChallengeWorkspace({
               <NotebookPen className="w-3.5 h-3.5" />
               Notes
             </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={mobileTab === 'tutor'}
+              onClick={() => {
+                soundFX.click();
+                setMobileTab('tutor');
+                setShowTutor(true);
+                setEvidenceExpanded(false);
+              }}
+              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                mobileTab === 'tutor'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              Ask Gemini
+            </button>
           </div>
 
           {/* Primary Investigation Workstation Grid */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Evidence & Topology column */}
+            {/* Main Investigation Columns (Evidence + Report) */}
             <div
-              className={`space-y-6 min-w-0 ${
-                evidenceExpanded ? 'lg:col-span-12' : 'lg:col-span-7'
-              }`}
+              className={`${
+                showTutor && !evidenceExpanded ? 'lg:col-span-8' : 'lg:col-span-12'
+              } grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0`}
             >
-              <div className={mobileTab === 'evidence' ? 'block' : 'hidden lg:block'}>
-                <EvidenceExplorer
-                  evidence={challenge.evidence}
-                  activeArtifactId={activeArtifactId}
-                  onSelectArtifact={setActiveArtifactId}
-                  bookmarkedIds={bookmarkedEvidenceIds}
-                  onToggleBookmark={handleToggleBookmark}
-                  markedLines={markedLines}
-                  onToggleMarkLine={handleToggleMarkLine}
-                  expanded={evidenceExpanded}
-                  onToggleExpanded={() => setEvidenceExpanded((v) => !v)}
-                />
-              </div>
-
-              {hasTopology && challenge.topology && (
-                <div className={mobileTab === 'topology' ? 'block' : 'hidden lg:block'}>
-                  <NetworkTopologyViewer
-                    topology={challenge.topology}
+              {/* Evidence & Topology column */}
+              <div
+                className={`space-y-6 min-w-0 ${
+                  showTutor || evidenceExpanded ? 'lg:col-span-12' : 'lg:col-span-7'
+                }`}
+              >
+                <div className={mobileTab === 'evidence' ? 'block' : 'hidden lg:block'}>
+                  <EvidenceExplorer
                     evidence={challenge.evidence}
-                    onInspectEvidence={handleInspectEvidenceFromTopology}
+                    activeArtifactId={activeArtifactId}
+                    onSelectArtifact={setActiveArtifactId}
+                    bookmarkedIds={bookmarkedEvidenceIds}
+                    onToggleBookmark={handleToggleBookmark}
+                    markedLines={markedLines}
+                    onToggleMarkLine={handleToggleMarkLine}
+                    expanded={evidenceExpanded}
+                    onToggleExpanded={() => setEvidenceExpanded((v) => !v)}
+                    onAskGeminiAboutEvidence={handleAskGeminiAboutEvidence}
+                    focusTarget={evidenceFocusTarget}
                   />
                 </div>
-              )}
-            </div>
 
-            {/* Report & Notebook column */}
-            <div
-              className={`space-y-4 min-w-0 ${
-                evidenceExpanded ? 'lg:col-span-12' : 'lg:col-span-5'
-              }`}
-            >
-              <div className={mobileTab === 'report' ? 'block' : 'hidden lg:block'}>
-                <InvestigationReportForm
-                  answerFormat={answerFormat}
-                  onChangeAnswerFormat={(nextFormat) =>
-                    setActiveDraft((prev) => ({ ...prev, answerFormat: nextFormat }))
-                  }
-                  answer={answer}
-                  onChangeAnswer={(nextValue) => {
-                    setActiveDraft((prev) => ({ ...prev, answer: nextValue }));
-                    if (submitError) setSubmitError(null);
-                  }}
-                  structuredReport={structuredReport}
-                  onChangeStructuredField={(key, value) => {
-                    setActiveDraft((prev) => ({
-                      ...prev,
-                      structuredReport: {
-                        ...(prev.structuredReport ?? EMPTY_STRUCTURED_REPORT),
-                        [key]: value,
-                      },
-                    }));
-                    if (submitError) setSubmitError(null);
-                  }}
-                  recommendedSections={challenge.recommendedReportSections}
-                  notes={notes}
-                  onChangeNotes={(nextNotes) =>
-                    setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
-                  }
-                  showNotebookInline={true}
-                  attemptsUsed={attemptsUsed}
-                  maxAttempts={maxAttempts}
-                  isCompleted={isCompleted}
-                  canRetry={Boolean(evaluation?.canRetry)}
-                  submitting={submitting}
-                  viewingSolution={viewingSolution}
-                  confirmViewSolution={confirmViewSolution}
-                  onOpenConfirmViewSolution={() => {
-                    soundFX.click();
-                    setConfirmViewSolution(true);
-                  }}
-                  onCancelConfirmViewSolution={() => {
-                    soundFX.click();
-                    setConfirmViewSolution(false);
-                  }}
-                  onConfirmViewSolution={() => {
-                    void handleConfirmViewSolution();
-                  }}
-                  submitError={submitError}
-                  onSubmit={handleSubmit}
-                  onRetrySubmit={() => {
-                    void performSubmit();
-                  }}
-                />
+                {hasTopology && challenge.topology && (
+                  <div className={mobileTab === 'topology' ? 'block' : 'hidden lg:block'}>
+                    <NetworkTopologyViewer
+                      topology={challenge.topology}
+                      evidence={challenge.evidence}
+                      onInspectEvidence={handleInspectEvidenceFromTopology}
+                    />
+                  </div>
+                )}
               </div>
 
-              {/* Dedicated mobile Notes panel (below lg when Notes tab is active) */}
-              {mobileTab === 'notes' && (
-                <div className="block lg:hidden">
-                  <InvestigationNotebook
-                    inputId="investigation-notebook-input-mobile"
+              {/* Report & Notebook column */}
+              <div
+                className={`space-y-4 min-w-0 ${
+                  showTutor || evidenceExpanded ? 'lg:col-span-12' : 'lg:col-span-5'
+                }`}
+              >
+                <div className={mobileTab === 'report' ? 'block' : 'hidden lg:block'}>
+                  <InvestigationReportForm
+                    answerFormat={answerFormat}
+                    onChangeAnswerFormat={(nextFormat) =>
+                      setActiveDraft((prev) => ({ ...prev, answerFormat: nextFormat }))
+                    }
+                    answer={answer}
+                    onChangeAnswer={(nextValue) => {
+                      setActiveDraft((prev) => ({ ...prev, answer: nextValue }));
+                      if (submitError) setSubmitError(null);
+                    }}
+                    structuredReport={structuredReport}
+                    onChangeStructuredField={(key, value) => {
+                      setActiveDraft((prev) => ({
+                        ...prev,
+                        structuredReport: {
+                          ...(prev.structuredReport ?? EMPTY_STRUCTURED_REPORT),
+                          [key]: value,
+                        },
+                      }));
+                      if (submitError) setSubmitError(null);
+                    }}
+                    recommendedSections={challenge.recommendedReportSections}
                     notes={notes}
                     onChangeNotes={(nextNotes) =>
                       setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
                     }
+                    showNotebookInline={true}
+                    attemptsUsed={attemptsUsed}
+                    maxAttempts={maxAttempts}
+                    isCompleted={isCompleted}
+                    canRetry={Boolean(evaluation?.canRetry)}
+                    submitting={submitting}
+                    viewingSolution={viewingSolution}
+                    confirmViewSolution={confirmViewSolution}
+                    onOpenConfirmViewSolution={() => {
+                      soundFX.click();
+                      setConfirmViewSolution(true);
+                    }}
+                    onCancelConfirmViewSolution={() => {
+                      soundFX.click();
+                      setConfirmViewSolution(false);
+                    }}
+                    onConfirmViewSolution={() => {
+                      void handleConfirmViewSolution();
+                    }}
+                    submitError={submitError}
+                    onSubmit={handleSubmit}
+                    onRetrySubmit={() => {
+                      void performSubmit();
+                    }}
                   />
                 </div>
-              )}
+
+                {/* Dedicated mobile Notes panel (below lg when Notes tab is active) */}
+                {mobileTab === 'notes' && (
+                  <div className="block lg:hidden">
+                    <InvestigationNotebook
+                      inputId="investigation-notebook-input-mobile"
+                      notes={notes}
+                      onChangeNotes={(nextNotes) =>
+                        setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
+                      }
+                    />
+                  </div>
+                )}
+              </div>
             </div>
+
+            {/* Single Ask Gemini Tutor Panel (Desktop Drawer + Mobile Tab) */}
+            {(showTutor || mobileTab === 'tutor') && (
+              <div
+                className={`${mobileTab === 'tutor' ? 'block' : 'hidden'} ${
+                  showTutor
+                    ? evidenceExpanded
+                      ? 'lg:block lg:col-span-12'
+                      : 'lg:block lg:col-span-4 lg:sticky lg:top-6'
+                    : 'lg:hidden'
+                } min-w-0`}
+              >
+                <AskGeminiPanel
+                  challengeType="dynamic"
+                  threadKey={buildDynamicTutorThreadKey(
+                    challenge.challengeId || challenge.sessionId
+                  )}
+                  challengeTitle={challenge.title}
+                  domain={challenge.domain}
+                  difficulty={challenge.difficulty}
+                  sessionId={challenge.sessionId}
+                  challengeId={challenge.challengeId ?? undefined}
+                  isCompleted={isCompleted}
+                  revealedHintsCount={challenge.hintsRevealed ?? 0}
+                  attemptsUsed={attemptsUsed}
+                  notes={notes}
+                  answerDraft={getEffectiveSubmissionAnswer()}
+                  knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
+                  selectedEvidence={tutorSelectedEvidence}
+                  onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
+                  onCiteEvidence={handleCiteEvidenceFromTutor}
+                  quota={entitlement?.tutorQuota}
+                  onQuotaUpdate={(nextQuota) =>
+                    setEntitlement((prev) =>
+                      prev ? { ...prev, tutorQuota: nextQuota } : prev
+                    )
+                  }
+                  onRequestSignIn={onRequestSignIn}
+                  onClose={() => {
+                    setShowTutor(false);
+                    if (mobileTab === 'tutor') {
+                      setMobileTab('evidence');
+                    }
+                  }}
+                />
+              </div>
+            )}
           </div>
 
           {/* Grading Loading State */}

@@ -266,17 +266,37 @@ function isValidIsoCalendarTimestamp(raw: string): boolean {
   return day >= 1 && day <= daysInMonth;
 }
 
-function extractIpv4Tokens(text: string): string[] {
-  const matches: string[] = [];
-  const regex = /(?<![\w.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?!\.\d|\d)/g;
+interface ExtractedIpToken {
+  ip: string;
+  prefix?: number;
+  raw: string;
+}
+
+function extractIpv4AndCidrTokens(text: string): ExtractedIpToken[] {
+  const matches: ExtractedIpToken[] = [];
+  const regex = /(?<![\w.])(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})(?:\/(\d{1,5}))?(?!\.\d|\d)/g;
   let m: RegExpExecArray | null;
   while ((m = regex.exec(text)) !== null) {
     const idx = m.index;
     const preceding = text.slice(Math.max(0, idx - 16), idx).toLowerCase();
     if (/(?:v|ver|version|release|oid|iso|rfc)\s*[:=]?\s*$/.test(preceding)) continue;
-    matches.push(m[1]);
+    const ip = m[1];
+    const prefixNum = m[2] !== undefined ? Number(m[2]) : undefined;
+    const prefix =
+      prefixNum !== undefined && Number.isInteger(prefixNum) && prefixNum >= 0 && prefixNum <= 32
+        ? prefixNum
+        : undefined;
+    matches.push({
+      ip,
+      ...(prefix !== undefined ? { prefix } : {}),
+      raw: prefix !== undefined ? `${ip}/${prefix}` : ip,
+    });
   }
   return matches;
+}
+
+function extractIpv4Tokens(text: string): string[] {
+  return extractIpv4AndCidrTokens(text).map((t) => t.ip);
 }
 
 function isValidIpv4Address(ip: string): boolean {
@@ -285,10 +305,27 @@ function isValidIpv4Address(ip: string): boolean {
   return parts.every((p) => /^\d{1,3}$/.test(p) && Number(p) >= 0 && Number(p) <= 255);
 }
 
+function ipv4ToUint32(ip: string): number {
+  const parts = ip.split('.').map(Number);
+  return (((parts[0] << 24) >>> 0) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+}
+
+function isIpInCidr(hostIp: string, networkIp: string, prefix: number): boolean {
+  if (!isValidIpv4Address(hostIp) || !isValidIpv4Address(networkIp) || prefix < 0 || prefix > 32) {
+    return false;
+  }
+  const mask = prefix === 0 ? 0 : (0xffffffff << (32 - prefix)) >>> 0;
+  return ((ipv4ToUint32(hostIp) & mask) >>> 0) === ((ipv4ToUint32(networkIp) & mask) >>> 0);
+}
+
+function hasExactIpToken(text: string, ip: string): boolean {
+  const escaped = ip.replace(/\./g, '\\.');
+  return new RegExp(`(?<![\\w.])${escaped}(?![.\\d])`).test(text);
+}
+
 function isSubnetMaskToken(ip: string): boolean {
   if (!isValidIpv4Address(ip)) return false;
-  const parts = ip.split('.').map(Number);
-  const val = ((parts[0] << 24) >>> 0) | (parts[1] << 16) | (parts[2] << 8) | parts[3];
+  const val = ipv4ToUint32(ip);
   if (val === 0) return false;
   const inverted = (~val) >>> 0;
   return ((inverted + 1) & inverted) === 0;
@@ -800,18 +837,125 @@ export function runDeterministicQualityChecks(
     }
   }
 
-  // 3c. Check that IPs specifically cited in briefing appear in at least one evidence artifact
-  const briefingIps = extractIpv4Tokens(candidate.briefing).filter(
-    (ip) => isValidIpv4Address(ip) && !isSubnetMaskToken(ip) && ip !== '0.0.0.0'
+  // 3c. Check that IPs/CIDRs cited in briefing are corroborated by evidence, topology, or intentional policy/solution targets
+  const topologyText = JSON.stringify(baseline.sanitizedTopology ?? candidate.topology ?? {});
+  const evidenceIpTokens = extractIpv4AndCidrTokens(combinedEvidenceText).filter((t) =>
+    isValidIpv4Address(t.ip)
   );
-  for (const ip of briefingIps) {
-    if (!combinedEvidenceText.includes(ip)) {
+  const evidenceHostIps = evidenceIpTokens
+    .map((t) => t.ip)
+    .filter((ip) => !isSubnetMaskToken(ip) && ip !== '0.0.0.0');
+  const evidenceCidrs = evidenceIpTokens.filter(
+    (t): t is ExtractedIpToken & { prefix: number } => t.prefix !== undefined && t.prefix < 32
+  );
+  const topologyIpTokens = extractIpv4AndCidrTokens(topologyText).filter((t) =>
+    isValidIpv4Address(t.ip)
+  );
+  const topologyHostIps = topologyIpTokens
+    .map((t) => t.ip)
+    .filter((ip) => !isSubnetMaskToken(ip) && ip !== '0.0.0.0');
+  const knownCidrs: Array<{ ip: string; prefix: number }> = [];
+  for (const t of [...evidenceIpTokens, ...topologyIpTokens]) {
+    if (t.prefix !== undefined && t.prefix < 32) {
+      knownCidrs.push({ ip: t.ip, prefix: t.prefix });
+    }
+  }
+  const canonicalPolicyCorpusParts: string[] = [];
+  if (canonical) {
+    for (const seg of canonical.technicalEnvironment.networkSegments) {
+      canonicalPolicyCorpusParts.push(seg.cidr);
+      for (const t of extractIpv4AndCidrTokens(seg.cidr)) {
+        if (isValidIpv4Address(t.ip) && t.prefix !== undefined && t.prefix < 32) {
+          knownCidrs.push({ ip: t.ip, prefix: t.prefix });
+        }
+      }
+    }
+    canonicalPolicyCorpusParts.push(
+      ...canonical.intendedSecurityRequirements,
+      canonical.expectedAnswers.primaryAnswer,
+      ...canonical.expectedAnswers.requiredFindings,
+      ...canonical.remediationSteps.flatMap((s) => [s.action, ...s.vendorCommandsOrControls])
+    );
+  }
+  const canonicalPolicyCorpus = canonicalPolicyCorpusParts.join('\n');
+  const topologyCidrSet = new Set(
+    topologyIpTokens
+      .filter((t) => t.prefix !== undefined && t.prefix < 32)
+      .map((t) => `${t.ip}/${t.prefix}`)
+  );
+
+  const isTokenCorroboratedByEvidence = (token: ExtractedIpToken, allowTopologyAndPolicy: boolean): boolean => {
+    if (hasExactIpToken(combinedEvidenceText, token.ip)) {
+      return true;
+    }
+    if (allowTopologyAndPolicy && hasExactIpToken(topologyText, token.ip)) {
+      return true;
+    }
+    // If an IP or subnet in the briefing is explicitly required by expectedAnswer (e.g., an omitted ACL entry,
+    // missing route, or mistyped server IP where its absence from the broken config IS the incident), do not flag it
+    // as an uncorroborated stray briefing IP — otherwise Stage 4 may strip it from the briefing and break solvability.
+    if (allowTopologyAndPolicy && hasExactIpToken(candidate.expectedAnswer, token.ip)) {
+      return true;
+    }
+
+    const isNetworkToken = (token.prefix !== undefined && token.prefix < 32) || token.ip.endsWith('.0');
+    if (isNetworkToken) {
+      const effectivePrefix =
+        token.prefix !== undefined && token.prefix < 32
+          ? token.prefix
+          : token.ip.endsWith('.0.0')
+            ? 16
+            : 24;
+      if (evidenceHostIps.some((evIp) => isIpInCidr(evIp, token.ip, effectivePrefix))) {
+        return true;
+      }
+      if (evidenceCidrs.some((evCidr) => isIpInCidr(token.ip, evCidr.ip, evCidr.prefix))) {
+        return true;
+      }
+      if (allowTopologyAndPolicy) {
+        if (
+          (token.prefix !== undefined && topologyCidrSet.has(`${token.ip}/${token.prefix}`)) ||
+          topologyHostIps.some((topoIp) => isIpInCidr(topoIp, token.ip, effectivePrefix))
+        ) {
+          return true;
+        }
+        // Planned canonical network segment or policy target subnet cited in the briefing
+        if (canonicalPolicyCorpus && hasExactIpToken(canonicalPolicyCorpus, token.ip)) {
+          return true;
+        }
+      }
+      if (token.prefix === undefined && token.ip.endsWith('.0')) {
+        for (const cidr of knownCidrs) {
+          const mask = cidr.prefix === 0 ? 0 : (0xffffffff << (32 - cidr.prefix)) >>> 0;
+          const cidrNet = (ipv4ToUint32(cidr.ip) & mask) >>> 0;
+          if (ipv4ToUint32(token.ip) === cidrNet) {
+            if (evidenceHostIps.some((evIp) => isIpInCidr(evIp, cidr.ip, cidr.prefix))) {
+              return true;
+            }
+            if (allowTopologyAndPolicy && topologyCidrSet.has(`${cidr.ip}/${cidr.prefix}`)) {
+              return true;
+            }
+          }
+        }
+      }
+    }
+    return false;
+  };
+
+  const briefingTokens = extractIpv4AndCidrTokens(candidate.briefing).filter(
+    (t) => isValidIpv4Address(t.ip) && !isSubnetMaskToken(t.ip) && t.ip !== '0.0.0.0'
+  );
+  const seenBriefingTokens = new Set<string>();
+  for (const token of briefingTokens) {
+    if (seenBriefingTokens.has(token.raw)) continue;
+    seenBriefingTokens.add(token.raw);
+    if (!isTokenCorroboratedByEvidence(token, true)) {
       pushIssue(
         'major',
         'evidence_consistency',
         'briefing',
-        `Incident briefing references IP "${ip}", which does not appear in any evidence artifact.`,
-        `Align IP addresses between the briefing and evidence artifacts so every briefing indicator is corroborated.`
+        `Incident briefing references IP "${token.ip}", which does not appear in any evidence artifact.`,
+        `Corroborate "${token.raw}" in the relevant evidence artifact(s) (preferred if needed for the incident or solution), or remove "${token.raw}" from the briefing only if it is not required by expectedAnswer or the canonical scenario.`
       );
     }
   }
@@ -867,31 +1011,41 @@ export function runDeterministicQualityChecks(
     }
   }
 
-  // 5. Solvability check: specific IP addresses named in expectedAnswer must exist in player-visible evidence or briefing
-  const expectedIps = Array.from(
-    new Set(
-      extractIpv4Tokens(candidate.expectedAnswer).filter(
-        (ip) =>
-          isValidIpv4Address(ip) &&
-          !isSubnetMaskToken(ip) &&
-          !isWildcardMaskToken(ip) &&
-          ip !== '0.0.0.0' &&
-          ip !== '127.0.0.1' &&
-          ip !== '169.254.169.254'
-      )
-    )
+  // 5. Solvability check: specific IP addresses/CIDRs named in expectedAnswer must exist in player-visible evidence, briefing, or topology
+  const expectedTokens = extractIpv4AndCidrTokens(candidate.expectedAnswer).filter(
+    (t) =>
+      isValidIpv4Address(t.ip) &&
+      !isSubnetMaskToken(t.ip) &&
+      !isWildcardMaskToken(t.ip) &&
+      t.ip !== '0.0.0.0' &&
+      t.ip !== '127.0.0.1' &&
+      t.ip !== '169.254.169.254'
   );
-  const playerVisibleText = `${candidate.briefing}\n${candidate.objective}\n${combinedEvidenceText}\n${JSON.stringify(
-    candidate.topology ?? {}
-  )}`;
-  for (const ip of expectedIps) {
-    if (!playerVisibleText.includes(ip)) {
+  const playerVisibleText = `${candidate.briefing}\n${candidate.objective}\n${combinedEvidenceText}\n${topologyText}`;
+  const playerVisibleHostIps = extractIpv4Tokens(playerVisibleText).filter(
+    (ip) => isValidIpv4Address(ip) && !isSubnetMaskToken(ip) && ip !== '0.0.0.0'
+  );
+  const seenExpectedIps = new Set<string>();
+  for (const token of expectedTokens) {
+    if (seenExpectedIps.has(token.raw)) continue;
+    seenExpectedIps.add(token.raw);
+    const inPlayerText =
+      hasExactIpToken(playerVisibleText, token.ip) ||
+      (token.prefix !== undefined &&
+        token.prefix < 32 &&
+        playerVisibleHostIps.some((visIp) => isIpInCidr(visIp, token.ip, token.prefix!))) ||
+      (token.prefix === undefined &&
+        token.ip.endsWith('.0') &&
+        playerVisibleHostIps.some((visIp) =>
+          isIpInCidr(visIp, token.ip, token.ip.endsWith('.0.0') ? 16 : 24)
+        ));
+    if (!inPlayerText) {
       pushIssue(
         'critical',
         'challenge_solvability',
         'expectedAnswer',
-        `Expected answer requires identifying IP "${ip}", which never appears in any player-visible evidence, briefing, or topology.`,
-        `Either include "${ip}" accurately in the relevant evidence artifacts or remove the ungrounded IP from expectedAnswer.`
+        `Expected answer requires identifying IP "${token.ip}", which never appears in any player-visible evidence, briefing, or topology.`,
+        `Either include "${token.ip}" accurately in the relevant evidence artifacts or remove the ungrounded IP from expectedAnswer.`
       );
     }
   }
@@ -1233,8 +1387,7 @@ export function mergeTargetedCorrectionPatch<
 // Stage Schemas & Prompt Builders
 // ============================================================================
 
-export function buildCanonicalDesignSchema(difficulty: ChallengeDifficulty) {
-  const spec = DIFFICULTY_STANDARDS[difficulty] ?? DIFFICULTY_STANDARDS.Medium;
+export function buildCanonicalDesignSchema(_difficulty?: ChallengeDifficulty) {
   return {
     type: Type.OBJECT,
     properties: {
@@ -1246,12 +1399,10 @@ export function buildCanonicalDesignSchema(difficulty: ChallengeDifficulty) {
         type: Type.OBJECT,
         properties: {
           organizationType: { type: Type.STRING },
-          vendorPlatforms: { type: Type.ARRAY, minItems: 1, maxItems: 5, items: { type: Type.STRING } },
+          vendorPlatforms: { type: Type.ARRAY, items: { type: Type.STRING } },
           architectureSummary: { type: Type.STRING },
           networkSegments: {
             type: Type.ARRAY,
-            minItems: 1,
-            maxItems: 6,
             items: {
               type: Type.OBJECT,
               properties: {
@@ -1266,54 +1417,12 @@ export function buildCanonicalDesignSchema(difficulty: ChallengeDifficulty) {
         },
         required: ['organizationType', 'vendorPlatforms', 'architectureSummary', 'networkSegments'],
       },
-      networkTopology: {
-        type: Type.OBJECT,
-        properties: {
-          summary: { type: Type.STRING },
-          nodes: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                id: { type: Type.STRING },
-                label: { type: Type.STRING },
-                type: {
-                  type: Type.STRING,
-                  enum: ['router', 'switch', 'firewall', 'server', 'endpoint', 'segment', 'cloud'],
-                },
-                ipOrCidr: { type: Type.STRING },
-                zone: { type: Type.STRING },
-                role: { type: Type.STRING },
-                evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-              required: ['id', 'label', 'type'],
-            },
-          },
-          links: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                from: { type: Type.STRING },
-                to: { type: Type.STRING },
-                label: { type: Type.STRING },
-                protocol: { type: Type.STRING },
-              },
-              required: ['from', 'to'],
-            },
-          },
-        },
-      },
       intendedSecurityRequirements: {
         type: Type.ARRAY,
-        minItems: 1,
-        maxItems: 6,
         items: { type: Type.STRING },
       },
       actualDeviceState: {
         type: Type.ARRAY,
-        minItems: 1,
-        maxItems: 6,
         items: {
           type: Type.OBJECT,
           properties: {
@@ -1336,8 +1445,6 @@ export function buildCanonicalDesignSchema(difficulty: ChallengeDifficulty) {
       },
       incidentTimeline: {
         type: Type.ARRAY,
-        minItems: 2,
-        maxItems: 10,
         items: {
           type: Type.OBJECT,
           properties: {
@@ -1361,8 +1468,6 @@ export function buildCanonicalDesignSchema(difficulty: ChallengeDifficulty) {
       },
       evidenceRelationships: {
         type: Type.ARRAY,
-        minItems: spec.minArtifacts,
-        maxItems: spec.maxArtifacts,
         items: {
           type: Type.OBJECT,
           properties: {
@@ -1381,11 +1486,9 @@ export function buildCanonicalDesignSchema(difficulty: ChallengeDifficulty) {
         type: Type.OBJECT,
         properties: {
           primaryAnswer: { type: Type.STRING },
-          requiredFindings: { type: Type.ARRAY, minItems: 2, maxItems: 6, items: { type: Type.STRING } },
+          requiredFindings: { type: Type.ARRAY, items: { type: Type.STRING } },
           acceptableAlternativeAnswers: {
             type: Type.ARRAY,
-            minItems: 1,
-            maxItems: 5,
             items: { type: Type.STRING },
           },
         },
@@ -1393,8 +1496,6 @@ export function buildCanonicalDesignSchema(difficulty: ChallengeDifficulty) {
       },
       remediationSteps: {
         type: Type.ARRAY,
-        minItems: 1,
-        maxItems: 6,
         items: {
           type: Type.OBJECT,
           properties: {
@@ -1415,8 +1516,6 @@ export function buildCanonicalDesignSchema(difficulty: ChallengeDifficulty) {
       },
       expectedPostRemediationBehavior: {
         type: Type.ARRAY,
-        minItems: 1,
-        maxItems: 5,
         items: { type: Type.STRING },
       },
     },
@@ -1472,7 +1571,7 @@ export const TECHNICAL_REVIEW_RESPONSE_SCHEMA = {
       items: {
         type: Type.OBJECT,
         properties: {
-          criterion: { type: Type.STRING, enum: [...QUALITY_GATE_CRITERIA] },
+          criterion: { type: Type.STRING },
           status: { type: Type.STRING, enum: ['pass', 'needs_revision', 'fail'] },
           rationale: { type: Type.STRING },
         },
@@ -1486,22 +1585,8 @@ export const TECHNICAL_REVIEW_RESPONSE_SCHEMA = {
         properties: {
           id: { type: Type.STRING },
           severity: { type: Type.STRING, enum: ['critical', 'major', 'minor'] },
-          criterion: { type: Type.STRING, enum: [...QUALITY_GATE_CRITERIA] },
-          targetSection: {
-            type: Type.STRING,
-            enum: [
-              'canonical',
-              'briefing',
-              'objective',
-              'evidence',
-              'topology',
-              'hints',
-              'expectedAnswer',
-              'rubric',
-              'remediation',
-              'explanation',
-            ],
-          },
+          criterion: { type: Type.STRING },
+          targetSection: { type: Type.STRING },
           evidenceId: { type: Type.STRING },
           description: { type: Type.STRING },
           suggestedFix: { type: Type.STRING },
@@ -1527,10 +1612,7 @@ export const TARGETED_CORRECTION_RESPONSE_SCHEMA = {
           label: { type: Type.STRING },
           category: { type: Type.STRING },
           content: { type: Type.STRING },
-          formatHint: {
-            type: Type.STRING,
-            enum: ['syslog', 'config', 'firewall', 'pcap', 'json', 'yaml', 'table', 'text'],
-          },
+          formatHint: { type: Type.STRING },
           sourceDevice: { type: Type.STRING },
           timezone: { type: Type.STRING },
         },
@@ -1539,8 +1621,6 @@ export const TARGETED_CORRECTION_RESPONSE_SCHEMA = {
     },
     hints: {
       type: Type.ARRAY,
-      minItems: 3,
-      maxItems: 3,
       items: { type: Type.STRING },
     },
     expectedAnswer: { type: Type.STRING },
@@ -1554,7 +1634,7 @@ export const TARGETED_CORRECTION_RESPONSE_SCHEMA = {
           category: { type: Type.STRING },
           weight: { type: Type.INTEGER },
           criteria: { type: Type.STRING },
-          evidenceRefs: { type: Type.ARRAY, minItems: 1, items: { type: Type.STRING } },
+          evidenceRefs: { type: Type.ARRAY, items: { type: Type.STRING } },
           acceptedAlternatives: { type: Type.ARRAY, items: { type: Type.STRING } },
         },
         required: ['category', 'weight', 'criteria', 'evidenceRefs'],
@@ -1619,7 +1699,7 @@ export function buildStage2ContentPrompt(params: {
       ? `CRITICAL ISSUES TO FIX:\n- ${params.correctiveFeedback.join('\n- ')}`
       : '',
     `Strict Generation Rules:`,
-    `- Emit EVERY planned evidenceId from evidenceRelationships (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) with realistic, pure, multiline technical content (>= 3 lines per artifact, real newline characters — NEVER double-escaped "\\n", NEVER explanatory notes inside raw logs/configs/JSON).`,
+    `- Emit EVERY planned evidenceId from evidenceRelationships (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) with realistic, pure, multiline technical content (at least 4 distinct lines per artifact separated by standard JSON \\n line breaks — one log event, config line, or table row per line; NEVER flatten multiple log entries or config commands onto a single line, and NEVER include prose commentary inside raw logs/configs/JSON).`,
     `- Match exact vendor CLI syntax for the canonical platform (e.g., Cisco IOS extended ACLs use wildcard masks; Cisco ASA ACLs use subnet masks; JSON/YAML must parse cleanly).`,
     `- Every major symptom mentioned in the briefing MUST be corroborated by concrete evidence artifacts.`,
     `- Write a clear, unambiguous objective that asks the analyst to investigate WITHOUT revealing the root cause or answer.`,
@@ -1790,7 +1870,7 @@ export function buildStage4TargetedCorrectionPrompt(params: {
     params.discoveredValidAlternatives && params.discoveredValidAlternatives.length > 0
       ? `VALID ALTERNATIVE ANSWERS TO INCORPORATE INTO acceptableAlternativeAnswers / rubric:\n- ${params.discoveredValidAlternatives.join('\n- ')}`
       : '',
-    `Remember: if you update rubric, weights must be positive integers summing to EXACTLY 100 with valid evidenceRefs. Use real newlines in evidencePatches[*].content (never double-escaped "\\n").`,
+    `Remember: if you update rubric, weights must be positive integers summing to EXACTLY 100 with valid evidenceRefs. Format evidencePatches[*].content as multiline text (at least 4 lines separated by standard JSON \\n line breaks, one log/config entry per line). Never delete an IP address, CIDR, or indicator from the briefing or topology if expectedAnswer, rubric, or the Canonical Scenario depends on it — add or align corroborating evidence instead.`,
   ]
     .filter(Boolean)
     .join('\n');

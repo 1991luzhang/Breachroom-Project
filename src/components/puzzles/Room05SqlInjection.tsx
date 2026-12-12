@@ -98,7 +98,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room05SqlInjection({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [stage, setStage] = useState<'exploit' | 'patch'>('exploit');
   const [payloadInput, setPayloadInput] = useState("' OR '1'='1");
   const [exploitConfirmed, setExploitConfirmed] = useState(false);
@@ -144,15 +144,16 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
     }
 
     const payload: PuzzleSolvePayload = { mistakes };
+    const solution = {
+      exploitPayload: payloadInput,
+      selectedPatch,
+      strictValidation,
+    };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
         const res = await onVerifySolution(
-          {
-            exploitPayload: payloadInput,
-            selectedPatch,
-            strictValidation,
-          },
+          solution,
           payload
         );
         if (!res.ok) {
@@ -166,6 +167,7 @@ export function Room05SqlInjection({ onSolve, onMistake, onVerifySolution }: Pro
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };

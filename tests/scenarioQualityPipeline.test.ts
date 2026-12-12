@@ -13,9 +13,13 @@ import {
 } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import {
+  BLIND_SOLVE_RESPONSE_SCHEMA,
+  buildCanonicalDesignSchema,
   evaluateQualityGate,
   mergeTargetedCorrectionPatch,
   runDeterministicQualityChecks,
+  TARGETED_CORRECTION_RESPONSE_SCHEMA,
+  TECHNICAL_REVIEW_RESPONSE_SCHEMA,
   validateCanonicalScenario,
   type CanonicalScenario,
   type TechnicalReviewResult,
@@ -197,6 +201,17 @@ describe('Dynamic Challenge AI Technical Accuracy & Multi-Stage Quality Assuranc
   });
 
   describe('Deterministic Technical, Cross-Evidence, Question & Remediation Validation', () => {
+    it('keeps all Gemini responseSchemas compact without array minItems/maxItems bounds that can exceed serving states', () => {
+      const serialized = JSON.stringify([
+        buildCanonicalDesignSchema('Expert'),
+        BLIND_SOLVE_RESPONSE_SCHEMA,
+        TECHNICAL_REVIEW_RESPONSE_SCHEMA,
+        TARGETED_CORRECTION_RESPONSE_SCHEMA,
+      ]);
+      expect(serialized).not.toContain('"minItems"');
+      expect(serialized).not.toContain('"maxItems"');
+    });
+
     it('detects Cisco ASA wildcard-mask syntax errors and Cisco IOS subnet-mask / duplicate-seq ACL errors', () => {
       const asaBad = cloneCandidate(DETERMINISTIC_REFERENCE_SCENARIOS.Easy);
       asaBad.environment = 'Cisco ASA 9.16 Perimeter Firewall';
@@ -297,6 +312,75 @@ describe('Dynamic Challenge AI Technical Accuracy & Multi-Stage Quality Assuranc
           (i) => i.criterion === 'evidence_consistency' && /198\.51\.100\.99/.test(i.description)
         )
       ).toBe(true);
+    });
+
+    it('corroborates briefing CIDR subnets via host IPs in evidence while still flagging truly uncorroborated CIDRs or host IPs', () => {
+      const candidate = cloneCandidate(DETERMINISTIC_REFERENCE_SCENARIOS.Easy);
+      candidate.briefing =
+        'Alerts indicate anomalous flows from external range 198.51.100.0/24 through DMZ 172.16.10.0/24 toward internal segment 10.20.30.0.';
+      candidate.evidence[0] = {
+        ...candidate.evidence[0],
+        content: [
+          '2026-12-10T09:10:00Z fw-01 %ASA-4-106023: Deny tcp src outside:198.51.100.42/51422 dst dmz:172.16.10.15/443 by access-group OUTSIDE-IN',
+          '2026-12-10T09:11:00Z fw-01 %ASA-6-302013: Built outbound TCP connection for dmz:172.16.10.15/443 to inside:10.20.30.25/8443',
+          '2026-12-10T09:12:00Z sw-01 %SEC-5-POLICY: Traffic observed from 10.20.30.25 toward TACACS+ 10.10.50.10',
+        ].join('\n'),
+      };
+
+      const corroboratedCheck = runDeterministicQualityChecks(candidate);
+      expect(
+        corroboratedCheck.issues.filter((i) => /Incident briefing references IP/i.test(i.description))
+      ).toHaveLength(0);
+
+      const uncorroboratedCandidate = cloneCandidate(candidate);
+      uncorroboratedCandidate.briefing += ' Additional scans hit 203.0.113.0/24.';
+      const missingCidrCheck = runDeterministicQualityChecks(uncorroboratedCandidate);
+      expect(
+        missingCidrCheck.issues.some(
+          (i) => i.criterion === 'evidence_consistency' && /203\.0\.113\.0/.test(i.description)
+        )
+      ).toBe(true);
+
+      // Missing-route / omitted-ACL scenario: briefing states the target policy subnet 198.51.100.0/24
+      // and expectedAnswer requires restoring it, even though the broken device config omits 198.51.100.x entirely.
+      const omittedSubnetCandidate = cloneCandidate(DETERMINISTIC_REFERENCE_SCENARIOS.Easy);
+      omittedSubnetCandidate.briefing =
+        'After maintenance on BR-RTR-01, partner traffic from 198.51.100.0/24 fails to reach internal management services.';
+      omittedSubnetCandidate.expectedAnswer =
+        'Restore the missing ACL permit and route entry for partner subnet 198.51.100.0/24 on BR-RTR-01.';
+      omittedSubnetCandidate.evidence = [
+        {
+          id: 'ev-1',
+          label: 'BR-RTR-01 Config',
+          category: 'Cisco IOS-XE Config',
+          formatHint: 'config',
+          content: [
+            'hostname BR-RTR-01',
+            'ip access-list extended PARTNER-IN',
+            ' 10 permit tcp 10.10.50.0 0.0.0.255 any eq 443',
+            ' 20 deny ip any any log',
+          ].join('\n'),
+        },
+        {
+          id: 'ev-2',
+          label: 'BR-RTR-01 Routing Table',
+          category: 'Route Table',
+          formatHint: 'text',
+          content: [
+            'C 10.10.50.0/24 is directly connected, GigabitEthernet0/1',
+            'S* 0.0.0.0/0 [1/0] via 10.10.50.254',
+            'Gateway of last resort is 10.10.50.254 to network 0.0.0.0',
+          ].join('\n'),
+        },
+      ];
+      const omittedCheck = runDeterministicQualityChecks(omittedSubnetCandidate);
+      expect(
+        omittedCheck.issues.filter(
+          (i) =>
+            /Incident briefing references IP/i.test(i.description) ||
+            /Expected answer requires identifying IP/i.test(i.description)
+        )
+      ).toHaveLength(0);
     });
 
     it('catches ambiguous/spoiler objectives, premature Hint 1 spoilers, ungrounded solution IPs, and unsafe remediation', () => {

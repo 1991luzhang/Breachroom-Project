@@ -72,7 +72,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room06DnsTls({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [actions, setActions] = useState<Record<'A' | 'B' | 'C', TunnelAction>>({
     A: null,
     B: null,
@@ -117,10 +117,11 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
     }
 
     const payload: PuzzleSolvePayload = { mistakes };
+    const solution = { actions, pinPrefix: cleanPin };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
-        const res = await onVerifySolution({ actions, pinPrefix: cleanPin }, payload);
+        const res = await onVerifySolution(solution, payload);
         if (!res.ok) {
           soundFX.error();
           setMistakes((m) => m + 1);
@@ -132,6 +133,7 @@ export function Room06DnsTls({ onSolve, onMistake, onVerifySolution }: Props) {
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };

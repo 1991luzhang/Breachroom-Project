@@ -159,6 +159,8 @@ export class MetricsRegistry {
   public geminiGenerateFailure = 0;
   public geminiEvaluateSuccess = 0;
   public geminiEvaluateFailure = 0;
+  public geminiTutorSuccess = 0;
+  public geminiTutorFailure = 0;
   public geminiPromptTokens = 0;
   public geminiCandidateTokens = 0;
   public geminiTimeoutFailures = 0;
@@ -245,6 +247,8 @@ export class MetricsRegistry {
         generateFailure: this.geminiGenerateFailure,
         evaluateSuccess: this.geminiEvaluateSuccess,
         evaluateFailure: this.geminiEvaluateFailure,
+        tutorSuccess: this.geminiTutorSuccess,
+        tutorFailure: this.geminiTutorFailure,
         promptTokens: this.geminiPromptTokens,
         candidateTokens: this.geminiCandidateTokens,
         timeoutFailures: this.geminiTimeoutFailures,

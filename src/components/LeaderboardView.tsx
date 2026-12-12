@@ -61,12 +61,6 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
     void loadEntries();
   }, []);
 
-  const formatTime = (seconds: number) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-  };
-
   const handleSubmitRun = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) {
@@ -97,7 +91,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
       setStatusMessage(
         result.rank
           ? `Verified callsign published. Current Global Rank: #${result.rank}`
-          : 'Verified callsign saved. Complete a room in Timed Mode to claim a global rank.'
+          : 'Verified callsign saved. Complete a campaign room while signed in to claim a global rank.'
       );
       soundFX.achievement();
     } catch (err) {
@@ -118,7 +112,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
           </div>
           <h2 className="text-2xl sm:text-3xl font-bold text-slate-100">Campaign Leaderboard</h2>
           <p className="text-sm text-slate-400">
-            Rankings are calculated server-side from verified campaign completions—sorted by rooms cleared, cumulative score, and fastest total escape time.
+            Rankings are calculated server-side from verified campaign completions—sorted by rooms cleared, cumulative score, and fewest hints used.
           </p>
         </div>
 
@@ -140,7 +134,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
         className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col lg:flex-row lg:items-end justify-between gap-4"
       >
         <div className="space-y-2 flex-1">
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="grid grid-cols-3 gap-4">
             <div>
               <p className="text-xs text-slate-400">Ranked Rooms</p>
               <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{rankedStats.roomsCleared} / 10</p>
@@ -150,17 +144,13 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
               <p className="text-lg font-bold font-mono text-sky-400 tabular-nums">{rankedStats.totalScore.toLocaleString()}</p>
             </div>
             <div>
-              <p className="text-xs text-slate-400">Elapsed Time</p>
-              <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{formatTime(rankedStats.totalTimeSeconds)}</p>
-            </div>
-            <div>
               <p className="text-xs text-slate-400">Hints Used</p>
               <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">{rankedStats.hintsUsed}</p>
             </div>
           </div>
           {unrankedRoomsCount > 0 && (
             <p className="text-xs text-slate-400">
-              {unrankedRoomsCount} Learning Mode / unranked completion{unrankedRoomsCount > 1 ? 's are' : ' is'} excluded from ranked totals. Switch to Timed Mode while signed in to record verified leaderboard scores.
+              {unrankedRoomsCount} local or unranked completion{unrankedRoomsCount > 1 ? 's are' : ' is'} excluded from ranked totals. Complete campaign rooms while signed in to record verified leaderboard scores.
             </p>
           )}
         </div>
@@ -235,7 +225,6 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
                   <th className="py-3 px-4 font-medium">Callsign</th>
                   <th className="py-3 px-4 font-medium">Rooms</th>
                   <th className="py-3 px-4 font-medium">Score</th>
-                  <th className="py-3 px-4 font-medium">Time</th>
                   <th className="py-3 px-4 font-medium">Hints</th>
                 </tr>
               </thead>
@@ -261,9 +250,6 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
                       <td className="py-3 px-4 font-mono text-slate-200 tabular-nums">{entry.roomsCleared} / 10</td>
                       <td className="py-3 px-4 font-mono font-semibold text-sky-300 tabular-nums">
                         {entry.score.toLocaleString()}
-                      </td>
-                      <td className="py-3 px-4 font-mono text-slate-300 tabular-nums">
-                        {formatTime(entry.totalTimeSeconds)}
                       </td>
                       <td className="py-3 px-4 font-mono text-slate-400 tabular-nums">{entry.hintsUsed}</td>
                     </tr>

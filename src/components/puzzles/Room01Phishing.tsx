@@ -105,7 +105,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [selectedId, setSelectedId] = useState<string>(EMAILS[0].id);
   const [verdicts, setVerdicts] = useState<Record<string, 'safe' | 'phishing' | null>>({
     'mail-1': null,
@@ -171,10 +171,11 @@ export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) 
     }
 
     const payload: PuzzleSolvePayload = { mistakes };
+    const solution = { verdicts, isolatedDomain };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
-        const res = await onVerifySolution({ verdicts, isolatedDomain }, payload);
+        const res = await onVerifySolution(solution, payload);
         if (!res.ok) {
           soundFX.error();
           setMistakes((c) => c + 1);
@@ -186,6 +187,7 @@ export function Room01Phishing({ onSolve, onMistake, onVerifySolution }: Props) 
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };

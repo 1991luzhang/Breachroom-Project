@@ -1,0 +1,799 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Bot,
+  Check,
+  Copy,
+  FileSearch,
+  Maximize2,
+  Minimize2,
+  RotateCcw,
+  Send,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { useAuth } from '../contexts/AuthContext';
+import type {
+  TutorChallengeType,
+  TutorCitationTarget,
+  TutorConversationMode,
+  TutorMessageRecord,
+  TutorQuotaSummary,
+  TutorSelectedEvidence,
+} from '../types/game';
+import {
+  clearTutorThreadInFirestore,
+  loadTutorThreadFromFirestore,
+  saveTutorTurnToFirestore,
+} from '../utils/firestoreSync';
+import { soundFX } from '../utils/sound';
+import { streamTutorQuestion, TutorClientError } from '../utils/tutorClient';
+import { loadLocalTutorThread, saveLocalTutorThread } from '../utils/tutorStorage';
+import { TutorMarkdown } from './TutorMarkdown';
+
+export interface AskGeminiPanelProps {
+  challengeType: TutorChallengeType;
+  threadKey: string;
+  challengeTitle: string;
+  domain: string;
+  difficulty: string;
+  sessionId?: string;
+  challengeId?: string;
+  roomId?: number;
+  isCompleted: boolean;
+  solvedProof?: Record<string, unknown>;
+  revealedHintsCount?: number;
+  attemptsUsed?: number;
+  notes?: string;
+  answerDraft?: string;
+  knownArtifactIds?: string[];
+  selectedEvidence?: TutorSelectedEvidence | null;
+  onClearSelectedEvidence?: () => void;
+  onCiteEvidence?: (target: TutorCitationTarget) => void;
+  quota?: TutorQuotaSummary | null;
+  onQuotaUpdate?: (quota: TutorQuotaSummary) => void;
+  onRequestSignIn?: () => void;
+  onClose?: () => void;
+  className?: string;
+}
+
+export function AskGeminiPanel({
+  challengeType,
+  threadKey,
+  challengeTitle,
+  domain,
+  difficulty,
+  sessionId,
+  challengeId,
+  roomId,
+  isCompleted,
+  solvedProof,
+  revealedHintsCount,
+  attemptsUsed,
+  notes,
+  answerDraft,
+  knownArtifactIds,
+  selectedEvidence,
+  onClearSelectedEvidence,
+  onCiteEvidence,
+  quota,
+  onQuotaUpdate,
+  onRequestSignIn,
+  onClose,
+  className = '',
+}: AskGeminiPanelProps) {
+  const { user, getFreshToken } = useAuth();
+  const scopeUid = user?.uid ?? null;
+  const isVerifiedAccount = Boolean(user && user.emailVerified);
+
+  const [messages, setMessages] = useState<TutorMessageRecord[]>(() =>
+    loadLocalTutorThread(threadKey, scopeUid)
+  );
+  const [input, setInput] = useState('');
+  const [streaming, setStreaming] = useState(false);
+  const [streamingText, setStreamingText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [retryable, setRetryable] = useState(false);
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
+  const [lastSubmittedQuestion, setLastSubmittedQuestion] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [localQuota, setLocalQuota] = useState<TutorQuotaSummary | null>(quota ?? null);
+
+  const activeAbortRef = useRef<AbortController | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const getFreshTokenRef = useRef(getFreshToken);
+  getFreshTokenRef.current = getFreshToken;
+
+  useEffect(() => {
+    if (quota !== undefined) {
+      setLocalQuota(quota);
+    }
+  }, [quota]);
+
+  // Load persisted thread when challenge or user changes
+  useEffect(() => {
+    activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    setStreaming(false);
+    setStreamingText('');
+    setError(null);
+    setRetryable(false);
+    setErrorStatus(null);
+    setConfirmClear(false);
+    setLastSubmittedQuestion(null);
+
+    const localInitial = loadLocalTutorThread(threadKey, scopeUid);
+    setMessages(localInitial);
+
+    if (!user || !user.emailVerified) return;
+
+    let cancelled = false;
+    void loadTutorThreadFromFirestore(user, threadKey)
+      .then((res) => {
+        if (cancelled) return;
+        if (res.messages.length > 0) {
+          setMessages(res.messages);
+          saveLocalTutorThread(threadKey, res.messages, scopeUid);
+        }
+      })
+      .catch(() => {
+        // Keep local messages if cloud load fails
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [threadKey, scopeUid, isVerifiedAccount]);
+
+  // Clean up any in-flight stream on unmount
+  useEffect(() => {
+    return () => {
+      activeAbortRef.current?.abort();
+    };
+  }, []);
+
+  // Escape key exits fullscreen modal
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isFullscreen]);
+
+  // Focus composer when user attaches a new evidence artifact/line
+  const selectedEvidenceKey = selectedEvidence
+    ? `${selectedEvidence.artifactId}:${selectedEvidence.lineNumber ?? ''}`
+    : '';
+  useEffect(() => {
+    if (selectedEvidenceKey) {
+      inputRef.current?.focus();
+    }
+  }, [selectedEvidenceKey]);
+
+  // Auto-scroll thread bottom on new messages/streaming tokens
+  useEffect(() => {
+    const el = messagesScrollRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [messages.length, streamingText]);
+
+  const activeMode: TutorConversationMode = isCompleted ? 'post_completion' : 'active_learning';
+
+  const starterPrompts = useMemo(() => {
+    if (isCompleted) {
+      return [
+        `Walk me through the root cause in ${challengeTitle || 'this incident'}.`,
+        `Which evidence artifacts confirmed the root cause?`,
+        `What hardening controls prevent this issue in production?`,
+        `What SIEM or syslog alerts detect this pattern earlier?`,
+      ];
+    }
+    return [
+      `Explain the core security concepts in ${domain || 'this scenario'}.`,
+      `What should I examine first in the evidence?`,
+      `How do I interpret the log or config syntax shown here?`,
+      `Check my current investigation approach without spoiling the answer.`,
+    ];
+  }, [isCompleted, domain, challengeTitle]);
+
+  const submitQuestion = async (rawQuestion: string) => {
+    const trimmed = rawQuestion.trim();
+    if (!trimmed || streaming) return;
+
+    soundFX.click();
+    setError(null);
+    setRetryable(false);
+    setErrorStatus(null);
+    setConfirmClear(false);
+    setLastSubmittedQuestion(trimmed);
+    setInput('');
+    setStreaming(true);
+    setStreamingText('');
+
+    const controller = new AbortController();
+    activeAbortRef.current = controller;
+
+    const evidenceSnapshot = selectedEvidence ? { ...selectedEvidence } : null;
+    const historySnapshot = messages.slice(-12).map((m) => ({
+      role: m.role,
+      text: m.text,
+    }));
+
+    let accumulated = '';
+    let receivedAnyDelta = false;
+
+    try {
+      const token = await getFreshTokenRef.current();
+      const result = await streamTutorQuestion(
+        {
+          challengeType,
+          ...(challengeType === 'dynamic' ? { sessionId, challengeId } : { roomId }),
+          question: trimmed,
+          history: historySnapshot,
+          ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
+          clientProgress: {
+            ...(notes?.trim() ? { notes: notes.slice(0, 2000) } : {}),
+            ...(answerDraft?.trim() ? { answerDraft: answerDraft.slice(0, 2000) } : {}),
+            ...(typeof revealedHintsCount === 'number' ? { revealedHintsCount } : {}),
+            ...(typeof attemptsUsed === 'number' ? { attemptsUsed } : {}),
+            ...(isCompleted && solvedProof ? { solvedProof } : {}),
+          },
+          stream: true,
+        },
+        {
+          idToken: token,
+          signal: controller.signal,
+          callbacks: {
+            onMeta: (meta) => {
+              if (meta.quota) {
+                setLocalQuota(meta.quota);
+                onQuotaUpdate?.(meta.quota);
+              }
+            },
+            onDelta: (delta) => {
+              receivedAnyDelta = true;
+              accumulated += delta;
+              setStreamingText(accumulated);
+            },
+          },
+        }
+      );
+
+      if (result.quota) {
+        setLocalQuota(result.quota);
+        onQuotaUpdate?.(result.quota);
+      }
+
+      const nowIso = new Date().toISOString();
+      const uidSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const userMsg: TutorMessageRecord = {
+        id: `u_${uidSuffix}`,
+        role: 'user',
+        text: trimmed,
+        createdAt: nowIso,
+        mode: result.mode,
+        ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
+      };
+      const assistantMsg: TutorMessageRecord = {
+        id: `a_${uidSuffix}`,
+        role: 'assistant',
+        text: result.reply || accumulated,
+        createdAt: new Date().toISOString(),
+        mode: result.mode,
+        ...(result.model ? { model: result.model } : {}),
+      };
+
+      const nextMessages = [...messages, userMsg, assistantMsg];
+      setMessages(nextMessages);
+      saveLocalTutorThread(threadKey, nextMessages, scopeUid);
+
+      if (evidenceSnapshot) {
+        onClearSelectedEvidence?.();
+      }
+
+      if (user && user.emailVerified) {
+        void saveTutorTurnToFirestore(user, {
+          threadKey,
+          challengeType,
+          challengeTitle,
+          domain,
+          mode: result.mode,
+          userMessage: userMsg,
+          assistantMessage: assistantMsg,
+        }).catch(() => {});
+      }
+    } catch (err) {
+      const isAbort =
+        controller.signal.aborted ||
+        (err instanceof DOMException && err.name === 'AbortError') ||
+        (err instanceof Error && err.name === 'AbortError');
+
+      if (isAbort) {
+        if (receivedAnyDelta && accumulated.trim()) {
+          const nowIso = new Date().toISOString();
+          const uidSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const userMsg: TutorMessageRecord = {
+            id: `u_${uidSuffix}`,
+            role: 'user',
+            text: trimmed,
+            createdAt: nowIso,
+            mode: activeMode,
+            ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
+          };
+          const partialAssistant: TutorMessageRecord = {
+            id: `a_${uidSuffix}`,
+            role: 'assistant',
+            text: accumulated,
+            createdAt: new Date().toISOString(),
+            mode: activeMode,
+          };
+          const nextMessages = [...messages, userMsg, partialAssistant];
+          setMessages(nextMessages);
+          saveLocalTutorThread(threadKey, nextMessages, scopeUid);
+        } else {
+          // Stopped before any token arrived: restore question draft cleanly
+          setInput(trimmed);
+        }
+      } else {
+        soundFX.error();
+        if (receivedAnyDelta && accumulated.trim()) {
+          const nowIso = new Date().toISOString();
+          const uidSuffix = `${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+          const userMsg: TutorMessageRecord = {
+            id: `u_${uidSuffix}`,
+            role: 'user',
+            text: trimmed,
+            createdAt: nowIso,
+            mode: activeMode,
+            ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
+          };
+          const partialAssistant: TutorMessageRecord = {
+            id: `a_${uidSuffix}`,
+            role: 'assistant',
+            text: accumulated,
+            createdAt: new Date().toISOString(),
+            mode: activeMode,
+          };
+          const nextMessages = [...messages, userMsg, partialAssistant];
+          setMessages(nextMessages);
+          saveLocalTutorThread(threadKey, nextMessages, scopeUid);
+        } else {
+          // Pre-stream failure: restore draft input so the user never loses their prompt
+          setInput(trimmed);
+        }
+
+        if (err instanceof TutorClientError) {
+          setError(err.message);
+          setRetryable(Boolean(err.retryable ?? err.status >= 500));
+          setErrorStatus(err.status);
+        } else {
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Ask Gemini is temporarily unavailable. Please try again.'
+          );
+          setRetryable(true);
+        }
+      }
+    } finally {
+      if (activeAbortRef.current === controller) {
+        activeAbortRef.current = null;
+      }
+      setStreaming(false);
+      setStreamingText('');
+    }
+  };
+
+  const handleStopStream = () => {
+    soundFX.click();
+    activeAbortRef.current?.abort();
+  };
+
+  const handleConfirmClear = async () => {
+    if (streaming || clearing) return;
+    soundFX.click();
+    setClearing(true);
+    setConfirmClear(false);
+    setMessages([]);
+    setError(null);
+    setLastSubmittedQuestion(null);
+    saveLocalTutorThread(threadKey, [], scopeUid);
+
+    if (user && user.emailVerified) {
+      try {
+        await clearTutorThreadInFirestore(user, threadKey);
+      } catch {
+        // Ignore remote clear errors cleanly
+      }
+    }
+    setClearing(false);
+  };
+
+  const handleCopyMessage = async (msgId: string, text: string) => {
+    soundFX.click();
+    try {
+      await navigator.clipboard?.writeText(text);
+      setCopiedMsgId(msgId);
+      window.setTimeout(() => {
+        setCopiedMsgId((prev) => (prev === msgId ? null : prev));
+      }, 1800);
+    } catch {
+      // Clipboard unavailable
+    }
+  };
+
+  const quotaRemainingText = (() => {
+    if (!localQuota) return null;
+    if (localQuota.unlimited) return 'Unlimited tutor';
+    if (localQuota.dailyLimit !== null) {
+      const remaining = Math.max(0, localQuota.dailyLimit - localQuota.dailyUsed);
+      return `${remaining}/${localQuota.dailyLimit} left today`;
+    }
+    if (localQuota.monthlyLimit !== null) {
+      const remaining = Math.max(0, localQuota.monthlyLimit - localQuota.monthlyUsed);
+      return `${remaining}/${localQuota.monthlyLimit} left this month`;
+    }
+    return null;
+  })();
+
+  const shellClass = isFullscreen
+    ? 'fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-hidden p-4 sm:p-6'
+    : `bg-slate-900/95 border border-slate-800 rounded-xl flex flex-col overflow-hidden ${className}`;
+
+  const bodyHeightClass = isFullscreen ? 'flex-1 min-h-0' : 'h-[420px] sm:h-[460px]';
+
+  return (
+    <section
+      aria-label="Ask Gemini Cybersecurity Tutor"
+      role={isFullscreen ? 'dialog' : 'region'}
+      aria-modal={isFullscreen ? true : undefined}
+      className={shellClass}
+    >
+      {/* Header */}
+      <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/90 flex items-center justify-between gap-2 shrink-0">
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-2">
+            <Bot className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
+            <h2 className="text-sm font-semibold text-slate-100 truncate">Ask Gemini</h2>
+          </div>
+          <p className="text-[11px] text-slate-400 flex flex-wrap items-center gap-1.5">
+            <span className={isCompleted ? 'text-emerald-300 font-medium' : 'text-sky-300 font-medium'}>
+              {isCompleted ? 'Post-Completion Debrief' : 'Guided Tutor (No Spoilers)'}
+            </span>
+            {quotaRemainingText && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono tabular-nums text-slate-300">{quotaRemainingText}</span>
+              </>
+            )}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-1.5 shrink-0">
+          {messages.length > 0 && !streaming && !confirmClear && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setConfirmClear(true);
+              }}
+              aria-label="Clear Ask Gemini conversation"
+              title="Clear conversation"
+              className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-300 transition-colors"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setIsFullscreen((v) => !v);
+            }}
+            aria-label={isFullscreen ? 'Exit Ask Gemini fullscreen' : 'Open Ask Gemini fullscreen'}
+            title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+            className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors"
+          >
+            {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+          </button>
+
+          {onClose && !isFullscreen && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                onClose();
+              }}
+              aria-label="Close Ask Gemini"
+              className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Inline Clear Confirmation (no window.confirm) */}
+      {confirmClear && (
+        <div
+          role="alert"
+          className="px-4 py-2.5 bg-rose-950/35 border-b border-rose-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-100 shrink-0"
+        >
+          <span>Clear all Ask Gemini messages for this challenge?</span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setConfirmClear(false)}
+              className="px-2.5 py-1 min-h-[32px] rounded-md bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleConfirmClear()}
+              disabled={clearing}
+              className="px-2.5 py-1 min-h-[32px] rounded-md bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold"
+            >
+              Confirm Clear
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Conversation Scroll Area */}
+      <div
+            ref={messagesScrollRef}
+            className={`flex-1 overflow-y-auto px-4 py-4 space-y-3.5 bg-slate-950/60 ${bodyHeightClass}`}
+          >
+            {messages.length === 0 && !streaming && (
+              <div className="space-y-4">
+                <div className="rounded-lg border border-slate-800 bg-slate-900/70 p-3.5 space-y-1.5">
+                  <p className="text-xs font-semibold text-slate-100">
+                    {isCompleted
+                      ? 'Post-Completion Debrief Ready'
+                      : 'Challenge-Aware Cybersecurity Tutor'}
+                  </p>
+                  <p className="text-xs text-slate-400 leading-relaxed">
+                    {isCompleted
+                      ? 'Ask about the root cause, missed indicators, remediation trade-offs, or hardening steps for this scenario.'
+                      : 'Ask about protocols, vendor syntax, log entries, or your current hypothesis. Challenge evidence and briefing context are already loaded—no copy-pasting needed.'}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <p className="text-[11px] font-medium text-slate-400">Suggested Questions</p>
+                  <div className="grid grid-cols-1 gap-1.5">
+                    {starterPrompts.map((prompt) => (
+                      <button
+                        key={prompt}
+                        type="button"
+                        onClick={() => void submitQuestion(prompt)}
+                        className="w-full text-left px-3 py-2 min-h-[38px] rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 hover:border-sky-500/40 text-xs text-slate-200 transition-colors"
+                      >
+                        {prompt}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className={`rounded-lg p-3.5 border ${
+                  msg.role === 'user'
+                    ? 'bg-sky-500/10 border-sky-500/30 ml-4'
+                    : 'bg-slate-900/90 border-slate-800 mr-1'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-1.5 text-[11px] text-slate-400">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="font-semibold text-slate-200">
+                      {msg.role === 'user' ? 'You' : 'Gemini Tutor'}
+                    </span>
+                    {msg.selectedEvidence && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono text-sky-300 truncate">
+                          {msg.selectedEvidence.label}
+                          {msg.selectedEvidence.lineNumber
+                            ? `:L${msg.selectedEvidence.lineNumber}`
+                            : ''}
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {msg.role === 'assistant' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMessage(msg.id, msg.text)}
+                      aria-label="Copy tutor response"
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-400 hover:text-slate-100 transition-colors"
+                    >
+                      {copiedMsgId === msg.id ? (
+                        <>
+                          <Check className="w-3 h-3 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3 h-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                {msg.role === 'user' ? (
+                  <p className="text-sm text-slate-100 whitespace-pre-wrap leading-relaxed">
+                    {msg.text}
+                  </p>
+                ) : (
+                  <TutorMarkdown
+                    text={msg.text}
+                    knownArtifactIds={knownArtifactIds}
+                    onCiteEvidence={onCiteEvidence}
+                  />
+                )}
+              </div>
+            ))}
+
+            {streaming && (
+              <div className="rounded-lg p-3.5 border bg-slate-900/90 border-sky-500/40 mr-1 space-y-2">
+                <div className="flex items-center justify-between gap-2 text-[11px] text-sky-300">
+                  <span className="font-semibold">Gemini Tutor</span>
+                  <button
+                    type="button"
+                    onClick={handleStopStream}
+                    aria-label="Stop response"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 font-medium"
+                  >
+                    <Square className="w-3 h-3 fill-current" />
+                    Stop
+                  </button>
+                </div>
+                {streamingText ? (
+                  <TutorMarkdown
+                    text={streamingText}
+                    knownArtifactIds={knownArtifactIds}
+                    onCiteEvidence={onCiteEvidence}
+                  />
+                ) : (
+                  <p className="text-xs text-slate-400">
+                    Reviewing scenario evidence and preparing guidance...
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Error Banner */}
+          {error && (
+            <div
+              role="alert"
+              className="px-4 py-2.5 bg-rose-950/40 border-t border-rose-800/70 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-100 shrink-0"
+            >
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="leading-relaxed">{error}</span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {retryable && lastSubmittedQuestion && !streaming && (
+                  <button
+                    type="button"
+                    onClick={() => void submitQuestion(lastSubmittedQuestion)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[32px] rounded-md bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 font-semibold"
+                  >
+                    <RotateCcw className="w-3 h-3" />
+                    Retry
+                  </button>
+                )}
+                {!user && errorStatus === 429 && onRequestSignIn && (
+                  <button
+                    type="button"
+                    onClick={onRequestSignIn}
+                    className="px-2.5 py-1 min-h-[32px] rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold"
+                  >
+                    Sign In
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Attached Evidence Chip */}
+          {selectedEvidence && (
+            <div className="px-4 py-2 bg-slate-900 border-t border-slate-800 flex items-center justify-between gap-2 text-xs shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileSearch className="w-3.5 h-3.5 text-sky-400 shrink-0" aria-hidden="true" />
+                <div className="min-w-0">
+                  <span className="text-slate-300 font-medium truncate block">
+                    Focused: {selectedEvidence.label}
+                    {selectedEvidence.lineNumber ? ` (Line ${selectedEvidence.lineNumber})` : ''}
+                  </span>
+                </div>
+              </div>
+              {onClearSelectedEvidence && (
+                <button
+                  type="button"
+                  onClick={onClearSelectedEvidence}
+                  aria-label="Remove attached evidence"
+                  className="p-1 rounded text-slate-400 hover:text-white shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Composer */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitQuestion(input);
+            }}
+            className="p-3 bg-slate-950/90 border-t border-slate-800 space-y-2 shrink-0"
+          >
+            <div className="flex items-end gap-2">
+              <label htmlFor={`ask-gemini-input-${threadKey}`} className="sr-only">
+                Ask Gemini about this challenge
+              </label>
+              <textarea
+                ref={inputRef}
+                id={`ask-gemini-input-${threadKey}`}
+                rows={2}
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void submitQuestion(input);
+                  }
+                }}
+                disabled={streaming}
+                placeholder={
+                  isCompleted
+                    ? 'Ask about root cause, hardening, or debrief takeaways...'
+                    : 'Ask about logs, configs, protocols, or your theory...'
+                }
+                className="flex-1 min-w-0 px-3 py-2 bg-slate-900 border border-slate-700/80 rounded-lg text-xs sm:text-sm text-slate-100 placeholder:text-slate-400 focus:border-sky-500 resize-none disabled:opacity-60"
+              />
+              {streaming ? (
+                <button
+                  type="button"
+                  onClick={handleStopStream}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[44px] bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 text-xs font-semibold rounded-lg transition-colors shrink-0"
+                >
+                  <Square className="w-3.5 h-3.5 fill-current" />
+                  Stop
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!input.trim()}
+                  aria-label="Send question to Ask Gemini"
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[44px] bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded-lg transition-colors shrink-0"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  Ask
+                </button>
+              )}
+            </div>
+          </form>
+    </section>
+  );
+}

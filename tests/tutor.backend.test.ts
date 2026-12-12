@@ -1,0 +1,432 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import request from 'supertest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { createApp } from '../server/app';
+import type { TokenVerifier } from '../server/auth';
+import { CAMPAIGN_TUTOR_SPECS } from '../server/campaignSpecs';
+import { loadServerConfig } from '../server/config';
+import {
+  buildTutorSystemPrompt,
+  buildTutorUserParts,
+  createGeminiGateway,
+  type GeminiGateway,
+  type TutorQuestionParams,
+} from '../server/gemini';
+import { MetricsRegistry, StructuredLogger } from '../server/logger';
+import { LocalAtomicStore } from '../server/store';
+import { ROOMS } from '../src/data/levels';
+
+function makeAuth(): TokenVerifier {
+  return async (token: string) => {
+    if (token === 'signed-in-token') {
+      return {
+        uid: 'tutor-user-1',
+        email: 'analyst@example.com',
+        emailVerified: true,
+        name: 'Analyst One',
+      };
+    }
+    throw new Error('Invalid token');
+  };
+}
+
+function makeFakeDynamicGateway(capturedTutorParams: TutorQuestionParams[] = []): GeminiGateway {
+  return {
+    async generateScenario({ difficulty, domain }) {
+      return {
+        title: `DHCP Snooping Incident (${difficulty})`,
+        domain: domain || 'Switch Security',
+        briefing: 'Access switch SW-02 shows rogue DHCP offers on Gi1/0/14.',
+        objective: 'Find the rogue DHCP port and harden the switchport.',
+        evidence: [
+          {
+            id: 'ev-1',
+            label: 'Switch Config',
+            category: 'Cisco IOS-XE Config',
+            formatHint: 'config',
+            content: 'interface GigabitEthernet1/0/14\n switchport mode access\n!',
+          },
+        ],
+        hints: ['Check ip dhcp snooping trust settings.', 'Untrusted secret hint 2', 'Untrusted secret hint 3'],
+        expectedAnswer: 'SECRET_EXPECTED_ANSWER_ENABLE_DHCP_SNOOPING_ON_UPLINK_ONLY',
+        evaluationCriteria: [
+          'SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT',
+          'SECRET_CRITERION_KEEP_TRUST_ONLY_ON_AUTHORIZED_UPLINK',
+        ],
+        explanation: 'Rogue DHCP server attached to access port Gi1/0/14 without snooping.',
+        stepByStepExplanation: ['Inspect snooping bindings.', 'Confirm Gi1/0/14 is untrusted.'],
+        defensiveRecommendations: ['Enable ip dhcp snooping and DAI.'],
+        tokensUsed: 120,
+      };
+    },
+    async evaluateSubmission() {
+      return {
+        correct: true,
+        scorePercent: 100,
+        feedback: 'Complete remediation.',
+        keyPointsCovered: ['Configured DHCP snooping'],
+        keyPointsMissed: [],
+        tokensUsed: 90,
+      };
+    },
+    async askTutorStream(params, onDelta) {
+      capturedTutorParams.push(params);
+      const chunks =
+        params.mode === 'post_completion'
+          ? ['Debrief: ', 'the rogue server was on [ev-1:L1].']
+          : ['Inspect ', '[ev-1:L1] to check whether snooping trust belongs on an access port.'];
+      for (const ch of chunks) {
+        onDelta?.(ch);
+      }
+      return {
+        reply: chunks.join(''),
+        model: 'gemini-3.1-flash-lite-preview',
+        tokensUsed: 42,
+        promptTokens: 30,
+        candidateTokens: 12,
+      };
+    },
+  };
+}
+
+function parseSseEvents(rawBody: string): Array<{ event: string; data: Record<string, unknown> }> {
+  const events: Array<{ event: string; data: Record<string, unknown> }> = [];
+  for (const block of rawBody.split(/\r?\n\r?\n/)) {
+    const trimmed = block.trim();
+    if (!trimmed) continue;
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trimStart());
+      }
+    }
+    if (dataLines.length > 0) {
+      events.push({
+        event: eventName,
+        data: JSON.parse(dataLines.join('\n')) as Record<string, unknown>,
+      });
+    }
+  }
+  return events;
+}
+
+describe('Ask Gemini Cybersecurity Tutor Backend', () => {
+  const dirs: string[] = [];
+
+  afterEach(() => {
+    for (const d of dirs.splice(0)) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps CAMPAIGN_TUTOR_SPECS aligned with all 10 campaign rooms without spoiler leak in active_learning', () => {
+    expect(Object.keys(CAMPAIGN_TUTOR_SPECS)).toHaveLength(ROOMS.length);
+    for (const room of ROOMS) {
+      const spec = CAMPAIGN_TUTOR_SPECS[room.id];
+      expect(spec).toBeDefined();
+      expect(spec.roomId).toBe(room.id);
+      expect(spec.title).toBe(room.title);
+      expect(spec.visibleArtifacts.length).toBeGreaterThanOrEqual(1);
+    }
+
+    const activePrompt = buildTutorSystemPrompt({
+      challengeType: 'dynamic',
+      challengeTitle: 'DHCP Test',
+      domain: 'Switch Security',
+      difficulty: 'Easy',
+      mode: 'active_learning',
+      briefing: 'Users cannot reach DHCP.',
+      objective: 'Find the misconfigured port.',
+      evidence: [
+        {
+          id: 'ev-1',
+          label: 'Switch Config',
+          category: 'Config',
+          content: 'ip dhcp snooping',
+        },
+      ],
+      revealedHints: ['Hint 1 only'],
+      question: 'What does this config mean?',
+      history: [],
+    });
+    expect(activePrompt).toContain('NEVER directly hand them the exact final answer');
+
+    const userParts = buildTutorUserParts({
+      challengeType: 'dynamic',
+      challengeTitle: 'DHCP Test',
+      domain: 'Switch Security',
+      difficulty: 'Easy',
+      mode: 'active_learning',
+      briefing: 'Users cannot reach DHCP.',
+      objective: 'Find the misconfigured port.',
+      evidence: [{ id: 'ev-1', label: 'Switch Config', category: 'Config', content: 'ip dhcp snooping' }],
+      revealedHints: ['Hint 1 only'],
+      question: 'Help me read line 1.',
+      history: [],
+    });
+    const combinedUserPrompt = JSON.stringify(userParts);
+    expect(combinedUserPrompt).toContain('Hint 1 only');
+    expect(combinedUserPrompt).not.toContain('SECRET_EXPECTED_ANSWER');
+    expect(combinedUserPrompt).not.toContain('Untrusted secret hint 2');
+  });
+
+  it('scrubs leaked private expected criteria from streamed tutor output in active_learning mode', async () => {
+    const logger = new StructuredLogger(true);
+    const metrics = new MetricsRegistry();
+    const config = loadServerConfig({
+      geminiApiKey: 'test-key-not-used-by-override',
+      geminiModelTutor: 'gemini-3.1-flash-lite-preview',
+      geminiFallbackModelsTutor: [],
+    });
+
+    const gateway = createGeminiGateway(config, logger, metrics, undefined, undefined, {
+      generateContentStreamOverride: (async () =>
+        (async function* () {
+          yield {
+            text: 'Focus on the port config and avoid SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT directly.',
+            usageMetadata: { totalTokenCount: 25 },
+          };
+        })()) as NonNullable<Parameters<typeof createGeminiGateway>[5]>['generateContentStreamOverride'],
+    });
+
+    let streamedText = '';
+    const result = await gateway.askTutorStream!(
+      {
+        challengeType: 'dynamic',
+        challengeTitle: 'DHCP Test',
+        domain: 'Switch Security',
+        difficulty: 'Easy',
+        mode: 'active_learning',
+        briefing: 'Brief',
+        objective: 'Objective',
+        evidence: [],
+        revealedHints: [],
+        question: 'Explain the issue.',
+        history: [],
+        privateExpectedAnswer: 'SECRET_EXPECTED_ANSWER_ENABLE_DHCP_SNOOPING_ON_UPLINK_ONLY',
+        privateEvaluationCriteria: ['SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT'],
+      },
+      (d) => {
+        streamedText += d;
+      }
+    );
+
+    expect(streamedText).not.toContain('SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT');
+    expect(result.reply).not.toContain('SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT');
+    expect(result.reply).toContain('[protected evaluation criterion]');
+  });
+
+  it('streams SSE tutor answers, excludes private criteria while active, and unlocks post_completion debrief after completion', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-tutor-sse-'));
+    dirs.push(dataDir);
+    const capturedParams: TutorQuestionParams[] = [];
+    const config = loadServerConfig({
+      dataDir,
+      quotaFreeDaily: 5,
+      quotaTutorFreeDaily: 10,
+      quotaTutorFreeMonthly: 50,
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      gemini: makeFakeDynamicGateway(capturedParams),
+      tokenVerifier: makeAuth(),
+      logger: new StructuredLogger(true),
+      metrics: new MetricsRegistry(),
+      enableFrontendMiddleware: false,
+    });
+
+    const genRes = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({ difficulty: 'Easy' });
+    expect(genRes.status).toBe(200);
+    const sessionId = genRes.body.sessionId as string;
+
+    // 1. Active learning SSE ask
+    const sseRes = await request(app)
+      .post('/api/tutor/chat')
+      .set('Authorization', 'Bearer signed-in-token')
+      .buffer(true)
+      .parse((res, cb) => {
+        let data = '';
+        res.on('data', (chunk) => {
+          data += chunk.toString();
+        });
+        res.on('end', () => cb(null, data));
+      })
+      .send({
+        challengeType: 'dynamic',
+        sessionId,
+        playMode: 'learning',
+        question: 'How does ip dhcp snooping trust work here?',
+        history: [],
+        selectedEvidence: {
+          artifactId: 'ev-1',
+          label: 'Switch Config',
+          lineNumber: 1,
+          excerpt: 'interface GigabitEthernet1/0/14',
+        },
+        clientProgress: { notes: 'Checking Gi1/0/14' },
+        stream: true,
+      });
+
+    expect(sseRes.status).toBe(200);
+    const events = parseSseEvents(sseRes.body as unknown as string);
+    expect(events.map((e) => e.event)).toContain('meta');
+    expect(events.map((e) => e.event)).toContain('delta');
+    expect(events.map((e) => e.event)).toContain('done');
+    const doneEvent = events.find((e) => e.event === 'done');
+    expect(doneEvent?.data.mode).toBe('active_learning');
+    expect(doneEvent?.data.reply).toContain('[ev-1:L1]');
+
+    // Confirm active_learning omitted private solutions & unrevealed hints
+    expect(capturedParams[0].mode).toBe('active_learning');
+    expect(capturedParams[0].postCompletionSolution).toBeUndefined();
+    expect(capturedParams[0].revealedHints).toEqual([]);
+
+    // 2. Complete challenge via give-up, then verify post_completion unlocks
+    const giveUpRes = await request(app)
+      .post(`/api/dynamic-challenges/${sessionId}/give-up`)
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({});
+    expect(giveUpRes.status).toBe(200);
+
+    const debriefRes = await request(app)
+      .post('/api/tutor/chat')
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({
+        challengeType: 'dynamic',
+        sessionId,
+        playMode: 'learning',
+        question: 'Walk me through why my answer worked.',
+        history: [{ role: 'user', text: 'Earlier Q' }],
+        stream: false,
+      });
+
+    expect(debriefRes.status).toBe(200);
+    expect(debriefRes.body.mode).toBe('post_completion');
+    expect(capturedParams[1].mode).toBe('post_completion');
+    expect(capturedParams[1].postCompletionSolution).toContain('SECRET_EXPECTED_ANSWER');
+  });
+
+  it('allows active guided tutoring in unified untimed mode, unlocks after Campaign solvedProof, and keeps tutor quotas separate with refund on failure', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-tutor-quota-'));
+    dirs.push(dataDir);
+    let shouldFailTutor = false;
+    const baseGateway = makeFakeDynamicGateway();
+    const gateway: GeminiGateway = {
+      ...baseGateway,
+      async askTutorStream(params, onDelta) {
+        if (shouldFailTutor) {
+          const err = new Error('Provider temporary outage') as Error & {
+            status?: number;
+            retryable?: boolean;
+          };
+          err.status = 502;
+          err.retryable = true;
+          throw err;
+        }
+        return baseGateway.askTutorStream!(params, onDelta);
+      },
+    };
+
+    const config = loadServerConfig({
+      dataDir,
+      quotaGuestDaily: 2,
+      quotaTutorGuestDaily: 2,
+      rateLimitTutorPerMin: 20,
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      gemini: gateway,
+      tokenVerifier: makeAuth(),
+      logger: new StructuredLogger(true),
+      metrics: new MetricsRegistry(),
+      enableFrontendMiddleware: false,
+    });
+
+    // 1. Active Campaign Room 1 tutoring succeeds in active_learning mode even if a legacy playMode field is sent
+    const activeRes = await request(app)
+      .post('/api/tutor/chat')
+      .send({
+        challengeType: 'campaign',
+        roomId: 1,
+        playMode: 'timed',
+        question: 'How should I inspect email headers for spoofing?',
+        history: [],
+        stream: false,
+      });
+    expect(activeRes.status).toBe(200);
+    expect(activeRes.body.mode).toBe('active_learning');
+    expect(activeRes.body.tutorQuota.dailyUsed).toBe(1);
+    expect(activeRes.body.tutorQuota.dailyLimit).toBe(2);
+
+    // 2. Pre-stream upstream failure returns 502 and refunds tutor quota
+    shouldFailTutor = true;
+    const failRes = await request(app)
+      .post('/api/tutor/chat')
+      .send({
+        challengeType: 'campaign',
+        roomId: 1,
+        question: 'Trigger failure',
+        history: [],
+        stream: false,
+      });
+    expect(failRes.status).toBe(502);
+
+    // Confirm tutor quota stayed at 1/2 AND challenge quota dailyUsed remained 0
+    const entRes = await request(app).get('/api/account/entitlements');
+    expect(entRes.status).toBe(200);
+    expect(entRes.body.dailyUsed).toBe(0);
+    expect(entRes.body.tutorQuota.dailyUsed).toBe(1);
+    expect(entRes.body.tutorQuota.dailyLimit).toBe(2);
+
+    // 3. Valid Room 1 solvedProof unlocks post_completion debrief (2nd use -> succeeds)
+    shouldFailTutor = false;
+    const room1ProofRes = await request(app)
+      .post('/api/tutor/chat')
+      .send({
+        challengeType: 'campaign',
+        roomId: 1,
+        question: 'Explain the domain lookalike indicators now that I solved Room 1.',
+        history: [],
+        clientProgress: {
+          solvedProof: {
+            verdicts: {
+              'mail-1': 'phishing',
+              'mail-2': 'safe',
+              'mail-3': 'phishing',
+              'mail-4': 'phishing',
+            },
+            isolatedDomain: 'rnicrosoft-sso.com',
+          },
+        },
+        stream: false,
+      });
+    expect(room1ProofRes.status).toBe(200);
+    expect(room1ProofRes.body.mode).toBe('post_completion');
+    expect(room1ProofRes.body.tutorQuota.dailyUsed).toBe(2);
+
+    // 4. Exhausted tutor quota returns 429 tutor_quota_exceeded
+    const quotaBlocked = await request(app)
+      .post('/api/tutor/chat')
+      .send({
+        challengeType: 'campaign',
+        roomId: 2,
+        question: 'One more question',
+        history: [],
+        stream: false,
+      });
+    expect(quotaBlocked.status).toBe(429);
+    expect(quotaBlocked.body.errorCode).toBe('tutor_quota_exceeded');
+  });
+});

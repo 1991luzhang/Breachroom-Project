@@ -3,7 +3,12 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import path from 'path';
 import { createAuthMiddleware, createFirebaseTokenVerifier, type TokenVerifier } from './auth';
-import { CAMPAIGN_ROOM_SPECS, VALID_INTEL_IDS, verifyCampaignRoomSolution } from './campaignSpecs';
+import {
+  CAMPAIGN_ROOM_SPECS,
+  CAMPAIGN_TUTOR_SPECS,
+  VALID_INTEL_IDS,
+  verifyCampaignRoomSolution,
+} from './campaignSpecs';
 import { loadServerConfig, type ServerConfig } from './config';
 import { type ChallengeDifficulty, resolveEffectiveEntitlement } from './entitlements';
 import {
@@ -12,6 +17,7 @@ import {
   CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE,
   CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
   type GeminiGateway,
+  type GeminiResultStatus,
   type GeneratedScenarioData,
   GeminiValidationError,
   getUpstreamErrorDetails,
@@ -20,6 +26,11 @@ import {
   ScenarioQualityGateError,
   sanitizeText,
   scrubPrivateCriteriaLeak,
+  TutorAbortedError,
+  type TutorConversationMode,
+  type TutorEvidenceArtifactContext,
+  type TutorHistoryTurn,
+  type TutorSelectedEvidenceContext,
   validateRequestedDomain,
 } from './gemini';
 import {
@@ -31,6 +42,7 @@ import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logge
 import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
 import {
   buildSessionSolutionBreakdown,
+  buildTutorQuotaKey,
   type DynamicChallengeSession,
   type DynamicChallengeStats,
   type DynamicEvaluationPayload,
@@ -64,11 +76,13 @@ function sanitizeDraftPayload(
   const answer = sanitizeText(obj.answer ?? '', maxAnswerChars);
   const answerFormat = obj.answerFormat === 'structured' ? 'structured' : 'freeform';
   const notes = sanitizeText(obj.notes ?? '', 6000);
-  const playMode = obj.playMode === 'timed' ? 'timed' : 'learning';
-  const rawElapsed = Number(obj.elapsedSeconds ?? 0);
-  const elapsedSeconds = Number.isFinite(rawElapsed)
-    ? Math.min(86_400, Math.max(0, Math.round(rawElapsed)))
-    : 0;
+  // Preserve backward compatibility with legacy clients/drafts that send optional playMode/elapsedSeconds
+  const playMode = obj.playMode === 'timed' || obj.playMode === 'learning' ? obj.playMode : undefined;
+  const rawElapsed = obj.elapsedSeconds !== undefined ? Number(obj.elapsedSeconds) : undefined;
+  const elapsedSeconds =
+    rawElapsed !== undefined && Number.isFinite(rawElapsed)
+      ? Math.min(86_400, Math.max(0, Math.round(rawElapsed)))
+      : undefined;
 
   const bookmarkedEvidenceIds = Array.isArray(obj.bookmarkedEvidenceIds)
     ? Array.from(
@@ -125,8 +139,8 @@ function sanitizeDraftPayload(
     notes,
     bookmarkedEvidenceIds,
     markedLines,
-    elapsedSeconds,
-    playMode,
+    ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}),
+    ...(playMode !== undefined ? { playMode } : {}),
     updatedAt: new Date().toISOString(),
   };
 }
@@ -449,7 +463,10 @@ export async function createApp(deps: AppDependencies = {}) {
         config,
         req.authUser ?? null
       );
-      const quota = await store.getUsageQuota(actor.subjectKey);
+      const [quota, tutorUsage] = await Promise.all([
+        store.getUsageQuota(actor.subjectKey),
+        store.getTutorUsageQuota(actor.subjectKey),
+      ]);
 
       res.json({
         authenticated: Boolean(actor.uid),
@@ -461,6 +478,13 @@ export async function createApp(deps: AppDependencies = {}) {
         dailyLimit: effective.dailyLimit,
         monthlyUsed: quota.monthlyCount,
         monthlyLimit: effective.monthlyLimit,
+        tutorQuota: {
+          unlimited: effective.unlimitedQuota,
+          dailyUsed: tutorUsage.dailyCount,
+          dailyLimit: effective.tutorDailyLimit,
+          monthlyUsed: tutorUsage.monthlyCount,
+          monthlyLimit: effective.tutorMonthlyLimit,
+        },
         allowedDifficulties: effective.allowedDifficulties,
         currentPeriodEnd: effective.currentPeriodEnd,
       });
@@ -524,16 +548,19 @@ export async function createApp(deps: AppDependencies = {}) {
       return;
     }
 
-    const sanitizedRooms: Record<string, { elapsedSeconds: number; hintsUsed: number; mistakes?: number }> = {};
+    const sanitizedRooms: Record<string, { elapsedSeconds?: number; hintsUsed: number; mistakes?: number }> = {};
     for (const [k, v] of Object.entries(rawRooms as Record<string, unknown>)) {
       if (!/^(10|[1-9])$/.test(k) || !v || typeof v !== 'object' || Array.isArray(v)) continue;
       const rec = v as Record<string, unknown>;
-      const elapsedSeconds = Number(rec.bestTimeSeconds ?? rec.elapsedSeconds);
+      const rawElapsed = rec.bestTimeSeconds ?? rec.elapsedSeconds;
+      const parsedElapsed = rawElapsed !== undefined ? Number(rawElapsed) : 1;
+      const elapsedSeconds =
+        Number.isFinite(parsedElapsed) && parsedElapsed >= 1 && parsedElapsed <= 86_400
+          ? Math.round(parsedElapsed)
+          : 1;
       const hintsUsed = Number(rec.hintsUsed ?? 0);
       const mistakes = Number(rec.mistakes ?? 0);
-      if (Number.isFinite(elapsedSeconds) && elapsedSeconds >= 1 && elapsedSeconds <= 86_400) {
-        sanitizedRooms[k] = { elapsedSeconds, hintsUsed, mistakes };
-      }
+      sanitizedRooms[k] = { elapsedSeconds, hintsUsed, mistakes };
     }
 
     const rawIntel = Array.isArray(body.readIntelIds) ? body.readIntelIds : [];
@@ -723,7 +750,10 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
       if (result.status === 'expired') {
-        res.status(410).json({ error: 'Campaign room session has expired. Restart the room.' });
+        res.status(410).json({
+          error: 'Your security session timed out. Refreshing session so you can complete the room without losing progress.',
+          errorCode: 'session_expired',
+        });
         return;
       }
       if (result.status === 'forbidden' || result.status === 'locked') {
@@ -749,6 +779,8 @@ export async function createApp(deps: AppDependencies = {}) {
       res.json({
         progress: result.progress,
         roomScore: result.roomScore,
+        pointsAwarded: result.pointsAwarded,
+        isReplay: Boolean(result.isReplay),
         elapsedSeconds: result.elapsedSeconds,
         hintsUsed: result.hintsUsed,
         mistakes: result.mistakes,
@@ -1835,7 +1867,13 @@ export async function createApp(deps: AppDependencies = {}) {
       const result = await store.revealDynamicHint(sessionId, actor.ownerType, actor.ownerId);
       if (result.status === 'not_found' || result.status === 'expired') {
         res.status(result.status === 'expired' ? 410 : 404).json({
-          error: 'Challenge session has expired or does not exist. Start a new challenge.',
+          error:
+            result.status === 'expired'
+              ? 'Your security session timed out. Resume this saved challenge to continue without losing progress.'
+              : 'Challenge session does not exist. Start or resume a challenge.',
+          errorCode: result.status === 'expired' ? 'session_expired' : 'session_not_found',
+          attemptConsumed: false,
+          answerPreserved: true,
         });
         return;
       }
@@ -1917,7 +1955,13 @@ export async function createApp(deps: AppDependencies = {}) {
       return;
     }
     if (lockResult.status === 'expired') {
-      res.status(410).json({ error: 'Challenge session has expired. Start a new challenge.' });
+      res.status(410).json({
+        error:
+          'Your security session timed out. Resume this saved challenge to continue without losing your answer or an attempt.',
+        errorCode: 'session_expired',
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
       return;
     }
     if (lockResult.status === 'forbidden') {
@@ -2249,7 +2293,13 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
       if (result.status === 'expired') {
-        res.status(410).json({ error: 'Challenge session has expired. Start a new challenge.' });
+        res.status(410).json({
+          error:
+            'Your security session timed out. Resume this saved challenge to continue without losing progress.',
+          errorCode: 'session_expired',
+          attemptConsumed: false,
+          answerPreserved: true,
+        });
         return;
       }
       if (result.status === 'forbidden') {
@@ -2285,6 +2335,583 @@ export async function createApp(deps: AppDependencies = {}) {
 
       const dynamicStats = await store.getDynamicStats(actor.subjectKey);
       res.json({ ...result.evaluation, dynamicStats });
+    })
+  );
+
+  // Ask Gemini Context-Aware Cybersecurity Tutor (Dynamic Challenge + Campaign Rooms 1-10)
+  app.post(
+    '/api/tutor/chat',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+
+      const challengeType = body.challengeType;
+      if (challengeType !== 'dynamic' && challengeType !== 'campaign') {
+        res.status(400).json({ error: 'Invalid challengeType. Must be "dynamic" or "campaign".' });
+        return;
+      }
+
+      const question = sanitizeText(body.question, 2000);
+      if (question.length < 1) {
+        res.status(400).json({ error: 'Question cannot be empty.' });
+        return;
+      }
+
+      const wantsStream = body.stream !== false;
+      // Legacy playMode field is ignored in unified untimed mode for backward compatibility
+
+      const rawHistory = Array.isArray(body.history) ? body.history : [];
+      const history: TutorHistoryTurn[] = [];
+      for (const item of rawHistory.slice(-20)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        const role = rec.role === 'assistant' ? 'assistant' : rec.role === 'user' ? 'user' : null;
+        const text = sanitizeText(rec.text, 2500);
+        if (role && text) {
+          history.push({ role, text });
+        }
+      }
+
+      let selectedEvidence: TutorSelectedEvidenceContext | null = null;
+      if (body.selectedEvidence && typeof body.selectedEvidence === 'object' && !Array.isArray(body.selectedEvidence)) {
+        const sel = body.selectedEvidence as Record<string, unknown>;
+        const artifactId = sanitizeText(sel.artifactId, 64);
+        const label = sanitizeText(sel.label, 140);
+        if (artifactId && label) {
+          const lineNumRaw = Number(sel.lineNumber);
+          selectedEvidence = {
+            artifactId,
+            label,
+            category: sanitizeText(sel.category, 64) || undefined,
+            formatHint: sanitizeText(sel.formatHint, 24) || undefined,
+            lineNumber:
+              Number.isInteger(lineNumRaw) && lineNumRaw >= 1 && lineNumRaw <= 100_000
+                ? lineNumRaw
+                : undefined,
+            excerpt: sanitizeText(sel.excerpt, 1200) || undefined,
+          };
+        }
+      }
+
+      const clientProgress =
+        body.clientProgress && typeof body.clientProgress === 'object' && !Array.isArray(body.clientProgress)
+          ? (body.clientProgress as Record<string, unknown>)
+          : {};
+      const playerNotes = sanitizeText(clientProgress.notes ?? body.notes, 2500);
+      const playerAnswerDraft = sanitizeText(clientProgress.answerDraft ?? body.answerDraft, 3000);
+
+      let threadKey = '';
+      let challengeTitle = '';
+      let domain = '';
+      let difficulty: ChallengeDifficulty = 'Easy';
+      let severity: 'Low' | 'Medium' | 'High' | 'Critical' | undefined;
+      let briefing = '';
+      let objective = '';
+      let evidence: TutorEvidenceArtifactContext[] = [];
+      let topologySummary: string | null = null;
+      let revealedHints: string[] = [];
+      let attemptsUsed: number | undefined;
+      let maxAttempts: number | undefined;
+      let latestFeedback: {
+        resultStatus?: GeminiResultStatus;
+        scorePercent?: number;
+        feedback?: string;
+        whatYouGotRight?: string[];
+        whatYouMissed?: string[];
+        recommendedNextSteps?: string[];
+      } | null = null;
+      let isCompleted = false;
+      let privateExpectedAnswer = '';
+      let privateEvaluationCriteria: string[] = [];
+      let postCompletionSolution: string | undefined;
+      let postCompletionSteps: string[] | undefined;
+      let postCompletionRecommendations: string[] | undefined;
+
+      if (challengeType === 'dynamic') {
+        const sessionId = sanitizeText(body.sessionId, 64);
+        const challengeId = sanitizeText(body.challengeId, 64);
+        if (!sessionId && !challengeId) {
+          res.status(400).json({ error: 'A valid sessionId or challengeId is required.' });
+          return;
+        }
+        if (sessionId && !UUID_REGEX.test(sessionId)) {
+          res.status(400).json({ error: 'Invalid sessionId format.' });
+          return;
+        }
+        if (challengeId && !UUID_REGEX.test(challengeId)) {
+          res.status(400).json({ error: 'Invalid challengeId format.' });
+          return;
+        }
+
+        const session = sessionId
+          ? await store.getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
+          : null;
+
+        let savedOwnerLookup: Awaited<ReturnType<PersistenceStore['getSavedChallengeForOwner']>> | null =
+          null;
+        const resolvedChallengeId = session?.challengeId ?? (challengeId || undefined);
+        if (actor.uid && resolvedChallengeId) {
+          savedOwnerLookup = await store.getSavedChallengeForOwner(actor.uid, resolvedChallengeId);
+        }
+
+        if (!session && savedOwnerLookup?.status === 'forbidden') {
+          res.status(403).json({ error: 'You do not have access to this challenge.' });
+          return;
+        }
+
+        const savedScenario = savedOwnerLookup?.status === 'ok' ? savedOwnerLookup.scenario : undefined;
+        const savedEntry = savedOwnerLookup?.status === 'ok' ? savedOwnerLookup.entry : undefined;
+
+        if (!session && !savedScenario) {
+          res.status(404).json({ error: 'Challenge context not found or expired.' });
+          return;
+        }
+
+        if (session) {
+          const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
+          const completedBySession =
+            session.status === 'completed' ||
+            Boolean(session.gaveUp) ||
+            Boolean(session.cachedEvaluation?.completed);
+          const completedByLibrary =
+            !isReplay &&
+            Boolean(
+              savedEntry &&
+                (savedEntry.solved ||
+                  savedEntry.gaveUp ||
+                  savedEntry.solutionUnlocked ||
+                  savedEntry.status === 'completed')
+            );
+          isCompleted = completedBySession || completedByLibrary;
+          challengeTitle = session.title;
+          domain = session.domain;
+          difficulty = session.difficulty;
+          severity = session.severity;
+          briefing = session.briefing;
+          objective = session.objective;
+          evidence = session.evidence.map((e) => ({
+            id: e.id,
+            label: e.label,
+            category: e.category,
+            formatHint: e.formatHint,
+            content: e.content,
+          }));
+          topologySummary = session.topology?.summary
+            ? session.topology.summary
+            : session.topology?.nodes?.length
+              ? session.topology.nodes.map((n) => `${n.label} (${n.role ?? n.zone ?? n.id})`).join(' -> ')
+              : null;
+          const hintsCount = Math.min(3, Math.max(0, session.hintsRevealed ?? 0));
+          revealedHints = session.hints.slice(0, hintsCount);
+          attemptsUsed = session.attemptsUsed ?? 0;
+          maxAttempts = session.maxAttempts ?? config.maxDynamicAttempts;
+          const evalSource = session.cachedEvaluation ?? savedEntry?.latestEvaluation ?? null;
+          if (evalSource) {
+            latestFeedback = {
+              resultStatus: evalSource.resultStatus,
+              scorePercent: evalSource.scorePercent,
+              feedback: evalSource.feedback,
+              whatYouGotRight: evalSource.whatYouGotRight ?? evalSource.keyPointsCovered,
+              whatYouMissed: evalSource.whatYouMissed ?? evalSource.keyPointsMissed,
+              recommendedNextSteps: evalSource.recommendedNextSteps,
+            };
+          }
+          privateExpectedAnswer = session.expectedAnswer;
+          privateEvaluationCriteria = session.evaluationCriteria ?? [];
+          if (isCompleted) {
+            postCompletionSolution = session.expectedAnswer;
+            postCompletionSteps =
+              session.stepByStepExplanation && session.stepByStepExplanation.length > 0
+                ? session.stepByStepExplanation
+                : [session.explanation];
+            postCompletionRecommendations = session.defensiveRecommendations ?? [];
+          }
+          threadKey = `dynamic:${session.challengeId ?? session.sessionId}`;
+        } else if (savedScenario && savedEntry) {
+          isCompleted = Boolean(
+            savedEntry.solved ||
+              savedEntry.gaveUp ||
+              savedEntry.solutionUnlocked ||
+              savedEntry.status === 'completed'
+          );
+          challengeTitle = savedScenario.title;
+          domain = savedScenario.domain;
+          difficulty = savedScenario.difficulty;
+          severity = savedScenario.severity;
+          briefing = savedScenario.briefing;
+          objective = savedScenario.objective;
+          evidence = savedScenario.evidence.map((e) => ({
+            id: e.id,
+            label: e.label,
+            category: e.category,
+            formatHint: e.formatHint,
+            content: e.content,
+          }));
+          topologySummary = savedScenario.topology?.summary
+            ? savedScenario.topology.summary
+            : savedScenario.topology?.nodes?.length
+              ? savedScenario.topology.nodes.map((n) => `${n.label} (${n.role ?? n.zone ?? n.id})`).join(' -> ')
+              : null;
+          const hintsCount = Math.min(3, Math.max(0, savedEntry.hintsRevealed ?? 0));
+          revealedHints = savedScenario.hints.slice(0, hintsCount);
+          attemptsUsed = savedEntry.attemptsCount ?? 0;
+          maxAttempts = savedEntry.maxAttempts ?? config.maxDynamicAttempts;
+          if (savedEntry.latestEvaluation) {
+            latestFeedback = {
+              resultStatus: savedEntry.latestEvaluation.resultStatus,
+              scorePercent: savedEntry.latestEvaluation.scorePercent,
+              feedback: savedEntry.latestEvaluation.feedback,
+              whatYouGotRight:
+                savedEntry.latestEvaluation.whatYouGotRight ??
+                savedEntry.latestEvaluation.keyPointsCovered,
+              whatYouMissed:
+                savedEntry.latestEvaluation.whatYouMissed ??
+                savedEntry.latestEvaluation.keyPointsMissed,
+              recommendedNextSteps: savedEntry.latestEvaluation.recommendedNextSteps,
+            };
+          }
+          privateExpectedAnswer = savedScenario.expectedAnswer;
+          privateEvaluationCriteria = savedScenario.evaluationCriteria ?? [];
+          if (isCompleted) {
+            postCompletionSolution = savedScenario.expectedAnswer;
+            postCompletionSteps =
+              savedScenario.stepByStepExplanation && savedScenario.stepByStepExplanation.length > 0
+                ? savedScenario.stepByStepExplanation
+                : [savedScenario.explanation];
+            postCompletionRecommendations = savedScenario.defensiveRecommendations ?? [];
+          }
+          threadKey = `dynamic:${savedScenario.challengeId}`;
+        }
+      } else {
+        const roomId = Number(body.roomId);
+        if (!Number.isInteger(roomId) || !CAMPAIGN_TUTOR_SPECS[roomId]) {
+          res.status(400).json({ error: 'Invalid campaign roomId (expected integer 1-10).' });
+          return;
+        }
+        const spec = CAMPAIGN_TUTOR_SPECS[roomId];
+        let verifiedOnServer = false;
+        if (actor.uid) {
+          const progress = await store.getUserProgress(actor.uid);
+          if (progress?.completedRooms?.[roomId]?.verified === true) {
+            verifiedOnServer = true;
+          }
+        }
+        const rawProof = body.solvedProof ?? clientProgress.solvedProof;
+        const verifiedByProof =
+          rawProof !== undefined && rawProof !== null
+            ? verifyCampaignRoomSolution(roomId, rawProof).valid
+            : false;
+        isCompleted = verifiedOnServer || verifiedByProof;
+
+        challengeTitle = spec.title;
+        domain = spec.domain;
+        difficulty = spec.difficulty;
+        briefing = spec.briefing;
+        objective = spec.objective;
+        evidence = spec.visibleArtifacts;
+        topologySummary = spec.topologySummary;
+
+        const hintsCountRaw = Number(clientProgress.revealedHintsCount ?? body.revealedHintsCount ?? 0);
+        const hintsCount = Number.isInteger(hintsCountRaw)
+          ? Math.min(3, Math.max(0, hintsCountRaw))
+          : 0;
+        revealedHints = spec.hints.slice(0, hintsCount);
+        privateExpectedAnswer = spec.expectedSolution;
+        privateEvaluationCriteria = spec.remediationChecklist;
+        if (isCompleted) {
+          postCompletionSolution = spec.expectedSolution;
+          postCompletionRecommendations = spec.remediationChecklist;
+        }
+        threadKey = `campaign:room-${roomId}`;
+      }
+
+      const mode: TutorConversationMode = isCompleted ? 'post_completion' : 'active_learning';
+
+      const rl = await store.consumeRateLimit(
+        buildTutorQuotaKey(actor.subjectKey),
+        config.rateLimitTutorPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({
+          error: `Ask Gemini rate limit exceeded. Wait ${rl.retryAfterSeconds}s before asking again.`,
+          errorCode: 'rate_limit_exceeded',
+        });
+        return;
+      }
+
+      const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
+      const effective = resolveEffectiveEntitlement(
+        actor.uid,
+        entRecord,
+        config,
+        req.authUser ?? null
+      );
+
+      let quotaDailyUsed = 0;
+      let quotaMonthlyUsed = 0;
+      const tutorDailyLimit = effective.tutorDailyLimit;
+      const tutorMonthlyLimit = effective.tutorMonthlyLimit;
+      let consumedUserQuota = false;
+
+      if (!effective.unlimitedQuota) {
+        const qRes = await store.checkAndConsumeTutorQuota(
+          actor.subjectKey,
+          tutorDailyLimit ?? config.quotaTutorFreeDaily,
+          tutorMonthlyLimit ?? config.quotaTutorFreeMonthly
+        );
+        quotaDailyUsed = qRes.dailyUsed;
+        quotaMonthlyUsed = qRes.monthlyUsed;
+        if (!qRes.allowed) {
+          res.status(429).json({
+            error: qRes.reason || 'Ask Gemini quota limit reached.',
+            errorCode: 'tutor_quota_exceeded',
+            tutorQuota: {
+              unlimited: false,
+              dailyUsed: quotaDailyUsed,
+              dailyLimit: tutorDailyLimit,
+              monthlyUsed: quotaMonthlyUsed,
+              monthlyLimit: tutorMonthlyLimit,
+            },
+          });
+          return;
+        }
+        consumedUserQuota = true;
+      } else {
+        const usage = await store.getTutorUsageQuota(actor.subjectKey);
+        quotaDailyUsed = usage.dailyCount;
+        quotaMonthlyUsed = usage.monthlyCount;
+      }
+
+      if (!gemini.askTutorStream) {
+        if (consumedUserQuota) {
+          await store.refundTutorQuota(actor.subjectKey).catch(() => {});
+        }
+        res.status(503).json({
+          error: 'Ask Gemini tutor service is not available on this server.',
+          errorCode: 'service_unavailable',
+        });
+        return;
+      }
+
+      let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
+        null;
+      if (!usingBuiltinGemini) {
+        const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensTutor);
+        if (!globalQuota.allowed) {
+          if (consumedUserQuota) {
+            await store.refundTutorQuota(actor.subjectKey).catch(() => {});
+          }
+          res.status(429).json({
+            error: globalQuota.reason || 'Application-wide AI usage ceiling reached.',
+            errorCode: 'app_quota',
+          });
+          return;
+        }
+        manualReservation = {
+          reservedDailyTokens: globalQuota.reservedDailyTokens,
+          reservedMonthlyTokens: globalQuota.reservedMonthlyTokens,
+        };
+      }
+
+      const quotaPayload = {
+        unlimited: effective.unlimitedQuota,
+        dailyUsed: quotaDailyUsed,
+        dailyLimit: tutorDailyLimit,
+        monthlyUsed: quotaMonthlyUsed,
+        monthlyLimit: tutorMonthlyLimit,
+      };
+
+      const abortController = new AbortController();
+      res.on('close', () => {
+        if (!res.writableEnded) {
+          abortController.abort();
+        }
+      });
+
+      let streamHeadersSent = false;
+      const sendSseEvent = (eventName: string, data: unknown) => {
+        if (res.writableEnded || res.destroyed) return;
+        res.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      };
+
+      try {
+        const result = await gemini.askTutorStream(
+          {
+            challengeType,
+            challengeTitle,
+            domain,
+            difficulty,
+            severity,
+            mode,
+            briefing,
+            objective,
+            evidence,
+            topologySummary,
+            revealedHints,
+            attemptsUsed,
+            maxAttempts,
+            playerNotes: playerNotes || undefined,
+            playerAnswerDraft: playerAnswerDraft || undefined,
+            latestFeedback,
+            selectedEvidence,
+            history,
+            question,
+            privateExpectedAnswer,
+            privateEvaluationCriteria,
+            postCompletionSolution,
+            postCompletionSteps,
+            postCompletionRecommendations,
+            abortSignal: abortController.signal,
+          },
+          wantsStream
+            ? (delta) => {
+                if (!delta || res.writableEnded || res.destroyed) return;
+                if (!streamHeadersSent) {
+                  streamHeadersSent = true;
+                  res.status(200);
+                  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+                  res.setHeader('Cache-Control', 'no-cache, no-transform');
+                  res.setHeader('Connection', 'keep-alive');
+                  res.setHeader('X-Accel-Buffering', 'no');
+                  res.flushHeaders?.();
+                  sendSseEvent('meta', {
+                    mode,
+                    challengeTitle,
+                    challengeType,
+                    threadKey,
+                    quota: quotaPayload,
+                  });
+                }
+                sendSseEvent('delta', { text: delta });
+              }
+            : undefined
+        );
+
+        if (manualReservation) {
+          await budgetGuard
+            .reconcileAttempt({
+              ...manualReservation,
+              chargedTokens: Math.max(config.geminiFailureTokenFloor, result.tokensUsed),
+            })
+            .catch(() => {});
+        }
+        if (result.tokensUsed > 0) {
+          await store.recordTutorTokenUsage(actor.subjectKey, result.tokensUsed).catch(() => {});
+        }
+
+        if (wantsStream) {
+          if (!streamHeadersSent) {
+            streamHeadersSent = true;
+            res.status(200);
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+            sendSseEvent('meta', {
+              mode,
+              challengeTitle,
+              challengeType,
+              threadKey,
+              quota: quotaPayload,
+            });
+            sendSseEvent('delta', { text: result.reply });
+          }
+          sendSseEvent('done', {
+            mode,
+            challengeTitle,
+            challengeType,
+            threadKey,
+            reply: result.reply,
+            answer: result.reply,
+            model: result.model,
+            tokensUsed: result.tokensUsed,
+            quota: quotaPayload,
+            tutorQuota: quotaPayload,
+          });
+          res.end();
+        } else {
+          res.json({
+            mode,
+            challengeTitle,
+            challengeType,
+            threadKey,
+            reply: result.reply,
+            answer: result.reply,
+            model: result.model,
+            tokensUsed: result.tokensUsed,
+            quota: quotaPayload,
+            tutorQuota: quotaPayload,
+          });
+        }
+      } catch (err) {
+        if (manualReservation) {
+          metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
+          await budgetGuard
+            .reconcileAttempt({
+              ...manualReservation,
+              chargedTokens: config.geminiFailureTokenFloor,
+            })
+            .catch(() => {});
+        }
+
+        if (err instanceof TutorAbortedError) {
+          if (!streamHeadersSent && consumedUserQuota) {
+            await store.refundTutorQuota(actor.subjectKey).catch(() => {});
+          }
+          if (!res.writableEnded) {
+            res.end();
+          }
+          return;
+        }
+
+        if (!streamHeadersSent && consumedUserQuota) {
+          await store.refundTutorQuota(actor.subjectKey).catch(() => {});
+        }
+
+        const upstream = classifyGeminiError(err, [config.geminiApiKey]);
+        logger.error('tutor_chat_route_error', {
+          requestId: req.requestId,
+          status: upstream.status,
+          category: upstream.category,
+          challengeType,
+          threadKey,
+          actorType: actor.ownerType,
+          streamHeadersSent,
+        });
+
+        const publicError =
+          upstream.category === 'app_quota'
+            ? upstream.message
+            : upstream.isTimeout
+              ? upstream.message
+              : 'Ask Gemini is temporarily unavailable. Please try again shortly.';
+
+        if (wantsStream && streamHeadersSent) {
+          sendSseEvent('error', {
+            error: publicError,
+            errorCode: upstream.category,
+            retryable: upstream.retryable,
+          });
+          if (!res.writableEnded) {
+            res.end();
+          }
+          return;
+        }
+
+        if (upstream.retryAfterSeconds && upstream.retryAfterSeconds > 0) {
+          res.setHeader('Retry-After', String(Math.min(upstream.retryAfterSeconds, 60)));
+        }
+        res.status(upstream.status).json({
+          error: publicError,
+          errorCode: upstream.category,
+          retryable: upstream.retryable,
+        });
+      }
     })
   );
 

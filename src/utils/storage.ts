@@ -61,7 +61,7 @@ export function computeSummaryStats(progress: PlayerProgress) {
   const records = Object.values(progress.completedRooms);
   const roomsCleared = records.length;
   const totalScore = records.reduce((sum, rec) => sum + rec.bestScore, 0);
-  const totalTimeSeconds = records.reduce((sum, rec) => sum + rec.bestTimeSeconds, 0);
+  const totalTimeSeconds = records.reduce((sum, rec) => sum + (rec.bestTimeSeconds ?? 0), 0);
   const hintsUsed = records.reduce((sum, rec) => sum + rec.hintsUsed, 0);
   return {
     roomsCleared,
@@ -186,10 +186,24 @@ export async function recordServerCampaignMistake(sessionId: string, idToken: st
   });
 }
 
+export class CampaignApiError extends Error {
+  public readonly status: number;
+  public readonly errorCode?: string;
+
+  constructor(message: string, status: number, errorCode?: string) {
+    super(message);
+    this.name = 'CampaignApiError';
+    this.status = status;
+    this.errorCode = errorCode;
+  }
+}
+
 export interface ServerVerifiedCompletionResponse {
   progress: ServerProgressDTO;
   roomScore: number;
-  elapsedSeconds: number;
+  pointsAwarded?: number;
+  isReplay?: boolean;
+  elapsedSeconds?: number;
   hintsUsed: number;
   mistakes: number;
   newlyUnlocked: string[];
@@ -219,14 +233,21 @@ export async function recordServerRoomCompletion(
   });
   const data = (await res.json().catch(() => ({}))) as Partial<ServerVerifiedCompletionResponse> & {
     error?: string;
+    errorCode?: string;
   };
   if (!res.ok || !data.progress) {
-    throw new Error(data.error || 'Unable to verify room completion.');
+    throw new CampaignApiError(
+      data.error || 'Unable to verify room completion.',
+      res.status,
+      typeof data.errorCode === 'string' ? data.errorCode : undefined
+    );
   }
   return {
     progress: data.progress,
     roomScore: data.roomScore ?? 0,
-    elapsedSeconds: data.elapsedSeconds ?? 1,
+    pointsAwarded: data.pointsAwarded ?? data.roomScore ?? 0,
+    isReplay: Boolean(data.isReplay),
+    elapsedSeconds: data.elapsedSeconds,
     hintsUsed: data.hintsUsed ?? 0,
     mistakes: data.mistakes ?? 0,
     newlyUnlocked: data.newlyUnlocked ?? [],

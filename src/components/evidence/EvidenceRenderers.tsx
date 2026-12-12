@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import {
+  Bot,
   Check,
   ChevronDown,
   ChevronRight,
@@ -93,6 +94,7 @@ interface SharedRowActionsProps {
   copiedKey: string | null;
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
+  onAskAboutLine?: (lineNumber: number, lineText: string) => void;
 }
 
 function LineActionButtons({
@@ -103,6 +105,7 @@ function LineActionButtons({
   copiedKey,
   onToggleMarkLine,
   onCopyText,
+  onAskAboutLine,
 }: SharedRowActionsProps) {
   const copyKey = `line-${artifactId}-${lineNumber}`;
   const isCopied = copiedKey === copyKey;
@@ -138,6 +141,20 @@ function LineActionButtons({
           <Copy className="w-3.5 h-3.5" />
         )}
       </button>
+      {onAskAboutLine && (
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.click();
+            onAskAboutLine(lineNumber, rawText);
+          }}
+          aria-label={`Ask Gemini about line ${lineNumber}`}
+          title={`Ask Gemini about line ${lineNumber}`}
+          className="p-1.5 rounded text-slate-500 hover:text-sky-300 transition-colors"
+        >
+          <Bot className="w-3.5 h-3.5" />
+        </button>
+      )}
     </div>
   );
 }
@@ -158,6 +175,7 @@ interface SyslogRendererProps {
   copiedKey: string | null;
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
+  onAskAboutLine?: (lineNumber: number, lineText: string) => void;
 }
 
 export function SyslogRenderer({
@@ -173,6 +191,7 @@ export function SyslogRenderer({
   copiedKey,
   onToggleMarkLine,
   onCopyText,
+  onAskAboutLine,
 }: SyslogRendererProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const toggleRow = (id: string) =>
@@ -260,6 +279,7 @@ export function SyslogRenderer({
                 copiedKey={copiedKey}
                 onToggleMarkLine={onToggleMarkLine}
                 onCopyText={onCopyText}
+                onAskAboutLine={onAskAboutLine}
               />
             </div>
 
@@ -363,6 +383,7 @@ export function SyslogRenderer({
                       copiedKey={copiedKey}
                       onToggleMarkLine={onToggleMarkLine}
                       onCopyText={onCopyText}
+                      onAskAboutLine={onAskAboutLine}
                     />
                   </td>
                   <td className="py-2.5 px-2.5 text-right text-slate-500 tabular-nums select-none whitespace-nowrap">
@@ -551,6 +572,7 @@ interface ConfigRendererProps {
   copiedKey: string | null;
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
+  onAskAboutLine?: (lineNumber: number, lineText: string) => void;
 }
 
 export function ConfigRenderer({
@@ -565,6 +587,7 @@ export function ConfigRenderer({
   copiedKey,
   onToggleMarkLine,
   onCopyText,
+  onAskAboutLine,
 }: ConfigRendererProps) {
   const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
   const q = searchQuery.trim().toLowerCase();
@@ -689,6 +712,7 @@ export function ConfigRenderer({
                         copiedKey={copiedKey}
                         onToggleMarkLine={onToggleMarkLine}
                         onCopyText={onCopyText}
+                        onAskAboutLine={onAskAboutLine}
                       />
                       <span className="w-9 text-right text-slate-500 select-none shrink-0 tabular-nums pt-0.5">
                         {line.lineNumber}
@@ -728,6 +752,7 @@ interface FirewallRendererProps {
   copiedKey: string | null;
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
+  onAskAboutLine?: (lineNumber: number, lineText: string) => void;
 }
 
 export function FirewallRenderer({
@@ -743,6 +768,7 @@ export function FirewallRenderer({
   copiedKey,
   onToggleMarkLine,
   onCopyText,
+  onAskAboutLine,
 }: FirewallRendererProps) {
   const fontCls = FONT_SIZE_CLASS[fontSize];
 
@@ -814,6 +840,7 @@ export function FirewallRenderer({
                 copiedKey={copiedKey}
                 onToggleMarkLine={onToggleMarkLine}
                 onCopyText={onCopyText}
+                onAskAboutLine={onAskAboutLine}
               />
             </div>
 
@@ -891,6 +918,7 @@ export function FirewallRenderer({
                           copiedKey={copiedKey}
                           onToggleMarkLine={onToggleMarkLine}
                           onCopyText={onCopyText}
+                          onAskAboutLine={onAskAboutLine}
                         />
                       </td>
                       <td className="py-2.5 px-2.5 text-right text-slate-400 tabular-nums whitespace-nowrap">
@@ -953,6 +981,7 @@ interface PcapRendererProps {
   copiedKey: string | null;
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
+  onAskAboutLine?: (lineNumber: number, lineText: string) => void;
 }
 
 export function PcapRenderer({
@@ -967,6 +996,7 @@ export function PcapRenderer({
   copiedKey,
   onToggleMarkLine,
   onCopyText,
+  onAskAboutLine,
 }: PcapRendererProps) {
   const [expandedPkts, setExpandedPkts] = useState<Record<string, boolean>>({});
   const togglePacket = (id: string) =>
@@ -1035,6 +1065,7 @@ export function PcapRenderer({
                 copiedKey={copiedKey}
                 onToggleMarkLine={onToggleMarkLine}
                 onCopyText={onCopyText}
+                onAskAboutLine={onAskAboutLine}
               />
             </div>
 
@@ -1138,6 +1169,7 @@ export function PcapRenderer({
                         copiedKey={copiedKey}
                         onToggleMarkLine={onToggleMarkLine}
                         onCopyText={onCopyText}
+                        onAskAboutLine={onAskAboutLine}
                       />
                     </div>
                   </td>
@@ -1392,6 +1424,7 @@ interface YamlTreeProps {
   copiedKey: string | null;
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
+  onAskAboutLine?: (lineNumber: number, lineText: string) => void;
 }
 
 export function YamlRenderer({
@@ -1406,6 +1439,7 @@ export function YamlRenderer({
   copiedKey,
   onToggleMarkLine,
   onCopyText,
+  onAskAboutLine,
 }: YamlTreeProps) {
   const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
   const q = searchQuery.trim().toLowerCase();
@@ -1446,6 +1480,7 @@ export function YamlRenderer({
             copiedKey={copiedKey}
             onToggleMarkLine={onToggleMarkLine}
             onCopyText={onCopyText}
+            onAskAboutLine={onAskAboutLine}
           />
           <span className="w-9 text-right text-slate-500 select-none shrink-0 tabular-nums pt-0.5">
             {node.lineNumber}
@@ -1542,6 +1577,7 @@ interface GenericTableRendererProps {
   copiedKey: string | null;
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
+  onAskAboutLine?: (lineNumber: number, lineText: string) => void;
 }
 
 export function GenericTableRenderer({
@@ -1557,6 +1593,7 @@ export function GenericTableRenderer({
   copiedKey,
   onToggleMarkLine,
   onCopyText,
+  onAskAboutLine,
 }: GenericTableRendererProps) {
   const fontCls = FONT_SIZE_CLASS[fontSize];
 
@@ -1597,6 +1634,7 @@ export function GenericTableRenderer({
                 copiedKey={copiedKey}
                 onToggleMarkLine={onToggleMarkLine}
                 onCopyText={onCopyText}
+                onAskAboutLine={onAskAboutLine}
               />
             </div>
             <dl className="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-1.5">
@@ -1659,6 +1697,7 @@ export function GenericTableRenderer({
                       copiedKey={copiedKey}
                       onToggleMarkLine={onToggleMarkLine}
                       onCopyText={onCopyText}
+                      onAskAboutLine={onAskAboutLine}
                     />
                   </td>
                   <td className="py-2.5 px-2.5 text-right text-slate-500 tabular-nums select-none">
@@ -1695,6 +1734,7 @@ interface RawEvidenceRendererProps {
   copiedKey: string | null;
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
+  onAskAboutLine?: (lineNumber: number, lineText: string) => void;
 }
 
 export function RawEvidenceRenderer({
@@ -1707,6 +1747,7 @@ export function RawEvidenceRenderer({
   copiedKey,
   onToggleMarkLine,
   onCopyText,
+  onAskAboutLine,
 }: RawEvidenceRendererProps) {
   const fontCls = FONT_SIZE_CLASS[fontSize];
 
@@ -1744,6 +1785,7 @@ export function RawEvidenceRenderer({
               copiedKey={copiedKey}
               onToggleMarkLine={onToggleMarkLine}
               onCopyText={onCopyText}
+              onAskAboutLine={onAskAboutLine}
             />
             <span className="w-9 text-right text-slate-500 select-none shrink-0 tabular-nums pt-0.5">
               {entry.lineNumber}

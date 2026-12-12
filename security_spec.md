@@ -2,14 +2,14 @@
 
 ## 1. Data Invariants
 1. **Default Deny**: All unspecified paths under `/databases/{database}/documents` are rejected (`allow read, write: if false`).
-2. **Identity Integrity**: Every document under `/users/{userId}` and its subcollections (`/private`, `/progress`, `/rooms`) requires `request.auth.uid == userId`, `request.auth.token.email_verified == true` (when email is present), and `incoming().uid == request.auth.uid`.
+2. **Identity Integrity**: Every document under `/users/{userId}` and its subcollections (`/private`, `/progress`, `/rooms`, `/tutorThreads`, `/tutorThreads/{threadId}/messages`) requires `request.auth.uid == userId`, `request.auth.token.email_verified == true` (when email is present), and `incoming().uid == request.auth.uid`.
 3. **PII Isolation**: User email addresses are stored exclusively in `/users/{userId}/private/{docId}` and are never readable by other signed-in users or anonymous callers.
 4. **Server-Authoritative Leaderboard & Private Grading Data**:
    - `/leaderboard/{userId}` is publicly readable (`allow get, list: if true`) and **never** client-writable (`allow create, update, delete: if false`).
    - `/dynamicSessions/{sessionId}`, `/privateCriteria/{sessionId}`, `/usageQuotas/{quotaId}`, and `/rateLimits/{id}` are **never** readable or writable from client SDKs (`allow read, write: if false`).
    - `/entitlements/{userId}` is readable only by the owning user (`request.auth.uid == userId`) and **never** client-writable (`allow write: if false`).
-5. **Bounded Arrays & Strict Keys**: Arrays (`readIntelIds <= 10`, `unlockedAchievements <= 12`) and all strings (`callsign <= 24`, `uid <= 128`) are strictly size-bounded and checked with `keys().hasAll(...)` / `keys().hasOnly(...)`.
-6. **Immutable Ownership & Server Timestamps**: `uid` and `createdAt` cannot change on update, and `createdAt` / `updatedAt` must equal `request.time`.
+5. **Bounded Arrays & Strict Keys**: Arrays (`readIntelIds <= 10`, `unlockedAchievements <= 12`) and all strings (`callsign <= 24`, `uid <= 128`, `tutorMessages.content <= 24000`, `tutorThreads.messageCount <= 200`) are strictly size-bounded and checked with `keys().hasAll(...)` / `keys().hasOnly(...)`.
+6. **Immutable Ownership & Server Timestamps**: `uid` and `createdAt` cannot change on update, `createdAt` / `updatedAt` must equal `request.time`, and `/tutorThreads/{threadId}/messages/{messageId}` messages are immutable after creation (can only be deleted with user ownership).
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Identity Spoofing on Profile Create**: User A tries to create `/users/userB` with `{ uid: "userA", ... }` -> **PERMISSION_DENIED**.

@@ -34,7 +34,7 @@ export interface RoomDefinition {
   difficulty: Difficulty;
   domain: SecurityDomain;
   basePoints: number;
-  parSeconds: number;
+  parSeconds?: number;
   briefing: string;
   objective: string;
   hints: [string, string, string];
@@ -45,7 +45,7 @@ export interface RoomDefinition {
 export interface RoomCompletionRecord {
   roomId: number;
   bestScore: number;
-  bestTimeSeconds: number;
+  bestTimeSeconds?: number;
   hintsUsed: number;
   attempts: number;
   completedAt: string;
@@ -87,7 +87,7 @@ export interface LeaderboardEntry {
   callsign: string;
   score: number;
   roomsCleared: number;
-  totalTimeSeconds: number;
+  totalTimeSeconds?: number;
   hintsUsed: number;
   achievementsUnlocked: number;
   verified?: boolean;
@@ -101,6 +101,7 @@ export interface PuzzleSolvePayload {
 
 export interface PuzzleVerifyProps {
   onMistake?: () => void;
+  onCaptureSolution?: (solution: Record<string, unknown>) => void;
   onVerifySolution?: (
     solution: Record<string, unknown>,
     payload: PuzzleSolvePayload
@@ -287,8 +288,8 @@ export interface SavedInvestigationDraft {
   notes: string;
   bookmarkedEvidenceIds: string[];
   markedLines: Record<string, number[]>;
-  elapsedSeconds: number;
-  playMode: PlayMode;
+  elapsedSeconds?: number;
+  playMode?: PlayMode;
   updatedAt?: string;
 }
 
@@ -398,7 +399,7 @@ export interface DynamicSessionDraft {
   bookmarkedEvidenceIds?: string[];
   markedLines?: Record<string, number[]>;
   evaluation: DynamicChallengeEvaluation | null;
-  elapsedSeconds: number;
+  elapsedSeconds?: number;
   isReviewMode?: boolean;
   reviewEntry?: SavedChallengeSummary | null;
   attemptHistory?: SavedChallengeAttemptRecord[];
@@ -414,6 +415,14 @@ export interface SubmitDynamicChallengeRequest {
   answer: string;
 }
 
+export interface TutorQuotaSummary {
+  unlimited: boolean;
+  dailyUsed: number;
+  dailyLimit: number | null;
+  monthlyUsed: number;
+  monthlyLimit: number | null;
+}
+
 export interface AccountEntitlement {
   authenticated: boolean;
   tier: 'guest' | 'free' | 'pro' | 'developer';
@@ -424,6 +433,65 @@ export interface AccountEntitlement {
   dailyLimit: number | null;
   monthlyUsed: number;
   monthlyLimit: number | null;
+  tutorQuota?: TutorQuotaSummary;
   allowedDifficulties: Difficulty[];
   currentPeriodEnd: string | null;
 }
+
+export type TutorChallengeType = 'dynamic' | 'campaign';
+export type TutorConversationMode = 'active_learning' | 'post_completion';
+
+export interface TutorSelectedEvidence {
+  artifactId: string;
+  label: string;
+  category?: string;
+  formatHint?: EvidenceFormatHint;
+  lineNumber?: number;
+  excerpt?: string;
+}
+
+export interface TutorCitationTarget {
+  artifactId: string;
+  lineNumber?: number;
+}
+
+export interface TutorMessageRecord {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  createdAt: string;
+  mode: TutorConversationMode;
+  selectedEvidence?: TutorSelectedEvidence | null;
+  model?: string;
+}
+
+export interface TutorThreadSummary {
+  threadKey: string;
+  challengeType: TutorChallengeType;
+  challengeTitle: string;
+  domain: string;
+  lastMode: TutorConversationMode;
+  messageCount: number;
+  updatedAt: string;
+}
+
+export interface TutorChatProgressContext {
+  notes?: string;
+  answerDraft?: string;
+  revealedHintsCount?: number;
+  attemptsUsed?: number;
+  solvedProof?: Record<string, unknown>;
+}
+
+export interface TutorChatStreamRequest {
+  challengeType: TutorChallengeType;
+  sessionId?: string;
+  challengeId?: string;
+  roomId?: number;
+  question: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  selectedEvidence?: TutorSelectedEvidence | null;
+  clientProgress?: TutorChatProgressContext;
+  stream?: boolean;
+}
+

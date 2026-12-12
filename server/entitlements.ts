@@ -22,6 +22,8 @@ export interface EffectiveEntitlement {
   isDeveloper: boolean;
   dailyLimit: number | null;
   monthlyLimit: number | null;
+  tutorDailyLimit: number | null;
+  tutorMonthlyLimit: number | null;
   allowedDifficulties: ChallengeDifficulty[];
   currentPeriodEnd: string | null;
 }
@@ -56,6 +58,8 @@ export function resolveEffectiveEntitlement(
       isDeveloper: false,
       dailyLimit: config.quotaGuestDaily,
       monthlyLimit: config.quotaGuestDaily * 30,
+      tutorDailyLimit: config.quotaTutorGuestDaily,
+      tutorMonthlyLimit: config.quotaTutorGuestDaily * 30,
       allowedDifficulties: ['Easy', 'Medium'],
       currentPeriodEnd: null,
     };
@@ -69,6 +73,8 @@ export function resolveEffectiveEntitlement(
       isDeveloper: true,
       dailyLimit: null,
       monthlyLimit: null,
+      tutorDailyLimit: null,
+      tutorMonthlyLimit: null,
       allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
       currentPeriodEnd: null,
     };
@@ -89,6 +95,8 @@ export function resolveEffectiveEntitlement(
       isDeveloper: false,
       dailyLimit: config.quotaProDaily,
       monthlyLimit: config.quotaProMonthly,
+      tutorDailyLimit: config.quotaTutorProDaily,
+      tutorMonthlyLimit: config.quotaTutorProMonthly,
       allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
       currentPeriodEnd: record.currentPeriodEnd,
     };
@@ -101,6 +109,8 @@ export function resolveEffectiveEntitlement(
     isDeveloper: false,
     dailyLimit: config.quotaFreeDaily,
     monthlyLimit: config.quotaFreeMonthly,
+    tutorDailyLimit: config.quotaTutorFreeDaily,
+    tutorMonthlyLimit: config.quotaTutorFreeMonthly,
     allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
     currentPeriodEnd: null,
   };

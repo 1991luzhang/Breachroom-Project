@@ -59,7 +59,7 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Props) {
+export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
   const [evidenceTab, setEvidenceTab] = useState<'sbom' | 'provenance' | 'telemetry'>('sbom');
   const [selectedArtifact, setSelectedArtifact] = useState<string>('');
   const [base64Input, setBase64Input] = useState('');
@@ -125,18 +125,19 @@ export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Prop
     }
 
     const payload: PuzzleSolvePayload = { mistakes };
+    const solution = {
+      selectedArtifact,
+      hashPrefix: cleanHash,
+      c2Domain: c2DomainInput,
+      sinkholeEnabled,
+      rotatePipelineSecrets,
+      rebuildAffectedDeployments,
+    };
     if (onVerifySolution) {
       setSubmitting(true);
       try {
         const res = await onVerifySolution(
-          {
-            selectedArtifact,
-            hashPrefix: cleanHash,
-            c2Domain: c2DomainInput,
-            sinkholeEnabled,
-            rotatePipelineSecrets,
-            rebuildAffectedDeployments,
-          },
+          solution,
           payload
         );
         if (!res.ok) {
@@ -150,6 +151,7 @@ export function Room10SupplyChain({ onSolve, onMistake, onVerifySolution }: Prop
       }
     }
 
+    onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };
