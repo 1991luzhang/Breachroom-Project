@@ -101,6 +101,7 @@ export interface ServerConfig {
   geminiTransientCooldownMs: number;
   geminiOutageCooldownMs: number;
   geminiTimeoutMs: number;
+  generationDeadlineMs: number;
   gradingLockTtlMs: number;
   maxConcurrentGemini: number;
   geminiReserveTokensDesign: number;
@@ -159,6 +160,12 @@ export interface ServerConfig {
   distDir: string;
   allowedOrigins: string[];
   fallbackChallengePoolEnabled: boolean;
+  validatedPoolInstantServe: boolean;
+  poolAutoReplenishEnabled: boolean;
+  poolTargetPerBucket: number;
+  poolReplenishIntervalMs: number;
+  poolReplenishMaxPerRun: number;
+  poolReplenishMaxConcurrent: number;
 }
 
 export class StartupConfigurationError extends Error {
@@ -209,7 +216,13 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     allowedOrigins.push(process.env.APP_URL.trim());
   }
 
-  const geminiTimeoutMs = parsePositiveInt(process.env.GEMINI_TIMEOUT_MS, 45_000, 50, 120_000);
+  const geminiTimeoutMs = parsePositiveInt(process.env.GEMINI_TIMEOUT_MS, 25_000, 50, 120_000);
+  const generationDeadlineMs = parsePositiveInt(
+    process.env.GENERATION_DEADLINE_MS,
+    40_000,
+    100,
+    180_000
+  );
   const rawAdmins = process.env.ADMIN_EMAILS?.trim() || '';
   const adminEmails = rawAdmins
     ? rawAdmins.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)
@@ -223,16 +236,21 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     )
   );
 
+  const hasExplicitDefaultModel = Boolean(
+    overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim()
+  );
   const defaultGeminiModel =
     overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
   const geminiModelGenerate =
     overrides?.geminiModelGenerate?.trim() ||
     process.env.GEMINI_MODEL_GENERATE?.trim() ||
     defaultGeminiModel;
+  // Default independent review/blind-solve stages to fast structured model (gemini-3.5-flash-lite)
+  // unless an explicit review or shared model override was provided.
   const geminiModelReview =
     overrides?.geminiModelReview?.trim() ||
     process.env.GEMINI_MODEL_REVIEW?.trim() ||
-    defaultGeminiModel;
+    (hasExplicitDefaultModel ? defaultGeminiModel : 'gemini-3.5-flash-lite');
   const geminiModelEvaluate =
     overrides?.geminiModelEvaluate?.trim() ||
     process.env.GEMINI_MODEL_EVALUATE?.trim() ||
@@ -330,11 +348,12 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     ),
     geminiOutageCooldownMs: parsePositiveInt(
       process.env.GEMINI_OUTAGE_COOLDOWN_MS,
-      45_000,
+      15_000,
       10,
       600_000
     ),
     geminiTimeoutMs,
+    generationDeadlineMs,
     gradingLockTtlMs: parsePositiveInt(
       process.env.GRADING_LOCK_TTL_MS,
       Math.max(geminiTimeoutMs + 15_000, 60_000),
@@ -407,6 +426,22 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     distDir: path.join(ROOT_DIR, 'dist'),
     allowedOrigins: Array.from(new Set(allowedOrigins)),
     fallbackChallengePoolEnabled: process.env.FALLBACK_CHALLENGE_POOL_ENABLED !== 'false',
+    validatedPoolInstantServe: process.env.VALIDATED_POOL_INSTANT_SERVE !== 'false',
+    poolAutoReplenishEnabled: process.env.POOL_AUTO_REPLENISH_ENABLED === 'true',
+    poolTargetPerBucket: parsePositiveInt(process.env.POOL_TARGET_PER_BUCKET, 2, 1, 10),
+    poolReplenishIntervalMs: parsePositiveInt(
+      process.env.POOL_REPLENISH_INTERVAL_MS,
+      15 * 60 * 1000,
+      1_000,
+      86_400_000
+    ),
+    poolReplenishMaxPerRun: parsePositiveInt(process.env.POOL_REPLENISH_MAX_PER_RUN, 1, 1, 5),
+    poolReplenishMaxConcurrent: parsePositiveInt(
+      process.env.POOL_REPLENISH_MAX_CONCURRENT,
+      1,
+      1,
+      2
+    ),
   };
 
   const normalizedOverrideDeveloperEmails = Array.isArray(overrides?.developerEmails)

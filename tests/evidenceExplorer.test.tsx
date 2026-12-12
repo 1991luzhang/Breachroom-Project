@@ -181,6 +181,9 @@ describe('Evidence Explorer — Parsers, Visualization, Investigation Tools & In
       within(table).getByText(/PAM module pam_tacplus returned auth_err/)
     ).toBeInTheDocument();
 
+    // Open expandable Filters & Display Settings drawer for secondary filtering/sorting controls
+    fireEvent.click(screen.getByRole('button', { name: 'Filters and display settings' }));
+
     // Chronological sort toggles from Original -> Oldest First (09:12:10 moves first)
     fireEvent.click(screen.getByRole('button', { name: 'Sort logs chronologically' }));
     const rowsAfterSort = within(table).getAllByRole('row').slice(1);
@@ -280,7 +283,8 @@ describe('Evidence Explorer — Parsers, Visualization, Investigation Tools & In
     fireEvent.click(screen.getByRole('button', { name: 'Collapse nested' }));
     expect(screen.queryByText(/"iam:PassRole"/)).not.toBeInTheDocument();
 
-    // Switch to Raw View -> exact unmodified content preserved
+    // Switch to Raw View via Filters & Display Settings drawer -> exact unmodified content preserved
+    fireEvent.click(screen.getByRole('button', { name: 'Filters and display settings' }));
     fireEvent.click(screen.getByRole('button', { name: 'Raw View' }));
     expect(
       screen.getByText(
@@ -314,12 +318,16 @@ describe('Evidence Explorer — Parsers, Visualization, Investigation Tools & In
 
     render(<ControlledExplorer evidence={[SYSLOG_ARTIFACT, CONFIG_ARTIFACT]} />);
 
+    // Open Filters & Display Settings drawer to verify progressive disclosure and zero auto-marked lines
+    fireEvent.click(screen.getByRole('button', { name: 'Filters and display settings' }));
+
     // Investigation integrity: zero lines auto-marked initially
     expect(screen.getByRole('button', { name: 'Marked (0)' })).toBeInTheDocument();
 
-    // Mark line 2 and bookmark artifact
+    // Mark line 2 and bookmark artifact via Artifact actions overflow menu
     fireEvent.click(screen.getAllByRole('button', { name: 'Mark line 2 suspicious' })[0]);
-    fireEvent.click(screen.getByRole('button', { name: 'Bookmark' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Artifact actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Bookmark Artifact' }));
     expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Bookmarked (1)' })).toBeInTheDocument();
 
@@ -344,8 +352,9 @@ describe('Evidence Explorer — Parsers, Visualization, Investigation Tools & In
     expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Bookmarked (1)' })).toBeInTheDocument();
 
-    // Copy complete artifact preserves exact original raw text verbatim
-    fireEvent.click(screen.getByRole('button', { name: 'Copy Artifact' }));
+    // Copy complete artifact via overflow menu preserves exact original raw text verbatim
+    fireEvent.click(screen.getByRole('button', { name: 'Artifact actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Copy Artifact' }));
     expect(writeText).toHaveBeenCalledWith(SYSLOG_ARTIFACT.content);
 
     // Switch to Raw View inside fullscreen -> marks still preserved

@@ -59,23 +59,23 @@ export function CampaignModeView({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-5 border-b border-slate-800">
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-3">
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <button
               type="button"
               onClick={() => {
                 soundFX.click();
                 onBackHome();
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors"
+              className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-100 transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Home
             </button>
 
-            <span className="text-slate-700" aria-hidden="true">|</span>
+            <span className="text-slate-700" aria-hidden="true">·</span>
 
             <button
               type="button"
@@ -83,35 +83,29 @@ export function CampaignModeView({
                 soundFX.click();
                 onSwitchToDynamic();
               }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors"
+              className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300 transition-colors"
             >
               Switch to Dynamic Mode
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span className="inline-flex items-center gap-1.5 text-sky-400 font-semibold">
-              <Shield className="w-3.5 h-3.5" />
-              Campaign Mode
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>10 Curated Cybersecurity Escape Rooms · Easy to Expert</span>
-          </div>
-
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-100">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-100 tracking-tight">
             Guided Incident Containment Campaign
           </h1>
+          <p className="text-xs text-slate-400">
+            Campaign Mode · 10 Curated Cybersecurity Escape Rooms · Easy to Expert
+          </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
             onClick={() => {
               soundFX.click();
               onLaunchRoom(highestUnlockedRoom);
             }}
-            className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             {stats.roomsCleared === 0
               ? 'Start Campaign'
@@ -123,68 +117,66 @@ export function CampaignModeView({
 
       <section
         aria-label="Campaign Mode Scorecard"
-        className="grid grid-cols-2 lg:grid-cols-4 gap-4 bg-slate-900/80 border border-slate-800 rounded-xl p-5"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-900/50 border border-slate-800/80 rounded-xl px-4 py-3.5"
       >
-        <div className="space-y-1">
-          <p className="text-xs text-slate-400">Rooms Completed</p>
-          <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
+        <div>
+          <p className="text-[11px] text-slate-400">Rooms Completed</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
             {stats.roomsCleared} / 10
           </p>
         </div>
-        <div className="space-y-1">
-          <p className="text-xs text-slate-400">Total Campaign Score</p>
-          <p className="text-2xl font-bold font-mono text-sky-400 tabular-nums">
+        <div>
+          <p className="text-[11px] text-slate-400">Total Campaign Score</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-sky-400 tabular-nums mt-0.5">
             {stats.totalScore.toLocaleString()}
           </p>
         </div>
-        <div className="space-y-1">
-          <p className="text-xs text-slate-400">Total Hints Used</p>
-          <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
+        <div>
+          <p className="text-[11px] text-slate-400">Total Hints Used</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
             {stats.hintsUsed}
           </p>
         </div>
-        <div className="space-y-1">
-          <p className="text-xs text-slate-400">Campaign Completion</p>
-          <p className="text-2xl font-bold font-mono text-emerald-400 tabular-nums">
+        <div>
+          <p className="text-[11px] text-slate-400">Campaign Completion</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-emerald-400 tabular-nums mt-0.5">
             {completionPercent}%
           </p>
         </div>
       </section>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              onChangeSubView('rooms');
-            }}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-              subView === 'rooms'
-                ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            <Shield className="w-3.5 h-3.5" />
-            Escape Rooms (10)
-          </button>
+      <div className="flex items-center gap-1 border-b border-slate-800/80">
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.click();
+            onChangeSubView('rooms');
+          }}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 ${
+            subView === 'rooms'
+              ? 'border-sky-400 text-sky-300'
+              : 'border-transparent text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          <Shield className="w-3.5 h-3.5" />
+          Escape Rooms (10)
+        </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              onChangeSubView('leaderboard');
-            }}
-            className={`inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-              subView === 'leaderboard'
-                ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
-                : 'bg-slate-900 border-slate-800 text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            <Trophy className="w-3.5 h-3.5" />
-            Campaign Leaderboard
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.click();
+            onChangeSubView('leaderboard');
+          }}
+          className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 ${
+            subView === 'leaderboard'
+              ? 'border-sky-400 text-sky-300'
+              : 'border-transparent text-slate-400 hover:text-slate-100'
+          }`}
+        >
+          <Trophy className="w-3.5 h-3.5" />
+          Campaign Leaderboard
+        </button>
       </div>
 
       {subView === 'leaderboard' ? (
@@ -194,46 +186,39 @@ export function CampaignModeView({
           onRequestSignIn={onRequestSignIn}
         />
       ) : (
-        <section className="space-y-5">
-          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-bold text-slate-100">Security Escape Rooms</h2>
-              <p className="text-sm text-slate-400">
-                Progress sequentially from foundational hygiene to multi-stage APT containment, or toggle Practice Mode to open any room.
-              </p>
+        <section className="space-y-4">
+          <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900/80 border border-slate-800/90 rounded-lg w-fit">
+              {(['All', 'Easy', 'Medium', 'Hard', 'Expert'] as const).map((level) => (
+                <button
+                  key={level}
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    onChangeDifficultyFilter(level);
+                  }}
+                  className={`px-2.5 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    difficultyFilter === level
+                      ? 'bg-sky-500 text-slate-950 font-semibold'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {level}
+                </button>
+              ))}
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 shrink-0">
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg">
-                {(['All', 'Easy', 'Medium', 'Hard', 'Expert'] as const).map((level) => (
-                  <button
-                    key={level}
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      onChangeDifficultyFilter(level);
-                    }}
-                    className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                      difficultyFilter === level
-                        ? 'bg-sky-500 text-slate-950 font-semibold'
-                        : 'text-slate-400 hover:text-slate-100'
-                    }`}
-                  >
-                    {level}
-                  </button>
-                ))}
-              </div>
-
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
               <button
                 type="button"
                 onClick={() => {
                   soundFX.click();
                   onTogglePracticeUnlockAll();
                 }}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                   practiceUnlockAll
-                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
+                    ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
+                    : 'bg-slate-900/80 border-slate-800 text-slate-300 hover:text-white'
                 }`}
               >
                 {practiceUnlockAll ? (
@@ -248,7 +233,7 @@ export function CampaignModeView({
                 <button
                   type="button"
                   onClick={onResetProgress}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   Reset Run
@@ -257,7 +242,7 @@ export function CampaignModeView({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {visibleRooms.map((room) => {
               const record = progress.completedRooms[room.id];
               const unlocked = isRoomUnlocked(room.id);
@@ -265,22 +250,22 @@ export function CampaignModeView({
               return (
                 <div
                   key={room.id}
-                  className={`p-5 rounded-xl border transition-colors flex flex-col justify-between gap-4 ${
+                  className={`p-4 sm:p-5 rounded-xl border transition-colors flex flex-col justify-between gap-3.5 ${
                     record
-                      ? 'bg-slate-900/90 border-emerald-800/50'
+                      ? 'bg-slate-900/70 border-emerald-800/45'
                       : unlocked
-                      ? 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
-                      : 'bg-slate-900/40 border-slate-800/60 opacity-75'
+                      ? 'bg-slate-900/70 border-slate-800/90 hover:border-slate-700'
+                      : 'bg-slate-900/35 border-slate-800/60 opacity-75'
                   }`}
                 >
-                  <div className="space-y-2.5">
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-                      <div className="flex items-center gap-2 truncate">
-                        <span className="font-mono font-semibold text-sky-400">
+                      <div className="flex items-center gap-1.5 min-w-0 truncate">
+                        <span className="font-mono font-semibold text-sky-400 shrink-0">
                           Room {String(room.id).padStart(2, '0')}
                         </span>
                         <span aria-hidden="true">·</span>
-                        <span>{room.difficulty}</span>
+                        <span className="shrink-0">{room.difficulty}</span>
                         <span aria-hidden="true">·</span>
                         <span className="truncate">{room.domain}</span>
                       </div>
@@ -298,17 +283,19 @@ export function CampaignModeView({
                     </div>
 
                     <div>
-                      <h3 className="text-lg font-semibold text-slate-100">{room.title}</h3>
+                      <h3 className="text-base sm:text-lg font-semibold text-slate-100 leading-snug">
+                        {room.title}
+                      </h3>
                       <p className="text-xs text-slate-400 mt-0.5">{room.subtitle}</p>
                     </div>
 
-                    <p className="text-sm text-slate-300 leading-relaxed line-clamp-2">
+                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed line-clamp-2">
                       {room.briefing}
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between gap-3">
-                    <div className="text-xs font-mono text-slate-400 tabular-nums">
+                  <div className="pt-3 border-t border-slate-800/70 flex items-center justify-between gap-3">
+                    <div className="text-xs font-mono text-slate-400 tabular-nums truncate">
                       {record
                         ? `Best: ${record.bestScore.toLocaleString()} pts · ${room.threatIntel.mitreId}`
                         : `Base: ${room.basePoints.toLocaleString()} pts · ${room.threatIntel.mitreId}`}
@@ -321,7 +308,7 @@ export function CampaignModeView({
                         soundFX.click();
                         onLaunchRoom(room.id);
                       }}
-                      className={`inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                         unlocked
                           ? record
                             ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'

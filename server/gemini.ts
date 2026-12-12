@@ -23,7 +23,9 @@ import {
   buildStage3ABlindSolvePrompt,
   buildStage3BTechnicalReviewPrompt,
   buildStage4TargetedCorrectionPrompt,
+  classifyCorrectionImpact,
   evaluateQualityGate,
+  isCorrectionStagnated,
   mergeTargetedCorrectionPatch,
   normalizeCriteriaScores,
   normalizeReviewIssues,
@@ -35,6 +37,7 @@ import {
   type CanonicalScenario,
   type QualityIssue,
   type ScenarioQualityAssuranceAudit,
+  type SupportingEvidenceFinding,
   type TargetedCorrectionPatch,
   type TechnicalReviewResult,
 } from './scenarioPipeline';
@@ -43,6 +46,76 @@ import type { DynamicEvidenceItem } from './store';
 export const ALLOWED_DYNAMIC_DOMAINS = ALL_DYNAMIC_DOMAINS;
 
 export type AllowedDynamicDomain = string;
+
+export type GenerationStageName =
+  | 'incident_architecture'
+  | 'evidence_generation'
+  | 'deterministic_validation'
+  | 'independent_blind_solve'
+  | 'holistic_technical_review'
+  | 'targeted_correction'
+  | 'revalidation'
+  | 'full_redesign'
+  | 'storage_persist';
+
+export interface GenerationStageTrace {
+  stage: GenerationStageName;
+  startedAt: string;
+  durationMs: number;
+  model: string | null;
+  promptTokens: number;
+  candidateTokens: number;
+  totalTokens: number;
+  apiCalls: number;
+  retries: number;
+  modelFallbacks: number;
+  ok: boolean;
+  failureReason?: string;
+  qcAttempt: number;
+  correctionRound: number;
+}
+
+export interface GenerationPerformanceProfile {
+  difficulty: ChallengeDifficulty;
+  requestedDomain: string | null;
+  totalDurationMs: number;
+  deadlineMs: number;
+  deadlineExceeded: boolean;
+  apiCalls: number;
+  totalPromptTokens: number;
+  totalCandidateTokens: number;
+  totalTokens: number;
+  retries: number;
+  modelFallbacks: number;
+  correctionRoundsUsed: number;
+  redesignAttempts: number;
+  blindSolveReusedCount: number;
+  qualityGateRejected: boolean;
+  passed: boolean;
+  stageDurationsMs: Record<string, number>;
+  stages: GenerationStageTrace[];
+}
+
+export type GenerationProgressStage =
+  | 'checking_pool'
+  | 'designing_incident'
+  | 'generating_evidence'
+  | 'validating_deterministically'
+  | 'solving_independently'
+  | 'reviewing_accuracy'
+  | 'correcting_inconsistencies'
+  | 'revalidating_corrections'
+  | 'redesigning_incident'
+  | 'saving_challenge';
+
+export interface GenerationProgressEvent {
+  stage: GenerationProgressStage;
+  label: string;
+  detail: string;
+  elapsedMs: number;
+  attempt?: number;
+  correctionRound?: number;
+}
 
 export interface GeneratedScenarioData {
   incidentId?: string;
@@ -61,7 +134,15 @@ export interface GeneratedScenarioData {
   evaluationCriteria: string[];
   rubric?: ScenarioRubricCategory[];
   explanation: string;
+  incidentSummary?: string;
+  rootCause?: string;
+  supportingEvidence?: SupportingEvidenceFinding[];
   stepByStepExplanation?: string[];
+  containmentSteps?: string[];
+  remediationSteps?: string[];
+  recoverySteps?: string[];
+  verificationSteps?: string[];
+  keyTakeaways?: string[];
   keyEvidenceSupportingSolution?: string[];
   cybersecurityConcepts?: string[];
   defensiveRecommendations?: string[];
@@ -69,6 +150,8 @@ export interface GeneratedScenarioData {
   canonicalScenario?: CanonicalScenario;
   /** Server-only internal quality gate audit metadata. Never returned to clients. */
   qualityAssurance?: ScenarioQualityAssuranceAudit;
+  /** Server-only internal performance trace. Never returned to clients. */
+  performanceProfile?: GenerationPerformanceProfile;
   tokensUsed: number;
 }
 
@@ -173,6 +256,10 @@ export interface GeminiGateway {
     difficulty: ChallengeDifficulty;
     domain?: AllowedDynamicDomain;
     avoidTitles: string[];
+    fallbackRecoveryAvailable?: boolean;
+    deadlineMs?: number;
+    onProgress?: (event: GenerationProgressEvent) => void;
+    abortSignal?: AbortSignal;
   }): Promise<GeneratedScenarioData>;
   evaluateSubmission(params: {
     title: string;
@@ -218,6 +305,32 @@ export class MissingApiKeyError extends Error {
 export class TimeoutError extends Error {
   constructor() {
     super('Gemini request timed out. Please try again.');
+  }
+}
+
+export class GenerationDeadlineExceededError extends Error {
+  public readonly status = 504;
+  public readonly elapsedMs: number;
+  public readonly deadlineMs: number;
+  public readonly lastStage: GenerationStageName | string;
+  public readonly performanceProfile?: GenerationPerformanceProfile;
+
+  constructor(params: {
+    elapsedMs: number;
+    deadlineMs: number;
+    lastStage?: GenerationStageName | string;
+    stage?: GenerationStageName | string;
+    performanceProfile?: GenerationPerformanceProfile;
+  }) {
+    const resolvedStage = params.lastStage ?? params.stage ?? 'unknown_stage';
+    super(
+      `Dynamic challenge generation exceeded the ${Math.round(params.deadlineMs / 1000)}s end-to-end deadline during ${resolvedStage}.`
+    );
+    this.name = 'GenerationDeadlineExceededError';
+    this.elapsedMs = params.elapsedMs;
+    this.deadlineMs = params.deadlineMs;
+    this.lastStage = resolvedStage;
+    this.performanceProfile = params.performanceProfile;
   }
 }
 
@@ -332,7 +445,7 @@ export class ModelHealthTracker {
   }) {
     this.dailyQuotaCooldownMs = options?.dailyQuotaCooldownMs ?? 15 * 60 * 1000;
     this.transientCooldownMs = options?.transientCooldownMs ?? 30_000;
-    this.outageCooldownMs = options?.outageCooldownMs ?? 45_000;
+    this.outageCooldownMs = options?.outageCooldownMs ?? 15_000;
     this.nowFn = options?.nowFn ?? (() => Date.now());
     this.metrics = options?.metrics;
   }
@@ -782,6 +895,12 @@ export const CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE =
 export const CUSTOMER_QUALITY_GATE_FAILED_MESSAGE =
   'We could not verify a technically accurate challenge on this attempt. Please try again shortly or play an available challenge.';
 
+export const CUSTOMER_DEADLINE_EXCEEDED_MESSAGE =
+  'Live challenge generation took longer than expected, so no unverified scenario was released. Your quota was not deducted — please try again.';
+
+export const CUSTOMER_DEADLINE_WITH_POOL_MESSAGE =
+  'Live challenge generation took longer than expected, so no unverified scenario was released. Your quota was not deducted — load a matching pre-validated challenge immediately or try generating again.';
+
 export const CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE =
   'AI grading is temporarily unavailable while model capacity recovers. Your challenge, answer, notes, and progress are preserved — retry evaluation shortly without losing an attempt.';
 
@@ -997,6 +1116,16 @@ export function classifyGeminiError(
   err: unknown,
   knownSecrets: string[] = []
 ): ClassifiedUpstreamError {
+  if (err instanceof GenerationDeadlineExceededError) {
+    return {
+      category: 'service_outage',
+      status: 504,
+      message: err.message,
+      publicMessage: CUSTOMER_DEADLINE_EXCEEDED_MESSAGE,
+      retryable: true,
+      isTimeout: true,
+    };
+  }
   if (err instanceof AllModelsUnavailableError) {
     return {
       category: err.category,
@@ -1467,16 +1596,33 @@ export function createGeminiGateway(
     return ai.models.generateContentStream(params);
   };
 
+  interface RunWithRetryTelemetry {
+    model: string | null;
+    promptTokens: number;
+    candidateTokens: number;
+    totalTokens: number;
+    apiCalls: number;
+    retries: number;
+    modelFallbacks: number;
+    failureReason?: string;
+  }
+
   const executeAttemptWithTimeout = async <T>(opts: {
     reserveTokens: number;
     promptEstimateTokens: number;
     externalSignal?: AbortSignal;
+    deadlineSignal?: AbortSignal;
+    deadlineErrorFactory?: () => Error;
+    timeoutOverrideMs?: number;
     fn: (
       signal: AbortSignal,
       reportObservedTokens: (tokens: number) => void
     ) => Promise<{ result: T; observedTokens: number }>;
   }): Promise<T> => {
     ensureApiKeyConfigured();
+    if (opts.deadlineSignal?.aborted) {
+      throw opts.deadlineErrorFactory ? opts.deadlineErrorFactory() : new TimeoutError();
+    }
     if (opts.externalSignal?.aborted) {
       throw new TutorAbortedError();
     }
@@ -1524,6 +1670,7 @@ export function createGeminiGateway(
 
     const controller = new AbortController();
     let onExternalAbort: (() => void) | undefined;
+    let onDeadlineAbort: (() => void) | undefined;
     const upstreamPromise = Promise.resolve().then(() => opts.fn(controller.signal, reportObservedTokens));
     void upstreamPromise
       .then((res) => {
@@ -1545,6 +1692,11 @@ export function createGeminiGateway(
       .catch(() => {});
 
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const effectiveTimeoutMs =
+      typeof opts.timeoutOverrideMs === 'number' && opts.timeoutOverrideMs > 0
+        ? Math.min(config.geminiTimeoutMs, opts.timeoutOverrideMs)
+        : config.geminiTimeoutMs;
+
     try {
       const racePromises: Array<Promise<{ result: T; observedTokens: number }>> = [
         upstreamPromise.then((res) => {
@@ -1555,10 +1707,32 @@ export function createGeminiGateway(
           timer = setTimeout(() => {
             timedOut = true;
             controller.abort();
+            if (opts.deadlineSignal?.aborted && opts.deadlineErrorFactory) {
+              reject(opts.deadlineErrorFactory());
+              return;
+            }
             reject(new TimeoutError());
-          }, config.geminiTimeoutMs);
+          }, effectiveTimeoutMs);
         }),
       ];
+      if (opts.deadlineSignal) {
+        racePromises.push(
+          new Promise<never>((_, reject) => {
+            if (opts.deadlineSignal?.aborted) {
+              timedOut = true;
+              controller.abort();
+              reject(opts.deadlineErrorFactory ? opts.deadlineErrorFactory() : new TimeoutError());
+              return;
+            }
+            onDeadlineAbort = () => {
+              timedOut = true;
+              controller.abort();
+              reject(opts.deadlineErrorFactory ? opts.deadlineErrorFactory() : new TimeoutError());
+            };
+            opts.deadlineSignal?.addEventListener('abort', onDeadlineAbort, { once: true });
+          })
+        );
+      }
       if (opts.externalSignal) {
         racePromises.push(
           new Promise<never>((_, reject) => {
@@ -1590,7 +1764,7 @@ export function createGeminiGateway(
       }
       return outcome.result;
     } catch (err) {
-      if (err instanceof TimeoutError) {
+      if (err instanceof TimeoutError || err instanceof GenerationDeadlineExceededError) {
         metrics.geminiTimeoutFailures += 1;
       } else if (err instanceof GeminiValidationError) {
         metrics.geminiMalformedFailures += 1;
@@ -1614,6 +1788,9 @@ export function createGeminiGateway(
       if (timer) clearTimeout(timer);
       if (opts.externalSignal && onExternalAbort) {
         opts.externalSignal.removeEventListener('abort', onExternalAbort);
+      }
+      if (opts.deadlineSignal && onDeadlineAbort) {
+        opts.deadlineSignal.removeEventListener('abort', onDeadlineAbort);
       }
       if (externallyAborted && !controller.signal.aborted) {
         controller.abort();
@@ -1641,6 +1818,10 @@ export function createGeminiGateway(
     reserveTokens: number;
     promptEstimateTokens: number;
     externalSignal?: AbortSignal;
+    deadlineAt?: number;
+    deadlineSignal?: AbortSignal;
+    deadlineErrorFactory?: () => Error;
+    onTelemetry?: (telemetry: RunWithRetryTelemetry) => void;
     fn: (
       signal: AbortSignal,
       reportObservedTokens: (tokens: number) => void,
@@ -1652,6 +1833,49 @@ export function createGeminiGateway(
       candidateTokens?: number;
     }>;
   }): Promise<T> => {
+    const telemetry: RunWithRetryTelemetry = {
+      model: null,
+      promptTokens: 0,
+      candidateTokens: 0,
+      totalTokens: 0,
+      apiCalls: 0,
+      retries: 0,
+      modelFallbacks: 0,
+    };
+
+    const emitTelemetry = (failureReason?: string) => {
+      if (failureReason) telemetry.failureReason = failureReason;
+      opts.onTelemetry?.({ ...telemetry });
+    };
+
+    const checkDeadlineBeforeCall = () => {
+      if (opts.deadlineSignal?.aborted) {
+        const err = opts.deadlineErrorFactory ? opts.deadlineErrorFactory() : new TimeoutError();
+        emitTelemetry('generation_deadline_exceeded');
+        throw err;
+      }
+      if (typeof opts.deadlineAt === 'number' && opts.deadlineAt - Date.now() <= 25) {
+        const err = opts.deadlineErrorFactory ? opts.deadlineErrorFactory() : new TimeoutError();
+        emitTelemetry('generation_deadline_exceeded');
+        throw err;
+      }
+    };
+
+    const sleepWithDeadline = async (delayMs: number): Promise<void> => {
+      if (typeof opts.deadlineAt === 'number') {
+        const remaining = opts.deadlineAt - Date.now();
+        if (remaining <= delayMs + 50) {
+          const err = opts.deadlineErrorFactory ? opts.deadlineErrorFactory() : new TimeoutError();
+          emitTelemetry('generation_deadline_exceeded');
+          throw err;
+        }
+      }
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      checkDeadlineBeforeCall();
+    };
+
+    checkDeadlineBeforeCall();
+
     const chain = opts.candidateModels;
     const availableModels: string[] = [];
     const skippedModels: string[] = [];
@@ -1683,6 +1907,7 @@ export function createGeminiGateway(
       const retryAfterSeconds = Number.isFinite(shortestRemainingMs)
         ? Math.max(1, Math.ceil(shortestRemainingMs / 1000))
         : undefined;
+      emitTelemetry(`all_models_unavailable:${primaryReason}`);
       throw new AllModelsUnavailableError({
         stage: opts.stage,
         category: primaryReason,
@@ -1698,6 +1923,7 @@ export function createGeminiGateway(
     const isFastTestTimeout = config.geminiTimeoutMs < 5_000;
 
     for (let modelIdx = 0; modelIdx < availableModels.length; modelIdx++) {
+      checkDeadlineBeforeCall();
       const activeModel = availableModels[modelIdx];
       if (!modelHealth.isAvailable(activeModel)) {
         skippedModels.push(activeModel);
@@ -1715,13 +1941,23 @@ export function createGeminiGateway(
         return null;
       };
 
-      for (let modelAttempt = 0; modelAttempt < 3; modelAttempt++) {
+      for (let modelAttempt = 0; modelAttempt < 4; modelAttempt++) {
+        checkDeadlineBeforeCall();
+        const remainingMs =
+          typeof opts.deadlineAt === 'number'
+            ? Math.max(25, opts.deadlineAt - Date.now())
+            : undefined;
+        telemetry.model = activeModel;
+        telemetry.apiCalls += 1;
         metrics.recordModelRequest(activeModel);
         try {
           const outcome = await executeAttemptWithTimeout({
             reserveTokens: opts.reserveTokens,
             promptEstimateTokens: opts.promptEstimateTokens,
             externalSignal: opts.externalSignal,
+            deadlineSignal: opts.deadlineSignal,
+            deadlineErrorFactory: opts.deadlineErrorFactory,
+            timeoutOverrideMs: remainingMs,
             fn: async (signal, reportObservedTokens) => {
               const callRes = await opts.fn(signal, reportObservedTokens, activeModel);
               return {
@@ -1731,14 +1967,22 @@ export function createGeminiGateway(
             },
           });
           modelHealth.markHealthy(activeModel);
-          metrics.recordModelSuccess(
-            activeModel,
-            outcome.promptTokens ?? 0,
-            outcome.candidateTokens ?? 0
-          );
+          const pTok = outcome.promptTokens ?? 0;
+          const cTok = outcome.candidateTokens ?? 0;
+          telemetry.promptTokens += pTok;
+          telemetry.candidateTokens += cTok;
+          telemetry.totalTokens +=
+            outcome.observedTokens > 0 ? outcome.observedTokens : pTok + cTok;
+          metrics.recordModelSuccess(activeModel, pTok, cTok);
+          emitTelemetry();
           return outcome.result;
         } catch (err) {
           if (err instanceof TutorAbortedError) {
+            emitTelemetry('client_aborted');
+            throw err;
+          }
+          if (err instanceof GenerationDeadlineExceededError) {
+            emitTelemetry('generation_deadline_exceeded');
             throw err;
           }
           lastErr = err;
@@ -1748,6 +1992,7 @@ export function createGeminiGateway(
 
           // Never retry or failover on auth errors or global app budget ceilings
           if (details.category === 'auth_error' || details.category === 'app_quota') {
+            emitTelemetry(details.category);
             throw err;
           }
 
@@ -1760,6 +2005,7 @@ export function createGeminiGateway(
             );
             const nextModel = findNextHealthyModel();
             if (nextModel) {
+              telemetry.modelFallbacks += 1;
               metrics.recordModelFailover(activeModel);
               logger.warn('gemini_model_failover', {
                 stage: opts.stage,
@@ -1795,6 +2041,7 @@ export function createGeminiGateway(
                 details.category,
                 details.retryAfterSeconds
               );
+              telemetry.modelFallbacks += 1;
               metrics.recordModelFailover(activeModel);
               logger.warn('gemini_model_failover', {
                 stage: opts.stage,
@@ -1808,6 +2055,7 @@ export function createGeminiGateway(
             }
 
             if (details.retryable && modelAttempt + 1 < 3) {
+              telemetry.retries += 1;
               const backoffMs = computeBackoffDelayMs(modelAttempt, {
                 baseMs: 900,
                 maxMs: 6_000,
@@ -1823,7 +2071,7 @@ export function createGeminiGateway(
                 backoffMs,
                 retryAfterSeconds: details.retryAfterSeconds ?? null,
               });
-              await new Promise((resolve) => setTimeout(resolve, backoffMs));
+              await sleepWithDeadline(backoffMs);
               continue;
             }
 
@@ -1834,7 +2082,27 @@ export function createGeminiGateway(
           // Service outage or timeout
           if (details.category === 'service_outage') {
             if (details.isTimeout) {
+              const nextModel = findNextHealthyModel();
+              if (nextModel) {
+                const cd = modelHealth.markUnavailable(
+                  activeModel,
+                  'service_outage',
+                  details.retryAfterSeconds
+                );
+                telemetry.modelFallbacks += 1;
+                metrics.recordModelFailover(activeModel);
+                logger.warn('gemini_model_failover', {
+                  stage: opts.stage,
+                  fromModel: activeModel,
+                  toModel: nextModel,
+                  reason: 'timeout',
+                  cooldownMs: cd.durationMs,
+                });
+                break;
+              }
+
               if (modelAttempt + 1 < 2) {
+                telemetry.retries += 1;
                 const backoffMs = computeBackoffDelayMs(modelAttempt, {
                   baseMs: 350,
                   maxMs: 2_000,
@@ -1849,10 +2117,12 @@ export function createGeminiGateway(
                   backoffMs,
                   isTimeout: true,
                 });
-                await new Promise((resolve) => setTimeout(resolve, backoffMs));
+                await sleepWithDeadline(backoffMs);
                 continue;
               }
-              throw err;
+
+              modelHealth.markUnavailable(activeModel, 'service_outage', details.retryAfterSeconds);
+              break;
             }
 
             const nextModel = findNextHealthyModel();
@@ -1862,6 +2132,7 @@ export function createGeminiGateway(
                 'service_outage',
                 details.retryAfterSeconds
               );
+              telemetry.modelFallbacks += 1;
               metrics.recordModelFailover(activeModel);
               logger.warn('gemini_model_failover', {
                 stage: opts.stage,
@@ -1873,9 +2144,10 @@ export function createGeminiGateway(
               break;
             }
 
-            if (modelAttempt + 1 < 3) {
+            if (modelAttempt + 1 < 4) {
+              telemetry.retries += 1;
               const backoffMs = computeBackoffDelayMs(modelAttempt, {
-                baseMs: 700,
+                baseMs: 600,
                 maxMs: 4_500,
                 retryAfterSeconds: details.retryAfterSeconds,
                 fastTestMode: isFastTestTimeout,
@@ -1885,10 +2157,10 @@ export function createGeminiGateway(
                 category: details.category,
                 model: activeModel,
                 attempt: modelAttempt + 1,
-                maxAttempts: 3,
+                maxAttempts: 4,
                 backoffMs,
               });
-              await new Promise((resolve) => setTimeout(resolve, backoffMs));
+              await sleepWithDeadline(backoffMs);
               continue;
             }
 
@@ -1899,18 +2171,21 @@ export function createGeminiGateway(
           // Malformed output / validation errors: bounded retry on the same model (no blind cross-model failover)
           if (details.category === 'validation_error') {
             if (details.retryable && modelAttempt + 1 < 2) {
+              telemetry.retries += 1;
               const backoffMs = computeBackoffDelayMs(modelAttempt, {
                 baseMs: 350,
                 maxMs: 1_500,
                 fastTestMode: isFastTestTimeout,
               });
-              await new Promise((resolve) => setTimeout(resolve, backoffMs));
+              await sleepWithDeadline(backoffMs);
               continue;
             }
+            emitTelemetry(details.category);
             throw err;
           }
 
           // Unknown error: propagate directly
+          emitTelemetry(details.category);
           throw err;
         }
       }
@@ -1927,6 +2202,7 @@ export function createGeminiGateway(
       ? Math.max(1, Math.ceil(shortestRemainingMs / 1000))
       : lastDetails?.retryAfterSeconds;
 
+    emitTelemetry(`all_models_unavailable:${lastDetails?.category ?? 'service_outage'}`);
     throw new AllModelsUnavailableError({
       stage: opts.stage,
       category: lastDetails?.category ?? 'service_outage',
@@ -2081,6 +2357,14 @@ export function createGeminiGateway(
     };
   };
 
+  type StageExecutionOptions = {
+    deadlineAt?: number;
+    deadlineSignal?: AbortSignal;
+    deadlineErrorFactory?: () => Error;
+    externalSignal?: AbortSignal;
+    onTelemetry?: (telemetry: RunWithRetryTelemetry) => void;
+  };
+
   // Stage 1: Canonical Scenario Design (internal source of truth)
   const runStage1ScenarioDesign = async (params: {
     difficulty: ChallengeDifficulty;
@@ -2089,6 +2373,7 @@ export function createGeminiGateway(
     scenarioSeed: string;
     avoidTitles: string[];
     priorDesignFeedback?: string[];
+    execOpts?: StageExecutionOptions;
   }): Promise<{ canonical: CanonicalScenario; tokensUsed: number }> => {
     const generateModels = buildCandidateChain(
       config.geminiModelGenerate,
@@ -2119,16 +2404,24 @@ export function createGeminiGateway(
       candidateModels: generateModels,
       reserveTokens: config.geminiReserveTokensDesign,
       promptEstimateTokens,
+      deadlineAt: params.execOpts?.deadlineAt,
+      deadlineSignal: params.execOpts?.deadlineSignal,
+      deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
+      externalSignal: params.execOpts?.externalSignal,
+      onTelemetry: params.execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
         const useLowThinking = supportsLowThinking(activeModel);
+        const isGemini4 = /^gemini-4\b/i.test(activeModel.trim());
         const response = await invokeGenerateContent({
           model: activeModel,
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           config: {
             abortSignal,
+            ...(!isGemini4 ? { temperature: 0.3 } : {}),
+            maxOutputTokens: 2600,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
-              'You are a principal network security architect designing an internally consistent canonical cybersecurity incident blueprint. Output strictly valid JSON matching the schema.',
+              'You are a principal network security architect designing an internally consistent canonical cybersecurity incident blueprint. Be concise and technically precise. Emit compact strictly valid JSON matching the schema with no excess whitespace or indentation.',
             responseMimeType: 'application/json',
             responseSchema: buildCanonicalDesignSchema(params.difficulty),
           },
@@ -2165,7 +2458,8 @@ export function createGeminiGateway(
   // Stage 3A: Independent Blind Technical Solve (player-visible information ONLY — zero canonical/answer/hints)
   const runStage3ABlindSolve = async (
     candidate: GeneratedScenarioData,
-    difficulty: ChallengeDifficulty
+    difficulty: ChallengeDifficulty,
+    execOpts?: StageExecutionOptions
   ): Promise<BlindSolveResult> => {
     const reviewModels = buildCandidateChain(
       config.geminiModelReview,
@@ -2191,16 +2485,24 @@ export function createGeminiGateway(
       candidateModels: reviewModels,
       reserveTokens: config.geminiReserveTokensReview,
       promptEstimateTokens,
+      deadlineAt: execOpts?.deadlineAt,
+      deadlineSignal: execOpts?.deadlineSignal,
+      deadlineErrorFactory: execOpts?.deadlineErrorFactory,
+      externalSignal: execOpts?.externalSignal,
+      onTelemetry: execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
         const useLowThinking = supportsLowThinking(activeModel);
+        const isGemini4 = /^gemini-4\b/i.test(activeModel.trim());
         const response = await invokeGenerateContent({
           model: activeModel,
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           config: {
             abortSignal,
+            ...(!isGemini4 ? { temperature: 0.2 } : {}),
+            maxOutputTokens: 1400,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
-              'You are a senior network security engineer independently investigating an incident using ONLY the player-visible artifacts provided. Never guess undisclosed facts. Output strict JSON only.',
+              'You are a senior network security engineer independently investigating an incident using ONLY the player-visible artifacts provided. Be concise and never guess undisclosed facts. Output strict JSON only.',
             responseMimeType: 'application/json',
             responseSchema: BLIND_SOLVE_RESPONSE_SCHEMA,
           },
@@ -2245,7 +2547,8 @@ export function createGeminiGateway(
     candidate: GeneratedScenarioData,
     difficulty: ChallengeDifficulty,
     blindSolve: BlindSolveResult,
-    canonical?: CanonicalScenario | null
+    canonical?: CanonicalScenario | null,
+    execOpts?: StageExecutionOptions
   ): Promise<TechnicalReviewResult> => {
     const reviewModels = buildCandidateChain(
       config.geminiModelReview,
@@ -2267,16 +2570,24 @@ export function createGeminiGateway(
       candidateModels: reviewModels,
       reserveTokens: config.geminiReserveTokensReview,
       promptEstimateTokens,
+      deadlineAt: execOpts?.deadlineAt,
+      deadlineSignal: execOpts?.deadlineSignal,
+      deadlineErrorFactory: execOpts?.deadlineErrorFactory,
+      externalSignal: execOpts?.externalSignal,
+      onTelemetry: execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
         const useLowThinking = supportsLowThinking(activeModel);
+        const isGemini4 = /^gemini-4\b/i.test(activeModel.trim());
         const response = await invokeGenerateContent({
           model: activeModel,
           contents: [{ role: 'user', parts: [{ text: reviewPrompt }] }],
           config: {
             abortSignal,
+            ...(!isGemini4 ? { temperature: 0.2 } : {}),
+            maxOutputTokens: 1800,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
-              'You are a skeptical principal network security engineer performing a strict technical accuracy, cross-evidence consistency, and solvability audit. Reject any scenario with unresolved critical or major defects. Output strict JSON only.',
+              'You are a skeptical principal network security engineer performing a strict technical accuracy, cross-evidence consistency, and solvability audit. Reject any scenario with unresolved critical or major defects. Keep issue descriptions concise. Output strict JSON only.',
             responseMimeType: 'application/json',
             responseSchema: TECHNICAL_REVIEW_RESPONSE_SCHEMA,
           },
@@ -2327,6 +2638,7 @@ export function createGeminiGateway(
     blockingIssues: QualityIssue[];
     canonical?: CanonicalScenario | null;
     discoveredValidAlternatives?: string[];
+    execOpts?: StageExecutionOptions;
   }): Promise<TargetedCorrectionPatch> => {
     const generateModels = buildCandidateChain(
       config.geminiModelGenerate,
@@ -2349,16 +2661,24 @@ export function createGeminiGateway(
       candidateModels: generateModels,
       reserveTokens: config.geminiReserveTokensCorrect,
       promptEstimateTokens,
+      deadlineAt: params.execOpts?.deadlineAt,
+      deadlineSignal: params.execOpts?.deadlineSignal,
+      deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
+      externalSignal: params.execOpts?.externalSignal,
+      onTelemetry: params.execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
         const useLowThinking = supportsLowThinking(activeModel);
+        const isGemini4 = /^gemini-4\b/i.test(activeModel.trim());
         const response = await invokeGenerateContent({
           model: activeModel,
           contents: [{ role: 'user', parts: [{ text: prompt }] }],
           config: {
             abortSignal,
+            ...(!isGemini4 ? { temperature: 0.2 } : {}),
+            maxOutputTokens: 4200,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
-              'You are a principal network security engineer performing surgical QA corrections on a cybersecurity training scenario. Output strictly valid JSON containing only the fields requiring correction.',
+              'You are a principal network security engineer performing surgical QA corrections on a cybersecurity training scenario. Keep evidence artifacts concise (5-12 lines each) and emit compact strictly valid JSON containing only the fields requiring correction.',
             responseMimeType: 'application/json',
             responseSchema: TARGETED_CORRECTION_RESPONSE_SCHEMA,
           },
@@ -2397,22 +2717,82 @@ export function createGeminiGateway(
           })
           .filter((p) => p.id && p.content);
 
+        const stripLeadNum = (s: string) =>
+          s.replace(/^(?:\d+[.)]\s*|step\s+\d+\s*[:.\-–—]\s*)+/i, '').trim();
+        const parseCleanList = (raw: unknown, maxLen = 6, maxChars = 550): string[] | undefined => {
+          const arr = sanitizeStringArray(raw, 1, maxLen, maxChars);
+          if (!arr) return undefined;
+          const cleaned = arr.map(stripLeadNum).filter(Boolean);
+          return cleaned.length > 0 ? cleaned : undefined;
+        };
+        const parseSupportingEvidenceItems = (
+          raw: unknown,
+          evList: DynamicEvidenceItem[]
+        ): SupportingEvidenceFinding[] | undefined => {
+          if (!Array.isArray(raw)) return undefined;
+          const evById = new Map(evList.map((e) => [e.id, e]));
+          const evByLabelLower = new Map(evList.map((e) => [e.label.trim().toLowerCase(), e]));
+          const out: SupportingEvidenceFinding[] = [];
+          for (const item of raw.slice(0, 8)) {
+            if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+            const rec = item as Record<string, unknown>;
+            const rawEvId = sanitizeText(rec.evidenceId, 32) || undefined;
+            const rawLabel = sanitizeText(rec.artifactLabel, 140);
+            const matchedEv =
+              (rawEvId ? evById.get(rawEvId) : undefined) ??
+              (rawLabel ? evByLabelLower.get(rawLabel.toLowerCase()) : undefined);
+            const resolvedLabel =
+              matchedEv?.label ||
+              (rawLabel && !/^ev-\d+$/i.test(rawLabel) ? rawLabel : '');
+            const finding = sanitizeText(rec.finding, 450)
+              .replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, '')
+              .trim();
+            const supportsConclusion = sanitizeText(rec.supportsConclusion, 450)
+              .replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, '')
+              .trim();
+            if (!resolvedLabel || !finding || !supportsConclusion) continue;
+            out.push({
+              ...(matchedEv?.id ? { evidenceId: matchedEv.id } : rawEvId ? { evidenceId: rawEvId } : {}),
+              artifactLabel: resolvedLabel,
+              finding,
+              supportsConclusion,
+            });
+          }
+          return out.length > 0 ? out : undefined;
+        };
+
+        const mergedEvidenceForLookup = params.candidate.evidence.map((ev) => {
+          const p = evidencePatches.find((ep) => ep.id === ev.id);
+          return p ? { ...ev, ...(p.label ? { label: p.label } : {}) } : ev;
+        });
+
         const hintsArr = sanitizeStringArray(parsed.hints, 3, 3, 600);
         const briefing = sanitizeText(parsed.briefing, 2400) || undefined;
         const objective = sanitizeText(parsed.objective, 1200) || undefined;
         const expectedAnswer = sanitizeText(parsed.expectedAnswer, 2600) || undefined;
         const explanation = sanitizeText(parsed.explanation, 2600) || undefined;
+        const incidentSummary = sanitizeText(parsed.incidentSummary, 1600) || undefined;
+        const rootCause = sanitizeText(parsed.rootCause, 1800) || undefined;
+        const supportingEvidence = parseSupportingEvidenceItems(
+          parsed.supportingEvidence,
+          mergedEvidenceForLookup
+        );
         const acceptableAlternativeAnswers =
           sanitizeStringArray(parsed.acceptableAlternativeAnswers, 1, 6, 400) ?? undefined;
         const evaluationCriteria =
           sanitizeStringArray(parsed.evaluationCriteria, 2, 6, 450) ?? undefined;
         const rubric = parseRubricCategories(parsed.rubric);
-        const stepByStepExplanation =
-          sanitizeStringArray(parsed.stepByStepExplanation, 1, 6, 650) ?? undefined;
+        const stepByStepExplanation = parseCleanList(parsed.stepByStepExplanation, 8, 650);
+        const containmentSteps = parseCleanList(parsed.containmentSteps, 6, 450);
+        const remediationSteps = parseCleanList(parsed.remediationSteps, 6, 450);
+        const recoverySteps = Array.isArray(parsed.recoverySteps)
+          ? (sanitizeStringArray(parsed.recoverySteps, 0, 6, 450) ?? []).map(stripLeadNum).filter(Boolean)
+          : undefined;
+        const verificationSteps = parseCleanList(parsed.verificationSteps, 6, 450);
+        const keyTakeaways = parseCleanList(parsed.keyTakeaways, 6, 450);
         const keyEvidenceSupportingSolution =
           sanitizeStringArray(parsed.keyEvidenceSupportingSolution, 1, 6, 550) ?? undefined;
-        const defensiveRecommendations =
-          sanitizeStringArray(parsed.defensiveRecommendations, 1, 6, 450) ?? undefined;
+        const defensiveRecommendations = parseCleanList(parsed.defensiveRecommendations, 6, 450);
 
         return {
           observedTokens,
@@ -2428,7 +2808,15 @@ export function createGeminiGateway(
             ...(evaluationCriteria ? { evaluationCriteria } : {}),
             ...(rubric ? { rubric } : {}),
             ...(explanation ? { explanation } : {}),
+            ...(incidentSummary ? { incidentSummary } : {}),
+            ...(rootCause ? { rootCause } : {}),
+            ...(supportingEvidence ? { supportingEvidence } : {}),
             ...(stepByStepExplanation ? { stepByStepExplanation } : {}),
+            ...(containmentSteps ? { containmentSteps } : {}),
+            ...(remediationSteps ? { remediationSteps } : {}),
+            ...(recoverySteps !== undefined ? { recoverySteps } : {}),
+            ...(verificationSteps ? { verificationSteps } : {}),
+            ...(keyTakeaways ? { keyTakeaways } : {}),
             ...(keyEvidenceSupportingSolution ? { keyEvidenceSupportingSolution } : {}),
             ...(defensiveRecommendations ? { defensiveRecommendations } : {}),
             tokensUsed: observedTokens,
@@ -2443,7 +2831,28 @@ export function createGeminiGateway(
       return modelHealth.getStatusSnapshot();
     },
 
-    async generateScenario({ difficulty, domain, avoidTitles }) {
+    async generateScenario({
+      difficulty,
+      domain,
+      avoidTitles,
+      fallbackRecoveryAvailable,
+      deadlineMs,
+      onProgress,
+      abortSignal,
+    }) {
+      const generationStartMs = Date.now();
+      const effectiveDeadlineMs = Math.max(
+        500,
+        Math.floor(deadlineMs ?? config.generationDeadlineMs)
+      );
+      const deadlineAt = generationStartMs + effectiveDeadlineMs;
+      const deadlineController = new AbortController();
+      let deadlineExceededFlag = false;
+      const deadlineTimer = setTimeout(() => {
+        deadlineExceededFlag = true;
+        deadlineController.abort();
+      }, effectiveDeadlineMs);
+
       const spec = DIFFICULTY_STANDARDS[difficulty] ?? DIFFICULTY_STANDARDS.Medium;
       const generateModel = config.geminiModelGenerate;
       const maxQcAttempts = Math.max(1, Math.min(3, config.maxScenarioQcAttempts));
@@ -2452,6 +2861,157 @@ export function createGeminiGateway(
       let correctiveFeedback: string[] = [];
       let totalTokensUsed = 0;
       let lastBlockingIssues: QualityIssue[] = [];
+      let totalCorrectionRoundsUsed = 0;
+      let redesignAttempts = 0;
+      let blindSolveReusedCount = 0;
+      const stageTraces: GenerationStageTrace[] = [];
+
+      const buildProfile = (
+        passed: boolean,
+        qualityGateRejected: boolean
+      ): GenerationPerformanceProfile => {
+        const stageDurationsMs: Record<string, number> = {};
+        let apiCalls = 0;
+        let totalPromptTokens = 0;
+        let totalCandidateTokens = 0;
+        let retries = 0;
+        let modelFallbacks = 0;
+        for (const trace of stageTraces) {
+          stageDurationsMs[trace.stage] = (stageDurationsMs[trace.stage] ?? 0) + trace.durationMs;
+          apiCalls += trace.apiCalls;
+          totalPromptTokens += trace.promptTokens;
+          totalCandidateTokens += trace.candidateTokens;
+          retries += trace.retries;
+          modelFallbacks += trace.modelFallbacks;
+        }
+        return {
+          difficulty,
+          requestedDomain: domain ?? null,
+          totalDurationMs: Math.max(0, Date.now() - generationStartMs),
+          deadlineMs: effectiveDeadlineMs,
+          deadlineExceeded: deadlineExceededFlag,
+          apiCalls,
+          totalPromptTokens,
+          totalCandidateTokens,
+          totalTokens: totalTokensUsed,
+          retries,
+          modelFallbacks,
+          correctionRoundsUsed: totalCorrectionRoundsUsed,
+          redesignAttempts,
+          blindSolveReusedCount,
+          qualityGateRejected,
+          passed,
+          stageDurationsMs,
+          stages: [...stageTraces],
+        };
+      };
+
+      const makeDeadlineError = (stageLabel: string): GenerationDeadlineExceededError => {
+        deadlineExceededFlag = true;
+        return new GenerationDeadlineExceededError({
+          deadlineMs: effectiveDeadlineMs,
+          elapsedMs: Math.max(0, Date.now() - generationStartMs),
+          lastStage: stageLabel,
+          performanceProfile: buildProfile(false, false),
+        });
+      };
+
+      const checkDeadline = (stageLabel: string, minRemainingMs = 25): void => {
+        if (deadlineController.signal.aborted || deadlineAt - Date.now() <= minRemainingMs) {
+          throw makeDeadlineError(stageLabel);
+        }
+      };
+
+      const emitProgress = (
+        stage: GenerationProgressStage,
+        label: string,
+        detail: string,
+        attempt?: number,
+        correctionRound?: number
+      ): void => {
+        try {
+          onProgress?.({
+            stage,
+            label,
+            detail,
+            elapsedMs: Math.max(0, Date.now() - generationStartMs),
+            ...(attempt !== undefined ? { attempt } : {}),
+            ...(correctionRound !== undefined ? { correctionRound } : {}),
+          });
+        } catch {
+          // Never allow progress listener errors to break generation
+        }
+      };
+
+      const executeTracedAiStage = async <T>(
+        stage: GenerationStageName,
+        qcAttempt: number,
+        correctionRound: number,
+        runner: (execOpts: StageExecutionOptions) => Promise<T>
+      ): Promise<T> => {
+        const startedAt = new Date().toISOString();
+        const startMs = Date.now();
+        let captured: RunWithRetryTelemetry = {
+          model: null,
+          promptTokens: 0,
+          candidateTokens: 0,
+          totalTokens: 0,
+          apiCalls: 0,
+          retries: 0,
+          modelFallbacks: 0,
+        };
+        try {
+          const result = await runner({
+            deadlineAt,
+            deadlineSignal: deadlineController.signal,
+            deadlineErrorFactory: () => makeDeadlineError(stage),
+            externalSignal: abortSignal,
+            onTelemetry: (t) => {
+              captured = t;
+            },
+          });
+          stageTraces.push({
+            stage,
+            startedAt,
+            durationMs: Math.max(0, Date.now() - startMs),
+            model: captured.model,
+            promptTokens: captured.promptTokens,
+            candidateTokens: captured.candidateTokens,
+            totalTokens: captured.totalTokens,
+            apiCalls: captured.apiCalls,
+            retries: captured.retries,
+            modelFallbacks: captured.modelFallbacks,
+            ok: true,
+            qcAttempt,
+            correctionRound,
+          });
+          return result;
+        } catch (err) {
+          stageTraces.push({
+            stage,
+            startedAt,
+            durationMs: Math.max(0, Date.now() - startMs),
+            model: captured.model,
+            promptTokens: captured.promptTokens,
+            candidateTokens: captured.candidateTokens,
+            totalTokens: captured.totalTokens,
+            apiCalls: captured.apiCalls,
+            retries: captured.retries,
+            modelFallbacks: captured.modelFallbacks,
+            ok: false,
+            failureReason:
+              captured.failureReason ??
+              (err instanceof GenerationDeadlineExceededError
+                ? 'generation_deadline_exceeded'
+                : err instanceof Error
+                ? err.name
+                : 'unknown_error'),
+            qcAttempt,
+            correctionRound,
+          });
+          throw err;
+        }
+      };
 
       const effectiveReserveTokens =
         difficulty === 'Easy'
@@ -2461,6 +3021,7 @@ export function createGeminiGateway(
       const generateCandidateFromPrompt = async (params: {
         prompt: string;
         incidentId: string;
+        execOpts?: StageExecutionOptions;
       }): Promise<GeneratedScenarioData> => {
         const promptEstimateTokens = Math.max(
           config.geminiFailureTokenFloor,
@@ -2475,18 +3036,26 @@ export function createGeminiGateway(
           candidateModels: generateModels,
           reserveTokens: effectiveReserveTokens,
           promptEstimateTokens,
+          deadlineAt: params.execOpts?.deadlineAt,
+          deadlineSignal: params.execOpts?.deadlineSignal,
+          deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
+          externalSignal: params.execOpts?.externalSignal,
+          onTelemetry: params.execOpts?.onTelemetry,
           fn: async (abortSignal, reportObservedTokens, activeModel) => {
             const activeUseLowThinking = supportsLowThinking(activeModel);
+            const isGemini4 = /^gemini-4\b/i.test(activeModel.trim());
             const response = await invokeGenerateContent({
               model: activeModel,
               contents: [{ role: 'user', parts: [{ text: params.prompt }] }],
               config: {
                 abortSignal,
+                ...(!isGemini4 ? { temperature: 0.3 } : {}),
+                maxOutputTokens: difficulty === 'Easy' || difficulty === 'Medium' ? 5600 : 6800,
                 ...(activeUseLowThinking
                   ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
                   : {}),
                 systemInstruction:
-                  'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Always output strictly valid JSON matching the requested schema.',
+                  'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Keep each evidence artifact realistic and concise (5-12 lines per artifact, under 1800 characters each) with zero filler. Emit compact strictly valid JSON matching the requested schema with no excess whitespace or indentation.',
                 responseMimeType: 'application/json',
                 responseSchema: {
                   type: Type.OBJECT,
@@ -2580,7 +3149,42 @@ export function createGeminiGateway(
                       },
                     },
                     explanation: { type: Type.STRING },
+                    incidentSummary: { type: Type.STRING },
+                    rootCause: { type: Type.STRING },
+                    supportingEvidence: {
+                      type: Type.ARRAY,
+                      items: {
+                        type: Type.OBJECT,
+                        properties: {
+                          evidenceId: { type: Type.STRING },
+                          artifactLabel: { type: Type.STRING },
+                          finding: { type: Type.STRING },
+                          supportsConclusion: { type: Type.STRING },
+                        },
+                        required: ['artifactLabel', 'finding', 'supportsConclusion'],
+                      },
+                    },
                     stepByStepExplanation: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    containmentSteps: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    remediationSteps: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    recoverySteps: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    verificationSteps: {
+                      type: Type.ARRAY,
+                      items: { type: Type.STRING },
+                    },
+                    keyTakeaways: {
                       type: Type.ARRAY,
                       items: { type: Type.STRING },
                     },
@@ -2608,7 +3212,14 @@ export function createGeminiGateway(
                     'evaluationCriteria',
                     'rubric',
                     'explanation',
+                    'incidentSummary',
+                    'rootCause',
+                    'supportingEvidence',
                     'stepByStepExplanation',
+                    'containmentSteps',
+                    'remediationSteps',
+                    'verificationSteps',
+                    'keyTakeaways',
                     'keyEvidenceSupportingSolution',
                     'cybersecurityConcepts',
                     'defensiveRecommendations',
@@ -2692,15 +3303,80 @@ export function createGeminiGateway(
 
             const rubric = parseRubricCategories(parsed.rubric);
             const rawTopology = parseRawTopology(parsed.topology);
-            const stepByStepExplanation =
-              sanitizeStringArray(parsed.stepByStepExplanation, 1, 6, 650) ?? [explanation];
+            const stripLeadNum = (s: string) =>
+              s.replace(/^(?:\d+[.)]\s*|step\s+\d+\s*[:.\-–—]\s*)+/i, '').trim();
+            const stepByStepExplanation = (
+              sanitizeStringArray(parsed.stepByStepExplanation, 1, 8, 650) ?? [explanation]
+            )
+              .map(stripLeadNum)
+              .filter(Boolean);
             const keyEvidenceSupportingSolution =
               sanitizeStringArray(parsed.keyEvidenceSupportingSolution, 1, 6, 550) ??
               evidence.slice(0, 3).map((ev) => `${ev.label} (${ev.category})`);
             const cybersecurityConcepts =
               sanitizeStringArray(parsed.cybersecurityConcepts, 1, 6, 200) ?? [resolvedDomain];
-            const defensiveRecommendations =
-              sanitizeStringArray(parsed.defensiveRecommendations, 1, 6, 450) ?? evaluationCriteria;
+            const defensiveRecommendations = (
+              sanitizeStringArray(parsed.defensiveRecommendations, 1, 6, 450) ?? evaluationCriteria
+            )
+              .map(stripLeadNum)
+              .filter(Boolean);
+
+            const incidentSummary = sanitizeText(parsed.incidentSummary, 1600) || undefined;
+            const rootCause = sanitizeText(parsed.rootCause, 1800) || undefined;
+            const evById = new Map(evidence.map((e) => [e.id, e]));
+            const evByLabelLower = new Map(evidence.map((e) => [e.label.trim().toLowerCase(), e]));
+            const rawSupporting = Array.isArray(parsed.supportingEvidence)
+              ? parsed.supportingEvidence
+              : [];
+            const supportingEvidence: SupportingEvidenceFinding[] = rawSupporting
+              .slice(0, 8)
+              .map((item) => {
+                if (!item || typeof item !== 'object' || Array.isArray(item)) return null;
+                const rec = item as Record<string, unknown>;
+                const rawEvId = sanitizeText(rec.evidenceId, 32) || undefined;
+                const rawLabel = sanitizeText(rec.artifactLabel, 140);
+                const matchedEv =
+                  (rawEvId ? evById.get(rawEvId) : undefined) ??
+                  (rawLabel ? evByLabelLower.get(rawLabel.toLowerCase()) : undefined);
+                const resolvedLabel =
+                  matchedEv?.label || (rawLabel && !/^ev-\d+$/i.test(rawLabel) ? rawLabel : '');
+                const finding = sanitizeText(rec.finding, 450)
+                  .replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, '')
+                  .trim();
+                const supportsConclusion = sanitizeText(rec.supportsConclusion, 450)
+                  .replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, '')
+                  .trim();
+                if (!resolvedLabel || !finding || !supportsConclusion) return null;
+                return {
+                  ...(matchedEv?.id
+                    ? { evidenceId: matchedEv.id }
+                    : rawEvId
+                      ? { evidenceId: rawEvId }
+                      : {}),
+                  artifactLabel: resolvedLabel,
+                  finding,
+                  supportsConclusion,
+                } as SupportingEvidenceFinding;
+              })
+              .filter((x): x is SupportingEvidenceFinding => Boolean(x));
+
+            const containmentSteps = sanitizeStringArray(parsed.containmentSteps, 1, 6, 450)
+              ?.map(stripLeadNum)
+              .filter(Boolean);
+            const remediationSteps = sanitizeStringArray(parsed.remediationSteps, 1, 6, 450)
+              ?.map(stripLeadNum)
+              .filter(Boolean);
+            const recoverySteps = Array.isArray(parsed.recoverySteps)
+              ? (sanitizeStringArray(parsed.recoverySteps, 0, 6, 450) ?? [])
+                  .map(stripLeadNum)
+                  .filter(Boolean)
+              : undefined;
+            const verificationSteps = sanitizeStringArray(parsed.verificationSteps, 1, 6, 450)
+              ?.map(stripLeadNum)
+              .filter(Boolean);
+            const keyTakeaways = sanitizeStringArray(parsed.keyTakeaways, 1, 6, 450)
+              ?.map(stripLeadNum)
+              .filter(Boolean);
 
             return {
               observedTokens,
@@ -2723,7 +3399,15 @@ export function createGeminiGateway(
                 evaluationCriteria,
                 rubric,
                 explanation,
+                ...(incidentSummary ? { incidentSummary } : {}),
+                ...(rootCause ? { rootCause } : {}),
+                ...(supportingEvidence.length > 0 ? { supportingEvidence } : {}),
                 stepByStepExplanation,
+                ...(containmentSteps && containmentSteps.length > 0 ? { containmentSteps } : {}),
+                ...(remediationSteps && remediationSteps.length > 0 ? { remediationSteps } : {}),
+                ...(recoverySteps !== undefined ? { recoverySteps } : {}),
+                ...(verificationSteps && verificationSteps.length > 0 ? { verificationSteps } : {}),
+                ...(keyTakeaways && keyTakeaways.length > 0 ? { keyTakeaways } : {}),
                 keyEvidenceSupportingSolution,
                 cybersecurityConcepts,
                 defensiveRecommendations,
@@ -2736,6 +3420,7 @@ export function createGeminiGateway(
 
       try {
         for (let qcAttempt = 0; qcAttempt < maxQcAttempts; qcAttempt++) {
+          checkDeadline('incident_architecture');
           const scenarioSeed = crypto.randomUUID().slice(0, 8);
           const incidentId = `INC-${difficulty.slice(0, 1).toUpperCase()}-${scenarioSeed.slice(0, 6).toUpperCase()}`;
           const stagesCompleted: string[] = [];
@@ -2743,22 +3428,56 @@ export function createGeminiGateway(
 
           // STAGE 1: Canonical Scenario Design (multi-stage mode)
           if (useMultiStage) {
-            const designResult = await runStage1ScenarioDesign({
-              difficulty,
-              domain,
-              incidentId,
-              scenarioSeed,
-              avoidTitles,
-              priorDesignFeedback: correctiveFeedback.length > 0 ? correctiveFeedback : undefined,
-            });
+            emitProgress(
+              'designing_incident',
+              'Designing incident',
+              `Architecting ${difficulty.toLowerCase()} incident topology, root cause, and evidence plan.`,
+              qcAttempt + 1,
+              0
+            );
+            const designResult = await executeTracedAiStage(
+              'incident_architecture',
+              qcAttempt + 1,
+              0,
+              (execOpts) =>
+                runStage1ScenarioDesign({
+                  difficulty,
+                  domain,
+                  incidentId,
+                  scenarioSeed,
+                  avoidTitles,
+                  priorDesignFeedback:
+                    correctiveFeedback.length > 0 ? correctiveFeedback : undefined,
+                  execOpts,
+                })
+            );
             totalTokensUsed += designResult.tokensUsed;
             canonical = designResult.canonical;
             stagesCompleted.push('scenario_design');
 
+            const canonicalStartMs = Date.now();
             const canonicalIssues = validateCanonicalScenario(canonical, difficulty);
             const blockingCanonical = canonicalIssues.filter(
               (i) => i.severity === 'critical' || i.severity === 'major'
             );
+            stageTraces.push({
+              stage: 'deterministic_validation',
+              startedAt: new Date(canonicalStartMs).toISOString(),
+              durationMs: Math.max(0, Date.now() - canonicalStartMs),
+              model: null,
+              promptTokens: 0,
+              candidateTokens: 0,
+              totalTokens: 0,
+              apiCalls: 0,
+              retries: 0,
+              modelFallbacks: 0,
+              ok: blockingCanonical.length === 0,
+              ...(blockingCanonical.length > 0
+                ? { failureReason: `canonical_blocking_${blockingCanonical.length}` }
+                : {}),
+              qcAttempt: qcAttempt + 1,
+              correctionRound: 0,
+            });
             if (blockingCanonical.length > 0) {
               logger.warn('scenario_canonical_design_qc_failed', {
                 difficulty,
@@ -2769,6 +3488,32 @@ export function createGeminiGateway(
               lastBlockingIssues = blockingCanonical;
               correctiveFeedback = blockingCanonical.map((i) => `${i.description} (${i.suggestedFix})`);
               if (qcAttempt + 1 < maxQcAttempts) {
+                const minRedesignBudget = effectiveDeadlineMs >= 15_000 ? 6_000 : 100;
+                checkDeadline('full_redesign', minRedesignBudget);
+                redesignAttempts += 1;
+                stageTraces.push({
+                  stage: 'full_redesign',
+                  startedAt: new Date().toISOString(),
+                  durationMs: 0,
+                  model: null,
+                  promptTokens: 0,
+                  candidateTokens: 0,
+                  totalTokens: 0,
+                  apiCalls: 0,
+                  retries: 0,
+                  modelFallbacks: 0,
+                  ok: true,
+                  failureReason: 'canonical_design_rejected',
+                  qcAttempt: qcAttempt + 1,
+                  correctionRound: 0,
+                });
+                emitProgress(
+                  'redesigning_incident',
+                  'Redesigning incident architecture',
+                  'Initial blueprint failed consistency checks; designing a clean replacement.',
+                  qcAttempt + 2,
+                  0
+                );
                 continue;
               }
               throw new ScenarioQualityGateError(blockingCanonical);
@@ -2776,6 +3521,14 @@ export function createGeminiGateway(
           }
 
           // STAGE 2: Content Generation (derived strictly from canonical scenario when in multi-stage mode)
+          checkDeadline('evidence_generation');
+          emitProgress(
+            'generating_evidence',
+            'Generating evidence',
+            'Authoring technical logs, configs, network topology, and grading rubric.',
+            qcAttempt + 1,
+            0
+          );
           let contentPrompt: string;
           if (canonical) {
             contentPrompt = buildStage2ContentPrompt({
@@ -2812,7 +3565,7 @@ export function createGeminiGateway(
               `- Clearly frame this as a fictional enterprise, data-center, telecom, or cloud training environment with enough inline context for analysts.`,
               `- Use ONLY RFC 5737 documentation public IPs (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), RFC 1918 private IPs, RFC 6598, or link-local 169.254.0.0/16, and fictional domains (.internal, .example, .corp).`,
               `- Ensure every IPv4 address, CIDR, TCP/UDP port, ISO-8601 timestamp, and cryptographic hash length is 100% valid.`,
-              `- Emit pure, realistic multiline technical artifacts (at least 4 distinct lines per artifact separated by standard JSON \\n line breaks — one log entry, config line, or table row per line; never concatenate multiple entries on a single line).`,
+              `- Emit pure, realistic multiline technical artifacts (5-12 distinct lines per artifact separated by standard JSON \\n line breaks — one log entry, config line, or table row per line; never concatenate multiple entries on a single line).`,
               `- NEVER leak the solution, rubric, or self-incriminating labels inside raw logs or topology nodes.`,
               `- Provide 3 progressive hints, expectedAnswer, acceptableAlternativeAnswers, 3-5 evaluationCriteria, a MANDATORY structured rubric summing to 100% with valid evidenceRefs, plus explanation, stepByStepExplanation, keyEvidenceSupportingSolution, cybersecurityConcepts, and defensiveRecommendations.`,
             ]
@@ -2820,10 +3573,17 @@ export function createGeminiGateway(
               .join('\n');
           }
 
-          let candidate = await generateCandidateFromPrompt({
-            prompt: contentPrompt,
-            incidentId: canonical?.incidentId ?? incidentId,
-          });
+          let candidate = await executeTracedAiStage(
+            'evidence_generation',
+            qcAttempt + 1,
+            0,
+            (execOpts) =>
+              generateCandidateFromPrompt({
+                prompt: contentPrompt,
+                incidentId: canonical?.incidentId ?? incidentId,
+                execOpts,
+              })
+          );
           totalTokensUsed += candidate.tokensUsed;
           stagesCompleted.push('content_generation');
 
@@ -2841,9 +3601,32 @@ export function createGeminiGateway(
           // STAGE 3 & 4: Deterministic Validation -> Independent Blind Solve + Holistic Technical Review -> Bounded Targeted Correction & Revalidation
           const maxRounds = useMultiStage ? maxCorrectionRounds : 0;
           let triggerFullRedesign = false;
+          let prevBlockingIssues: QualityIssue[] | null = null;
+          let lastVerifiedBlindSolve: BlindSolveResult | null = null;
+          let lastCorrectionImpact: ReturnType<typeof classifyCorrectionImpact> | null = null;
 
           for (let correctionRound = 0; correctionRound <= maxRounds; correctionRound++) {
+            const isRevalidationRound = correctionRound > 0;
+            if (isRevalidationRound) {
+              emitProgress(
+                'revalidating_corrections',
+                'Revalidating corrections',
+                `Re-checking technical consistency and solvability after correction pass ${correctionRound}.`,
+                qcAttempt + 1,
+                correctionRound
+              );
+            } else {
+              emitProgress(
+                'validating_deterministically',
+                'Validating technical consistency',
+                'Checking IP syntax, cross-artifact references, timestamps, and rubric integrity.',
+                qcAttempt + 1,
+                0
+              );
+            }
+
             // 3.0 Deterministic Technical, Cross-Evidence, Question & Remediation Checks (0 AI calls)
+            const detStartMs = Date.now();
             const detCheck = runDeterministicQualityChecks(
               { ...candidate, difficulty },
               canonical
@@ -2852,6 +3635,24 @@ export function createGeminiGateway(
             const detBlocking = detCheck.issues.filter(
               (i) => i.severity === 'critical' || i.severity === 'major'
             );
+            stageTraces.push({
+              stage: isRevalidationRound ? 'revalidation' : 'deterministic_validation',
+              startedAt: new Date(detStartMs).toISOString(),
+              durationMs: Math.max(0, Date.now() - detStartMs),
+              model: null,
+              promptTokens: 0,
+              candidateTokens: 0,
+              totalTokens: 0,
+              apiCalls: 0,
+              retries: 0,
+              modelFallbacks: 0,
+              ok: detBlocking.length === 0,
+              ...(detBlocking.length > 0
+                ? { failureReason: `deterministic_blocking_${detBlocking.length}` }
+                : {}),
+              qcAttempt: qcAttempt + 1,
+              correctionRound,
+            });
 
             if (!stagesCompleted.includes('deterministic_validation')) {
               stagesCompleted.push('deterministic_validation');
@@ -2859,24 +3660,70 @@ export function createGeminiGateway(
 
             // If deterministic checks already found blocking issues, save AI review tokens by going straight to targeted correction
             if (detBlocking.length > 0) {
-              logger.warn('scenario_deterministic_qc_failed', {
+              lastBlockingIssues = detBlocking;
+
+              const stagnated =
+                isRevalidationRound &&
+                prevBlockingIssues !== null &&
+                isCorrectionStagnated(prevBlockingIssues, detBlocking);
+              const willAutoCorrect = !stagnated && useMultiStage && correctionRound < maxRounds;
+
+              const detLogPayload = {
                 difficulty,
                 qcAttempt: qcAttempt + 1,
                 correctionRound,
                 criticalCount: detBlocking.filter((i) => i.severity === 'critical').length,
                 majorCount: detBlocking.filter((i) => i.severity === 'major').length,
                 errors: detBlocking.slice(0, 4).map((i) => i.description),
-              });
-              lastBlockingIssues = detBlocking;
+              };
+              if (willAutoCorrect) {
+                logger.info('scenario_deterministic_qc_retry', detLogPayload);
+              } else {
+                logger.warn('scenario_deterministic_qc_failed', detLogPayload);
+              }
 
-              if (useMultiStage && correctionRound < maxRounds) {
-                const patch = await runStage4TargetedCorrection({
-                  candidate,
+              if (stagnated) {
+                logger.warn('scenario_correction_stagnated', {
                   difficulty,
-                  blockingIssues: detBlocking,
-                  canonical,
+                  qcAttempt: qcAttempt + 1,
+                  correctionRound,
+                  phase: 'deterministic',
+                  issueCount: detBlocking.length,
                 });
+                correctiveFeedback = detBlocking.map((i) => `${i.description} (${i.suggestedFix})`);
+                triggerFullRedesign = true;
+                break;
+              }
+              prevBlockingIssues = detBlocking;
+
+              if (willAutoCorrect) {
+                checkDeadline('targeted_correction');
+                emitProgress(
+                  'correcting_inconsistencies',
+                  'Correcting inconsistencies',
+                  `Patching ${detBlocking.length} consistency defect${detBlocking.length === 1 ? '' : 's'} detected during validation.`,
+                  qcAttempt + 1,
+                  correctionRound + 1
+                );
+                const patch = await executeTracedAiStage(
+                  'targeted_correction',
+                  qcAttempt + 1,
+                  correctionRound + 1,
+                  (execOpts) =>
+                    runStage4TargetedCorrection({
+                      candidate,
+                      difficulty,
+                      blockingIssues: detBlocking,
+                      canonical,
+                      execOpts,
+                    })
+                );
                 totalTokensUsed += patch.tokensUsed;
+                totalCorrectionRoundsUsed += 1;
+                lastCorrectionImpact = classifyCorrectionImpact(detBlocking, patch);
+                if (lastCorrectionImpact.requiresFullBlindSolve) {
+                  lastVerifiedBlindSolve = null;
+                }
                 candidate = mergeTargetedCorrectionPatch(candidate, patch, spec.maxArtifacts);
                 stagesCompleted.push(`targeted_correction_${correctionRound + 1}`);
                 continue;
@@ -2893,23 +3740,74 @@ export function createGeminiGateway(
 
             if (shouldRunAiReview(difficulty)) {
               try {
-                blindSolve = await runStage3ABlindSolve(candidate, difficulty);
-                totalTokensUsed += blindSolve.tokensUsed;
-                if (!stagesCompleted.includes('independent_blind_solve')) {
-                  stagesCompleted.push('independent_blind_solve');
+                const canReuseBlindSolve =
+                  isRevalidationRound &&
+                  lastVerifiedBlindSolve !== null &&
+                  lastCorrectionImpact !== null &&
+                  !lastCorrectionImpact.requiresFullBlindSolve &&
+                  lastVerifiedBlindSolve.solvableFromEvidenceAlone &&
+                  lastVerifiedBlindSolve.confidence === 'high';
+
+                if (canReuseBlindSolve && lastVerifiedBlindSolve) {
+                  blindSolve = lastVerifiedBlindSolve;
+                  blindSolveReusedCount += 1;
+                } else {
+                  checkDeadline('independent_blind_solve');
+                  emitProgress(
+                    'solving_independently',
+                    'Independently solving challenge',
+                    'Verifying the incident is cleanly solvable from player-visible evidence alone.',
+                    qcAttempt + 1,
+                    correctionRound
+                  );
+                  blindSolve = await executeTracedAiStage(
+                    'independent_blind_solve',
+                    qcAttempt + 1,
+                    correctionRound,
+                    (execOpts) => runStage3ABlindSolve(candidate, difficulty, execOpts)
+                  );
+                  totalTokensUsed += blindSolve.tokensUsed;
+                  if (!stagesCompleted.includes('independent_blind_solve')) {
+                    stagesCompleted.push('independent_blind_solve');
+                  }
+                  lastVerifiedBlindSolve =
+                    blindSolve.solvableFromEvidenceAlone && blindSolve.confidence === 'high'
+                      ? blindSolve
+                      : null;
                 }
 
-                technicalReview = await runStage3BTechnicalReview(
-                  candidate,
-                  difficulty,
-                  blindSolve,
-                  canonical
+                checkDeadline('holistic_technical_review');
+                emitProgress(
+                  'reviewing_accuracy',
+                  'Reviewing technical accuracy',
+                  'Auditing cross-artifact consistency, remediation safety, and rubric fairness.',
+                  qcAttempt + 1,
+                  correctionRound
+                );
+                technicalReview = await executeTracedAiStage(
+                  'holistic_technical_review',
+                  qcAttempt + 1,
+                  correctionRound,
+                  (execOpts) =>
+                    runStage3BTechnicalReview(
+                      candidate,
+                      difficulty,
+                      blindSolve!,
+                      canonical,
+                      execOpts
+                    )
                 );
                 totalTokensUsed += technicalReview.tokensUsed;
                 if (!stagesCompleted.includes('independent_technical_review')) {
                   stagesCompleted.push('independent_technical_review');
                 }
+                if (!technicalReview.blindSolveAligned) {
+                  lastVerifiedBlindSolve = null;
+                }
               } catch (reviewErr) {
+                if (reviewErr instanceof GenerationDeadlineExceededError) {
+                  throw reviewErr;
+                }
                 const reviewDetails = classifyGeminiError(reviewErr, [config.geminiApiKey]);
                 const isModelUnavailable =
                   reviewErr instanceof AllModelsUnavailableError ||
@@ -2967,6 +3865,22 @@ export function createGeminiGateway(
                 validatedAt: new Date().toISOString(),
               };
 
+              const profile = buildProfile(true, false);
+              candidate.performanceProfile = profile;
+              metrics.recordGenerationProfile({
+                difficulty,
+                totalDurationMs: profile.totalDurationMs,
+                apiCalls: profile.apiCalls,
+                totalTokens: profile.totalTokens,
+                correctionRoundsUsed: profile.correctionRoundsUsed,
+                redesignAttempts: profile.redesignAttempts,
+                qualityGateRejected: false,
+                deadlineExceeded: false,
+                servedFromPool: false,
+                passed: true,
+                stageDurationsMs: profile.stageDurationsMs,
+              });
+
               logger.info('scenario_quality_gate_passed', {
                 difficulty,
                 pipelineMode: candidate.qualityAssurance.pipelineMode,
@@ -2976,6 +3890,11 @@ export function createGeminiGateway(
                 confidenceLevel: candidate.qualityAssurance.confidenceLevel,
                 minorIssueCount: verdict.minorCount,
                 totalTokensUsed,
+                totalDurationMs: profile.totalDurationMs,
+                apiCalls: profile.apiCalls,
+                retries: profile.retries,
+                modelFallbacks: profile.modelFallbacks,
+                stageDurationsMs: profile.stageDurationsMs,
               });
 
               metrics.geminiGenerateSuccess += 1;
@@ -2984,7 +3903,17 @@ export function createGeminiGateway(
 
             // Quality gate blocked release — log structured telemetry and run targeted correction or redesign
             lastBlockingIssues = verdict.blockingIssues;
-            logger.warn('scenario_quality_gate_blocked', {
+            const reviewStagnated =
+              isRevalidationRound &&
+              prevBlockingIssues !== null &&
+              isCorrectionStagnated(prevBlockingIssues, verdict.blockingIssues);
+            const willAutoCorrectReview =
+              !verdict.needsFullRedesign &&
+              !reviewStagnated &&
+              useMultiStage &&
+              correctionRound < maxRounds;
+
+            const gateLogPayload = {
               difficulty,
               qcAttempt: qcAttempt + 1,
               correctionRound,
@@ -2993,7 +3922,12 @@ export function createGeminiGateway(
               minorCount: verdict.minorCount,
               needsFullRedesign: verdict.needsFullRedesign,
               criteriaBlocked: Array.from(new Set(verdict.blockingIssues.map((i) => i.criterion))),
-            });
+            };
+            if (willAutoCorrectReview) {
+              logger.info('scenario_quality_gate_retry', gateLogPayload);
+            } else {
+              logger.warn('scenario_quality_gate_blocked', gateLogPayload);
+            }
 
             if (verdict.needsFullRedesign) {
               correctiveFeedback = verdict.blockingIssues.map(
@@ -3003,15 +3937,51 @@ export function createGeminiGateway(
               break;
             }
 
-            if (useMultiStage && correctionRound < maxRounds) {
-              const patch = await runStage4TargetedCorrection({
-                candidate,
+            if (reviewStagnated) {
+              logger.warn('scenario_correction_stagnated', {
                 difficulty,
-                blockingIssues: verdict.blockingIssues,
-                canonical,
-                discoveredValidAlternatives: technicalReview?.discoveredValidAlternatives,
+                qcAttempt: qcAttempt + 1,
+                correctionRound,
+                phase: 'holistic_review',
+                issueCount: verdict.blockingIssues.length,
               });
+              correctiveFeedback = verdict.blockingIssues.map(
+                (i) => `[${i.severity.toUpperCase()} ${i.criterion}] ${i.description} -> ${i.suggestedFix}`
+              );
+              triggerFullRedesign = true;
+              break;
+            }
+            prevBlockingIssues = verdict.blockingIssues;
+
+            if (willAutoCorrectReview) {
+              checkDeadline('targeted_correction');
+              emitProgress(
+                'correcting_inconsistencies',
+                'Correcting inconsistencies',
+                `Applying targeted QA fixes for ${verdict.blockingIssues.length} review finding${verdict.blockingIssues.length === 1 ? '' : 's'}.`,
+                qcAttempt + 1,
+                correctionRound + 1
+              );
+              const patch = await executeTracedAiStage(
+                'targeted_correction',
+                qcAttempt + 1,
+                correctionRound + 1,
+                (execOpts) =>
+                  runStage4TargetedCorrection({
+                    candidate,
+                    difficulty,
+                    blockingIssues: verdict.blockingIssues,
+                    canonical,
+                    discoveredValidAlternatives: technicalReview?.discoveredValidAlternatives,
+                    execOpts,
+                  })
+              );
               totalTokensUsed += patch.tokensUsed;
+              totalCorrectionRoundsUsed += 1;
+              lastCorrectionImpact = classifyCorrectionImpact(verdict.blockingIssues, patch);
+              if (lastCorrectionImpact.requiresFullBlindSolve) {
+                lastVerifiedBlindSolve = null;
+              }
               candidate = mergeTargetedCorrectionPatch(candidate, patch, spec.maxArtifacts);
               stagesCompleted.push(`targeted_correction_${correctionRound + 1}`);
               continue;
@@ -3025,6 +3995,32 @@ export function createGeminiGateway(
           }
 
           if (triggerFullRedesign && qcAttempt + 1 < maxQcAttempts) {
+            const minRedesignBudget = effectiveDeadlineMs >= 15_000 ? 6_000 : 100;
+            checkDeadline('full_redesign', minRedesignBudget);
+            redesignAttempts += 1;
+            stageTraces.push({
+              stage: 'full_redesign',
+              startedAt: new Date().toISOString(),
+              durationMs: 0,
+              model: null,
+              promptTokens: 0,
+              candidateTokens: 0,
+              totalTokens: 0,
+              apiCalls: 0,
+              retries: 0,
+              modelFallbacks: 0,
+              ok: true,
+              failureReason: 'quality_gate_triggered_redesign',
+              qcAttempt: qcAttempt + 1,
+              correctionRound: 0,
+            });
+            emitProgress(
+              'redesigning_incident',
+              'Redesigning incident architecture',
+              'Starting a clean scenario redesign to meet quality standards.',
+              qcAttempt + 2,
+              0
+            );
             continue;
           }
 
@@ -3040,8 +4036,34 @@ export function createGeminiGateway(
         );
       } catch (err) {
         metrics.geminiGenerateFailure += 1;
+        const isDeadline = err instanceof GenerationDeadlineExceededError;
+        const isQualityReject = err instanceof ScenarioQualityGateError;
+        const profile =
+          (isDeadline ? err.performanceProfile : undefined) ??
+          buildProfile(false, isQualityReject);
+        metrics.recordGenerationProfile({
+          difficulty,
+          totalDurationMs: profile.totalDurationMs,
+          apiCalls: profile.apiCalls,
+          totalTokens: profile.totalTokens,
+          correctionRoundsUsed: profile.correctionRoundsUsed,
+          redesignAttempts: profile.redesignAttempts,
+          qualityGateRejected: isQualityReject,
+          deadlineExceeded: isDeadline,
+          servedFromPool: false,
+          passed: false,
+          stageDurationsMs: profile.stageDurationsMs,
+        });
+
         const details = classifyGeminiError(err, [config.geminiApiKey]);
-        logger.error('gemini_generate_failed', {
+        const isRecoverableWithFallback =
+          Boolean(fallbackRecoveryAvailable) &&
+          (isDeadline ||
+            details.category === 'provider_daily_quota' ||
+            details.category === 'provider_rpm_limit' ||
+            details.category === 'provider_token_limit' ||
+            (details.category === 'service_outage' && !details.isTimeout));
+        const logPayload = {
           model: generateModel,
           difficulty,
           requestedDomain: domain ?? null,
@@ -3055,12 +4077,24 @@ export function createGeminiGateway(
           quotaLimit: details.quotaLimit ?? null,
           retryAfterSeconds: details.retryAfterSeconds ?? null,
           retryable: details.retryable,
+          fallbackRecoveryAvailable: Boolean(fallbackRecoveryAvailable),
+          totalDurationMs: profile.totalDurationMs,
+          apiCalls: profile.apiCalls,
+          totalTokens: profile.totalTokens,
+          stageDurationsMs: profile.stageDurationsMs,
           error: redactSensitiveData(
             err instanceof Error ? err.message : 'Unknown error',
             [config.geminiApiKey]
           ).slice(0, 400),
-        });
+        };
+        if (isRecoverableWithFallback) {
+          logger.warn('gemini_generate_degraded', logPayload);
+        } else {
+          logger.error('gemini_generate_failed', logPayload);
+        }
         throw err;
+      } finally {
+        clearTimeout(deadlineTimer);
       }
     },
 

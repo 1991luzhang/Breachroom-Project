@@ -189,8 +189,9 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     // Default fallback chain works with zero env vars
     const defaultCfg = loadServerConfig();
     expect(defaultCfg.geminiModel).toBe('gemini-4-hydrogen');
+    expect(defaultCfg.geminiModelReview).toBe('gemini-3.5-flash-lite');
     expect(defaultCfg.geminiFallbackModelsGenerate).toEqual(['gemini-3.5-flash-lite']);
-    expect(defaultCfg.geminiFallbackModelsReview).toEqual(['gemini-3.5-flash-lite']);
+    expect(defaultCfg.geminiFallbackModelsReview).toEqual(['gemini-4-hydrogen']);
     expect(defaultCfg.geminiFallbackModelsEvaluate).toEqual(['gemini-3.5-flash-lite']);
 
     // Filters out unsupported/deprecated/duplicate/primary models cleanly
@@ -779,4 +780,201 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     expect(classified.allModelsUnavailable).toBe(true);
     expect(classified.attemptedModels).toEqual(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
   });
+
+  it('recovers via fallback pool on 503 service_outage without emitting ERROR logs and restores model availability after the 15s outage cooldown', async () => {
+    let nowMs = 1_700_000_000_000;
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500,
+      aiReviewMode: 'off',
+      fallbackChallengePoolEnabled: true,
+    });
+    expect(config.geminiOutageCooldownMs).toBe(15_000);
+
+    const store = new LocalAtomicStore(config);
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+    const errorSpy = vi.spyOn(logger, 'error');
+    const warnSpy = vi.spyOn(logger, 'warn');
+
+    const sdkCalls: string[] = [];
+    const sdkMock = vi.fn(async (params: { model: string }) => {
+      sdkCalls.push(params.model);
+      throw makeServiceUnavailableError(params.model);
+    });
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      sdkMock as unknown as Parameters<typeof createGeminiGateway>[3],
+      undefined,
+      { nowFn: () => nowMs }
+    );
+
+    const { app } = await createApp({
+      config,
+      store,
+      logger,
+      metrics,
+      gemini: gateway,
+      enableFrontendMiddleware: false,
+    });
+
+    const res = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({ difficulty: 'Easy' });
+
+    expect(res.status).toBe(200);
+    expect(res.body.servedFromFallbackPool).toBe(true);
+    // Primary fails over once, final fallback attempts 4 bounded retries before cooling down
+    expect(sdkCalls).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+    ]);
+    // Gracefully recovered fallback responses must NOT emit ERROR severity logs
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      'gemini_generate_degraded',
+      expect.objectContaining({
+        category: 'service_outage',
+        fallbackRecoveryAvailable: true,
+      })
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      'dynamic_generate_fallback_served',
+      expect.objectContaining({
+        category: 'service_outage',
+      })
+    );
+
+    // Models recover automatically after the 15s outage cooldown
+    expect(gateway.getModelHealthSnapshot?.()['gemini-4-hydrogen']?.available).toBe(false);
+    expect(gateway.getModelHealthSnapshot?.()['gemini-3.5-flash-lite']?.available).toBe(false);
+    nowMs += 16_000;
+    expect(gateway.getModelHealthSnapshot?.()['gemini-4-hydrogen']).toBeUndefined();
+    expect(gateway.getModelHealthSnapshot?.()['gemini-3.5-flash-lite']).toBeUndefined();
+  });
+
+  it('fails over immediately to the fallback model on primary timeout and gracefully degrades to fallback pool if all models time out', async () => {
+    let nowMs = 1_700_000_000_000;
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 60,
+      aiReviewMode: 'off',
+      maxScenarioQcAttempts: 1,
+      fallbackChallengePoolEnabled: true,
+    });
+    const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+
+    // Case 1: primary stalls past timeout -> immediate failover to healthy fallback succeeds with live scenario
+    const calls1: string[] = [];
+    const gateway1 = createGeminiGateway(
+      config,
+      new StructuredLogger(true),
+      new MetricsRegistry(),
+      vi.fn(async (params: { model: string }) => {
+        calls1.push(params.model);
+        if (params.model === 'gemini-4-hydrogen') {
+          await new Promise((resolve) => setTimeout(resolve, 160));
+        }
+        return {
+          text: JSON.stringify(easyRef),
+          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 160 },
+        };
+      }) as unknown as Parameters<typeof createGeminiGateway>[3],
+      undefined,
+      { nowFn: () => nowMs }
+    );
+
+    const recovered = await gateway1.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
+    expect(recovered.title).toBe(easyRef.title);
+    expect(calls1).toEqual(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
+
+    // Case 2: both primary and fallback time out -> degrades cleanly to Offline Practice Challenge without ERROR logs
+    const store = new LocalAtomicStore(config);
+    const logger = new StructuredLogger(true);
+    const errorSpy = vi.spyOn(logger, 'error');
+    const calls2: string[] = [];
+    const gateway2 = createGeminiGateway(
+      config,
+      logger,
+      new MetricsRegistry(),
+      vi.fn(async (params: { model: string }) => {
+        calls2.push(params.model);
+        await new Promise((resolve) => setTimeout(resolve, 160));
+        return { text: '{}' };
+      }) as unknown as Parameters<typeof createGeminiGateway>[3],
+      undefined,
+      { nowFn: () => nowMs }
+    );
+
+    const { app } = await createApp({
+      config,
+      store,
+      logger,
+      metrics: new MetricsRegistry(),
+      gemini: gateway2,
+      enableFrontendMiddleware: false,
+    });
+
+    const res = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({ difficulty: 'Easy', domain: 'VLAN and VRF Segmentation' });
+    expect(res.status).toBe(200);
+    expect(res.body.servedFromFallbackPool).toBe(true);
+    expect(calls2).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+      'gemini-3.5-flash-lite',
+    ]);
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('routes StructuredLogger WARN telemetry to stdout (console.log) instead of stderr while keeping ERROR on console.error', () => {
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const liveLogger = new StructuredLogger(false);
+      liveLogger.warn('gemini_generate_degraded', {
+        category: 'service_outage',
+        fallbackRecoveryAvailable: true,
+      });
+
+      expect(warnSpy).not.toHaveBeenCalled();
+      expect(errSpy).not.toHaveBeenCalled();
+      expect(logSpy).toHaveBeenCalledTimes(1);
+      const parsedWarn = JSON.parse(String(logSpy.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(parsedWarn.severity).toBe('WARN');
+      expect(parsedWarn.event).toBe('gemini_generate_degraded');
+      expect(parsedWarn.fallbackRecoveryAvailable).toBe(true);
+
+      liveLogger.error('gemini_generate_failed', { category: 'auth_error' });
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const parsedErr = JSON.parse(String(errSpy.mock.calls[0]?.[0])) as Record<string, unknown>;
+      expect(parsedErr.severity).toBe('ERROR');
+      expect(parsedErr.event).toBe('gemini_generate_failed');
+    } finally {
+      logSpy.mockRestore();
+      warnSpy.mockRestore();
+      errSpy.mockRestore();
+    }
+  });
 });
+
+

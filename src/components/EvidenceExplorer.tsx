@@ -6,6 +6,7 @@ import {
   Bookmark,
   Bot,
   Check,
+  ChevronDown,
   Code2,
   Copy,
   FileText,
@@ -13,8 +14,10 @@ import {
   LayoutList,
   Maximize2,
   Minimize2,
+  MoreHorizontal,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Table as TableIcon,
   WrapText,
   X,
@@ -109,12 +112,34 @@ export function EvidenceExplorer({
   const [sortOrder, setSortOrder] = useState<SortOrder>('original');
 
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
+  const [showMobileArtifacts, setShowMobileArtifacts] = useState(false);
+  const [showArtifactMenu, setShowArtifactMenu] = useState(false);
   const [citationHighlight, setCitationHighlight] = useState<{
     artifactId: string;
     lineNumber: number;
   } | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const savedScrollPositions = useRef<Record<string, number>>({});
+  const artifactMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showArtifactMenu) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (artifactMenuRef.current && !artifactMenuRef.current.contains(event.target as Node)) {
+        setShowArtifactMenu(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowArtifactMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [showArtifactMenu]);
 
   const visibleArtifacts = useMemo(() => {
     if (!showBookmarkedOnly) return evidence;
@@ -417,22 +442,25 @@ export function EvidenceExplorer({
     [activeArtifact, onAskGeminiAboutEvidence, rawLines]
   );
 
-  const hasActiveFilters = Boolean(
-    searchQuery.trim() ||
-      showMarkedOnly ||
-      hostnameFilter ||
-      severityFilter ||
-      facilityFilter ||
-      protocolFilter ||
-      actionFilter ||
-      hostEndpointFilter ||
-      sortOrder !== 'original'
-  );
+  const activeDrawerFilterCount = [
+    showMarkedOnly,
+    showBookmarkedOnly,
+    Boolean(hostnameFilter),
+    Boolean(severityFilter),
+    Boolean(facilityFilter),
+    Boolean(protocolFilter),
+    Boolean(actionFilter),
+    Boolean(hostEndpointFilter),
+    sortOrder !== 'original',
+  ].filter(Boolean).length;
+
+  const hasActiveFilters = Boolean(searchQuery.trim() || activeDrawerFilterCount > 0);
 
   const handleResetFilters = () => {
     soundFX.click();
     setSearchQuery('');
     setShowMarkedOnly(false);
+    setShowBookmarkedOnly(false);
     setHostnameFilter('');
     setSeverityFilter('');
     setFacilityFilter('');
@@ -445,7 +473,7 @@ export function EvidenceExplorer({
 
   if (evidence.length === 0) {
     return (
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-6 text-sm text-slate-400">
+      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-6 text-sm text-slate-400">
         No forensic artifacts available for this scenario.
       </div>
     );
@@ -480,7 +508,7 @@ export function EvidenceExplorer({
       case 'config':
         return `${parsedEvidence.sections.length} sections · ${rawLines.length} lines`;
       case 'json':
-        return `${rawLines.length} raw lines`;
+        return `${rawLines.length} lines`;
       case 'yaml':
         return `${rawLines.length} lines`;
       case 'raw':
@@ -490,16 +518,72 @@ export function EvidenceExplorer({
 
   const formatLabel = parsedEvidence ? getFormatDisplayLabel(parsedEvidence) : 'Plain Text';
   const isActiveBookmarked = activeArtifact ? bookmarkedIds.includes(activeArtifact.id) : false;
+  const activeArtifactIndex = activeArtifact
+    ? Math.max(0, evidence.findIndex((item) => item.id === activeArtifact.id))
+    : 0;
+  const showDesktopRail = evidence.length > 1;
 
   const explorerShellClass = isFullscreen
     ? 'fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-hidden'
-    : 'bg-slate-900/95 border border-slate-800 rounded-xl overflow-hidden flex flex-col';
+    : 'bg-slate-900/70 border border-slate-800/90 rounded-xl overflow-hidden flex flex-col';
 
   const viewerMaxHeightClass = isFullscreen
     ? 'flex-1 min-h-0'
     : expanded
-      ? 'max-h-[680px]'
-      : 'max-h-[540px]';
+      ? 'max-h-[74vh] min-h-[380px]'
+      : 'max-h-[62vh] min-h-[320px]';
+
+  const renderArtifactItem = (item: DynamicEvidenceItem, closeDrawerOnSelect: boolean) => {
+    const isSelected = activeArtifact?.id === item.id;
+    const isBookmarked = bookmarkedIds.includes(item.id);
+    const flaggedCount = (markedLines[item.id] ?? []).length;
+
+    return (
+      <button
+        key={item.id}
+        type="button"
+        role="tab"
+        aria-selected={isSelected}
+        onClick={() => {
+          soundFX.click();
+          onSelectArtifact(item.id);
+          if (closeDrawerOnSelect) {
+            setShowMobileArtifacts(false);
+          }
+        }}
+        className={`w-full text-left px-3 py-2.5 min-h-[44px] rounded-lg transition-colors flex items-start justify-between gap-2 ${
+          isSelected
+            ? 'bg-sky-500/15 text-slate-50 ring-1 ring-inset ring-sky-500/40'
+            : 'text-slate-300 hover:bg-slate-800/60 hover:text-slate-100'
+        }`}
+      >
+        <div className="min-w-0 space-y-0.5">
+          <div className="flex items-center gap-1.5">
+            <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className="text-xs font-semibold truncate">{item.label}</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-400">
+            <span className="truncate">{item.category}</span>
+            {item.sourceDevice && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="truncate text-slate-300">{item.sourceDevice}</span>
+              </>
+            )}
+            {flaggedCount > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-amber-300 tabular-nums">{flaggedCount} marked</span>
+              </>
+            )}
+          </div>
+        </div>
+        {isBookmarked && (
+          <Bookmark className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0 mt-0.5" />
+        )}
+      </button>
+    );
+  };
 
   return (
     <section
@@ -508,42 +592,216 @@ export function EvidenceExplorer({
       aria-modal={isFullscreen ? true : undefined}
       className={explorerShellClass}
     >
-      {/* Top Explorer Header */}
-      <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-950/90 shrink-0">
-        <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-          <h2 className="text-sm font-semibold text-slate-100">Evidence Explorer</h2>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono tabular-nums text-slate-300">
-            {evidence.length} {evidence.length === 1 ? 'artifact' : 'artifacts'}
-          </span>
-          {totalMarkedAcrossAll > 0 && (
-            <>
-              <span aria-hidden="true">·</span>
-              <span className="font-mono tabular-nums text-amber-300">
-                {totalMarkedAcrossAll} marked {totalMarkedAcrossAll === 1 ? 'line' : 'lines'}
-              </span>
-            </>
-          )}
-        </div>
-
+      {/* Essential Single-Tier Toolbar */}
+      <div className="px-3 py-2.5 border-b border-slate-800/90 bg-slate-950/80 space-y-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
+          {/* Mobile Artifact Selector Trigger */}
+          {evidence.length > 1 && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setShowMobileArtifacts((v) => !v);
+                setShowSettingsDrawer(false);
+              }}
+              aria-label="Select evidence artifact"
+              aria-expanded={showMobileArtifacts}
+              className={`md:hidden inline-flex items-center justify-between gap-2 px-3 py-2 min-h-[44px] w-full text-xs font-semibold rounded-lg border transition-colors ${
+                showMobileArtifacts
+                  ? 'bg-sky-500/15 border-sky-500/50 text-sky-100'
+                  : 'bg-slate-900 border-slate-800 text-slate-100 hover:border-slate-700'
+              }`}
+            >
+              <span className="inline-flex items-center gap-2 min-w-0">
+                <FileText className="w-4 h-4 text-sky-400 shrink-0" />
+                <span className="truncate">{activeArtifact?.label ?? 'Select artifact'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-400 shrink-0">
+                <span>
+                  {activeArtifactIndex + 1}/{evidence.length}
+                </span>
+                <ChevronDown
+                  className={`w-4 h-4 transition-transform ${showMobileArtifacts ? 'rotate-180' : ''}`}
+                />
+              </span>
+            </button>
+          )}
+
+          {/* Search Input */}
+          <div className="relative flex-1 min-w-[160px]">
+            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && matchingLines.length > 0) {
+                  e.preventDefault();
+                  navigateMatch(e.shiftKey ? 'prev' : 'next');
+                }
+              }}
+              placeholder="Search evidence..."
+              aria-label="Search evidence lines"
+              className="w-full pl-8 pr-8 py-2 min-h-[44px] sm:min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-100 placeholder:text-slate-400 focus:border-sky-500"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100 p-1.5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Inline Match Navigator (only shown while searching) */}
+          {searchQuery.trim() && (
+            <div className="inline-flex items-center gap-0.5 bg-slate-900 border border-slate-800 rounded-lg px-1.5 min-h-[44px] sm:min-h-[38px] shrink-0">
+              <span className="text-[11px] font-mono text-slate-300 tabular-nums px-1.5">
+                {matchingLines.length > 0
+                  ? `${clampedMatchIndex + 1} / ${matchingLines.length} matches`
+                  : '0 matches'}
+              </span>
+              <button
+                type="button"
+                onClick={() => navigateMatch('prev')}
+                disabled={matchingLines.length === 0}
+                aria-label="Previous search match"
+                className="p-1.5 rounded text-slate-300 hover:text-white disabled:opacity-40"
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateMatch('next')}
+                disabled={matchingLines.length === 0}
+                aria-label="Next search match"
+                className="p-1.5 rounded text-slate-300 hover:text-white disabled:opacity-40"
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Filters & View Settings Drawer Button */}
           <button
             type="button"
             onClick={() => {
               soundFX.click();
-              setShowBookmarkedOnly((v) => !v);
+              setShowSettingsDrawer((v) => !v);
+              setShowMobileArtifacts(false);
             }}
-            aria-pressed={showBookmarkedOnly}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-              showBookmarkedOnly
-                ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-                : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+            aria-label="Filters and display settings"
+            aria-expanded={showSettingsDrawer}
+            title="Filters & display settings"
+            className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 text-xs font-medium rounded-lg border transition-colors shrink-0 ${
+              showSettingsDrawer || activeDrawerFilterCount > 0
+                ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
+                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
             }`}
           >
-            <Bookmark className="w-3.5 h-3.5" />
-            Bookmarked ({bookmarkedIds.length})
+            <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden sm:inline">Filters</span>
+            {activeDrawerFilterCount > 0 && (
+              <span className="font-mono text-[11px] tabular-nums text-sky-300">
+                ({activeDrawerFilterCount})
+              </span>
+            )}
           </button>
 
+          {/* Artifact Actions Overflow Menu (Bookmark, Copy, Ask Gemini) */}
+          {activeArtifact && (
+            <div ref={artifactMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setShowArtifactMenu((v) => !v);
+                }}
+                aria-label="Artifact actions"
+                aria-haspopup="menu"
+                aria-expanded={showArtifactMenu}
+                title="Artifact actions"
+                className={`inline-flex items-center justify-center p-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg border transition-colors ${
+                  showArtifactMenu || isActiveBookmarked
+                    ? 'bg-slate-800 border-slate-700 text-slate-100'
+                    : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
+
+              {showArtifactMenu && (
+                <div
+                  role="menu"
+                  aria-label="Artifact actions menu"
+                  className="absolute right-0 mt-1.5 w-52 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-30"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      soundFX.click();
+                      onToggleBookmark(activeArtifact.id);
+                      setShowArtifactMenu(false);
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    <Bookmark
+                      className={`w-3.5 h-3.5 ${isActiveBookmarked ? 'text-amber-400 fill-amber-400' : 'text-slate-400'}`}
+                    />
+                    {isActiveBookmarked ? 'Remove Bookmark' : 'Bookmark Artifact'}
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      void handleCopyText(`artifact-${activeArtifact.id}`, activeArtifact.content);
+                      setShowArtifactMenu(false);
+                    }}
+                    className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    {copiedKey === `artifact-${activeArtifact.id}` ? (
+                      <>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        Copied Raw Content
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5 text-slate-400" />
+                        Copy Artifact
+                      </>
+                    )}
+                  </button>
+                  {onAskGeminiAboutEvidence && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        soundFX.click();
+                        setShowArtifactMenu(false);
+                        onAskGeminiAboutEvidence({
+                          artifactId: activeArtifact.id,
+                          label: activeArtifact.label,
+                          category: activeArtifact.category,
+                          formatHint: activeArtifact.formatHint,
+                          excerpt: activeArtifact.content.slice(0, 1200),
+                        });
+                      }}
+                      className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-sky-300 hover:bg-slate-800 flex items-center gap-2.5 border-t border-slate-800 mt-1 pt-2.5"
+                    >
+                      <Bot className="w-3.5 h-3.5 text-sky-400" />
+                      Ask Gemini about artifact
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Optional Desktop Split/Expand toggle */}
           {onToggleExpanded && !isFullscreen && (
             <button
               type="button"
@@ -552,22 +810,14 @@ export function EvidenceExplorer({
                 onToggleExpanded();
               }}
               aria-label={expanded ? 'Collapse evidence workspace' : 'Expand evidence workspace'}
-              className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors whitespace-nowrap"
+              title={expanded ? 'Show side panel' : 'Expand evidence full width'}
+              className="hidden lg:inline-flex items-center justify-center p-2 min-h-[38px] min-w-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors shrink-0"
             >
-              {expanded ? (
-                <>
-                  <Minimize2 className="w-3.5 h-3.5" />
-                  Split View
-                </>
-              ) : (
-                <>
-                  <Maximize2 className="w-3.5 h-3.5" />
-                  Expand
-                </>
-              )}
+              {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
           )}
 
+          {/* Fullscreen Button */}
           <button
             type="button"
             onClick={() => {
@@ -575,7 +825,8 @@ export function EvidenceExplorer({
               setIsFullscreen((v) => !v);
             }}
             aria-label={isFullscreen ? 'Exit fullscreen view' : 'Open fullscreen view'}
-            className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+            title={isFullscreen ? 'Exit fullscreen (Esc)' : 'Open fullscreen view'}
+            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 text-xs font-medium rounded-lg border transition-colors shrink-0 ${
               isFullscreen
                 ? 'bg-sky-500/20 border-sky-500/60 text-sky-200 hover:bg-sky-500/30'
                 : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
@@ -584,529 +835,412 @@ export function EvidenceExplorer({
             {isFullscreen ? (
               <>
                 <Minimize2 className="w-3.5 h-3.5" />
-                Exit Fullscreen
+                <span className="hidden sm:inline">Exit</span>
               </>
             ) : (
               <>
                 <Maximize2 className="w-3.5 h-3.5" />
-                Fullscreen
+                <span className="hidden sm:inline">Fullscreen</span>
               </>
             )}
           </button>
         </div>
-      </div>
 
-      {/* Main Split: Artifact Selector + Active Viewer */}
-      <div
-        className={`grid grid-cols-1 md:grid-cols-12 min-w-0 ${
-          isFullscreen ? 'flex-1 min-h-0' : ''
-        }`}
-      >
-        {/* Artifact List */}
-        <div
-          role="tablist"
-          aria-label="Forensic artifacts"
-          className={`md:col-span-3 border-b md:border-b-0 md:border-r border-slate-800 bg-slate-950/60 p-2.5 space-y-1.5 overflow-y-auto ${
-            isFullscreen ? 'max-h-[160px] md:max-h-none md:h-full' : 'max-h-[220px] md:max-h-[680px]'
-          }`}
-        >
-          {visibleArtifacts.length === 0 ? (
-            <div className="p-4 text-center text-xs text-slate-400">
-              No bookmarked artifacts yet.
-            </div>
-          ) : (
-            visibleArtifacts.map((item) => {
-              const isSelected = activeArtifact?.id === item.id;
-              const isBookmarked = bookmarkedIds.includes(item.id);
-              const flaggedCount = (markedLines[item.id] ?? []).length;
-
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  onClick={() => {
-                    soundFX.click();
-                    onSelectArtifact(item.id);
-                  }}
-                  className={`w-full text-left px-3 py-2.5 min-h-[44px] rounded-lg border transition-colors flex items-start justify-between gap-2 ${
-                    isSelected
-                      ? 'bg-sky-500/15 border-sky-500/60 text-slate-50'
-                      : 'bg-slate-900/50 border-slate-800/80 text-slate-300 hover:bg-slate-900 hover:text-slate-100'
-                  }`}
-                >
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="flex items-center gap-1.5">
-                      <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                      <span className="text-xs font-semibold truncate">{item.label}</span>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-400">
-                      <span className="truncate">{item.category}</span>
-                      {item.sourceDevice && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="truncate text-slate-300">{item.sourceDevice}</span>
-                        </>
-                      )}
-                      {flaggedCount > 0 && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span className="text-amber-300 tabular-nums">
-                            {flaggedCount} marked
-                          </span>
-                        </>
-                      )}
-                    </div>
-                  </div>
-
-                  {isBookmarked && (
-                    <Bookmark className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0 mt-0.5" />
-                  )}
-                </button>
-              );
-            })
-          )}
-        </div>
-
-        {/* Active Artifact Detail Viewer */}
-        {activeArtifact && parsedEvidence && (
-          <div className={`md:col-span-9 flex flex-col min-w-0 ${isFullscreen ? 'min-h-0 h-full' : ''}`}>
-            {/* Artifact Metadata & View Mode Bar */}
-            <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3 bg-slate-900/60 shrink-0">
-              <div className="min-w-0 space-y-0.5">
-                <h3 className="text-sm font-semibold text-slate-100 truncate">
-                  {activeArtifact.label}
-                </h3>
-                <p className="text-xs text-slate-400 flex flex-wrap items-center gap-1.5">
-                  <span className="font-mono text-slate-300">{activeArtifact.category}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{formatLabel}</span>
-                  {activeArtifact.sourceDevice && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono text-slate-300">{activeArtifact.sourceDevice}</span>
-                    </>
-                  )}
-                  {activeArtifact.timezone && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span className="font-mono">{activeArtifact.timezone}</span>
-                    </>
-                  )}
-                  <span aria-hidden="true">·</span>
-                  <span className="font-mono tabular-nums">{rawLines.length} lines</span>
-                </p>
+        {/* Mobile Expandable Artifact Selector Panel */}
+        {showMobileArtifacts && evidence.length > 1 && (
+          <div
+            role="tablist"
+            aria-label="Forensic artifacts mobile selector"
+            className="md:hidden pt-2 border-t border-slate-800/80 space-y-1 max-h-[260px] overflow-y-auto"
+          >
+            {visibleArtifacts.length === 0 ? (
+              <div className="p-3 text-center text-xs text-slate-400">
+                No bookmarked artifacts yet.
               </div>
+            ) : (
+              visibleArtifacts.map((item) => renderArtifactItem(item, true))
+            )}
+          </div>
+        )}
 
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Formatted vs Raw View segmented control */}
-                {supportsFormatted && (
-                  <div
-                    role="group"
-                    aria-label="Evidence viewing mode"
-                    className="inline-flex items-center p-0.5 bg-slate-950 border border-slate-800 rounded-lg"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFX.click();
-                        setActiveViewMode('formatted');
-                      }}
-                      aria-pressed={activeViewMode === 'formatted'}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        activeViewMode === 'formatted'
-                          ? 'bg-sky-500/20 text-sky-200'
-                          : 'text-slate-400 hover:text-slate-100'
-                      }`}
-                    >
-                      <TableIcon className="w-3.5 h-3.5" />
-                      Formatted View
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFX.click();
-                        setActiveViewMode('raw');
-                      }}
-                      aria-pressed={activeViewMode === 'raw'}
-                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        activeViewMode === 'raw'
-                          ? 'bg-sky-500/20 text-sky-200'
-                          : 'text-slate-400 hover:text-slate-100'
-                      }`}
-                    >
-                      <Code2 className="w-3.5 h-3.5" />
-                      Raw View
-                    </button>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    onToggleBookmark(activeArtifact.id);
-                  }}
-                  aria-pressed={isActiveBookmarked}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                    isActiveBookmarked
-                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-                      : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-slate-100'
-                  }`}
+        {/* Expandable Settings & Filters Drawer */}
+        {showSettingsDrawer && activeArtifact && parsedEvidence && (
+          <div
+            aria-label="Evidence display and filter settings"
+            className="pt-2.5 border-t border-slate-800/80 space-y-3"
+          >
+            {/* Display Controls Row */}
+            <div className="flex flex-wrap items-center gap-2">
+              {supportsFormatted && (
+                <div
+                  role="group"
+                  aria-label="Evidence viewing mode"
+                  className="inline-flex items-center p-0.5 bg-slate-900 border border-slate-800 rounded-lg"
                 >
-                  <Bookmark
-                    className={`w-3.5 h-3.5 ${isActiveBookmarked ? 'fill-amber-400' : ''}`}
-                  />
-                  {isActiveBookmarked ? 'Bookmarked' : 'Bookmark'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    void handleCopyText(`artifact-${activeArtifact.id}`, activeArtifact.content);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  {copiedKey === `artifact-${activeArtifact.id}` ? (
-                    <>
-                      <Check className="w-3.5 h-3.5 text-emerald-400" />
-                      Copied
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3.5 h-3.5" />
-                      Copy Artifact
-                    </>
-                  )}
-                </button>
-
-                {onAskGeminiAboutEvidence && (
                   <button
                     type="button"
                     onClick={() => {
                       soundFX.click();
-                      onAskGeminiAboutEvidence({
-                        artifactId: activeArtifact.id,
-                        label: activeArtifact.label,
-                        category: activeArtifact.category,
-                        formatHint: activeArtifact.formatHint,
-                        excerpt: activeArtifact.content.slice(0, 1200),
-                      });
+                      setActiveViewMode('formatted');
                     }}
-                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-200 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <Bot className="w-3.5 h-3.5 text-sky-300" />
-                    Ask Gemini
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Search, Navigation & Typography Controls Bar */}
-            <div className="px-4 py-2.5 border-b border-slate-800/80 bg-slate-950/60 space-y-2 shrink-0">
-              <div className="flex flex-wrap items-center gap-2">
-                {/* Search with Prev / Next navigation */}
-                <div className="relative flex-1 min-w-[200px]">
-                  <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && matchingLines.length > 0) {
-                        e.preventDefault();
-                        navigateMatch(e.shiftKey ? 'prev' : 'next');
-                      }
-                    }}
-                    placeholder="Search lines, IPs, ports, hostnames, or indicators..."
-                    aria-label="Search evidence lines"
-                    className="w-full pl-8 pr-8 py-1.5 min-h-[38px] bg-slate-900 border border-slate-700/80 rounded-lg text-xs text-slate-100 placeholder:text-slate-400 focus:border-sky-500"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label="Clear search"
-                      className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100 p-1"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                {searchQuery.trim() && (
-                  <div className="inline-flex items-center gap-1 bg-slate-900 border border-slate-800 rounded-lg px-2 py-1 min-h-[38px]">
-                    <span className="text-xs font-mono text-slate-300 tabular-nums px-1">
-                      {matchingLines.length > 0
-                        ? `${clampedMatchIndex + 1} / ${matchingLines.length} matches`
-                        : '0 matches'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => navigateMatch('prev')}
-                      disabled={matchingLines.length === 0}
-                      aria-label="Previous search match"
-                      className="p-1 rounded text-slate-300 hover:text-white disabled:opacity-40"
-                    >
-                      <ArrowUp className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => navigateMatch('next')}
-                      disabled={matchingLines.length === 0}
-                      aria-label="Next search match"
-                      className="p-1 rounded text-slate-300 hover:text-white disabled:opacity-40"
-                    >
-                      <ArrowDown className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                )}
-
-                {/* Display controls: Font size, Wrap, Table/Cards */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <div
-                    role="group"
-                    aria-label="Evidence font size"
-                    className="inline-flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5"
-                  >
-                    {([14, 15, 16] as EvidenceFontSize[]).map((size) => (
-                      <button
-                        key={size}
-                        type="button"
-                        onClick={() => setFontSize(size)}
-                        aria-pressed={fontSize === size}
-                        aria-label={`Set font size to ${size}px`}
-                        className={`px-2 py-1 min-h-[32px] text-[11px] font-mono rounded-md transition-colors ${
-                          fontSize === size
-                            ? 'bg-slate-700 text-white'
-                            : 'text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {size}px
-                      </button>
-                    ))}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={() => setWordWrap((w) => !w)}
-                    aria-pressed={wordWrap}
-                    className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                      wordWrap
-                        ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
-                        : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                    aria-pressed={activeViewMode === 'formatted'}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      activeViewMode === 'formatted'
+                        ? 'bg-sky-500/20 text-sky-200'
+                        : 'text-slate-400 hover:text-slate-100'
                     }`}
                   >
-                    <WrapText className="w-3.5 h-3.5" />
-                    Wrap
+                    <TableIcon className="w-3.5 h-3.5" />
+                    Formatted View
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setActiveViewMode('raw');
+                    }}
+                    aria-pressed={activeViewMode === 'raw'}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                      activeViewMode === 'raw'
+                        ? 'bg-sky-500/20 text-sky-200'
+                        : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    <Code2 className="w-3.5 h-3.5" />
+                    Raw View
+                  </button>
+                </div>
+              )}
 
-                  {isTabularFormat && (
+              <div
+                role="group"
+                aria-label="Evidence font size"
+                className="inline-flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5"
+              >
+                {([14, 15, 16] as EvidenceFontSize[]).map((size) => (
+                  <button
+                    key={size}
+                    type="button"
+                    onClick={() => setFontSize(size)}
+                    aria-pressed={fontSize === size}
+                    aria-label={`Set font size to ${size}px`}
+                    className={`px-2 py-1 min-h-[34px] text-[11px] font-mono rounded-md transition-colors ${
+                      fontSize === size
+                        ? 'bg-slate-700 text-white'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {size}px
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setWordWrap((w) => !w)}
+                aria-pressed={wordWrap}
+                className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  wordWrap
+                    ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
+                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                <WrapText className="w-3.5 h-3.5" />
+                Wrap
+              </button>
+
+              {isTabularFormat && (
+                <button
+                  type="button"
+                  onClick={() => setLayoutOverride(effectiveCardMode ? 'table' : 'cards')}
+                  aria-pressed={effectiveCardMode}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    effectiveCardMode
+                      ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
+                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                  }`}
+                >
+                  <LayoutList className="w-3.5 h-3.5" />
+                  {effectiveCardMode ? 'Table Layout' : 'Card Layout'}
+                </button>
+              )}
+            </div>
+
+            {/* Filter & Sort Controls Row */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setShowMarkedOnly((v) => !v);
+                }}
+                aria-pressed={showMarkedOnly}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  showMarkedOnly
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
+                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                <Filter className="w-3.5 h-3.5" />
+                Marked ({activeMarkedSet.size})
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setShowBookmarkedOnly((v) => !v);
+                }}
+                aria-pressed={showBookmarkedOnly}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  showBookmarkedOnly
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
+                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                }`}
+              >
+                <Bookmark className="w-3.5 h-3.5" />
+                Bookmarked ({bookmarkedIds.length})
+              </button>
+
+              {/* Syslog-specific filters & chronological sort */}
+              {activeViewMode === 'formatted' && parsedEvidence.format === 'syslog' && (
+                <>
+                  {parsedEvidence.hostnames.length > 0 && (
+                    <select
+                      aria-label="Filter by hostname"
+                      value={hostnameFilter}
+                      onChange={(e) => setHostnameFilter(e.target.value)}
+                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                    >
+                      <option value="">All Hostnames</option>
+                      {parsedEvidence.hostnames.map((host) => (
+                        <option key={host} value={host}>
+                          {host}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {parsedEvidence.severities.length > 0 && (
+                    <select
+                      aria-label="Filter by severity"
+                      value={severityFilter}
+                      onChange={(e) =>
+                        setSeverityFilter(e.target.value as LogSeverityLevel | '')
+                      }
+                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                    >
+                      <option value="">All Severities</option>
+                      {parsedEvidence.severities.map((sev) => (
+                        <option key={sev} value={sev}>
+                          {sev.toUpperCase()}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {parsedEvidence.facilities.length > 1 && (
+                    <select
+                      aria-label="Filter by facility"
+                      value={facilityFilter}
+                      onChange={(e) => setFacilityFilter(e.target.value)}
+                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                    >
+                      <option value="">All Facilities</option>
+                      {parsedEvidence.facilities.map((fac) => (
+                        <option key={fac} value={fac}>
+                          {fac}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {parsedEvidence.columns.hasTimestamp && (
                     <button
                       type="button"
-                      onClick={() =>
-                        setLayoutOverride(effectiveCardMode ? 'table' : 'cards')
-                      }
-                      aria-pressed={effectiveCardMode}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                        effectiveCardMode
+                      onClick={() => {
+                        soundFX.click();
+                        setSortOrder((prev) =>
+                          prev === 'original' ? 'asc' : prev === 'asc' ? 'desc' : 'original'
+                        );
+                      }}
+                      aria-label="Sort logs chronologically"
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                        sortOrder !== 'original'
                           ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
                           : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
                       }`}
                     >
-                      <LayoutList className="w-3.5 h-3.5" />
-                      {effectiveCardMode ? 'Table Layout' : 'Card Layout'}
+                      <ArrowUpDown className="w-3.5 h-3.5" />
+                      {sortOrder === 'original'
+                        ? 'Order: Original'
+                        : sortOrder === 'asc'
+                          ? 'Time: Oldest First'
+                          : 'Time: Newest First'}
                     </button>
                   )}
-                </div>
-              </div>
+                </>
+              )}
 
-              {/* Field Filters, Sort, Marked Toggle & Reset Row */}
-              <div className="flex flex-wrap items-center gap-2">
+              {/* Firewall-specific filters */}
+              {activeViewMode === 'formatted' && parsedEvidence.format === 'firewall' && (
+                <>
+                  {parsedEvidence.actions.length > 1 && (
+                    <select
+                      aria-label="Filter by firewall action"
+                      value={actionFilter}
+                      onChange={(e) => setActionFilter(e.target.value)}
+                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                    >
+                      <option value="">All Actions</option>
+                      {parsedEvidence.actions.map((act) => (
+                        <option key={act} value={act}>
+                          {act}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {parsedEvidence.protocols.length > 0 && (
+                    <select
+                      aria-label="Filter by protocol"
+                      value={protocolFilter}
+                      onChange={(e) => setProtocolFilter(e.target.value)}
+                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                    >
+                      <option value="">All Protocols</option>
+                      {parsedEvidence.protocols.map((proto) => (
+                        <option key={proto} value={proto}>
+                          {proto}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </>
+              )}
+
+              {/* Packet capture-specific filters */}
+              {activeViewMode === 'formatted' && parsedEvidence.format === 'pcap' && (
+                <>
+                  {parsedEvidence.protocols.length > 0 && (
+                    <select
+                      aria-label="Filter by protocol"
+                      value={protocolFilter}
+                      onChange={(e) => setProtocolFilter(e.target.value)}
+                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                    >
+                      <option value="">All Protocols</option>
+                      {parsedEvidence.protocols.map((proto) => (
+                        <option key={proto} value={proto}>
+                          {proto}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  {parsedEvidence.hosts.length > 0 && (
+                    <select
+                      aria-label="Filter by endpoint host"
+                      value={hostEndpointFilter}
+                      onChange={(e) => setHostEndpointFilter(e.target.value)}
+                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 max-w-[200px]"
+                    >
+                      <option value="">All Endpoints</option>
+                      {parsedEvidence.hosts.map((host) => (
+                        <option key={host} value={host}>
+                          {host}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </>
+              )}
+
+              {hasActiveFilters && (
                 <button
                   type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setShowMarkedOnly((v) => !v);
-                  }}
-                  aria-pressed={showMarkedOnly}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                    showMarkedOnly
-                      ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
-                  }`}
+                  onClick={handleResetFilters}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
                 >
-                  <Filter className="w-3.5 h-3.5" />
-                  Marked ({activeMarkedSet.size})
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Reset Filters
                 </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
 
-                {/* Syslog-specific filters & chronological sort */}
-                {activeViewMode === 'formatted' && parsedEvidence.format === 'syslog' && (
+      {/* Main Content Area: Optional Desktop Artifact Rail + Spacious Active Viewer */}
+      <div className={`flex flex-1 min-w-0 ${isFullscreen ? 'min-h-0' : ''}`}>
+        {/* Desktop Artifact Rail (hidden on mobile; mobile uses compact selector above) */}
+        {showDesktopRail && (
+          <div
+            role="tablist"
+            aria-label="Forensic artifacts"
+            className={`hidden md:block md:w-56 lg:w-60 shrink-0 border-r border-slate-800/90 bg-slate-950/50 p-2 space-y-1 overflow-y-auto ${
+              isFullscreen ? 'h-full' : 'max-h-[680px]'
+            }`}
+          >
+            {visibleArtifacts.length === 0 ? (
+              <div className="p-4 text-center text-xs text-slate-400">
+                No bookmarked artifacts yet.
+              </div>
+            ) : (
+              visibleArtifacts.map((item) => renderArtifactItem(item, false))
+            )}
+          </div>
+        )}
+
+        {/* Active Artifact Detail Viewer */}
+        {activeArtifact && parsedEvidence && (
+          <div className={`flex-1 flex flex-col min-w-0 ${isFullscreen ? 'min-h-0 h-full' : ''}`}>
+            {/* Compact Single-Line Artifact Context Strip */}
+            <div className="px-3.5 py-2 border-b border-slate-800/80 bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+              <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span className="font-semibold text-slate-100 truncate">{activeArtifact.label}</span>
+                <span aria-hidden="true" className="text-slate-600">·</span>
+                <span className="font-mono text-slate-400">{activeArtifact.category}</span>
+                {activeArtifact.sourceDevice && (
                   <>
-                    {parsedEvidence.hostnames.length > 0 && (
-                      <select
-                        aria-label="Filter by hostname"
-                        value={hostnameFilter}
-                        onChange={(e) => setHostnameFilter(e.target.value)}
-                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
-                      >
-                        <option value="">All Hostnames</option>
-                        {parsedEvidence.hostnames.map((host) => (
-                          <option key={host} value={host}>
-                            {host}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    {parsedEvidence.severities.length > 0 && (
-                      <select
-                        aria-label="Filter by severity"
-                        value={severityFilter}
-                        onChange={(e) =>
-                          setSeverityFilter(e.target.value as LogSeverityLevel | '')
-                        }
-                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
-                      >
-                        <option value="">All Severities</option>
-                        {parsedEvidence.severities.map((sev) => (
-                          <option key={sev} value={sev}>
-                            {sev.toUpperCase()}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    {parsedEvidence.facilities.length > 1 && (
-                      <select
-                        aria-label="Filter by facility"
-                        value={facilityFilter}
-                        onChange={(e) => setFacilityFilter(e.target.value)}
-                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
-                      >
-                        <option value="">All Facilities</option>
-                        {parsedEvidence.facilities.map((fac) => (
-                          <option key={fac} value={fac}>
-                            {fac}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-
-                    {parsedEvidence.columns.hasTimestamp && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          soundFX.click();
-                          setSortOrder((prev) =>
-                            prev === 'original' ? 'asc' : prev === 'asc' ? 'desc' : 'original'
-                          );
-                        }}
-                        aria-label="Sort logs chronologically"
-                        className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                          sortOrder !== 'original'
-                            ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
-                            : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
-                        }`}
-                      >
-                        <ArrowUpDown className="w-3.5 h-3.5" />
-                        {sortOrder === 'original'
-                          ? 'Order: Original'
-                          : sortOrder === 'asc'
-                            ? 'Time: Oldest First'
-                            : 'Time: Newest First'}
-                      </button>
-                    )}
+                    <span aria-hidden="true" className="text-slate-600 hidden sm:inline">·</span>
+                    <span className="font-mono text-slate-300 hidden sm:inline">
+                      {activeArtifact.sourceDevice}
+                    </span>
                   </>
                 )}
-
-                {/* Firewall-specific filters */}
-                {activeViewMode === 'formatted' && parsedEvidence.format === 'firewall' && (
+                {activeArtifact.timezone && (
                   <>
-                    {parsedEvidence.actions.length > 1 && (
-                      <select
-                        aria-label="Filter by firewall action"
-                        value={actionFilter}
-                        onChange={(e) => setActionFilter(e.target.value)}
-                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
-                      >
-                        <option value="">All Actions</option>
-                        {parsedEvidence.actions.map((act) => (
-                          <option key={act} value={act}>
-                            {act}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    {parsedEvidence.protocols.length > 0 && (
-                      <select
-                        aria-label="Filter by protocol"
-                        value={protocolFilter}
-                        onChange={(e) => setProtocolFilter(e.target.value)}
-                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
-                      >
-                        <option value="">All Protocols</option>
-                        {parsedEvidence.protocols.map((proto) => (
-                          <option key={proto} value={proto}>
-                            {proto}
-                          </option>
-                        ))}
-                      </select>
-                    )}
+                    <span aria-hidden="true" className="text-slate-600 hidden lg:inline">·</span>
+                    <span className="font-mono text-slate-400 hidden lg:inline">
+                      {activeArtifact.timezone}
+                    </span>
                   </>
                 )}
+                <span aria-hidden="true" className="text-slate-600 hidden xl:inline">·</span>
+                <span className="text-slate-400 hidden xl:inline">{formatLabel}</span>
+              </div>
 
-                {/* Packet capture-specific filters */}
-                {activeViewMode === 'formatted' && parsedEvidence.format === 'pcap' && (
-                  <>
-                    {parsedEvidence.protocols.length > 0 && (
-                      <select
-                        aria-label="Filter by protocol"
-                        value={protocolFilter}
-                        onChange={(e) => setProtocolFilter(e.target.value)}
-                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
-                      >
-                        <option value="">All Protocols</option>
-                        {parsedEvidence.protocols.map((proto) => (
-                          <option key={proto} value={proto}>
-                            {proto}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                    {parsedEvidence.hosts.length > 0 && (
-                      <select
-                        aria-label="Filter by endpoint host"
-                        value={hostEndpointFilter}
-                        onChange={(e) => setHostEndpointFilter(e.target.value)}
-                        className="px-2.5 py-1.5 min-h-[36px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 max-w-[200px]"
-                      >
-                        <option value="">All Endpoints</option>
-                        {parsedEvidence.hosts.map((host) => (
-                          <option key={host} value={host}>
-                            {host}
-                          </option>
-                        ))}
-                      </select>
-                    )}
-                  </>
+              <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                {totalMarkedAcrossAll > 0 && (
+                  <span className="text-amber-300">
+                    {totalMarkedAcrossAll} marked
+                  </span>
                 )}
-
-                {hasActiveFilters && (
+                {isActiveBookmarked && (
+                  <Bookmark
+                    aria-label="Artifact bookmarked"
+                    className="w-3.5 h-3.5 text-amber-400 fill-amber-400"
+                  />
+                )}
+                <span>{countSummary}</span>
+                {hasActiveFilters && !showSettingsDrawer && (
                   <button
                     type="button"
                     onClick={handleResetFilters}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[36px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                    className="text-sky-400 hover:text-sky-300 font-sans font-medium"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset Filters
+                    Reset
                   </button>
                 )}
-
-                <span className="ml-auto text-xs font-mono text-slate-400 tabular-nums">
-                  {countSummary}
-                </span>
               </div>
             </div>
 

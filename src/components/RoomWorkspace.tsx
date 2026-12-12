@@ -2,10 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
-  Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Lightbulb,
-  Radar,
+  MoreHorizontal,
   RotateCcw,
   Volume2,
   VolumeX,
@@ -23,7 +24,12 @@ import {
   startServerCampaignSession,
 } from '../utils/storage';
 import { buildCampaignTutorThreadKey } from '../utils/tutorStorage';
+import { AskGeminiButton } from './AskGeminiButton';
 import { AskGeminiPanel } from './AskGeminiPanel';
+import {
+  buildCampaignSolutionAnalysis,
+  SolutionAndAnalysisSection,
+} from './SolutionAndAnalysisSection';
 import { Room01Phishing } from './puzzles/Room01Phishing';
 import { Room02Hashing } from './puzzles/Room02Hashing';
 import { Room03Firewall } from './puzzles/Room03Firewall';
@@ -75,13 +81,24 @@ export function RoomWorkspace({
   getFreshTokenRef.current = getFreshToken;
 
   const [hintsRevealed, setHintsRevealed] = useState(0);
-  const [showIntel, setShowIntel] = useState(false);
   const [showTutor, setShowTutor] = useState(false);
+  const [showOverflowMenu, setShowOverflowMenu] = useState(false);
+  const [briefingExpanded, setBriefingExpanded] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return window.innerWidth >= 768;
+  });
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+    return window.matchMedia('(max-width: 1023px)').matches;
+  });
+  const [virtualKeyboardOpen, setVirtualKeyboardOpen] = useState(false);
   const [resetSeed, setResetSeed] = useState(0);
   const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
   const [unrankedPractice, setUnrankedPractice] = useState(false);
   const [verifiedSolution, setVerifiedSolution] = useState<Record<string, unknown> | null>(null);
   const [tutorQuota, setTutorQuota] = useState<TutorQuotaSummary | null>(null);
+  const overflowMenuRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollYRef = useRef<number | null>(null);
   const verifiedResultRef = useRef<{
     roomId: number;
     data: ServerVerifiedCompletionResponse;
@@ -96,7 +113,6 @@ export function RoomWorkspace({
 
   useEffect(() => {
     setHintsRevealed(0);
-    setShowIntel(false);
     setSolvedSummary(null);
     setVerifiedSolution(null);
     setCampaignSessionId(null);
@@ -140,6 +156,95 @@ export function RoomWorkspace({
       cancelled = true;
     };
   }, [user?.uid]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(max-width: 1023px)');
+    const sync = () => setIsMobileViewport(mql.matches);
+    sync();
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', sync);
+      return () => mql.removeEventListener('change', sync);
+    }
+    return undefined;
+  }, []);
+
+  useEffect(() => {
+    if (!showOverflowMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (overflowMenuRef.current && !overflowMenuRef.current.contains(e.target as Node)) {
+        setShowOverflowMenu(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowOverflowMenu(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showOverflowMenu]);
+
+  useEffect(() => {
+    if (!isMobileViewport || typeof window === 'undefined') {
+      setVirtualKeyboardOpen(false);
+      return;
+    }
+    const isTextInput = (el: EventTarget | null) =>
+      el instanceof HTMLInputElement ||
+      el instanceof HTMLTextAreaElement ||
+      (el instanceof HTMLElement && el.isContentEditable);
+
+    const handleFocusIn = (e: FocusEvent) => {
+      if (isTextInput(e.target)) setVirtualKeyboardOpen(true);
+    };
+    const handleFocusOut = () => {
+      window.setTimeout(() => {
+        if (!isTextInput(document.activeElement)) {
+          setVirtualKeyboardOpen(false);
+        }
+      }, 120);
+    };
+    const vv = window.visualViewport;
+    const handleViewportResize = () => {
+      if (!vv) return;
+      const keyboardLikely = window.innerHeight - vv.height > 150;
+      if (keyboardLikely) {
+        setVirtualKeyboardOpen(true);
+      } else if (!isTextInput(document.activeElement)) {
+        setVirtualKeyboardOpen(false);
+      }
+    };
+    document.addEventListener('focusin', handleFocusIn);
+    document.addEventListener('focusout', handleFocusOut);
+    vv?.addEventListener('resize', handleViewportResize);
+    return () => {
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('focusout', handleFocusOut);
+      vv?.removeEventListener('resize', handleViewportResize);
+    };
+  }, [isMobileViewport]);
+
+  const handleOpenTutor = () => {
+    soundFX.click();
+    if (!showTutor && typeof window !== 'undefined') {
+      savedScrollYRef.current = window.scrollY;
+    }
+    setShowTutor(true);
+  };
+
+  const handleCloseTutor = () => {
+    setShowTutor(false);
+    if (typeof window !== 'undefined' && savedScrollYRef.current !== null) {
+      const targetY = savedScrollYRef.current;
+      savedScrollYRef.current = null;
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+      });
+    }
+  };
 
   const handleRevealHint = () => {
     if (hintsRevealed >= 3) return;
@@ -226,16 +331,9 @@ export function RoomWorkspace({
     }
   };
 
-  const handleToggleIntel = () => {
-    soundFX.click();
-    const next = !showIntel;
-    setShowIntel(next);
-    if (next) {
-      onReadIntel(room.threatIntel.id);
-    }
-  };
-
   const handlePuzzleSolved = (payload: PuzzleSolvePayload) => {
+    onReadIntel(room.threatIntel.id);
+
     const serverVerified =
       verifiedResultRef.current && verifiedResultRef.current.roomId === room.id
         ? verifiedResultRef.current.data
@@ -319,28 +417,29 @@ export function RoomWorkspace({
   };
 
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-800">
-        <div className="space-y-1">
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              onBack();
-            }}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors mb-1"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Campaign
-          </button>
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span className="text-sky-400 font-semibold">Room {String(room.id).padStart(2, '0')}</span>
+    <div className={`space-y-4 ${isMobileViewport ? 'pb-20' : ''}`}>
+      <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-800/80">
+        <div className="space-y-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                onBack();
+              }}
+              className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-100 transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              Back to Campaign
+            </button>
+            <span aria-hidden="true">·</span>
+            <span className="text-sky-400 font-semibold font-mono">
+              Room {String(room.id).padStart(2, '0')}
+            </span>
             <span aria-hidden="true">·</span>
             <span>{room.difficulty}</span>
             <span aria-hidden="true">·</span>
-            <span>{room.domain}</span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono">{room.threatIntel.mitreId}</span>
+            <span className="truncate">{room.domain}</span>
             {unrankedPractice && (
               <>
                 <span aria-hidden="true">·</span>
@@ -348,110 +447,117 @@ export function RoomWorkspace({
               </>
             )}
           </div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-100">{room.title}</h1>
+          <h1 className="text-lg sm:text-2xl font-bold text-slate-100 tracking-tight leading-snug">
+            {room.title}
+          </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex items-center gap-2 shrink-0">
+          {!isMobileViewport && (
+            <>
+              <button
+                type="button"
+                onClick={handleRevealHint}
+                disabled={hintsRevealed >= 3}
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Lightbulb className="w-3.5 h-3.5" />
+                {hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
+              </button>
 
-          <button
-            type="button"
-            onClick={handleToggleIntel}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-              showIntel
-                ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
-                : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-white'
-            }`}
-          >
-            <Radar className="w-3.5 h-3.5" />
-            Threat Brief
-          </button>
+              <AskGeminiButton
+                active={showTutor}
+                onClick={() => (showTutor ? handleCloseTutor() : handleOpenTutor())}
+              />
+            </>
+          )}
 
-          <button
-            type="button"
-            onClick={handleRevealHint}
-            disabled={hintsRevealed >= 3}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Lightbulb className="w-3.5 h-3.5" />
-            {hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
-          </button>
+          <div ref={overflowMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setShowOverflowMenu((v) => !v)}
+              aria-label="Room actions"
+              aria-expanded={showOverflowMenu}
+              className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-lg transition-colors"
+            >
+              <MoreHorizontal className="w-4 h-4" />
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              setShowTutor((v) => !v);
-            }}
-            aria-pressed={showTutor}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-              showTutor
-                ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-sky-300'
-            }`}
-          >
-            <Bot className="w-3.5 h-3.5" />
-            Ask Gemini
-          </button>
+            {showOverflowMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-1.5 w-56 bg-slate-900 border border-slate-700/90 rounded-xl shadow-2xl py-1.5 z-40"
+              >
+                <div className="px-3 py-2 border-b border-slate-800/90 text-[11px] text-slate-400 space-y-0.5">
+                  <p className="font-mono text-slate-300">{room.threatIntel.mitreId}</p>
+                  <p className="truncate">{room.threatIntel.actorPattern}</p>
+                </div>
 
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              setResetSeed((s) => s + 1);
-            }}
-            aria-label="Reset room"
-            className="p-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors"
-          >
-            <RotateCcw className="w-4 h-4" />
-          </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    soundFX.click();
+                    setResetSeed((s) => s + 1);
+                    setShowOverflowMenu(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 transition-colors text-left"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                  Reset room
+                </button>
 
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-            className="p-2 bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors"
-          >
-            {muted ? <VolumeX className="w-4 h-4 text-slate-500" /> : <Volume2 className="w-4 h-4 text-sky-400" />}
-          </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onToggleMute();
+                    setShowOverflowMenu(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 transition-colors text-left"
+                >
+                  {muted ? (
+                    <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+                  ) : (
+                    <Volume2 className="w-3.5 h-3.5 text-sky-400" />
+                  )}
+                  {muted ? 'Unmute audio' : 'Mute audio'}
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
-        <div className="lg:col-span-7 space-y-1.5">
-          <h2 className="text-xs font-semibold text-slate-400">Incident Briefing</h2>
-          <p className="text-sm text-slate-200 leading-relaxed">{room.briefing}</p>
+      <div className="bg-slate-900/55 border border-slate-800/80 rounded-xl px-4 py-3.5 space-y-2.5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-sky-400">
+              Escape Objective
+            </h2>
+            <p className="text-sm text-slate-100 leading-relaxed">{room.objective}</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBriefingExpanded((v) => !v)}
+            aria-expanded={briefingExpanded}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-slate-950/60 hover:bg-slate-800/80 border border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <span>Incident Briefing</span>
+            {briefingExpanded ? (
+              <ChevronUp className="w-3.5 h-3.5" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5" />
+            )}
+          </button>
         </div>
-        <div className="lg:col-span-5 space-y-1.5 lg:pl-5 lg:border-l border-slate-800">
-          <h2 className="text-xs font-semibold text-sky-400">Escape Objective</h2>
-          <p className="text-sm text-slate-200 leading-relaxed">{room.objective}</p>
-        </div>
-      </div>
 
-      {showIntel && (
-        <div className="bg-slate-900 border border-sky-800/60 rounded-xl p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-semibold text-slate-100">{room.threatIntel.title}</h3>
-            <span className="text-xs font-mono text-sky-300">
-              {room.threatIntel.mitreId} · {room.threatIntel.actorPattern}
-            </span>
+        {briefingExpanded && (
+          <div className="pt-2.5 border-t border-slate-800/70 space-y-1">
+            <p className="text-sm text-slate-300 leading-relaxed">{room.briefing}</p>
           </div>
-          <p className="text-sm text-slate-300 leading-relaxed">{room.threatIntel.summary}</p>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-1 text-xs">
-            <div>
-              <p className="font-semibold text-slate-400 mb-1.5">Real-World Indicators (IOCs)</p>
-              <ul className="space-y-1 text-slate-300 list-disc list-inside">
-                {room.threatIntel.indicators.map((ind) => (
-                  <li key={ind}>{ind}</li>
-                ))}
-              </ul>
-            </div>
-            <div>
-              <p className="font-semibold text-emerald-400 mb-1.5">Defensive Takeaway</p>
-              <p className="text-slate-300 leading-relaxed">{room.threatIntel.defenseTakeaway}</p>
-            </div>
-          </div>
-        </div>
-      )}
+        )}
+      </div>
 
       {hintsRevealed > 0 && (
         <div className="bg-amber-950/20 border border-amber-800/60 rounded-xl p-4 space-y-2.5">
@@ -472,111 +578,144 @@ export function RoomWorkspace({
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <div className={showTutor ? 'lg:col-span-8 min-w-0 space-y-6' : 'lg:col-span-12 min-w-0 space-y-6'}>
-          {solvedSummary ? (
-            <div className="bg-slate-900 border border-emerald-700/60 rounded-xl p-6 sm:p-8 space-y-6">
-              <div className="flex items-start gap-4">
-                <div className="w-11 h-11 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
-                  <CheckCircle2 className="w-6 h-6 text-emerald-400" />
-                </div>
-                <div className="space-y-1">
-                  <p className="text-xs font-semibold text-emerald-400">
-                    Room {String(room.id).padStart(2, '0')} Escaped
-                  </p>
-                  <h2 className="text-2xl font-bold text-slate-100">{room.title} Contained</h2>
-                  <p className="text-sm text-slate-300">{room.threatIntel.defenseTakeaway}</p>
-                </div>
+      <div className="min-w-0 space-y-5">
+        {solvedSummary ? (
+          <div className="bg-slate-900 border border-emerald-700/60 rounded-xl p-5 sm:p-7 space-y-5">
+            <div className="flex items-start gap-3.5">
+              <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center shrink-0">
+                <CheckCircle2 className="w-5 h-5 text-emerald-400" />
               </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2">
-                <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
-                  <p className="text-xs text-slate-400">Room Score</p>
-                  <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
-                    {solvedSummary.score.toLocaleString()}
-                  </p>
-                </div>
-                <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
-                  <p className="text-xs text-slate-400">Hints Used</p>
-                  <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-1">
-                    {solvedSummary.hintsUsed} / 3
-                  </p>
-                </div>
-                <div className="p-4 bg-slate-950 border border-slate-800 rounded-lg">
-                  <p className="text-xs text-slate-400">Leaderboard Status</p>
-                  <p className="text-base font-semibold text-slate-100 mt-1.5">
-                    {solvedSummary.isReplay
-                      ? 'Replay (Score Locked)'
-                      : solvedSummary.verified
-                      ? 'Verified Ranked'
-                      : 'Local Practice'}
-                  </p>
-                </div>
-              </div>
-
-              {solvedSummary.isReplay && (
-                <p className="text-xs text-slate-400">
-                  This room was previously completed. Your original verified leaderboard score remains preserved.
+              <div className="space-y-1 min-w-0">
+                <p className="text-xs font-semibold text-emerald-400">
+                  Room {String(room.id).padStart(2, '0')} Escaped
                 </p>
-              )}
-
-              <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => setResetSeed((s) => s + 1)}
-                  className="px-4 py-2.5 text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  Replay Room
-                </button>
-
-                <div className="flex items-center gap-3">
-                  <button
-                    type="button"
-                    onClick={onOpenLeaderboard}
-                    className="px-4 py-2.5 text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Campaign Leaderboard
-                  </button>
-                  {room.id < 10 && (
-                    <button
-                      type="button"
-                      onClick={() => onGoNextRoom(room.id + 1)}
-                      className="inline-flex items-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                    >
-                      Next Room
-                      <ArrowRight className="w-4 h-4" />
-                    </button>
-                  )}
-                </div>
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-100">
+                  {room.title} Contained
+                </h2>
+                <p className="text-sm text-slate-300">
+                  Containment verified. Review the full post-incident breakdown below.
+                </p>
               </div>
             </div>
-          ) : (
-            renderPuzzle()
-          )}
-        </div>
 
-        {showTutor && (
-          <div className="lg:col-span-4 lg:sticky lg:top-6 min-w-0">
-            <AskGeminiPanel
-              challengeType="campaign"
-              threadKey={buildCampaignTutorThreadKey(room.id)}
-              challengeTitle={room.title}
-              domain={room.domain}
-              difficulty={room.difficulty}
-              roomId={room.id}
-              isCompleted={Boolean(
-                solvedSummary || verifiedSolution || isRoomCompletedPreviously
-              )}
-              solvedProof={verifiedSolution ?? undefined}
-              revealedHintsCount={hintsRevealed}
-              quota={tutorQuota}
-              onQuotaUpdate={setTutorQuota}
-              onRequestSignIn={onRequestSignIn}
-              onClose={() => setShowTutor(false)}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
+              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg">
+                <p className="text-xs text-slate-400">Room Score</p>
+                <p className="text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
+                  {solvedSummary.score.toLocaleString()}
+                </p>
+              </div>
+              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg">
+                <p className="text-xs text-slate-400">Hints Used</p>
+                <p className="text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
+                  {solvedSummary.hintsUsed} / 3
+                </p>
+              </div>
+              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg">
+                <p className="text-xs text-slate-400">Leaderboard Status</p>
+                <p className="text-sm font-semibold text-slate-100 mt-1.5">
+                  {solvedSummary.isReplay
+                    ? 'Replay (Score Locked)'
+                    : solvedSummary.verified
+                    ? 'Verified Ranked'
+                    : 'Local Practice'}
+                </p>
+              </div>
+            </div>
+
+            {solvedSummary.isReplay && (
+              <p className="text-xs text-slate-400">
+                This room was previously completed. Your original verified leaderboard score remains preserved.
+              </p>
+            )}
+
+            <SolutionAndAnalysisSection
+              analysis={buildCampaignSolutionAnalysis(room)}
+              variant="standalone"
             />
+
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setResetSeed((s) => s + 1)}
+                className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Replay Room
+              </button>
+
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={onOpenLeaderboard}
+                  className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  Campaign Leaderboard
+                </button>
+                {room.id < 10 && (
+                  <button
+                    type="button"
+                    onClick={() => onGoNextRoom(room.id + 1)}
+                    className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Next Room
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
+        ) : (
+          renderPuzzle()
         )}
       </div>
+
+      <AskGeminiPanel
+        open={showTutor}
+        presentation="drawer"
+        challengeType="campaign"
+        threadKey={buildCampaignTutorThreadKey(room.id)}
+        challengeTitle={room.title}
+        domain={room.domain}
+        difficulty={room.difficulty}
+        roomId={room.id}
+        isCompleted={Boolean(
+          solvedSummary || verifiedSolution || isRoomCompletedPreviously
+        )}
+        solvedProof={verifiedSolution ?? undefined}
+        revealedHintsCount={hintsRevealed}
+        quota={tutorQuota}
+        onQuotaUpdate={setTutorQuota}
+        onRequestSignIn={onRequestSignIn}
+        onClose={handleCloseTutor}
+      />
+
+      {isMobileViewport && !showTutor && !virtualKeyboardOpen && (
+        <div
+          role="region"
+          aria-label="Room actions bar"
+          className="fixed bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+        >
+          <div className="flex items-center gap-2 max-w-lg mx-auto">
+            <button
+              type="button"
+              onClick={handleRevealHint}
+              disabled={hintsRevealed >= 3}
+              aria-label={hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
+              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Lightbulb className="w-4 h-4 shrink-0" />
+              <span>
+                {hintsRevealed >= 3 ? 'All Hints Shown' : `Hint (${hintsRevealed}/3)`}
+              </span>
+            </button>
+
+            <AskGeminiButton
+              active={showTutor}
+              onClick={handleOpenTutor}
+            />
+          </div>
+        </div>
+      )}
     </div>
   );
 }

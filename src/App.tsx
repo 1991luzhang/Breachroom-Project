@@ -176,7 +176,9 @@ export default function App() {
           muted: firestoreSnapshot?.muted ?? localSnapshot.muted,
         }).updated;
 
+        if (cancelled) return;
         await syncUserProfileToFirestore(user, reconciled.callsign).catch(() => {});
+        if (cancelled) return;
         await syncCampaignSummaryToFirestore(user, {
           readIntelIds: reconciled.readIntelIds,
           unlockedAchievements: reconciled.unlockedAchievements,
@@ -184,6 +186,7 @@ export default function App() {
         }).catch(() => {});
 
         for (const rec of Object.values(reconciled.completedRooms)) {
+          if (cancelled) return;
           await syncRoomCompletionToFirestore(user, rec).catch(() => {});
         }
 
@@ -412,8 +415,8 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col">
-      <header className="sticky top-0 z-30 bg-[#0B1120]/95 backdrop-blur border-b border-slate-800/90">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 bg-[#0B1120]/95 backdrop-blur border-b border-slate-800/80">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-15 flex items-center justify-between gap-3">
           <button
             type="button"
             onClick={() => {
@@ -421,13 +424,13 @@ export default function App() {
               setActiveView('home');
               setActiveRoomId(null);
             }}
-            className="inline-flex items-center gap-2 text-xl font-bold font-display tracking-tight text-slate-100 hover:text-sky-400 transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-2 text-lg sm:text-xl font-bold font-display tracking-tight text-slate-100 hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
           >
             <Shield className="w-5 h-5 text-sky-400" />
             <span>Breachroom</span>
           </button>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             {activeView !== 'home' && (
               <button
                 type="button"
@@ -436,7 +439,7 @@ export default function App() {
                   setActiveView('home');
                   setActiveRoomId(null);
                 }}
-                className="px-3.5 py-2 text-xs font-medium text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="px-3 py-1.5 min-h-[38px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900/90 hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Home
               </button>
@@ -450,7 +453,7 @@ export default function App() {
                   void signOutUser();
                 }}
                 title={user.email || 'Signed in operator'}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
                 <span className="hidden sm:inline max-w-[130px] truncate">
@@ -465,7 +468,7 @@ export default function App() {
                   soundFX.click();
                   setAuthModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <LogIn className="w-3.5 h-3.5 text-sky-400" />
                 Sign In
@@ -475,12 +478,12 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-10">
+      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
         {migrationError && (
-          <div className="mb-6 flex items-center justify-between gap-3 p-3.5 rounded-lg border bg-amber-950/40 border-amber-800/80 text-amber-200 text-xs">
-            <div className="flex items-center gap-2">
+          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border bg-amber-950/40 border-amber-800/70 text-amber-200 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>{migrationError}</span>
+              <span className="min-w-0">{migrationError}</span>
             </div>
             <button
               type="button"
@@ -493,10 +496,10 @@ export default function App() {
         )}
 
         {migrationNotice && (
-          <div className="mb-6 flex items-center justify-between gap-3 p-3.5 rounded-lg border bg-emerald-950/30 border-emerald-800/70 text-emerald-200 text-xs">
-            <div className="flex items-center gap-2">
+          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border bg-emerald-950/30 border-emerald-800/70 text-emerald-200 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
               <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              <span>{migrationNotice}</span>
+              <span className="min-w-0">{migrationNotice}</span>
             </div>
             <button
               type="button"
@@ -568,51 +571,54 @@ export default function App() {
             onStatsChange={setDynamicStats}
           />
         ) : (
-          <div className="max-w-5xl mx-auto py-4 sm:py-10 space-y-10">
-            <section className="space-y-4 max-w-2xl">
-              <p className="text-xs font-medium text-sky-400">
+          <div className="max-w-5xl mx-auto py-4 sm:py-10 space-y-8 sm:space-y-10">
+            <section className="space-y-3 max-w-2xl">
+              <p className="text-xs font-semibold uppercase tracking-[0.14em] text-sky-400">
                 Cybersecurity Incident Response &amp; Escape Labs
               </p>
               <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-100 leading-[1.12]">
                 Choose your training mode.
               </h1>
-              <p className="text-base text-slate-300 leading-relaxed">
+              <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
                 Investigate real-world attack vectors, inspect forensic artifacts, and harden defensive controls across guided campaign rooms or fresh AI-generated scenarios.
               </p>
             </section>
 
             <section
               aria-label="Game Modes"
-              className="grid grid-cols-1 md:grid-cols-2 gap-6 items-stretch"
+              className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 items-stretch"
             >
-              <div className="bg-slate-900/90 border border-slate-800 hover:border-sky-500/60 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-6 transition-colors">
-                <div className="space-y-4">
-                  <div className="w-11 h-11 rounded-lg bg-sky-500/15 border border-sky-500/30 flex items-center justify-center">
-                    <Shield className="w-5 h-5 text-sky-400" />
+              <div className="bg-slate-900/70 border border-slate-800/90 hover:border-sky-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
+                <div className="space-y-3.5">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-lg bg-sky-500/10 border border-sky-500/25 flex items-center justify-center shrink-0">
+                      <Shield className="w-5 h-5 text-sky-400" />
+                    </div>
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-100">Campaign Mode</h2>
+                      <p className="text-xs text-slate-400">10 rooms · Easy to Expert</p>
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    <h2 className="text-2xl font-bold text-slate-100">Campaign Mode</h2>
-                    <p className="text-sm text-slate-300 leading-relaxed">
-                      Work step-by-step through a curated sequence of hands-on cybersecurity escape rooms.
-                    </p>
-                  </div>
-                  <ul className="space-y-2 text-sm text-slate-300 pt-1">
-                    <li className="flex items-start gap-2.5">
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Work step-by-step through a curated sequence of hands-on cybersecurity escape rooms.
+                  </p>
+                  <ul className="space-y-1.5 text-sm text-slate-300">
+                    <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                       <span>10 curated cybersecurity escape rooms.</span>
                     </li>
-                    <li className="flex items-start gap-2.5">
+                    <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                       <span>Structured progression from Easy to Expert.</span>
                     </li>
-                    <li className="flex items-start gap-2.5">
+                    <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
                       <span>Designed for guided learning.</span>
                     </li>
                   </ul>
                 </div>
 
-                <div className="pt-4 border-t border-slate-800/80">
+                <div className="pt-4 border-t border-slate-800/70">
                   <button
                     type="button"
                     onClick={() => {
@@ -621,7 +627,7 @@ export default function App() {
                       setCampaignSubView('rooms');
                       setActiveView('campaign');
                     }}
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
                   >
                     Enter Campaign Mode
                     <ArrowRight className="w-4 h-4" />
@@ -629,34 +635,37 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="bg-slate-900/90 border border-slate-800 hover:border-emerald-500/60 rounded-xl p-6 sm:p-7 flex flex-col justify-between gap-6 transition-colors">
-                <div className="space-y-4">
-                  <div className="w-11 h-11 rounded-lg bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
-                    <Sparkles className="w-5 h-5 text-emerald-400" />
+              <div className="bg-slate-900/70 border border-slate-800/90 hover:border-sky-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
+                <div className="space-y-3.5">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-5 h-5 text-emerald-400" />
+                    </div>
+                    <div>
+                      <h2 className="text-xl font-bold text-slate-100">Dynamic Challenge Mode</h2>
+                      <p className="text-xs text-slate-400">On-demand scenarios · Saved library</p>
+                    </div>
                   </div>
-                  <div className="space-y-2">
-                    <h2 className="text-2xl font-bold text-slate-100">Dynamic Challenge Mode</h2>
-                    <p className="text-sm text-slate-300 leading-relaxed">
-                      Practice open-ended incident triage and remediation on demand with adaptive technical evaluation.
-                    </p>
-                  </div>
-                  <ul className="space-y-2 text-sm text-slate-300 pt-1">
-                    <li className="flex items-start gap-2.5">
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Practice open-ended incident triage and remediation on demand with adaptive technical evaluation.
+                  </p>
+                  <ul className="space-y-1.5 text-sm text-slate-300">
+                    <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                       <span>Unique AI-generated cybersecurity scenarios.</span>
                     </li>
-                    <li className="flex items-start gap-2.5">
+                    <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                       <span>Selectable difficulty and cybersecurity domains.</span>
                     </li>
-                    <li className="flex items-start gap-2.5">
+                    <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
                       <span>Designed for continuous practice and replayability.</span>
                     </li>
                   </ul>
                 </div>
 
-                <div className="pt-4 border-t border-slate-800/80">
+                <div className="pt-4 border-t border-slate-800/70">
                   <button
                     type="button"
                     onClick={() => {
@@ -664,10 +673,10 @@ export default function App() {
                       setActiveRoomId(null);
                       setActiveView('dynamic');
                     }}
-                    className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 text-sm font-semibold bg-slate-800 hover:bg-slate-700 border border-emerald-500/50 text-emerald-300 rounded-lg transition-colors whitespace-nowrap"
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 rounded-lg transition-colors whitespace-nowrap"
                   >
                     Enter Dynamic Challenge Mode
-                    <ArrowRight className="w-4 h-4" />
+                    <ArrowRight className="w-4 h-4 text-sky-400" />
                   </button>
                 </div>
               </div>
@@ -676,8 +685,8 @@ export default function App() {
         )}
       </main>
 
-      <footer className="border-t border-slate-800/80 py-5 mt-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500">
+      <footer className="border-t border-slate-800/70 py-4 mt-8">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
           <span>Breachroom · Interactive Cybersecurity &amp; Network Defense Training</span>
           <span>Campaign Mode · Dynamic Challenge Mode</span>
         </div>

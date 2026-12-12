@@ -14,11 +14,15 @@ import { type ChallengeDifficulty, resolveEffectiveEntitlement } from './entitle
 import {
   classifyGeminiError,
   createGeminiGateway,
+  CUSTOMER_DEADLINE_EXCEEDED_MESSAGE,
+  CUSTOMER_DEADLINE_WITH_POOL_MESSAGE,
   CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE,
   CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+  GenerationDeadlineExceededError,
   type GeminiGateway,
   type GeminiResultStatus,
   type GeneratedScenarioData,
+  type GenerationProgressEvent,
   GeminiValidationError,
   getUpstreamErrorDetails,
   type GlobalBudgetGuard,
@@ -37,6 +41,8 @@ import {
   buildPoolScenarioFromGenerated,
   poolScenarioToGeneratedData,
   selectBestFallbackScenario,
+  summarizePoolByDifficultyAndDomain,
+  ValidatedPoolManager,
 } from './fallbackPool';
 import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logger';
 import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
@@ -184,6 +190,7 @@ function buildPublicChallengePayload(
     maxAttempts,
     attemptsRemaining: Math.max(0, maxAttempts - attemptsUsed),
     servedFromFallbackPool: Boolean(session.servedFromFallbackPool),
+    servedFromValidatedPool: Boolean(session.servedFromValidatedPool),
     isOfflinePractice: Boolean(session.servedFromFallbackPool),
     isReplay,
     unrankedPractice: isReplay,
@@ -331,6 +338,10 @@ export async function createApp(deps: AppDependencies = {}) {
   const optionalAuth = asyncHandler(authMw.optionalAuth);
   const requireAuth = asyncHandler(authMw.requireAuth);
   const inFlightGenerations = new Set<string>();
+  const poolManager = new ValidatedPoolManager({ config, store, gemini, logger });
+  if (config.poolAutoReplenishEnabled) {
+    poolManager.startBackgroundTimer();
+  }
 
   const app = express();
   app.disable('x-powered-by');
@@ -398,42 +409,44 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
+  const authorizeOperator = async (req: Request, res: Response): Promise<boolean> => {
+    const bearerHeader = req.header('authorization');
+    const bearerToken = bearerHeader?.match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
+    const headerToken = req.header('x-metrics-token')?.trim() || '';
+
+    if (config.metricsToken) {
+      if (
+        timingSafeTokenMatch(headerToken, config.metricsToken) ||
+        timingSafeTokenMatch(bearerToken, config.metricsToken)
+      ) {
+        return true;
+      }
+    }
+
+    if (!bearerToken) {
+      res.status(401).json({ error: 'Authentication required to access operator controls.' });
+      return false;
+    }
+    let user;
+    try {
+      user = await tokenVerifier(bearerToken);
+    } catch {
+      res.status(401).json({ error: 'Authentication token is invalid or expired.' });
+      return false;
+    }
+    const email = user.email?.toLowerCase() || '';
+    if (!user.emailVerified || !email || !config.adminEmails.includes(email)) {
+      res.status(403).json({ error: 'Forbidden: operator access denied.' });
+      return false;
+    }
+    return true;
+  };
+
   // Protected operational metrics endpoint (requires METRICS_TOKEN or verified admin email)
   app.get(
     '/api/metrics',
     asyncHandler(async (req, res) => {
-      const bearerHeader = req.header('authorization');
-      const bearerToken = bearerHeader?.match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
-      const headerToken = req.header('x-metrics-token')?.trim() || '';
-
-      let authorized = false;
-      if (config.metricsToken) {
-        if (
-          timingSafeTokenMatch(headerToken, config.metricsToken) ||
-          timingSafeTokenMatch(bearerToken, config.metricsToken)
-        ) {
-          authorized = true;
-        }
-      }
-
-      if (!authorized) {
-        if (!bearerToken) {
-          res.status(401).json({ error: 'Authentication required to access operational metrics.' });
-          return;
-        }
-        let user;
-        try {
-          user = await tokenVerifier(bearerToken);
-        } catch {
-          res.status(401).json({ error: 'Authentication token is invalid or expired.' });
-          return;
-        }
-        const email = user.email?.toLowerCase() || '';
-        if (!user.emailVerified || !email || !config.adminEmails.includes(email)) {
-          res.status(403).json({ error: 'Forbidden: operator metrics access denied.' });
-          return;
-        }
-      }
+      if (!(await authorizeOperator(req, res))) return;
 
       const [dbHealth, globalGeminiUsage] = await Promise.all([
         store.healthCheck(),
@@ -445,7 +458,61 @@ export async function createApp(deps: AppDependencies = {}) {
         uptimeSeconds: Math.round(process.uptime()),
         metrics: metrics.snapshot(),
         modelHealth: gemini.getModelHealthSnapshot?.() ?? {},
+        poolManager: poolManager.getStatus(),
         globalGeminiUsage,
+      });
+    })
+  );
+
+  // Admin-only controlled pool replenishment (never runs automatically unless explicitly enabled)
+  app.post(
+    '/api/admin/pool/replenish',
+    asyncHandler(async (req, res) => {
+      if (!(await authorizeOperator(req, res))) return;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      let difficulty: ChallengeDifficulty | undefined;
+      if (body.difficulty !== undefined && body.difficulty !== '') {
+        if (
+          typeof body.difficulty !== 'string' ||
+          !VALID_DIFFICULTIES.includes(body.difficulty as ChallengeDifficulty)
+        ) {
+          res
+            .status(400)
+            .json({ error: 'Invalid difficulty. Must be Easy, Medium, Hard, or Expert.' });
+          return;
+        }
+        difficulty = body.difficulty as ChallengeDifficulty;
+      }
+      let domain: string | undefined;
+      if (body.domain !== undefined && body.domain !== '') {
+        try {
+          domain = validateRequestedDomain(body.domain);
+        } catch (err) {
+          const upstream = getUpstreamErrorDetails(err);
+          res.status(upstream.status).json({ error: upstream.message });
+          return;
+        }
+      }
+      let maxToGenerate: number | undefined;
+      if (body.maxToGenerate !== undefined) {
+        const parsed = Number(body.maxToGenerate);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 5) {
+          res.status(400).json({ error: 'maxToGenerate must be an integer between 1 and 5.' });
+          return;
+        }
+        maxToGenerate = parsed;
+      }
+
+      const result = await poolManager.replenishOnce({
+        difficulty,
+        domain,
+        maxToGenerate,
+        trigger: 'manual',
+      });
+      res.json({
+        ok: true,
+        result,
+        status: poolManager.getStatus(),
       });
     })
   );
@@ -846,135 +913,331 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
-  // Dynamic Challenge Mode: Generate scenario
-  app.post(
-    '/api/dynamic-challenges/generate',
+  // Dynamic Challenge Mode: Query validated challenge pool availability for actor
+  app.get(
+    '/api/dynamic-challenges/pool-availability',
     optionalAuth,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
-
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const difficulty = body.difficulty;
-      if (typeof difficulty !== 'string' || !VALID_DIFFICULTIES.includes(difficulty as ChallengeDifficulty)) {
-        res.status(400).json({ error: 'Invalid difficulty. Must be Easy, Medium, Hard, or Expert.' });
-        return;
-      }
-      const typedDifficulty = difficulty as ChallengeDifficulty;
-      const requestedFallbackPool = body.useFallbackPool === true;
-
-      let validatedDomain;
-      try {
-        validatedDomain = validateRequestedDomain(body.domain);
-      } catch (err) {
-        const upstream = getUpstreamErrorDetails(err);
-        res.status(upstream.status).json({ error: upstream.message });
-        return;
+      const rawDifficulty = typeof req.query.difficulty === 'string' ? req.query.difficulty.trim() : '';
+      let typedDifficulty: ChallengeDifficulty | undefined;
+      if (rawDifficulty) {
+        if (!VALID_DIFFICULTIES.includes(rawDifficulty as ChallengeDifficulty)) {
+          res.status(400).json({ error: 'Invalid difficulty. Must be Easy, Medium, Hard, or Expert.' });
+          return;
+        }
+        typedDifficulty = rawDifficulty as ChallengeDifficulty;
       }
 
-      // Prevent duplicate concurrent generation requests per actor (e.g., repeated rapid button clicks)
-      if (inFlightGenerations.has(actor.subjectKey)) {
-        res.status(409).json({
-          error: 'A challenge is already being generated. Please wait.',
-          errorCode: 'generation_in_progress',
-          retryable: false,
+      let validatedDomain: string | undefined;
+      if (typeof req.query.domain === 'string' && req.query.domain.trim()) {
+        try {
+          validatedDomain = validateRequestedDomain(req.query.domain);
+        } catch (err) {
+          const upstream = getUpstreamErrorDetails(err);
+          res.status(upstream.status).json({ error: upstream.message });
+          return;
+        }
+      }
+
+      const [pool, completedKeys, encounteredKeys] = await Promise.all([
+        store.getValidatedPoolScenarios(),
+        store.getCompletedScenarioKeys(actor.subjectKey),
+        store.getEncounteredScenarioKeys(actor.subjectKey),
+      ]);
+
+      const summary = summarizePoolByDifficultyAndDomain({
+        pool,
+        difficulty: typedDifficulty,
+        domain: validatedDomain,
+        completedKeys,
+        encounteredKeys,
+      });
+
+      res.json({
+        ...summary,
+        instantServeEnabled: config.validatedPoolInstantServe,
+      });
+    })
+  );
+
+  const handleDynamicChallengeGenerate = async (
+    req: Request,
+    res: Response,
+    options: { stream: boolean }
+  ): Promise<void> => {
+    const routeStartMs = Date.now();
+    const actor = resolveActor(req);
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const difficulty = body.difficulty;
+    if (
+      typeof difficulty !== 'string' ||
+      !VALID_DIFFICULTIES.includes(difficulty as ChallengeDifficulty)
+    ) {
+      res.status(400).json({ error: 'Invalid difficulty. Must be Easy, Medium, Hard, or Expert.' });
+      return;
+    }
+    const typedDifficulty = difficulty as ChallengeDifficulty;
+    const requestedFallbackPool = body.useFallbackPool === true;
+    const preferValidatedPool = body.preferValidatedPool === true;
+    const forceFresh = body.forceFresh === true;
+
+    let validatedDomain: string | undefined;
+    try {
+      validatedDomain = validateRequestedDomain(body.domain);
+    } catch (err) {
+      const upstream = getUpstreamErrorDetails(err);
+      res.status(upstream.status).json({ error: upstream.message });
+      return;
+    }
+
+    // Prevent duplicate concurrent generation requests per actor (e.g., repeated rapid button clicks)
+    if (inFlightGenerations.has(actor.subjectKey)) {
+      res.status(409).json({
+        error: 'A challenge is already being generated. Please wait.',
+        errorCode: 'generation_in_progress',
+        retryable: false,
+      });
+      return;
+    }
+    inFlightGenerations.add(actor.subjectKey);
+
+    let sseOpened = false;
+    const clientAbort = new AbortController();
+    const onResponseClose = () => {
+      if (!res.writableEnded) {
+        clientAbort.abort();
+      }
+    };
+    if (options.stream) {
+      res.on('close', onResponseClose);
+    }
+
+    const openSseStream = () => {
+      if (!options.stream || sseOpened || res.writableEnded) return;
+      sseOpened = true;
+      res.status(200);
+      res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control', 'no-cache, no-transform');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no');
+      res.flushHeaders?.();
+    };
+
+    const sendSseEvent = (event: string, payload: unknown) => {
+      if (!options.stream || res.writableEnded) return;
+      if (!sseOpened) openSseStream();
+      res.write(`event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`);
+    };
+
+    const emitProgress = (event: GenerationProgressEvent) => {
+      if (!options.stream) return;
+      sendSseEvent('progress', event);
+    };
+
+    const sendJsonOrSseComplete = (payload: unknown) => {
+      if (options.stream) {
+        sendSseEvent('complete', payload);
+        if (!res.writableEnded) res.end();
+      } else {
+        res.json(payload);
+      }
+    };
+
+    const sendJsonOrSseError = (status: number, payload: Record<string, unknown>) => {
+      if (options.stream && sseOpened) {
+        sendSseEvent('error', { status, ...payload });
+        if (!res.writableEnded) res.end();
+      } else {
+        res.status(status).json(payload);
+      }
+    };
+
+    try {
+      // Rate limit per account (or hashed IP for guest)
+      const rl = await store.consumeRateLimit(
+        `gen:${actor.subjectKey}`,
+        config.rateLimitGenPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({
+          error: `Rate limit exceeded. Wait ${rl.retryAfterSeconds}s before generating another challenge.`,
+          errorCode: 'app_quota',
+          retryable: true,
         });
         return;
       }
-      inFlightGenerations.add(actor.subjectKey);
 
-      try {
-        // Rate limit per account (or hashed IP for guest)
-        const rl = await store.consumeRateLimit(
-          `gen:${actor.subjectKey}`,
-          config.rateLimitGenPerMin,
-          60_000
+      // Check tier entitlement & daily/monthly usage quota before invoking Gemini
+      const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
+      const entitlement = resolveEffectiveEntitlement(
+        actor.uid,
+        entRecord,
+        config,
+        req.authUser ?? null
+      );
+      if (!entitlement.allowedDifficulties.includes(typedDifficulty)) {
+        res.status(403).json({
+          error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
+          errorCode: 'auth_error',
+        });
+        return;
+      }
+
+      let quota: { dailyUsed: number; dailyLimit: number } | null = null;
+      let consumedUserQuota = false;
+      if (!entitlement.unlimitedQuota) {
+        const dailyLimit = entitlement.dailyLimit ?? config.quotaFreeDaily;
+        const monthlyLimit = entitlement.monthlyLimit ?? config.quotaFreeMonthly;
+        const quotaResult = await store.checkAndConsumeGenerationQuota(
+          actor.subjectKey,
+          dailyLimit,
+          monthlyLimit,
+          config.maxDailyFailedGenerations
         );
-        if (!rl.allowed) {
-          metrics.rateLimitBlocked += 1;
-          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        if (!quotaResult.allowed) {
           res.status(429).json({
-            error: `Rate limit exceeded. Wait ${rl.retryAfterSeconds}s before generating another challenge.`,
+            error: actor.uid
+              ? quotaResult.reason
+              : `${quotaResult.reason} Sign in for a higher daily and monthly quota.`,
             errorCode: 'app_quota',
-            retryable: true,
           });
           return;
         }
+        quota = { dailyUsed: quotaResult.dailyUsed, dailyLimit: quotaResult.dailyLimit };
+        consumedUserQuota = true;
+      }
 
-        // Check tier entitlement & daily/monthly usage quota before invoking Gemini
-        const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
-        const entitlement = resolveEffectiveEntitlement(
-          actor.uid,
-          entRecord,
-          config,
-          req.authUser ?? null
-        );
-        if (!entitlement.allowedDifficulties.includes(typedDifficulty)) {
-          res.status(403).json({
-            error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
-            errorCode: 'auth_error',
-          });
-          return;
-        }
+      if (options.stream) {
+        openSseStream();
+      }
 
-        let quota: { dailyUsed: number; dailyLimit: number } | null = null;
-        let consumedUserQuota = false;
-        if (!entitlement.unlimitedQuota) {
-          const dailyLimit = entitlement.dailyLimit ?? config.quotaFreeDaily;
-          const monthlyLimit = entitlement.monthlyLimit ?? config.quotaFreeMonthly;
-          const quotaResult = await store.checkAndConsumeGenerationQuota(
-            actor.subjectKey,
-            dailyLimit,
-            monthlyLimit,
-            config.maxDailyFailedGenerations
-          );
-          if (!quotaResult.allowed) {
-            res.status(429).json({
-              error: actor.uid
-                ? quotaResult.reason
-                : `${quotaResult.reason} Sign in for a higher daily and monthly quota.`,
-              errorCode: 'app_quota',
-            });
-            return;
-          }
-          quota = { dailyUsed: quotaResult.dailyUsed, dailyLimit: quotaResult.dailyLimit };
-          consumedUserQuota = true;
-        }
+      const buildAndSendSession = async (
+        scenarioData: GeneratedScenarioData,
+        opts: { servedFromFallbackPool: boolean; servedFromValidatedPool: boolean }
+      ) => {
+        emitProgress({
+          stage: 'saving_challenge',
+          label: 'Saving validated challenge',
+          detail: 'Persisting your validated investigation session and library entry.',
+          elapsedMs: Math.max(0, Date.now() - routeStartMs),
+        });
 
-        const buildAndSendSession = async (
-          scenarioData: GeneratedScenarioData,
-          servedFromFallbackPool: boolean
-        ) => {
-          const sessionId = crypto.randomUUID();
-          const challengeId = actor.uid ? crypto.randomUUID() : undefined;
-          const now = Date.now();
-          const generatedAtIso = new Date(now).toISOString();
-          const expiresAt = now + config.dynamicSessionTtlMs;
-          const maxScore = DIFFICULTY_MAX_SCORE[typedDifficulty];
+        const storageStartMs = Date.now();
+        const sessionId = crypto.randomUUID();
+        const challengeId = actor.uid ? crypto.randomUUID() : undefined;
+        const now = Date.now();
+        const generatedAtIso = new Date(now).toISOString();
+        const expiresAt = now + config.dynamicSessionTtlMs;
+        const maxScore = DIFFICULTY_MAX_SCORE[typedDifficulty];
 
-          const session: DynamicChallengeSession = {
-            sessionId,
+        const session: DynamicChallengeSession = {
+          sessionId,
+          challengeId,
+          runMode: 'primary',
+          isReplay: false,
+          generatedAt: generatedAtIso,
+          version: 1,
+          incidentId: scenarioData.incidentId,
+          environment: scenarioData.environment,
+          severity: scenarioData.severity,
+          ownerType: actor.ownerType,
+          ownerId: actor.ownerId,
+          createdAt: now,
+          expiresAt,
+          difficulty: typedDifficulty,
+          domain: scenarioData.domain,
+          title: scenarioData.title,
+          briefing: scenarioData.briefing,
+          objective: scenarioData.objective,
+          evidence: scenarioData.evidence,
+          topology: scenarioData.topology ?? null,
+          recommendedReportSections: scenarioData.recommendedReportSections,
+          hints: scenarioData.hints,
+          hintsRevealed: 0,
+          expectedAnswer: scenarioData.expectedAnswer,
+          ...(scenarioData.acceptableAlternativeAnswers?.length
+            ? { acceptableAlternativeAnswers: scenarioData.acceptableAlternativeAnswers }
+            : {}),
+          evaluationCriteria: scenarioData.evaluationCriteria,
+          rubric: scenarioData.rubric,
+          explanation: scenarioData.explanation,
+          ...(scenarioData.incidentSummary ? { incidentSummary: scenarioData.incidentSummary } : {}),
+          ...(scenarioData.rootCause ? { rootCause: scenarioData.rootCause } : {}),
+          ...(scenarioData.supportingEvidence?.length
+            ? { supportingEvidence: scenarioData.supportingEvidence }
+            : {}),
+          stepByStepExplanation: scenarioData.stepByStepExplanation,
+          ...(scenarioData.containmentSteps?.length
+            ? { containmentSteps: scenarioData.containmentSteps }
+            : {}),
+          ...(scenarioData.remediationSteps?.length
+            ? { remediationSteps: scenarioData.remediationSteps }
+            : {}),
+          ...(scenarioData.recoverySteps !== undefined
+            ? { recoverySteps: scenarioData.recoverySteps }
+            : {}),
+          ...(scenarioData.verificationSteps?.length
+            ? { verificationSteps: scenarioData.verificationSteps }
+            : {}),
+          ...(scenarioData.keyTakeaways?.length
+            ? { keyTakeaways: scenarioData.keyTakeaways }
+            : {}),
+          keyEvidenceSupportingSolution: scenarioData.keyEvidenceSupportingSolution,
+          cybersecurityConcepts: scenarioData.cybersecurityConcepts,
+          defensiveRecommendations: scenarioData.defensiveRecommendations,
+          ...(scenarioData.canonicalScenario
+            ? { canonicalScenario: scenarioData.canonicalScenario }
+            : {}),
+          ...(scenarioData.qualityAssurance
+            ? { qualityAssurance: scenarioData.qualityAssurance }
+            : {}),
+          maxScore,
+          attemptsUsed: 0,
+          maxAttempts: config.maxDynamicAttempts,
+          bestPointsAwarded: 0,
+          gaveUp: false,
+          servedFromFallbackPool: opts.servedFromFallbackPool,
+          servedFromValidatedPool: opts.servedFromValidatedPool,
+          status: 'active',
+          gradingStartedAt: null,
+          gradingLockExpiresAt: null,
+          gradingLockId: null,
+          retryCount: 0,
+          cachedEvaluation: null,
+        };
+
+        let savedToLibrary = false;
+        let libraryFull = false;
+        let saveError = false;
+        let libraryCount: number | undefined;
+        let libraryLimit: number | undefined;
+
+        const saveLibraryTask = async () => {
+          if (!actor.uid || !challengeId) return;
+          const savedScenario: SavedScenarioRecord = {
             challengeId,
-            runMode: 'primary',
-            isReplay: false,
-            generatedAt: generatedAtIso,
+            incidentId: scenarioData.incidentId ?? `INC-${challengeId.slice(0, 8).toUpperCase()}`,
+            ownerUid: actor.uid,
             version: 1,
-            incidentId: scenarioData.incidentId,
-            environment: scenarioData.environment,
-            severity: scenarioData.severity,
-            ownerType: actor.ownerType,
-            ownerId: actor.ownerId,
-            createdAt: now,
-            expiresAt,
-            difficulty: typedDifficulty,
-            domain: scenarioData.domain,
+            generatedAt: generatedAtIso,
+            source: opts.servedFromFallbackPool ? 'offline_practice' : 'live_generated',
             title: scenarioData.title,
+            domain: scenarioData.domain,
+            difficulty: typedDifficulty,
+            severity: scenarioData.severity ?? 'High',
+            environment: scenarioData.environment ?? 'Enterprise Production Network',
             briefing: scenarioData.briefing,
             objective: scenarioData.objective,
             evidence: scenarioData.evidence,
             topology: scenarioData.topology ?? null,
             recommendedReportSections: scenarioData.recommendedReportSections,
+            maxScore,
             hints: scenarioData.hints,
-            hintsRevealed: 0,
             expectedAnswer: scenarioData.expectedAnswer,
             ...(scenarioData.acceptableAlternativeAnswers?.length
               ? { acceptableAlternativeAnswers: scenarioData.acceptableAlternativeAnswers }
@@ -982,7 +1245,27 @@ export async function createApp(deps: AppDependencies = {}) {
             evaluationCriteria: scenarioData.evaluationCriteria,
             rubric: scenarioData.rubric,
             explanation: scenarioData.explanation,
+            ...(scenarioData.incidentSummary ? { incidentSummary: scenarioData.incidentSummary } : {}),
+            ...(scenarioData.rootCause ? { rootCause: scenarioData.rootCause } : {}),
+            ...(scenarioData.supportingEvidence?.length
+              ? { supportingEvidence: scenarioData.supportingEvidence }
+              : {}),
             stepByStepExplanation: scenarioData.stepByStepExplanation,
+            ...(scenarioData.containmentSteps?.length
+              ? { containmentSteps: scenarioData.containmentSteps }
+              : {}),
+            ...(scenarioData.remediationSteps?.length
+              ? { remediationSteps: scenarioData.remediationSteps }
+              : {}),
+            ...(scenarioData.recoverySteps !== undefined
+              ? { recoverySteps: scenarioData.recoverySteps }
+              : {}),
+            ...(scenarioData.verificationSteps?.length
+              ? { verificationSteps: scenarioData.verificationSteps }
+              : {}),
+            ...(scenarioData.keyTakeaways?.length
+              ? { keyTakeaways: scenarioData.keyTakeaways }
+              : {}),
             keyEvidenceSupportingSolution: scenarioData.keyEvidenceSupportingSolution,
             cybersecurityConcepts: scenarioData.cybersecurityConcepts,
             defensiveRecommendations: scenarioData.defensiveRecommendations,
@@ -992,316 +1275,411 @@ export async function createApp(deps: AppDependencies = {}) {
             ...(scenarioData.qualityAssurance
               ? { qualityAssurance: scenarioData.qualityAssurance }
               : {}),
-            maxScore,
-            attemptsUsed: 0,
-            maxAttempts: config.maxDynamicAttempts,
-            bestPointsAwarded: 0,
-            gaveUp: false,
-            servedFromFallbackPool,
-            status: 'active',
-            gradingStartedAt: null,
-            gradingLockExpiresAt: null,
-            gradingLockId: null,
-            retryCount: 0,
-            cachedEvaluation: null,
           };
 
-          await store.createDynamicSession(session);
-
-          let savedToLibrary = false;
-          let libraryFull = false;
-          let saveError = false;
-          let libraryCount: number | undefined;
-          let libraryLimit: number | undefined;
-
-          if (actor.uid && challengeId) {
-            const savedScenario: SavedScenarioRecord = {
-              challengeId,
-              incidentId: scenarioData.incidentId ?? `INC-${challengeId.slice(0, 8).toUpperCase()}`,
-              ownerUid: actor.uid,
-              version: 1,
-              generatedAt: generatedAtIso,
-              source: servedFromFallbackPool ? 'offline_practice' : 'live_generated',
-              title: scenarioData.title,
-              domain: scenarioData.domain,
-              difficulty: typedDifficulty,
-              severity: scenarioData.severity ?? 'High',
-              environment: scenarioData.environment ?? 'Enterprise Production Network',
-              briefing: scenarioData.briefing,
-              objective: scenarioData.objective,
-              evidence: scenarioData.evidence,
-              topology: scenarioData.topology ?? null,
-              recommendedReportSections: scenarioData.recommendedReportSections,
-              maxScore,
-              hints: scenarioData.hints,
-              expectedAnswer: scenarioData.expectedAnswer,
-              ...(scenarioData.acceptableAlternativeAnswers?.length
-                ? { acceptableAlternativeAnswers: scenarioData.acceptableAlternativeAnswers }
-                : {}),
-              evaluationCriteria: scenarioData.evaluationCriteria,
-              rubric: scenarioData.rubric,
-              explanation: scenarioData.explanation,
-              stepByStepExplanation: scenarioData.stepByStepExplanation,
-              keyEvidenceSupportingSolution: scenarioData.keyEvidenceSupportingSolution,
-              cybersecurityConcepts: scenarioData.cybersecurityConcepts,
-              defensiveRecommendations: scenarioData.defensiveRecommendations,
-              ...(scenarioData.canonicalScenario
-                ? { canonicalScenario: scenarioData.canonicalScenario }
-                : {}),
-              ...(scenarioData.qualityAssurance
-                ? { qualityAssurance: scenarioData.qualityAssurance }
-                : {}),
-            };
-
-            try {
-              const saveResult = await store.saveGeneratedChallengeToLibrary({
-                uid: actor.uid,
-                scenario: savedScenario,
-                maxAttempts: config.maxDynamicAttempts,
-                maxSavedPerUser: config.maxSavedChallengesPerUser,
-                initialSessionId: session.sessionId,
-              });
-              savedToLibrary = saveResult.saved;
-              libraryFull = Boolean(saveResult.libraryFull);
-              libraryCount = saveResult.count;
-              libraryLimit = saveResult.limit;
-            } catch (saveErr) {
-              saveError = true;
-              logger.warn('dynamic_library_save_failed', {
-                requestId: req.requestId,
-                uid: actor.uid,
-                challengeId,
-                reason: saveErr instanceof Error ? saveErr.message : 'Unknown persistence error',
-              });
-            }
-          }
-
-          // NEVER return expectedAnswer, evaluationCriteria, rubric, explanation, solution breakdowns, or unrevealed hints.
-          res.json(
-            buildPublicChallengePayload(session, {
-              quotaRemainingDaily:
-                entitlement.unlimitedQuota || !quota
-                  ? null
-                  : Math.max(0, quota.dailyLimit - quota.dailyUsed),
-              unlimitedQuota: entitlement.unlimitedQuota,
-              savedToLibrary,
-              libraryFull,
-              saveError,
-              libraryCount,
-              libraryLimit,
-            })
-          );
-        };
-
-        const trySelectFallbackScenario = async (excludeTitles: string[]) => {
-          if (!config.fallbackChallengePoolEnabled) return null;
-          const [pool, completedKeys] = await Promise.all([
-            store.getValidatedPoolScenarios(typedDifficulty),
-            store.getCompletedScenarioKeys(actor.subjectKey),
-          ]);
-          return selectBestFallbackScenario({
-            pool,
-            difficulty: typedDifficulty,
-            domain: validatedDomain,
-            completedKeys,
-            excludeTitles,
-          });
-        };
-
-        const avoidTitles = await store.getRecentSessionTitles(6);
-
-        // Explicit fallback challenge pool request (e.g., player clicked "Play Available Challenge")
-        if (requestedFallbackPool) {
-          const fallbackScenario = await trySelectFallbackScenario(avoidTitles);
-          if (!fallbackScenario) {
-            if (consumedUserQuota) {
-              await store
-                .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
-                .catch(() => {});
-            }
-            res.status(503).json({
-              error: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
-              errorCode: 'service_outage',
-              retryable: true,
-              fallbackAvailable: false,
+          try {
+            const saveResult = await store.saveGeneratedChallengeToLibrary({
+              uid: actor.uid,
+              scenario: savedScenario,
+              maxAttempts: config.maxDynamicAttempts,
+              maxSavedPerUser: config.maxSavedChallengesPerUser,
+              initialSessionId: session.sessionId,
             });
-            return;
+            savedToLibrary = saveResult.saved;
+            libraryFull = Boolean(saveResult.libraryFull);
+            libraryCount = saveResult.count;
+            libraryLimit = saveResult.limit;
+          } catch (saveErr) {
+            saveError = true;
+            logger.warn('dynamic_library_save_failed', {
+              requestId: req.requestId,
+              uid: actor.uid,
+              challengeId,
+              reason: saveErr instanceof Error ? saveErr.message : 'Unknown persistence error',
+            });
           }
-          logger.info('dynamic_generate_fallback_served', {
+        };
+
+        // Parallelize independent persistence writes (session + encountered history + saved library)
+        await Promise.all([
+          store.createDynamicSession(session),
+          store
+            .markScenarioEncountered(actor.subjectKey, typedDifficulty, scenarioData.title)
+            .catch(() => {}),
+          saveLibraryTask(),
+        ]);
+
+        const storagePersistMs = Math.max(0, Date.now() - storageStartMs);
+        logger.info('dynamic_generate_storage_persisted', {
+          requestId: req.requestId,
+          difficulty: typedDifficulty,
+          domain: scenarioData.domain,
+          storagePersistMs,
+          totalRouteMs: Math.max(0, Date.now() - routeStartMs),
+          servedFromFallbackPool: opts.servedFromFallbackPool,
+          servedFromValidatedPool: opts.servedFromValidatedPool,
+        });
+
+        // NEVER return expectedAnswer, evaluationCriteria, rubric, explanation, solution breakdowns, or unrevealed hints.
+        sendJsonOrSseComplete(
+          buildPublicChallengePayload(session, {
+            quotaRemainingDaily:
+              entitlement.unlimitedQuota || !quota
+                ? null
+                : Math.max(0, quota.dailyLimit - quota.dailyUsed),
+            unlimitedQuota: entitlement.unlimitedQuota,
+            savedToLibrary,
+            libraryFull,
+            saveError,
+            libraryCount,
+            libraryLimit,
+          })
+        );
+      };
+
+      // Parallelize independent pre-generation reads
+      const [avoidTitles, poolScenarios, completedKeys, encounteredKeys] = await Promise.all([
+        store.getRecentSessionTitles(6),
+        config.fallbackChallengePoolEnabled || config.validatedPoolInstantServe
+          ? store.getValidatedPoolScenarios(typedDifficulty)
+          : Promise.resolve([]),
+        store.getCompletedScenarioKeys(actor.subjectKey),
+        store.getEncounteredScenarioKeys(actor.subjectKey),
+      ]);
+
+      const selectFallbackFromLoaded = (requireExactDomain = false) => {
+        if (!config.fallbackChallengePoolEnabled) return null;
+        return selectBestFallbackScenario({
+          pool: poolScenarios,
+          difficulty: typedDifficulty,
+          domain: validatedDomain,
+          completedKeys,
+          encounteredKeys,
+          excludeTitles: avoidTitles,
+          requireExactDomain,
+        });
+      };
+
+      // Explicit fallback challenge pool request (e.g., player clicked "Play Available Challenge")
+      if (requestedFallbackPool) {
+        const fallbackScenario = selectFallbackFromLoaded(false);
+        if (!fallbackScenario) {
+          if (consumedUserQuota) {
+            await store
+              .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
+              .catch(() => {});
+          }
+          sendJsonOrSseError(503, {
+            error: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+            errorCode: 'service_outage',
+            retryable: true,
+            fallbackAvailable: false,
+          });
+          return;
+        }
+        logger.info('dynamic_generate_fallback_served', {
+          requestId: req.requestId,
+          actorType: actor.ownerType,
+          difficulty: typedDifficulty,
+          requestedDomain: validatedDomain ?? 'Any Domain',
+          trigger: 'explicit_request',
+          fallbackScenarioId: fallbackScenario.id,
+          fallbackScenarioSource: fallbackScenario.source,
+        });
+        await buildAndSendSession(poolScenarioToGeneratedData(fallbackScenario), {
+          servedFromFallbackPool: true,
+          servedFromValidatedPool: false,
+        });
+        return;
+      }
+
+      // Instant Validated Pool Fast-Path:
+      // - When forceFresh === true, always generate a genuinely new AI scenario.
+      // - When preferValidatedPool === true (UI default), serve any unseen matching validated pool scenario immediately.
+      // - When preferValidatedPool is omitted (legacy API callers), only serve pregenerated pool scenarios so existing live-gen callers keep expected behavior.
+      if (!forceFresh && config.validatedPoolInstantServe && poolScenarios.length > 0) {
+        emitProgress({
+          stage: 'checking_pool',
+          label: 'Checking validated challenge pool',
+          detail: 'Looking for an unseen pre-validated scenario matching your criteria.',
+          elapsedMs: Math.max(0, Date.now() - routeStartMs),
+        });
+        const instantMatch = selectBestFallbackScenario({
+          pool: poolScenarios,
+          difficulty: typedDifficulty,
+          domain: validatedDomain,
+          completedKeys,
+          encounteredKeys,
+          excludeTitles: avoidTitles,
+          requireExactDomain: Boolean(validatedDomain),
+          requireUnseen: true,
+          allowedSources: preferValidatedPool
+            ? ['pregenerated', 'live_validated', 'seed']
+            : ['pregenerated'],
+        });
+
+        if (instantMatch) {
+          const poolLatencyMs = Math.max(0, Date.now() - routeStartMs);
+          metrics.recordGenerationProfile({
+            difficulty: typedDifficulty,
+            totalDurationMs: poolLatencyMs,
+            apiCalls: 0,
+            totalTokens: 0,
+            correctionRoundsUsed: 0,
+            redesignAttempts: 0,
+            qualityGateRejected: false,
+            deadlineExceeded: false,
+            servedFromPool: true,
+            passed: true,
+            stageDurationsMs: {},
+          });
+          logger.info('dynamic_generate_validated_pool_served', {
             requestId: req.requestId,
             actorType: actor.ownerType,
             difficulty: typedDifficulty,
             requestedDomain: validatedDomain ?? 'Any Domain',
-            trigger: 'explicit_request',
-            fallbackScenarioId: fallbackScenario.id,
-            fallbackScenarioSource: fallbackScenario.source,
+            scenarioId: instantMatch.id,
+            scenarioSource: instantMatch.source,
+            latencyMs: poolLatencyMs,
           });
-          await buildAndSendSession(poolScenarioToGeneratedData(fallbackScenario), true);
+          await buildAndSendSession(poolScenarioToGeneratedData(instantMatch), {
+            servedFromFallbackPool: false,
+            servedFromValidatedPool: true,
+          });
           return;
         }
+      }
 
-        let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
-          null;
-        if (!usingBuiltinGemini) {
-          const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensGenerate);
-          if (!globalQuota.allowed) {
-            if (consumedUserQuota) {
-              await store
-                .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
-                .catch(() => {});
-            }
-            logger.warn('dynamic_generate_route_error', {
-              requestId: req.requestId,
-              status: 429,
-              category: 'app_quota',
-              actorType: actor.ownerType,
-              difficulty: typedDifficulty,
-              requestedDomain: validatedDomain ?? 'Any Domain',
-              reason: globalQuota.reason ?? 'Application AI budget exceeded',
-            });
-            res.status(429).json({
-              error: globalQuota.reason ?? CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
-              errorCode: 'app_quota',
-              retryable: false,
-              fallbackAvailable: config.fallbackChallengePoolEnabled,
-            });
-            return;
+      let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
+        null;
+      if (!usingBuiltinGemini) {
+        const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensGenerate);
+        if (!globalQuota.allowed) {
+          if (consumedUserQuota) {
+            await store
+              .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
+              .catch(() => {});
           }
-          manualReservation = {
-            reservedDailyTokens: globalQuota.reservedDailyTokens,
-            reservedMonthlyTokens: globalQuota.reservedMonthlyTokens,
-          };
-        }
-
-        try {
-          const generated = await gemini.generateScenario({
+          logger.warn('dynamic_generate_route_error', {
+            requestId: req.requestId,
+            status: 429,
+            category: 'app_quota',
+            actorType: actor.ownerType,
             difficulty: typedDifficulty,
-            domain: validatedDomain,
-            avoidTitles,
+            requestedDomain: validatedDomain ?? 'Any Domain',
+            reason: globalQuota.reason ?? 'Application AI budget exceeded',
           });
+          sendJsonOrSseError(429, {
+            error: globalQuota.reason ?? CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+            errorCode: 'app_quota',
+            retryable: false,
+            fallbackAvailable: config.fallbackChallengePoolEnabled,
+          });
+          return;
+        }
+        manualReservation = {
+          reservedDailyTokens: globalQuota.reservedDailyTokens,
+          reservedMonthlyTokens: globalQuota.reservedMonthlyTokens,
+        };
+      }
 
-          await store.recordTokenUsage(actor.subjectKey, generated.tokensUsed);
-          if (manualReservation) {
-            await budgetGuard.reconcileAttempt({
-              ...manualReservation,
-              chargedTokens: generated.tokensUsed,
-            });
-          }
+      try {
+        const generated = await gemini.generateScenario({
+          difficulty: typedDifficulty,
+          domain: validatedDomain,
+          avoidTitles,
+          fallbackRecoveryAvailable: config.fallbackChallengePoolEnabled,
+          deadlineMs: config.generationDeadlineMs,
+          onProgress: options.stream ? emitProgress : undefined,
+          abortSignal: options.stream ? clientAbort.signal : undefined,
+        });
 
-          // Persist validated live scenario into the fallback pool for future outage resilience
-          await store
+        // Parallelize independent post-generation bookkeeping writes
+        await Promise.all([
+          store.recordTokenUsage(actor.subjectKey, generated.tokensUsed),
+          manualReservation
+            ? budgetGuard.reconcileAttempt({
+                ...manualReservation,
+                chargedTokens: generated.tokensUsed,
+              })
+            : Promise.resolve(),
+          store
             .saveValidatedPoolScenario(
               buildPoolScenarioFromGenerated(typedDifficulty, generated, 'live_validated')
             )
+            .catch(() => {}),
+        ]);
+
+        await buildAndSendSession(generated, {
+          servedFromFallbackPool: false,
+          servedFromValidatedPool: false,
+        });
+      } catch (err) {
+        if (manualReservation) {
+          metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
+          await budgetGuard
+            .reconcileAttempt({
+              ...manualReservation,
+              chargedTokens: config.geminiFailureTokenFloor,
+            })
             .catch(() => {});
+        }
 
-          await buildAndSendSession(generated, false);
-        } catch (err) {
-          if (manualReservation) {
-            metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
-            await budgetGuard
-              .reconcileAttempt({
-                ...manualReservation,
-                chargedTokens: config.geminiFailureTokenFloor,
-              })
-              .catch(() => {});
-          }
-
-          const classified = classifyGeminiError(err, [config.geminiApiKey]);
-          const shouldAutoFallback =
-            config.fallbackChallengePoolEnabled &&
-            (classified.category === 'provider_daily_quota' ||
-              classified.category === 'provider_rpm_limit' ||
-              classified.category === 'provider_token_limit' ||
-              (classified.category === 'service_outage' && !classified.isTimeout));
-
-          if (shouldAutoFallback) {
-            const fallbackScenario = await trySelectFallbackScenario(avoidTitles).catch(() => null);
-            if (fallbackScenario) {
-              logger.warn('dynamic_generate_fallback_served', {
-                requestId: req.requestId,
-                actorType: actor.ownerType,
-                difficulty: typedDifficulty,
-                requestedDomain: validatedDomain ?? 'Any Domain',
-                trigger: 'auto_fallback',
-                category: classified.category,
-                providerCode: classified.providerCode,
-                providerStatus: classified.providerStatus,
-                quotaId: classified.quotaId,
-                quotaMetric: classified.quotaMetric,
-                quotaModel: classified.quotaModel,
-                quotaLimit: classified.quotaLimit,
-                retryAfterSeconds: classified.retryAfterSeconds,
-                fallbackScenarioId: fallbackScenario.id,
-                fallbackScenarioSource: fallbackScenario.source,
-                reason: classified.message,
-              });
-              await buildAndSendSession(poolScenarioToGeneratedData(fallbackScenario), true);
-              return;
-            }
-          }
-
-          // Do not deduct user quota or affect scorecards when challenge generation fails.
-          // Never penalize user quota when the internal quality gate rejects an unverified scenario.
+        // End-to-end generation deadline exceeded: NEVER release an unvalidated scenario.
+        // Refund quota and offer a matching pre-validated pool challenge if available, or clear retry.
+        if (err instanceof GenerationDeadlineExceededError) {
           if (consumedUserQuota) {
-            const countAsFailure =
-              !(err instanceof ScenarioQualityGateError) &&
-              (classified.category === 'validation_error' ||
-                classified.category === 'unknown_error');
             await store
-              .refundGenerationQuota(actor.subjectKey, { countAsFailure })
+              .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
               .catch(() => {});
           }
+          const matchingPoolOffer =
+            selectFallbackFromLoaded(Boolean(validatedDomain)) ?? selectFallbackFromLoaded(false);
+          const hasPoolOffer = Boolean(matchingPoolOffer);
 
-          if (classified.retryable) {
-            const retryAfter =
-              classified.retryAfterSeconds && classified.retryAfterSeconds > 0
-                ? Math.min(classified.retryAfterSeconds, 60)
-                : 5;
-            res.setHeader('Retry-After', String(retryAfter));
-          }
-
-          logger.error('dynamic_generate_route_error', {
+          logger.warn('dynamic_generate_deadline_exceeded', {
             requestId: req.requestId,
-            status: classified.status,
-            category: classified.category,
-            qualityGateRejected: err instanceof ScenarioQualityGateError,
-            qualityGateBlockingIssues:
-              err instanceof ScenarioQualityGateError
-                ? err.blockingIssues.slice(0, 6)
-                : undefined,
-            providerCode: classified.providerCode,
-            providerStatus: classified.providerStatus,
-            quotaId: classified.quotaId,
-            quotaMetric: classified.quotaMetric,
-            quotaModel: classified.quotaModel,
-            quotaLimit: classified.quotaLimit,
-            retryAfterSeconds: classified.retryAfterSeconds,
-            retryable: classified.retryable,
             actorType: actor.ownerType,
             difficulty: typedDifficulty,
             requestedDomain: validatedDomain ?? 'Any Domain',
-            reason: classified.message,
+            deadlineMs: err.deadlineMs,
+            elapsedMs: err.elapsedMs,
+            stage: err.lastStage,
+            fallbackAvailable: hasPoolOffer,
           });
 
-          const responseError =
-            err instanceof GlobalBudgetExceededError
-              ? err.message
-              : classified.publicMessage;
-
-          res.status(classified.status).json({
-            error: responseError,
-            errorCode:
-              err instanceof ScenarioQualityGateError
-                ? 'quality_gate_rejected'
-                : classified.category,
-            retryable: classified.retryable,
-            fallbackAvailable: config.fallbackChallengePoolEnabled,
+          if (!sseOpened) {
+            res.setHeader('Retry-After', '5');
+          }
+          sendJsonOrSseError(504, {
+            error: hasPoolOffer
+              ? CUSTOMER_DEADLINE_WITH_POOL_MESSAGE
+              : CUSTOMER_DEADLINE_EXCEEDED_MESSAGE,
+            errorCode: 'generation_deadline_exceeded',
+            retryable: true,
+            fallbackAvailable: hasPoolOffer,
+            deadlineMs: err.deadlineMs,
+            elapsedMs: err.elapsedMs,
           });
+          return;
         }
-      } finally {
-        inFlightGenerations.delete(actor.subjectKey);
+
+        const classified = classifyGeminiError(err, [config.geminiApiKey]);
+        const shouldAutoFallback =
+          config.fallbackChallengePoolEnabled &&
+          (classified.category === 'provider_daily_quota' ||
+            classified.category === 'provider_rpm_limit' ||
+            classified.category === 'provider_token_limit' ||
+            (classified.category === 'service_outage' && !classified.isTimeout));
+
+        if (shouldAutoFallback) {
+          const fallbackScenario = selectFallbackFromLoaded(false);
+          if (fallbackScenario) {
+            logger.warn('dynamic_generate_fallback_served', {
+              requestId: req.requestId,
+              actorType: actor.ownerType,
+              difficulty: typedDifficulty,
+              requestedDomain: validatedDomain ?? 'Any Domain',
+              trigger: 'auto_fallback',
+              category: classified.category,
+              providerCode: classified.providerCode,
+              providerStatus: classified.providerStatus,
+              quotaId: classified.quotaId,
+              quotaMetric: classified.quotaMetric,
+              quotaModel: classified.quotaModel,
+              quotaLimit: classified.quotaLimit,
+              retryAfterSeconds: classified.retryAfterSeconds,
+              fallbackScenarioId: fallbackScenario.id,
+              fallbackScenarioSource: fallbackScenario.source,
+              reason: classified.message,
+            });
+            await buildAndSendSession(poolScenarioToGeneratedData(fallbackScenario), {
+              servedFromFallbackPool: true,
+              servedFromValidatedPool: false,
+            });
+            return;
+          }
+        }
+
+        // Do not deduct user quota or affect scorecards when challenge generation fails.
+        // Never penalize user quota when the internal quality gate rejects an unverified scenario.
+        if (consumedUserQuota) {
+          const countAsFailure =
+            !(err instanceof ScenarioQualityGateError) &&
+            (classified.category === 'validation_error' ||
+              classified.category === 'unknown_error');
+          await store
+            .refundGenerationQuota(actor.subjectKey, { countAsFailure })
+            .catch(() => {});
+        }
+
+        if (classified.retryable && !sseOpened) {
+          const retryAfter =
+            classified.retryAfterSeconds && classified.retryAfterSeconds > 0
+              ? Math.min(classified.retryAfterSeconds, 60)
+              : 5;
+          res.setHeader('Retry-After', String(retryAfter));
+        }
+
+        logger.error('dynamic_generate_route_error', {
+          requestId: req.requestId,
+          status: classified.status,
+          category: classified.category,
+          qualityGateRejected: err instanceof ScenarioQualityGateError,
+          qualityGateBlockingIssues:
+            err instanceof ScenarioQualityGateError
+              ? err.blockingIssues.slice(0, 6)
+              : undefined,
+          providerCode: classified.providerCode,
+          providerStatus: classified.providerStatus,
+          quotaId: classified.quotaId,
+          quotaMetric: classified.quotaMetric,
+          quotaModel: classified.quotaModel,
+          quotaLimit: classified.quotaLimit,
+          retryAfterSeconds: classified.retryAfterSeconds,
+          retryable: classified.retryable,
+          actorType: actor.ownerType,
+          difficulty: typedDifficulty,
+          requestedDomain: validatedDomain ?? 'Any Domain',
+          reason: classified.message,
+        });
+
+        const responseError =
+          err instanceof GlobalBudgetExceededError ? err.message : classified.publicMessage;
+
+        sendJsonOrSseError(classified.status, {
+          error: responseError,
+          errorCode:
+            err instanceof ScenarioQualityGateError
+              ? 'quality_gate_rejected'
+              : classified.category,
+          retryable: classified.retryable,
+          fallbackAvailable: config.fallbackChallengePoolEnabled,
+        });
       }
+    } finally {
+      if (options.stream) {
+        res.off('close', onResponseClose);
+      }
+      inFlightGenerations.delete(actor.subjectKey);
+    }
+  };
+
+  // Dynamic Challenge Mode: Generate scenario (JSON)
+  app.post(
+    '/api/dynamic-challenges/generate',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      await handleDynamicChallengeGenerate(req, res, { stream: false });
+    })
+  );
+
+  // Dynamic Challenge Mode: Generate scenario with real-time SSE backend progress
+  app.post(
+    '/api/dynamic-challenges/generate-stream',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      await handleDynamicChallengeGenerate(req, res, { stream: true });
     })
   );
 
@@ -1468,7 +1846,25 @@ export async function createApp(deps: AppDependencies = {}) {
           evaluationCriteria: scenario.evaluationCriteria,
           rubric: scenario.rubric,
           explanation: scenario.explanation,
+          ...(scenario.incidentSummary ? { incidentSummary: scenario.incidentSummary } : {}),
+          ...(scenario.rootCause ? { rootCause: scenario.rootCause } : {}),
+          ...(scenario.supportingEvidence?.length
+            ? { supportingEvidence: scenario.supportingEvidence }
+            : {}),
           stepByStepExplanation: scenario.stepByStepExplanation,
+          ...(scenario.containmentSteps?.length
+            ? { containmentSteps: scenario.containmentSteps }
+            : {}),
+          ...(scenario.remediationSteps?.length
+            ? { remediationSteps: scenario.remediationSteps }
+            : {}),
+          ...(scenario.recoverySteps !== undefined
+            ? { recoverySteps: scenario.recoverySteps }
+            : {}),
+          ...(scenario.verificationSteps?.length
+            ? { verificationSteps: scenario.verificationSteps }
+            : {}),
+          ...(scenario.keyTakeaways?.length ? { keyTakeaways: scenario.keyTakeaways } : {}),
           keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
           cybersecurityConcepts: scenario.cybersecurityConcepts,
           defensiveRecommendations: scenario.defensiveRecommendations,
@@ -1578,7 +1974,25 @@ export async function createApp(deps: AppDependencies = {}) {
         evaluationCriteria: scenario.evaluationCriteria,
         rubric: scenario.rubric,
         explanation: scenario.explanation,
+        ...(scenario.incidentSummary ? { incidentSummary: scenario.incidentSummary } : {}),
+        ...(scenario.rootCause ? { rootCause: scenario.rootCause } : {}),
+        ...(scenario.supportingEvidence?.length
+          ? { supportingEvidence: scenario.supportingEvidence }
+          : {}),
         stepByStepExplanation: scenario.stepByStepExplanation,
+        ...(scenario.containmentSteps?.length
+          ? { containmentSteps: scenario.containmentSteps }
+          : {}),
+        ...(scenario.remediationSteps?.length
+          ? { remediationSteps: scenario.remediationSteps }
+          : {}),
+        ...(scenario.recoverySteps !== undefined
+          ? { recoverySteps: scenario.recoverySteps }
+          : {}),
+        ...(scenario.verificationSteps?.length
+          ? { verificationSteps: scenario.verificationSteps }
+          : {}),
+        ...(scenario.keyTakeaways?.length ? { keyTakeaways: scenario.keyTakeaways } : {}),
         keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
         cybersecurityConcepts: scenario.cybersecurityConcepts,
         defensiveRecommendations: scenario.defensiveRecommendations,
@@ -2988,5 +3402,5 @@ export async function createApp(deps: AppDependencies = {}) {
     res.status(500).json({ error: 'Internal server error.' });
   });
 
-  return { app, config, store, logger, metrics };
+  return { app, config, store, logger, metrics, poolManager };
 }

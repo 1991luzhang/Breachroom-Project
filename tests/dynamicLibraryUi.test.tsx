@@ -377,8 +377,9 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
     expect(screen.queryByLabelText('Elapsed challenge timer')).not.toBeInTheDocument();
     expect(screen.queryByText('02:05')).not.toBeInTheDocument();
 
-    // 2. Return to Library and open Review on completed challenge (0 generate/submit calls)
-    fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));
+    // 2. Return to Library via header overflow menu and open Review on completed challenge (0 generate/submit calls)
+    fireEvent.click(screen.getByRole('button', { name: 'Challenge details and actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Challenge Library/i }));
     fireEvent.click(await screen.findByRole('button', { name: /^Review$/i }));
     expect(
       await screen.findByText(/Completed Investigation Review \(Archived — No AI Quota Used\)/i)
@@ -398,12 +399,14 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
     expect(calledUrls.some((u) => u.includes('/generate'))).toBe(false);
     expect(calledUrls.some((u) => u.includes('/submit'))).toBe(false);
 
-    // 4. Inline Delete confirmation in Library (no window.confirm)
-    fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));
-    const deleteBtn = await screen.findByRole('button', {
-      name: `Delete ${SAMPLE_UNFINISHED_SUMMARY.title}`,
+    // 4. Inline Delete confirmation via row overflow menu in Library (no window.confirm)
+    fireEvent.click(screen.getByRole('button', { name: 'Challenge details and actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /Challenge Library/i }));
+    const moreBtn = await screen.findByRole('button', {
+      name: `More actions for ${SAMPLE_UNFINISHED_SUMMARY.title}`,
     });
-    fireEvent.click(deleteBtn);
+    fireEvent.click(moreBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: `Delete ${SAMPLE_UNFINISHED_SUMMARY.title}` }));
     fireEvent.click(screen.getByRole('button', { name: /Confirm Delete/i }));
 
     await waitFor(() => {

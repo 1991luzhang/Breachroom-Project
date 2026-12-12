@@ -5,10 +5,9 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  Bot,
   CheckCircle2,
+  ChevronDown,
   Compass,
-  FileSearch,
   FileText,
   FolderArchive,
   HelpCircle,
@@ -18,12 +17,16 @@ import {
   Loader2,
   Lock,
   LogIn,
+  MoreHorizontal,
   Network,
   NotebookPen,
+  PanelRightClose,
+  PanelRightOpen,
+  Plus,
   RefreshCw,
   RotateCcw,
+  Send,
   ShieldAlert,
-  ShieldCheck,
   Shuffle,
   Sparkles,
   Volume2,
@@ -45,6 +48,8 @@ import type {
   DynamicChallengeStats,
   DynamicSessionDraft,
   EvaluationResultStatus,
+  GenerationProgressEvent,
+  PoolAvailabilityResponse,
   RubricCategoryAssessment,
   SavedChallengeLibraryQuery,
   SavedChallengeLibraryResponse,
@@ -60,8 +65,9 @@ import {
   fetchAccountEntitlements,
   fetchChallengeLibrary,
   fetchDynamicStats,
+  fetchPoolAvailability,
   GenerateChallengeError,
-  generateDynamicChallenge,
+  generateDynamicChallengeStream,
   giveUpDynamicChallenge,
   loadLocalDynamicStats,
   recordLocalDynamicStats,
@@ -86,6 +92,7 @@ import {
 } from '../utils/guestChallengeLibrary';
 import { soundFX } from '../utils/sound';
 import { buildDynamicTutorThreadKey, clearLocalTutorThread } from '../utils/tutorStorage';
+import { AskGeminiButton } from './AskGeminiButton';
 import { AskGeminiPanel } from './AskGeminiPanel';
 import { DynamicChallengeLibrary } from './DynamicChallengeLibrary';
 import { EvidenceExplorer } from './EvidenceExplorer';
@@ -96,30 +103,16 @@ import {
   InvestigationReportForm,
 } from './InvestigationReportForm';
 import { NetworkTopologyViewer } from './NetworkTopologyViewer';
+import {
+  buildDynamicSolutionAnalysis,
+  SolutionAndAnalysisSection,
+} from './SolutionAndAnalysisSection';
 
 const DIFFICULTIES: Difficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 
-type MobileWorkspaceTab = 'evidence' | 'topology' | 'report' | 'notes' | 'tutor';
+type WorkspaceTab = 'evidence' | 'topology' | 'report' | 'notes';
+type DesktopSidePanel = 'report' | 'notes' | 'hidden';
 type DynamicSectionTab = 'generate' | 'library';
-
-const GENERATION_PROGRESS_STEPS = [
-  {
-    label: 'Designing incident architecture',
-    detail: 'Establishing the network environment, device platforms, and root cause.',
-  },
-  {
-    label: 'Building telemetry and device configs',
-    detail: 'Generating correlated logs, configurations, and supporting evidence.',
-  },
-  {
-    label: 'Running independent security review',
-    detail: 'Solving the scenario from player evidence alone and verifying technical syntax.',
-  },
-  {
-    label: 'Finalizing quality gate',
-    detail: 'Confirming answer solvability, evidence consistency, and safe remediation.',
-  },
-] as const;
 
 const INITIAL_LIBRARY_QUERY: SavedChallengeLibraryQuery = {
   q: '',
@@ -297,8 +290,23 @@ export function DynamicChallengeWorkspace({
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(
     challenge?.evidence[0]?.id ?? null
   );
-  const [evidenceExpanded, setEvidenceExpanded] = useState(false);
-  const [mobileTab, setMobileTab] = useState<MobileWorkspaceTab>('evidence');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('evidence');
+  const [desktopSidePanel, setDesktopSidePanel] = useState<DesktopSidePanel>('report');
+  const [desktopMainView, setDesktopMainView] = useState<'evidence' | 'topology'>('evidence');
+  const [showSetupView, setShowSetupView] = useState(false);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  const [briefingExpanded, setBriefingExpanded] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? !window.matchMedia('(max-width: 767px)').matches
+      : true
+  );
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 1023px)').matches
+      : false
+  );
+  const [virtualKeyboardOpen, setVirtualKeyboardOpen] = useState(false);
+
   const [showTutor, setShowTutor] = useState(false);
   const [tutorSelectedEvidence, setTutorSelectedEvidence] =
     useState<TutorSelectedEvidence | null>(null);
@@ -309,8 +317,15 @@ export function DynamicChallengeWorkspace({
   } | null>(null);
 
   const [generating, setGenerating] = useState(false);
-  const [genStageIndex, setGenStageIndex] = useState(0);
+  const [genProgressCurrent, setGenProgressCurrent] = useState<GenerationProgressEvent | null>(
+    null
+  );
+  const [genProgressHistory, setGenProgressHistory] = useState<GenerationProgressEvent[]>([]);
+  const [genElapsedSec, setGenElapsedSec] = useState(0);
+  const [genRequestForceFresh, setGenRequestForceFresh] = useState(false);
+  const [poolAvailability, setPoolAvailability] = useState<PoolAvailabilityResponse | null>(null);
   const [genError, setGenError] = useState<string | null>(null);
+  const [genErrorCode, setGenErrorCode] = useState<string | null>(null);
   const [genErrorFallbackAvailable, setGenErrorFallbackAvailable] = useState(false);
   const [revealingHint, setRevealingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
@@ -322,6 +337,9 @@ export function DynamicChallengeWorkspace({
 
   const generatingRef = useRef(false);
   const evaluationRef = useRef<HTMLDivElement | null>(null);
+  const evidenceSectionRef = useRef<HTMLDivElement | null>(null);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollYRef = useRef<number>(0);
 
   const isCompleted = Boolean(
     isReviewMode ||
@@ -334,8 +352,77 @@ export function DynamicChallengeWorkspace({
   );
 
   useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const onChange = (e: MediaQueryListEvent) => setIsMobileViewport(e.matches);
+    setIsMobileViewport(mq.matches);
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, []);
+
+  // Detect mobile virtual keyboard so bottom action bar never overlaps inputs
+  useEffect(() => {
+    if (!isMobileViewport || typeof window === 'undefined') {
+      setVirtualKeyboardOpen(false);
+      return;
+    }
+    const vv = window.visualViewport;
+    const checkViewport = () => {
+      if (vv) {
+        const shrunk = vv.height < window.innerHeight * 0.78;
+        setVirtualKeyboardOpen(shrunk);
+      }
+    };
+    const handleFocusIn = (e: FocusEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'TEXTAREA' || tag === 'INPUT') {
+        setVirtualKeyboardOpen(true);
+      }
+    };
+    const handleFocusOut = () => {
+      window.setTimeout(() => {
+        const activeTag = document.activeElement?.tagName;
+        if (activeTag !== 'TEXTAREA' && activeTag !== 'INPUT') {
+          setVirtualKeyboardOpen(false);
+        }
+      }, 120);
+    };
+    vv?.addEventListener('resize', checkViewport);
+    document.addEventListener('focusin', handleFocusIn);
+    document.addEventListener('focusout', handleFocusOut);
+    return () => {
+      vv?.removeEventListener('resize', checkViewport);
+      document.removeEventListener('focusin', handleFocusIn);
+      document.removeEventListener('focusout', handleFocusOut);
+    };
+  }, [isMobileViewport]);
+
+  // Close header overflow menu on outside click or Escape
+  useEffect(() => {
+    if (!showHeaderMenu) return;
+    const handleOutside = (event: MouseEvent) => {
+      if (headerMenuRef.current && !headerMenuRef.current.contains(event.target as Node)) {
+        setShowHeaderMenu(false);
+      }
+    };
+    const handleEsc = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowHeaderMenu(false);
+    };
+    document.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleEsc);
+    };
+  }, [showHeaderMenu]);
+
+  useEffect(() => {
     setTutorSelectedEvidence(null);
     setEvidenceFocusTarget(null);
+    if (challenge?.sessionId) {
+      setShowSetupView(false);
+      setDesktopMainView('evidence');
+    }
   }, [challenge?.sessionId]);
 
   useEffect(() => {
@@ -350,26 +437,52 @@ export function DynamicChallengeWorkspace({
   }, [challenge?.sessionId, challenge?.evidence, activeArtifactId]);
 
   useEffect(() => {
-    if (mobileTab === 'topology' && !hasTopology) {
-      setMobileTab('evidence');
+    if (workspaceTab === 'topology' && !hasTopology) {
+      setWorkspaceTab('evidence');
     }
-  }, [mobileTab, hasTopology]);
+    if (desktopMainView === 'topology' && !hasTopology) {
+      setDesktopMainView('evidence');
+    }
+  }, [workspaceTab, desktopMainView, hasTopology]);
 
+  // Honest elapsed-seconds counter while real backend progress streams in
   useEffect(() => {
     if (!generating) {
-      setGenStageIndex(0);
+      setGenElapsedSec(0);
       return;
     }
-    setGenStageIndex(0);
-    const t1 = window.setTimeout(() => setGenStageIndex(1), 2400);
-    const t2 = window.setTimeout(() => setGenStageIndex(2), 5400);
-    const t3 = window.setTimeout(() => setGenStageIndex(3), 8800);
-    return () => {
-      window.clearTimeout(t1);
-      window.clearTimeout(t2);
-      window.clearTimeout(t3);
-    };
+    const started = Date.now();
+    setGenElapsedSec(0);
+    const interval = window.setInterval(() => {
+      setGenElapsedSec(Math.floor((Date.now() - started) / 1000));
+    }, 1000);
+    return () => window.clearInterval(interval);
   }, [generating]);
+
+  // Refresh validated pool availability when selection changes on setup view
+  useEffect(() => {
+    if (challenge && !showSetupView) return;
+    let cancelled = false;
+    const domainFilter =
+      effectiveSelectedDomain === 'Any Domain' ? undefined : effectiveSelectedDomain;
+    void (async () => {
+      try {
+        const token = await getFreshToken();
+        const avail = await fetchPoolAvailability(
+          { difficulty, domain: domainFilter },
+          token
+        );
+        if (!cancelled) {
+          setPoolAvailability(avail);
+        }
+      } catch {
+        // Non-blocking availability hint
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [difficulty, effectiveSelectedDomain, challenge, showSetupView, user?.uid, getFreshToken]);
 
   const refreshLibrary = useCallback(
     async (queryOverride?: SavedChallengeLibraryQuery) => {
@@ -527,10 +640,10 @@ export function DynamicChallengeWorkspace({
 
   const formatCustomerGenerationError = (
     err: unknown
-  ): { message: string; fallbackAvailable: boolean } => {
+  ): { message: string; fallbackAvailable: boolean; errorCode: string | null } => {
     if (err instanceof GenerateChallengeError) {
       if (err.status === 403) {
-        return { message: err.message, fallbackAvailable: false };
+        return { message: err.message, fallbackAvailable: false, errorCode: err.errorCode ?? null };
       }
       if (
         err.status === 429 &&
@@ -538,34 +651,49 @@ export function DynamicChallengeWorkspace({
           err.message
         )
       ) {
-        return { message: err.message, fallbackAvailable: false };
+        return { message: err.message, fallbackAvailable: false, errorCode: err.errorCode ?? null };
       }
-      if (err.errorCode === 'quality_gate_rejected') {
+      if (
+        err.errorCode === 'quality_gate_rejected' ||
+        err.errorCode === 'generation_deadline_exceeded'
+      ) {
         return {
           message: err.message,
           fallbackAvailable: err.fallbackAvailable,
+          errorCode: err.errorCode,
         };
       }
       return {
         message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
         fallbackAvailable:
           err.fallbackAvailable || err.status >= 500 || err.status === 429,
+        errorCode: err.errorCode ?? null,
       };
     }
     return {
       message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
       fallbackAvailable: false,
+      errorCode: null,
     };
   };
 
-  const handleGenerate = async (options?: { useFallbackPool?: boolean }) => {
+  const handleGenerate = async (options?: {
+    useFallbackPool?: boolean;
+    preferValidatedPool?: boolean;
+    forceFresh?: boolean;
+  }) => {
     if (generatingRef.current || !isDifficultyAllowed) {
       return;
     }
     generatingRef.current = true;
     soundFX.click();
+    const isFreshRequest = Boolean(options?.forceFresh);
     setGenerating(true);
+    setGenRequestForceFresh(isFreshRequest);
+    setGenProgressCurrent(null);
+    setGenProgressHistory([]);
     setGenError(null);
+    setGenErrorCode(null);
     setGenErrorFallbackAvailable(false);
     setHintError(null);
     setSubmitError(null);
@@ -579,13 +707,35 @@ export function DynamicChallengeWorkspace({
         domainToRequest = pickRandomDynamicDomain(selectedCategoryId);
       }
 
-      const next = await generateDynamicChallenge(
+      const next = await generateDynamicChallengeStream(
         {
           difficulty,
           domain: domainToRequest,
           useFallbackPool: options?.useFallbackPool === true ? true : undefined,
+          preferValidatedPool:
+            options?.useFallbackPool || isFreshRequest
+              ? undefined
+              : options?.preferValidatedPool ?? true,
+          forceFresh: isFreshRequest ? true : undefined,
         },
-        token
+        token,
+        {
+          onProgress: (ev) => {
+            setGenProgressCurrent(ev);
+            setGenProgressHistory((prev) => {
+              const last = prev[prev.length - 1];
+              if (
+                last &&
+                last.stage === ev.stage &&
+                last.attempt === ev.attempt &&
+                last.correctionRound === ev.correctionRound
+              ) {
+                return [...prev.slice(0, -1), ev];
+              }
+              return [...prev, ev];
+            });
+          },
+        }
       );
       if (!user) {
         const guestSave = saveGuestChallengeToLocalLibrary(next);
@@ -611,8 +761,9 @@ export function DynamicChallengeWorkspace({
         attemptHistory: [],
       }));
       setActiveArtifactId(next.evidence[0]?.id ?? null);
-      setMobileTab('evidence');
-      setEvidenceExpanded(false);
+      setWorkspaceTab('evidence');
+      setDesktopSidePanel('report');
+      setShowSetupView(false);
       setTutorSelectedEvidence(null);
       setEvidenceFocusTarget(null);
       void refreshDynamicMetadata();
@@ -624,6 +775,7 @@ export function DynamicChallengeWorkspace({
       }
       const formatted = formatCustomerGenerationError(err);
       setGenError(formatted.message);
+      setGenErrorCode(formatted.errorCode);
       setGenErrorFallbackAvailable(formatted.fallbackAvailable);
     } finally {
       generatingRef.current = false;
@@ -895,7 +1047,9 @@ export function DynamicChallengeWorkspace({
         attemptHistory: localRec.attemptHistory,
       }));
       setActiveArtifactId(localRec.challenge.evidence[0]?.id ?? null);
-      setMobileTab('evidence');
+      setWorkspaceTab('evidence');
+      setDesktopSidePanel('report');
+      setShowSetupView(false);
       setActiveSection('generate');
       return;
     }
@@ -922,8 +1076,9 @@ export function DynamicChallengeWorkspace({
         attemptHistory: data.attemptHistory,
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
-      setMobileTab('evidence');
-      setEvidenceExpanded(false);
+      setWorkspaceTab('evidence');
+      setDesktopSidePanel('report');
+      setShowSetupView(false);
       setDraftSyncState('idle');
       setActiveSection('generate');
     } catch (err) {
@@ -969,8 +1124,9 @@ export function DynamicChallengeWorkspace({
         attemptHistory: [],
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
-      setMobileTab('evidence');
-      setEvidenceExpanded(false);
+      setWorkspaceTab('evidence');
+      setDesktopSidePanel('report');
+      setShowSetupView(false);
       setDraftSyncState('idle');
       setActiveSection('generate');
       void refreshLibrary();
@@ -1012,7 +1168,9 @@ export function DynamicChallengeWorkspace({
         attemptHistory: localRec.attemptHistory,
       }));
       setActiveArtifactId(localRec.challenge.evidence[0]?.id ?? null);
-      setMobileTab('evidence');
+      setWorkspaceTab('evidence');
+      setDesktopSidePanel('report');
+      setShowSetupView(false);
       setActiveSection('generate');
       return;
     }
@@ -1072,8 +1230,9 @@ export function DynamicChallengeWorkspace({
         attemptHistory: data.attemptHistory,
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
-      setMobileTab('evidence');
-      setEvidenceExpanded(false);
+      setWorkspaceTab('evidence');
+      setDesktopSidePanel('report');
+      setShowSetupView(false);
       setActiveSection('generate');
     } catch (err) {
       soundFX.error();
@@ -1168,14 +1327,41 @@ export function DynamicChallengeWorkspace({
 
   const handleInspectEvidenceFromTopology = (evidenceId: string) => {
     setActiveArtifactId(evidenceId);
-    setMobileTab('evidence');
+    setWorkspaceTab('evidence');
+    setDesktopMainView('evidence');
+  };
+
+  const handleSelectEvidenceFromAnalysis = (artifactId: string) => {
+    soundFX.click();
+    setEvidenceFocusTarget({
+      artifactId,
+      nonce: Date.now(),
+    });
+    setActiveArtifactId(artifactId);
+    setWorkspaceTab('evidence');
+    setDesktopMainView('evidence');
+    evidenceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  const openTutorDrawer = () => {
+    if (typeof window !== 'undefined') {
+      savedScrollYRef.current = window.scrollY;
+    }
+    setShowTutor(true);
+  };
+
+  const closeTutorDrawer = () => {
+    setShowTutor(false);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: savedScrollYRef.current });
+      });
+    }
   };
 
   const handleAskGeminiAboutEvidence = (evidenceItem: TutorSelectedEvidence) => {
     setTutorSelectedEvidence(evidenceItem);
-    setEvidenceExpanded(false);
-    setShowTutor(true);
-    setMobileTab('tutor');
+    openTutorDrawer();
   };
 
   const handleCiteEvidenceFromTutor = (target: TutorCitationTarget) => {
@@ -1186,8 +1372,10 @@ export function DynamicChallengeWorkspace({
       nonce: Date.now(),
     });
     setActiveArtifactId(target.artifactId);
-    if (mobileTab === 'tutor') {
-      setMobileTab('evidence');
+    setWorkspaceTab('evidence');
+    setDesktopMainView('evidence');
+    if (isMobileViewport) {
+      setShowTutor(false);
     }
   };
 
@@ -1222,231 +1410,464 @@ export function DynamicChallengeWorkspace({
   const solutionBreakdown = isCompleted ? evaluation?.solutionBreakdown ?? null : null;
 
   const safeStats = dynamicStats ?? EMPTY_DYNAMIC_STATS;
+  const isShowingActiveChallenge = Boolean(
+    activeSection === 'generate' && challenge && !showSetupView
+  );
+  const dailyRemaining =
+    entitlement && !entitlement.unlimitedQuota && entitlement.tier !== 'developer'
+      ? Math.max(0, (entitlement.dailyLimit ?? 0) - entitlement.dailyUsed)
+      : null;
+  const quotaDepleted = dailyRemaining !== null && dailyRemaining <= 0;
+  const showQuotaWarning = Boolean(quotaDepleted || (entitlement && !isDifficultyAllowed));
+  const currentAnswerLength = getEffectiveSubmissionAnswer().length;
+
+  const handleMobilePrimaryAction = () => {
+    soundFX.click();
+    if (isCompleted) {
+      if (evaluationRef.current) {
+        evaluationRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      } else {
+        setShowSetupView(true);
+      }
+      return;
+    }
+    if (currentAnswerLength === 0) {
+      setWorkspaceTab('report');
+      window.setTimeout(() => {
+        const inputEl = document.getElementById(
+          answerFormat === 'freeform' ? 'dynamic-answer-input' : 'structured-rootCause'
+        );
+        inputEl?.focus();
+      }, 60);
+      return;
+    }
+    void performSubmit();
+  };
 
   return (
-    <div className="space-y-6">
-      {/* Top Page Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-5 border-b border-slate-800">
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.click();
-                onBackHome();
-              }}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-400 hover:text-slate-100 transition-colors"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Home
-            </button>
-
-            {onSwitchToCampaign && (
-              <>
-                <span className="text-slate-700" aria-hidden="true">|</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    onSwitchToCampaign();
-                  }}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-sky-400 hover:text-sky-300 transition-colors"
-                >
-                  Switch to Campaign Mode
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              </>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span className="text-sky-400 font-semibold">Dynamic Challenge Mode</span>
-            {entitlement && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums text-slate-300">
-                  {entitlement.unlimitedQuota || entitlement.tier === 'developer' ? (
-                    <>
-                      {entitlement.tier.toUpperCase()} Quota:{' '}
-                      <span className="text-emerald-300 font-semibold">Unlimited</span>
-                    </>
-                  ) : (
-                    <>
-                      {entitlement.tier.toUpperCase()} Quota:{' '}
-                      {Math.max(0, (entitlement.dailyLimit ?? 0) - entitlement.dailyUsed)} /{' '}
-                      {entitlement.dailyLimit ?? 0} available today
-                    </>
-                  )}
-                </span>
-              </>
-            )}
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-bold text-slate-100 break-words">
-            {challenge ? challenge.title : 'AI-Generated Incident Lab'}
-          </h1>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          {challenge && (
-            <>
-              <button
-                type="button"
-                onClick={handleRevealHint}
-                disabled={
-                  revealingHint ||
-                  challenge.hintsRevealed >= challenge.hintsTotal ||
-                  isCompleted
-                }
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Lightbulb className="w-3.5 h-3.5" />
-                {revealingHint
-                  ? 'Unlocking Hint...'
-                  : challenge.hintsRevealed >= challenge.hintsTotal
-                  ? 'All Hints Shown'
-                  : `Reveal Hint (${challenge.hintsRevealed}/${challenge.hintsTotal})`}
-              </button>
-
+    <div className={`space-y-5 ${isShowingActiveChallenge ? 'pb-24 lg:pb-6' : ''}`}>
+      {/* Compact Header: Setup/Library Mode vs. Active Investigation Mode */}
+      {isShowingActiveChallenge && challenge ? (
+        <header className="pb-4 border-b border-slate-800/90 space-y-2.5">
+          {/* Subtle top back/library breadcrumb row */}
+          <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => {
                   soundFX.click();
-                  const next = !showTutor;
-                  setShowTutor(next);
-                  if (next) {
-                    setEvidenceExpanded(false);
-                    setMobileTab('tutor');
-                  } else if (mobileTab === 'tutor') {
-                    setMobileTab('evidence');
-                  }
+                  setShowSetupView(true);
                 }}
-                aria-pressed={showTutor}
-                className={`inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
-                  showTutor
-                    ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-sky-300'
-                }`}
+                className="inline-flex items-center gap-1 text-slate-400 hover:text-slate-100 transition-colors whitespace-nowrap"
               >
-                <Bot className="w-3.5 h-3.5" />
-                Ask Gemini
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Setup</span>
               </button>
-            </>
-          )}
+              <span aria-hidden="true" className="text-slate-700">/</span>
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setActiveSection('library');
+                  void refreshLibrary();
+                }}
+                className="inline-flex items-center gap-1.5 text-slate-400 hover:text-slate-100 transition-colors whitespace-nowrap"
+              >
+                <FolderArchive className="w-3.5 h-3.5 text-sky-400" />
+                <span>Challenge Library</span>
+                {(libraryData?.summary?.total ?? 0) > 0 && (
+                  <span className="font-mono text-[11px] text-slate-500">
+                    ({libraryData?.summary?.total})
+                  </span>
+                )}
+              </button>
+              {onSwitchToCampaign && (
+                <>
+                  <span aria-hidden="true" className="text-slate-700 hidden sm:inline">·</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      onSwitchToCampaign();
+                    }}
+                    className="hidden sm:inline-flex items-center gap-1 text-slate-400 hover:text-sky-300 transition-colors whitespace-nowrap"
+                  >
+                    Switch to Campaign Mode
+                  </button>
+                </>
+              )}
+            </div>
 
-          <button
-            type="button"
-            onClick={onToggleMute}
-            aria-label={muted ? 'Unmute audio' : 'Mute audio'}
-            className="p-2.5 min-h-[40px] min-w-[40px] flex items-center justify-center bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors"
+            {/* Subtle Saved indicator */}
+            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 shrink-0">
+              {draftSyncState === 'saved' && !isReviewMode && !challenge.isReplay ? (
+                <span className="text-emerald-400/90">Draft saved</span>
+              ) : challenge.savedToLibrary && !isReviewMode ? (
+                <span className="text-slate-400">Saved</span>
+              ) : !user && guestSavedFlag === 'saved' && !isReviewMode ? (
+                <span className="text-slate-400">Saved locally</span>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Primary Compact Challenge Header Row */}
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 space-y-1">
+              <h1 className="text-lg sm:text-2xl font-bold text-slate-100 leading-snug break-words">
+                {challenge.title}
+              </h1>
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+                <span className="text-slate-200 font-medium">{challenge.domain}</span>
+                <span aria-hidden="true" className="text-slate-700">·</span>
+                <span className="font-medium text-slate-300">{challenge.difficulty}</span>
+                <span aria-hidden="true" className="text-slate-700">·</span>
+                <span className="font-mono tabular-nums text-slate-300">
+                  {isReviewMode
+                    ? `Review · ${attemptsUsed}/${maxAttempts} attempts`
+                    : isCompleted
+                      ? `Completed · ${attemptsUsed}/${maxAttempts} attempts`
+                      : `Attempts remaining: ${attemptsRemaining}/${maxAttempts}`}
+                </span>
+                {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-700">·</span>
+                    <span className="text-amber-300 font-medium">Offline Practice Challenge</span>
+                  </>
+                )}
+              </div>
+            </div>
+
+            {/* Header Actions: Desktop Hint + Single Ask Gemini + Overflow Menu */}
+            <div className="flex items-center gap-2 shrink-0">
+              {!isMobileViewport && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleRevealHint}
+                    disabled={
+                      revealingHint ||
+                      challenge.hintsRevealed >= challenge.hintsTotal ||
+                      isCompleted
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <Lightbulb className="w-3.5 h-3.5" />
+                    {revealingHint
+                      ? 'Unlocking...'
+                      : `Hint (${challenge.hintsRevealed}/${challenge.hintsTotal})`}
+                  </button>
+
+                  <AskGeminiButton
+                    active={showTutor}
+                    onClick={() => {
+                      soundFX.click();
+                      if (showTutor) {
+                        closeTutorDrawer();
+                      } else {
+                        openTutorDrawer();
+                      }
+                    }}
+                  />
+                </>
+              )}
+
+              {/* Overflow Menu for Secondary Metadata & Actions */}
+              <div ref={headerMenuRef} className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setShowHeaderMenu((v) => !v);
+                  }}
+                  aria-label="Challenge details and actions"
+                  aria-haspopup="menu"
+                  aria-expanded={showHeaderMenu}
+                  title="Challenge details & actions"
+                  className={`inline-flex items-center justify-center p-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg border transition-colors ${
+                    showHeaderMenu
+                      ? 'bg-slate-800 border-slate-700 text-white'
+                      : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+                  }`}
+                >
+                  <MoreHorizontal className="w-4 h-4" />
+                </button>
+
+                {showHeaderMenu && (
+                  <div
+                    role="menu"
+                    aria-label="Challenge options"
+                    className="absolute right-0 mt-1.5 w-64 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-2 z-30"
+                  >
+                    {/* Secondary Metadata Summary */}
+                    <div className="px-3.5 pb-2.5 mb-1.5 border-b border-slate-800 space-y-1 text-[11px] font-mono text-slate-400">
+                      {challenge.incidentId && (
+                        <div className="flex justify-between gap-2">
+                          <span>Incident</span>
+                          <span className="text-sky-400">{challenge.incidentId}</span>
+                        </div>
+                      )}
+                      {challenge.severity && (
+                        <div className="flex justify-between gap-2">
+                          <span>Severity</span>
+                          <span className="text-slate-200">{challenge.severity}</span>
+                        </div>
+                      )}
+                      {challenge.environment && (
+                        <div className="flex justify-between gap-2">
+                          <span>Environment</span>
+                          <span className="text-slate-200 truncate max-w-[140px]">
+                            {challenge.environment}
+                          </span>
+                        </div>
+                      )}
+                      <div className="flex justify-between gap-2">
+                        <span>Max Score</span>
+                        <span className="text-slate-200 tabular-nums">
+                          {(challenge.maxScore ?? 1000).toLocaleString()} pts
+                        </span>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        soundFX.click();
+                        setShowHeaderMenu(false);
+                        setShowSetupView(true);
+                      }}
+                      className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <Plus className="w-3.5 h-3.5 text-sky-400" />
+                      New Challenge Setup
+                    </button>
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        soundFX.click();
+                        setShowHeaderMenu(false);
+                        setActiveSection('library');
+                        void refreshLibrary();
+                      }}
+                      className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <FolderArchive className="w-3.5 h-3.5 text-slate-400" />
+                      Open Challenge Library
+                    </button>
+
+                    {!isCompleted && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          soundFX.click();
+                          setShowHeaderMenu(false);
+                          setWorkspaceTab('report');
+                          setDesktopSidePanel('report');
+                          setConfirmViewSolution(true);
+                        }}
+                        className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-amber-300 hover:bg-slate-800 flex items-center gap-2.5"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" />
+                        View Official Solution
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        onToggleMute();
+                        setShowHeaderMenu(false);
+                      }}
+                      className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      {muted ? (
+                        <VolumeX className="w-3.5 h-3.5 text-slate-400" />
+                      ) : (
+                        <Volume2 className="w-3.5 h-3.5 text-sky-400" />
+                      )}
+                      {muted ? 'Unmute Sound Effects' : 'Mute Sound Effects'}
+                    </button>
+
+                    {onSwitchToCampaign && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          soundFX.click();
+                          setShowHeaderMenu(false);
+                          onSwitchToCampaign();
+                        }}
+                        className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-300 hover:bg-slate-800 flex items-center gap-2.5 border-t border-slate-800 mt-1 pt-2"
+                      >
+                        <ArrowRight className="w-3.5 h-3.5 text-slate-400" />
+                        Switch to Campaign Mode
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        soundFX.click();
+                        setShowHeaderMenu(false);
+                        onBackHome();
+                      }}
+                      className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-400 hover:bg-slate-800 hover:text-slate-100 flex items-center gap-2.5"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      Back to Home
+                    </button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </header>
+      ) : (
+        /* Setup / Library Compact Top Header */
+        <header className="space-y-4 pb-4 border-b border-slate-800/90">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    onBackHome();
+                  }}
+                  className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-100 transition-colors"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  Home
+                </button>
+                {onSwitchToCampaign && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-700">·</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFX.click();
+                        onSwitchToCampaign();
+                      }}
+                      className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-sky-300 transition-colors"
+                    >
+                      Switch to Campaign Mode
+                    </button>
+                  </>
+                )}
+                {challenge && showSetupView && activeSection === 'generate' && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-700">·</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFX.click();
+                        setShowSetupView(false);
+                      }}
+                      className="font-semibold text-sky-400 hover:text-sky-300 transition-colors"
+                    >
+                      Return to Active Challenge →
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                <h1 className="text-xl sm:text-2xl font-bold text-slate-100">
+                  AI-Generated Incident Lab
+                </h1>
+                {entitlement && (
+                  <span className="text-xs font-mono tabular-nums text-slate-400">
+                    {entitlement.unlimitedQuota || entitlement.tier === 'developer' ? (
+                      <>
+                        {entitlement.tier.toUpperCase()} Quota:{' '}
+                        <span className="text-emerald-300 font-semibold">Unlimited</span>
+                      </>
+                    ) : (
+                      <>
+                        {entitlement.tier.toUpperCase()} Quota:{' '}
+                        {dailyRemaining} / {entitlement.dailyLimit ?? 0} available today
+                      </>
+                    )}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleMute}
+                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                title={muted ? 'Unmute sound' : 'Mute sound'}
+                className="p-2 min-h-[40px] min-w-[40px] flex items-center justify-center bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors"
+              >
+                {muted ? (
+                  <VolumeX className="w-4 h-4 text-slate-500" />
+                ) : (
+                  <Volume2 className="w-4 h-4 text-sky-400" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Primary Setup vs Challenge Library Switcher */}
+          <nav
+            aria-label="Dynamic Challenge Mode sections"
+            className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto items-center p-1 bg-slate-900/90 border border-slate-800 rounded-xl gap-1"
           >
-            {muted ? (
-              <VolumeX className="w-4 h-4 text-slate-500" />
-            ) : (
-              <Volume2 className="w-4 h-4 text-sky-400" />
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Dynamic Challenge Scorecard */}
-      <section
-        aria-label="Dynamic Challenge Mode Scorecard"
-        className="grid grid-cols-2 lg:grid-cols-4 gap-4 bg-slate-900/80 border border-slate-800 rounded-xl p-5"
-      >
-        <div className="space-y-1">
-          <p className="text-xs text-slate-400">Challenges Attempted</p>
-          <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
-            {safeStats.challengesAttempted}
-          </p>
-        </div>
-        <div className="space-y-1">
-          <p className="text-xs text-slate-400">Challenges Solved</p>
-          <p className="text-2xl font-bold font-mono text-emerald-400 tabular-nums">
-            {safeStats.challengesSolved}
-          </p>
-        </div>
-        <div className="space-y-1">
-          <p className="text-xs text-slate-400">Dynamic Challenge Points</p>
-          <p className="text-2xl font-bold font-mono text-sky-400 tabular-nums">
-            {safeStats.totalPoints.toLocaleString()}
-          </p>
-        </div>
-        <div className="space-y-1">
-          <p className="text-xs text-slate-400">Average Evaluation Score</p>
-          <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums">
-            {safeStats.averageScorePercent}%
-          </p>
-        </div>
-      </section>
-
-      {/* Dynamic Challenge Mode Section Switcher: Generate New Challenge vs Challenge Library */}
-      <nav
-        aria-label="Dynamic Challenge Mode sections"
-        className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-slate-900/80 border border-slate-800 rounded-xl p-2"
-      >
-        <div className="grid grid-cols-2 sm:flex sm:items-center gap-1.5 w-full sm:w-auto">
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              setActiveSection('generate');
-            }}
-            aria-pressed={activeSection === 'generate'}
-            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
-              activeSection === 'generate'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-            }`}
-          >
-            <Sparkles className="w-4 h-4 shrink-0" />
-            Generate New Challenge
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              setActiveSection('library');
-              void refreshLibrary();
-            }}
-            aria-pressed={activeSection === 'library'}
-            className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 min-h-[42px] text-xs sm:text-sm font-semibold rounded-lg transition-colors whitespace-nowrap ${
-              activeSection === 'library'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:text-white hover:bg-slate-800/80'
-            }`}
-          >
-            <FolderArchive className="w-4 h-4 shrink-0" />
-            Challenge Library
-            <span
-              className={`font-mono text-[11px] tabular-nums px-1.5 py-0.5 rounded ${
-                activeSection === 'library'
-                  ? 'bg-slate-950/20 text-slate-950'
-                  : 'bg-slate-800 text-slate-200'
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveSection('generate');
+              }}
+              aria-pressed={activeSection === 'generate'}
+              className={`min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold rounded-lg transition-colors ${
+                activeSection === 'generate'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
               }`}
             >
-              {libraryData?.summary?.total ?? 0}
-            </span>
-          </button>
-        </div>
+              <Sparkles className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="truncate">Generate New Challenge</span>
+            </button>
 
-        <div className="flex flex-wrap items-center justify-between sm:justify-end gap-x-3 gap-y-1 px-2 text-[11px] font-mono text-slate-400 tabular-nums">
-          <span>
-            Saved: <strong className="text-slate-200">{libraryData?.summary?.total ?? 0}</strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            Unfinished:{' '}
-            <strong className="text-amber-300">{libraryData?.summary?.unfinished ?? 0}</strong>
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>
-            Completed:{' '}
-            <strong className="text-emerald-400">{libraryData?.summary?.completed ?? 0}</strong>
-          </span>
-        </div>
-      </nav>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveSection('library');
+                void refreshLibrary();
+              }}
+              aria-pressed={activeSection === 'library'}
+              className={`min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold rounded-lg transition-colors ${
+                activeSection === 'library'
+                  ? 'bg-sky-500 text-slate-950'
+                  : 'text-slate-300 hover:text-white hover:bg-slate-800/70'
+              }`}
+            >
+              <FolderArchive className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span className="truncate">Challenge Library</span>
+              <span
+                className={`font-mono text-[11px] tabular-nums px-1.5 py-0.5 rounded shrink-0 ${
+                  activeSection === 'library'
+                    ? 'bg-slate-950/20 text-slate-950'
+                    : 'bg-slate-800 text-slate-200'
+                }`}
+              >
+                {libraryData?.summary?.total ?? 0}
+              </span>
+            </button>
+          </nav>
+        </header>
+      )}
 
+      {/* SECTION 1: CHALLENGE LIBRARY */}
       {activeSection === 'library' ? (
         <DynamicChallengeLibrary
           authenticated={Boolean(user)}
@@ -1464,31 +1885,54 @@ export function DynamicChallengeWorkspace({
           onDelete={(id) => void handleDeleteFromLibrary(id)}
           onGoToGenerator={() => {
             soundFX.click();
+            setShowSetupView(true);
             setActiveSection('generate');
           }}
           onRequestSignIn={onRequestSignIn}
           busyChallengeId={busyChallengeId}
           busyAction={busyAction}
         />
-      ) : (
-        <>
-      {/* Scenario Generator Controls: Difficulty & Categorized Domains */}
-      <section
-        aria-label="Challenge configuration"
-        className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-5"
-      >
-        <div className="flex flex-col xl:flex-row xl:items-end justify-between gap-4">
-          <div className="flex flex-wrap items-end gap-4">
-            {/* Difficulty selector */}
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-2 text-xs">
-                <span className="font-medium text-slate-400">Difficulty</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className="font-mono text-[11px] text-slate-400">
-                  {DIFFICULTY_METADATA[difficulty].artifactsRange}
+      ) : !isShowingActiveChallenge ? (
+        /* SECTION 2: STREAMLINED DYNAMIC CHALLENGE SETUP */
+        <div className="max-w-3xl space-y-5">
+          {/* Prominent Quota / Access Warning ONLY when it actually blocks generation */}
+          {showQuotaWarning && (
+            <div
+              role="alert"
+              className="bg-amber-950/30 border border-amber-700/60 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-100"
+            >
+              <span>
+                {!isDifficultyAllowed
+                  ? `${difficulty} difficulty requires a signed-in account. Switch to Easy/Medium or sign in free.`
+                  : 'Daily generation quota reached. Resume or replay saved scenarios in your Challenge Library, or try again tomorrow.'}
+              </span>
+              {!user && (
+                <button
+                  type="button"
+                  onClick={onRequestSignIn}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  Sign In Free
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Focused Challenge Configuration Card */}
+          <section
+            aria-label="Challenge configuration"
+            className="bg-slate-900/70 border border-slate-800/90 rounded-xl p-5 sm:p-6 space-y-5"
+          >
+            {/* Difficulty Selector */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-200">Difficulty</span>
+                <span className="text-xs text-slate-400">
+                  {DIFFICULTY_METADATA[difficulty].artifactsRange} · {DIFFICULTY_METADATA[difficulty].summary}
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
+              <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg">
                 {DIFFICULTIES.map((level) => {
                   const locked =
                     entitlement && !entitlement.allowedDifficulties.includes(level);
@@ -1501,12 +1945,12 @@ export function DynamicChallengeWorkspace({
                         soundFX.click();
                         setActiveDraft((prev) => ({ ...prev, difficulty: level }));
                       }}
-                      className={`inline-flex items-center gap-1 px-3 py-2 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[42px] sm:min-h-[38px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                         difficulty === level
                           ? 'bg-sky-500 text-slate-950 font-semibold'
                           : locked
-                          ? 'text-slate-500 hover:text-slate-300'
-                          : 'text-slate-400 hover:text-slate-100'
+                            ? 'text-slate-500 hover:text-slate-300'
+                            : 'text-slate-400 hover:text-slate-100'
                       }`}
                     >
                       {locked && <Lock className="w-3 h-3" />}
@@ -1516,675 +1960,761 @@ export function DynamicChallengeWorkspace({
                 })}
               </div>
             </div>
-          </div>
-        </div>
 
-        {/* Categorized Domain Picker */}
-        <div className="pt-4 border-t border-slate-800/80 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-slate-400">
-              Domain Category &amp; Specialization ({ALL_DYNAMIC_DOMAINS.length} domains)
-            </span>
-            <span className="text-xs text-slate-400">
-              {DIFFICULTY_METADATA[difficulty].summary}
-            </span>
-          </div>
+            {/* Security Domain Picker */}
+            <div className="space-y-3 pt-4 border-t border-slate-800/80">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label htmlFor="dynamic-domain-select" className="text-xs font-semibold text-slate-200">
+                  Security Domain
+                </label>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {ALL_DYNAMIC_DOMAINS.length} specializations
+                </span>
+              </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <button
-              type="button"
-              disabled={generating}
-              onClick={() => handleSelectCategory('all')}
-              className={`px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                selectedCategoryId === 'all'
-                  ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
-                  : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-100'
-              }`}
-            >
-              All Categories
-            </button>
-            {DYNAMIC_DOMAIN_CATEGORIES.map((category) => (
-              <button
-                key={category.id}
-                type="button"
-                disabled={generating}
-                onClick={() => handleSelectCategory(category.id)}
-                className={`px-3 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                  selectedCategoryId === category.id
-                    ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
-                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-100'
-                }`}
-              >
-                {category.shortLabel}
-              </button>
-            ))}
-          </div>
-
-          <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-            <div className="flex-1 min-w-0">
-              <label htmlFor="dynamic-domain-select" className="sr-only">
-                Cybersecurity Domain
-              </label>
-              <select
-                id="dynamic-domain-select"
-                value={effectiveSelectedDomain}
-                disabled={generating}
-                onChange={(e) => {
-                  const nextDomain = e.target.value;
-                  setActiveDraft((prev) => ({ ...prev, selectedDomain: nextDomain }));
-                }}
-                className="w-full px-3 py-2.5 min-h-[42px] bg-slate-950 border border-slate-800 rounded-lg text-xs text-slate-100 focus:border-sky-500"
-              >
-                <option value="Any Domain">
-                  {selectedCategoryId === 'all'
-                    ? 'Any Domain — Auto-select across All Categories'
-                    : `Any Domain — Auto-select in ${
-                        DYNAMIC_DOMAIN_CATEGORIES.find((c) => c.id === selectedCategoryId)
-                          ?.shortLabel ?? 'Category'
-                      }`}
-                </option>
-                {visibleDomainCategories.map((category) => (
-                  <optgroup key={category.id} label={category.label}>
-                    {category.domains.map((dom) => (
-                      <option key={dom} value={dom}>
-                        {dom}
-                      </option>
-                    ))}
-                  </optgroup>
-                ))}
-              </select>
-            </div>
-
-            <button
-              type="button"
-              disabled={generating}
-              onClick={() => {
-                soundFX.click();
-                const picked = pickRandomDynamicDomain(
-                  selectedCategoryId === 'all' ? undefined : selectedCategoryId
-                );
-                setActiveDraft((prev) => ({ ...prev, selectedDomain: picked }));
-              }}
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[42px] text-xs font-medium bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Shuffle className="w-3.5 h-3.5 text-sky-400" />
-              Random Domain
-            </button>
-          </div>
-          <p className="text-[11px] text-slate-400">
-            <span className="text-slate-300 font-medium">Any Domain</span> automatically selects a
-            topic when you generate; click{' '}
-            <span className="text-slate-300 font-medium">Random Domain</span> to pick a specific
-            specialization beforehand.
-          </p>
-        </div>
-
-        {/* Primary Generate Action — placed below all challenge configuration options, full-width on mobile */}
-        <div className="pt-4 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2.5">
-          {!user && !isDifficultyAllowed && (
-            <button
-              type="button"
-              onClick={onRequestSignIn}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              Sign In for {difficulty}
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() => void handleGenerate()}
-            disabled={generating || !isDifficultyAllowed}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            {generating ? (
-              <>
-                <Loader2 className="w-4 h-4 animate-spin" />
-                Generating Challenge...
-              </>
-            ) : (
-              <>
-                <RefreshCw className="w-4 h-4" />
-                Generate Challenge
-              </>
-            )}
-          </button>
-        </div>
-      </section>
-
-      {!user && (
-        <div className="bg-slate-900/60 border border-slate-800 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs text-slate-300">
-          <span>
-            Guest access includes Easy &amp; Medium dynamic scenarios ({entitlement?.dailyLimit ?? 2}
-            /day). Sign in for Hard and Expert challenges with higher daily quotas.
-          </span>
-          <button
-            type="button"
-            onClick={onRequestSignIn}
-            className="text-sky-400 hover:text-sky-300 font-semibold whitespace-nowrap"
-          >
-            Sign In Free →
-          </button>
-        </div>
-      )}
-
-      {genError && (
-        <div className="bg-rose-950/40 border border-rose-800/80 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-rose-200">
-                Challenge Generation Unavailable
-              </p>
-              <p className="text-xs text-rose-200/90 leading-relaxed">{genError}</p>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {!user && (
-              <button
-                type="button"
-                onClick={onRequestSignIn}
-                className="px-4 py-2 min-h-[40px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Sign In
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => {
-                if (genErrorFallbackAvailable && isDifficultyAllowed) {
-                  void handleGenerate({ useFallbackPool: true });
-                } else if (onSwitchToCampaign) {
-                  onSwitchToCampaign();
-                } else {
-                  onBackHome();
-                }
-              }}
-              disabled={generating}
-              className="px-4 py-2 min-h-[40px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Play Available Challenge
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleGenerate()}
-              disabled={generating || !isDifficultyAllowed}
-              className="px-4 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Try Again
-            </button>
-          </div>
-        </div>
-      )}
-
-      {generating && !challenge && (
-        <div
-          className="bg-slate-900/75 border border-slate-800 rounded-xl p-8 sm:p-10 space-y-6"
-          aria-live="polite"
-        >
-          <div className="text-center space-y-2">
-            <Loader2 className="w-8 h-8 text-sky-400 animate-spin mx-auto" />
-            <p className="text-base font-semibold text-slate-100">
-              Generating &amp; validating a fresh {difficulty} cybersecurity scenario
-            </p>
-            <p className="text-xs text-slate-400 max-w-xl mx-auto">
-              {GENERATION_PROGRESS_STEPS[genStageIndex]?.detail}
-            </p>
-          </div>
-          <ol className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 max-w-4xl mx-auto">
-            {GENERATION_PROGRESS_STEPS.map((step, idx) => {
-              const isDone = idx < genStageIndex;
-              const isActive = idx === genStageIndex;
-              return (
-                <li
-                  key={step.label}
-                  className={`rounded-lg border px-3.5 py-3 text-left transition-colors ${
-                    isActive
-                      ? 'border-sky-500/60 bg-sky-950/30 text-slate-100'
-                      : isDone
-                      ? 'border-emerald-500/40 bg-emerald-950/20 text-slate-200'
-                      : 'border-slate-800 bg-slate-950/40 text-slate-500'
+              {/* Compact Category Filter Strip */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => handleSelectCategory('all')}
+                  className={`px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                    selectedCategoryId === 'all'
+                      ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
+                      : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-100'
                   }`}
                 >
-                  <div className="flex items-center gap-2 text-xs font-semibold">
-                    {isDone ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    ) : isActive ? (
-                      <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
-                    ) : (
-                      <span className="w-3.5 h-3.5 text-[11px] font-mono text-slate-500 inline-flex items-center justify-center shrink-0">
-                        {idx + 1}
-                      </span>
-                    )}
-                    <span>{step.label}</span>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        </div>
-      )}
-
-      {generating && challenge && (
-        <div
-          className="bg-sky-950/30 border border-sky-500/40 rounded-xl px-4 py-3 flex items-center gap-3 text-xs text-sky-100"
-          aria-live="polite"
-        >
-          <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
-          <span>
-            <strong className="font-semibold">
-              {GENERATION_PROGRESS_STEPS[genStageIndex]?.label}:
-            </strong>{' '}
-            {GENERATION_PROGRESS_STEPS[genStageIndex]?.detail}
-          </span>
-        </div>
-      )}
-
-      {!generating && !challenge && !genError && (
-        <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-10 text-center space-y-3">
-          <Sparkles className="w-8 h-8 text-sky-400 mx-auto" />
-          <h2 className="text-lg font-semibold text-slate-100">
-            Ready for a Fresh Investigation
-          </h2>
-          <p className="text-sm text-slate-400 max-w-xl mx-auto leading-relaxed">
-            Every Dynamic Challenge builds a quality-checked security incident with realistic
-            artifacts and evidence-grounded rubric grading. Choose your difficulty and domain above,
-            then select{' '}
-            <span className="text-slate-200 font-medium">Generate Challenge</span> to begin.
-          </p>
-        </div>
-      )}
-
-      {challenge && (
-        <div className={`space-y-6 ${generating ? 'opacity-60 pointer-events-none' : ''}`}>
-          {/* Investigation Metadata Header */}
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-400">
-            {challenge.incidentId && (
-              <>
-                <span className="font-mono font-semibold text-sky-400">
-                  {challenge.incidentId}
-                </span>
-                <span aria-hidden="true">·</span>
-              </>
-            )}
-            <span className="font-semibold text-slate-200">{challenge.difficulty}</span>
-            <span aria-hidden="true">·</span>
-            <span>{challenge.domain}</span>
-            {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-amber-300 font-semibold">Offline Practice Challenge</span>
-              </>
-            )}
-            {challenge.severity && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span
-                  className={
-                    challenge.severity === 'Critical'
-                      ? 'text-rose-400 font-semibold'
-                      : challenge.severity === 'High'
-                      ? 'text-amber-300 font-semibold'
-                      : 'text-slate-300'
-                  }
-                >
-                  Severity: {challenge.severity}
-                </span>
-              </>
-            )}
-            {challenge.environment && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>{challenge.environment}</span>
-              </>
-            )}
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums">
-              Max {(challenge.maxScore ?? 1000).toLocaleString()} pts
-            </span>
-            <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums text-slate-300">
-              {isReviewMode
-                ? `Review Archive · ${attemptsUsed}/${maxAttempts} attempts`
-                : isCompleted
-                ? `Attempts used: ${attemptsUsed}/${maxAttempts} · Completed`
-                : `Attempts remaining: ${attemptsRemaining}/${maxAttempts}`}
-            </span>
-            {draftSyncState === 'saved' && !isReviewMode && !challenge.isReplay && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-emerald-400/90 font-mono">Draft saved</span>
-              </>
-            )}
-          </div>
-
-          {/* Subtle Auto-Save Confirmation / Library Notice */}
-          {!isReviewMode && !challenge.isReplay && challenge.savedToLibrary && (
-            <div
-              role="status"
-              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-emerald-950/20 border border-emerald-800/50 text-xs text-emerald-200"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                Saved to Challenge Library. Resume, review, or replay anytime without regenerating.
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setActiveSection('library');
-                  void refreshLibrary();
-                }}
-                className="text-emerald-300 hover:text-emerald-200 font-semibold whitespace-nowrap"
-              >
-                Open Library →
-              </button>
-            </div>
-          )}
-
-          {!isReviewMode && !challenge.isReplay && !user && guestSavedFlag === 'saved' && (
-            <div
-              role="status"
-              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-slate-900/80 border border-slate-800 text-xs text-slate-300"
-            >
-              <span>
-                Saved temporarily in this browser&apos;s Challenge Library. Sign in for permanent
-                cross-device storage.
-              </span>
-              <button
-                type="button"
-                onClick={onRequestSignIn}
-                className="text-sky-400 hover:text-sky-300 font-semibold whitespace-nowrap"
-              >
-                Sign In →
-              </button>
-            </div>
-          )}
-
-          {!isReviewMode && challenge.libraryFull && (
-            <div
-              role="status"
-              className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-amber-950/25 border border-amber-800/60 text-xs text-amber-200"
-            >
-              <span>
-                Your Challenge Library is at capacity ({challenge.libraryCount ?? 100}/
-                {challenge.libraryLimit ?? 100}). Delete an older challenge to auto-save new ones.
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setActiveSection('library');
-                }}
-                className="text-amber-300 hover:text-amber-100 font-semibold whitespace-nowrap"
-              >
-                Manage Library →
-              </button>
-            </div>
-          )}
-
-          {!isReviewMode && challenge.saveError && (
-            <div
-              role="status"
-              className="px-3.5 py-2 rounded-lg bg-amber-950/25 border border-amber-800/60 text-xs text-amber-200"
-            >
-              Challenge is playable now, but could not be saved to your Challenge Library due to a
-              temporary storage issue.
-            </div>
-          )}
-
-          {/* Unranked Replay Practice Notice */}
-          {(challenge.isReplay || challenge.unrankedPractice) && !isReviewMode && (
-            <div
-              role="status"
-              className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-lg bg-sky-950/30 border border-sky-700/60 text-xs text-sky-100"
-            >
-              <span className="inline-flex items-center gap-2">
-                <RotateCcw className="w-3.5 h-3.5 text-sky-400 shrink-0" />
-                <span>
-                  <strong className="text-sky-200">Unranked Replay Practice:</strong> Replaying the
-                  exact saved scenario without regenerating evidence. Your original best score and
-                  scorecard totals remain preserved.
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setActiveSection('library');
-                }}
-                className="text-sky-300 hover:text-sky-200 font-semibold whitespace-nowrap"
-              >
-                Back to Library
-              </button>
-            </div>
-          )}
-
-          {/* Review Mode Banner */}
-          {isReviewMode && (
-            <div
-              role="status"
-              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 rounded-lg bg-emerald-950/25 border border-emerald-700/60 text-xs text-emerald-100"
-            >
-              <div className="space-y-0.5">
-                <p className="font-semibold text-emerald-200 inline-flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5" />
-                  Completed Investigation Review (Archived — No AI Quota Used)
-                </p>
-                <p className="text-emerald-100/85">
-                  Inspect original evidence artifacts, your submitted answers, historical grading
-                  feedback, and the unlocked technical debrief.
-                </p>
+                  All Categories
+                </button>
+                {DYNAMIC_DOMAIN_CATEGORIES.map((category) => (
+                  <button
+                    key={category.id}
+                    type="button"
+                    disabled={generating}
+                    onClick={() => handleSelectCategory(category.id)}
+                    className={`px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                      selectedCategoryId === category.id
+                        ? 'bg-sky-500/15 border-sky-500/60 text-sky-300'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    {category.shortLabel}
+                  </button>
+                ))}
               </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {user && challenge.challengeId && (
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                <div className="flex-1 min-w-0">
+                  <select
+                    id="dynamic-domain-select"
+                    aria-label="Cybersecurity Domain"
+                    value={effectiveSelectedDomain}
+                    disabled={generating}
+                    onChange={(e) => {
+                      const nextDomain = e.target.value;
+                      setActiveDraft((prev) => ({ ...prev, selectedDomain: nextDomain }));
+                    }}
+                    className="w-full px-3 py-2.5 min-h-[44px] bg-slate-950 border border-slate-800 rounded-lg text-xs sm:text-sm text-slate-100 focus:border-sky-500"
+                  >
+                    <option value="Any Domain">
+                      {selectedCategoryId === 'all'
+                        ? 'Any Domain — Auto-select across All Categories'
+                        : `Any Domain — Auto-select in ${
+                            DYNAMIC_DOMAIN_CATEGORIES.find((c) => c.id === selectedCategoryId)
+                              ?.shortLabel ?? 'Category'
+                          }`}
+                    </option>
+                    {visibleDomainCategories.map((category) => (
+                      <optgroup key={category.id} label={category.label}>
+                        {category.domains.map((dom) => (
+                          <option key={dom} value={dom}>
+                            {dom}
+                          </option>
+                        ))}
+                      </optgroup>
+                    ))}
+                  </select>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={generating}
+                  onClick={() => {
+                    soundFX.click();
+                    const picked = pickRandomDynamicDomain(
+                      selectedCategoryId === 'all' ? undefined : selectedCategoryId
+                    );
+                    setActiveDraft((prev) => ({ ...prev, selectedDomain: picked }));
+                  }}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] text-xs font-medium bg-slate-950 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Shuffle className="w-3.5 h-3.5 text-sky-400" />
+                  Random Domain
+                </button>
+              </div>
+            </div>
+
+            {/* Primary Generate Action — always below configuration, full-width on mobile */}
+            <div className="pt-4 border-t border-slate-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
+              <div className="text-xs text-slate-400">
+                {poolAvailability?.instantServeEnabled && poolAvailability.hasUnseenMatch ? (
+                  <span className="inline-flex items-center gap-1.5 text-emerald-300/90">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    {poolAvailability.unseenCount} pre-validated {difficulty} scenario
+                    {poolAvailability.unseenCount === 1 ? '' : 's'} ready immediately
+                  </span>
+                ) : (
+                  <span>Generated and independently validated before launch.</span>
+                )}
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+                {!user && !isDifficultyAllowed && (
                   <button
                     type="button"
-                    onClick={() => void handleReplayFromLibrary(challenge.challengeId!)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
+                    onClick={onRequestSignIn}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-sky-500/40 text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Replay Practice
+                    <LogIn className="w-3.5 h-3.5" />
+                    Sign In for {difficulty}
                   </button>
                 )}
+                {poolAvailability?.instantServeEnabled &&
+                  poolAvailability.hasUnseenMatch &&
+                  isDifficultyAllowed && (
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerate({ forceFresh: true })}
+                      disabled={generating || !isDifficultyAllowed}
+                      className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-800/90 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                      Generate New AI Scenario
+                    </button>
+                  )}
+                <button
+                  type="button"
+                  onClick={() => void handleGenerate({ preferValidatedPool: true })}
+                  disabled={generating || !isDifficultyAllowed}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {generating ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      {genProgressCurrent?.label
+                        ? `${genProgressCurrent.label}...`
+                        : 'Generating Challenge...'}
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-4 h-4" />
+                      Generate Challenge
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Real-Time Backend Generation Progress Card */}
+          {generating && (
+            <div
+              className="bg-slate-900/75 border border-slate-800 rounded-xl p-6 space-y-4"
+              aria-live="polite"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-start gap-3">
+                  <Loader2 className="w-5 h-5 text-sky-400 animate-spin shrink-0 mt-0.5" />
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-slate-100">
+                      {genProgressCurrent?.label ??
+                        (genRequestForceFresh
+                          ? `Designing & validating a brand-new ${difficulty} scenario`
+                          : `Preparing a validated ${difficulty} scenario`)}
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      {genProgressCurrent?.detail ??
+                        'Connecting to the quality validation pipeline.'}
+                    </p>
+                  </div>
+                </div>
+                <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+                  {genElapsedSec}s
+                </span>
+              </div>
+              {genProgressHistory.length > 0 && (
+                <ol className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {genProgressHistory.map((step, idx) => {
+                    const isActive = idx === genProgressHistory.length - 1;
+                    const isDone = !isActive;
+                    return (
+                      <li
+                        key={`${step.stage}-${step.attempt ?? 0}-${step.correctionRound ?? 0}-${idx}`}
+                        className={`rounded-lg border px-3 py-2 text-left transition-colors ${
+                          isActive
+                            ? 'border-sky-500/60 bg-sky-950/30 text-slate-100'
+                            : 'border-emerald-500/35 bg-emerald-950/15 text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2 text-xs font-medium">
+                          {isDone ? (
+                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                          ) : (
+                            <Loader2 className="w-3.5 h-3.5 text-sky-400 animate-spin shrink-0" />
+                          )}
+                          <span>{step.label}</span>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+            </div>
+          )}
+
+          {/* Generation Error Card */}
+          {genError && (
+            <div className="bg-rose-950/35 border border-rose-800/80 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="flex items-start gap-3">
+                <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+                <div className="space-y-1">
+                  <p className="text-sm font-semibold text-rose-200">
+                    {genErrorCode === 'generation_deadline_exceeded'
+                      ? 'Generation Timed Out'
+                      : 'Challenge Generation Unavailable'}
+                  </p>
+                  <p className="text-xs text-rose-200/90 leading-relaxed">{genError}</p>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                {!user && (
+                  <button
+                    type="button"
+                    onClick={onRequestSignIn}
+                    className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Sign In
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (genErrorFallbackAvailable && isDifficultyAllowed) {
+                      void handleGenerate({ useFallbackPool: true });
+                    } else if (onSwitchToCampaign) {
+                      onSwitchToCampaign();
+                    } else {
+                      onBackHome();
+                    }
+                  }}
+                  disabled={generating}
+                  className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-600 text-slate-100 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Play Available Challenge
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleGenerate({ forceFresh: genRequestForceFresh, preferValidatedPool: !genRequestForceFresh })
+                  }
+                  disabled={generating || !isDifficultyAllowed}
+                  className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Try Again
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Secondary Expandable Statistics, Quota & Instructions Disclosure */}
+          <details className="bg-slate-900/50 border border-slate-800/90 rounded-xl group">
+            <summary className="px-4 py-3.5 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-slate-300 hover:text-slate-100 select-none">
+              <span>Statistics, Quota &amp; How It Works</span>
+              <span className="inline-flex items-center gap-2 font-mono text-[11px] text-slate-400 tabular-nums">
+                <span>
+                  {safeStats.challengesSolved}/{safeStats.challengesAttempted} solved ·{' '}
+                  {safeStats.totalPoints.toLocaleString()} pts
+                </span>
+                <ChevronDown className="w-4 h-4 text-slate-500 transition-transform group-open:rotate-180" />
+              </span>
+            </summary>
+
+            <div className="px-4 pb-4 pt-2 border-t border-slate-800/80 space-y-4">
+              <section
+                aria-label="Dynamic Challenge Mode Scorecard"
+                className="grid grid-cols-2 sm:grid-cols-4 gap-3"
+              >
+                <div className="space-y-0.5">
+                  <p className="text-[11px] text-slate-400">Attempted</p>
+                  <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">
+                    {safeStats.challengesAttempted}
+                  </p>
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] text-slate-400">Solved</p>
+                  <p className="text-lg font-bold font-mono text-emerald-400 tabular-nums">
+                    {safeStats.challengesSolved}
+                  </p>
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] text-slate-400">Total Points</p>
+                  <p className="text-lg font-bold font-mono text-sky-400 tabular-nums">
+                    {safeStats.totalPoints.toLocaleString()}
+                  </p>
+                </div>
+                <div className="space-y-0.5">
+                  <p className="text-[11px] text-slate-400">Avg. Score</p>
+                  <p className="text-lg font-bold font-mono text-slate-100 tabular-nums">
+                    {safeStats.averageScorePercent}%
+                  </p>
+                </div>
+              </section>
+
+              <p className="text-xs text-slate-400 leading-relaxed">
+                Every scenario is quality-checked before play with realistic logs, device configs,
+                and rubric-based grading. Completed or unfinished scenarios are saved automatically
+                to your Challenge Library so you can resume or review without regenerating.
+              </p>
+
+              {!user && (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80 text-xs text-slate-400">
+                  <span>
+                    Guest mode includes Easy &amp; Medium scenarios ({entitlement?.dailyLimit ?? 2}/day). Sign in for Hard, Expert, and cross-device storage.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onRequestSignIn}
+                    className="text-sky-400 hover:text-sky-300 font-semibold whitespace-nowrap"
+                  >
+                    Sign In Free →
+                  </button>
+                </div>
+              )}
+            </div>
+          </details>
+        </div>
+      ) : (
+        /* SECTION 3: ACTIVE INVESTIGATION WORKSPACE */
+        challenge && (
+          <div className={`space-y-4 ${generating ? 'opacity-60 pointer-events-none' : ''}`}>
+            {/* Critical / Contextual Notices ONLY when relevant */}
+            {!isReviewMode && challenge.libraryFull && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-amber-950/25 border border-amber-800/60 text-xs text-amber-200"
+              >
+                <span>
+                  Challenge Library is full ({challenge.libraryCount ?? 100}/
+                  {challenge.libraryLimit ?? 100}). Delete an older challenge to auto-save new ones.
+                </span>
                 <button
                   type="button"
                   onClick={() => {
                     soundFX.click();
                     setActiveSection('library');
                   }}
-                  className="px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-md transition-colors whitespace-nowrap"
+                  className="text-amber-300 hover:text-amber-100 font-semibold whitespace-nowrap"
+                >
+                  Manage Library →
+                </button>
+              </div>
+            )}
+
+            {!isReviewMode && challenge.saveError && (
+              <div
+                role="status"
+                className="px-3.5 py-2 rounded-lg bg-amber-950/25 border border-amber-800/60 text-xs text-amber-200"
+              >
+                Challenge is playable now, but could not be saved to your Challenge Library due to a temporary storage issue.
+              </div>
+            )}
+
+            {(challenge.isReplay || challenge.unrankedPractice) && !isReviewMode && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-sky-950/25 border border-sky-800/50 text-xs text-sky-100"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <RotateCcw className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                  <span>
+                    <strong className="text-sky-200">Unranked Replay Practice:</strong> Replaying saved scenario. Original best score remains preserved.
+                  </span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setActiveSection('library');
+                  }}
+                  className="text-sky-300 hover:text-sky-200 font-semibold whitespace-nowrap"
                 >
                   Back to Library
                 </button>
               </div>
-            </div>
-          )}
+            )}
 
-          {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
-            <div
-              role="status"
-              className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-4 py-3 rounded-lg bg-amber-950/30 border border-amber-700/60 text-xs text-amber-100"
+            {isReviewMode && (
+              <div
+                role="status"
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg bg-emerald-950/20 border border-emerald-800/50 text-xs text-emerald-100"
+              >
+                <span className="font-medium text-emerald-200 inline-flex items-center gap-1.5">
+                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                  Completed Investigation Review (Archived — No AI Quota Used)
+                </span>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  {user && challenge.challengeId && (
+                    <button
+                      type="button"
+                      onClick={() => void handleReplayFromLibrary(challenge.challengeId!)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Replay Practice
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setActiveSection('library');
+                    }}
+                    className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    Back to Library
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-amber-950/25 border border-amber-800/50 text-xs text-amber-100"
+              >
+                <span>
+                  <strong className="text-amber-200">Offline Practice Challenge:</strong> Prevalidated scenario loaded while live generation recovers.
+                </span>
+                {onSwitchToCampaign && (
+                  <button
+                    type="button"
+                    onClick={onSwitchToCampaign}
+                    className="text-amber-200 hover:text-amber-100 font-semibold whitespace-nowrap"
+                  >
+                    Open Campaign Rooms →
+                  </button>
+                )}
+              </div>
+            )}
+
+            {/* Streamlined Investigation Objective + Expandable Full Incident Briefing */}
+            <section
+              aria-label="Investigation Objective and Briefing"
+              className="bg-slate-900/60 border border-slate-800/90 rounded-xl overflow-hidden"
             >
-              <p className="leading-relaxed">
-                <span className="font-semibold text-amber-200">Offline Practice Challenge:</span>{' '}
-                Live AI challenge generation is temporarily at capacity, so this prevalidated
-                practice scenario was loaded. Your progress and the original 10-room Campaign
-                remain fully available.
-              </p>
-              {onSwitchToCampaign && (
+              <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                <div className="space-y-1 min-w-0 flex-1">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-400">
+                    Objective
+                  </span>
+                  <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+                    {challenge.objective}
+                  </p>
+                </div>
                 <button
                   type="button"
-                  onClick={onSwitchToCampaign}
-                  className="px-3 py-1.5 text-xs font-semibold bg-slate-900/80 hover:bg-slate-800 border border-amber-600/50 text-amber-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
+                  onClick={() => {
+                    soundFX.click();
+                    setBriefingExpanded((v) => !v);
+                  }}
+                  aria-expanded={briefingExpanded}
+                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-950/70 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start"
                 >
-                  Open Campaign Rooms
+                  <span>{briefingExpanded ? 'Hide Briefing' : 'Incident Briefing'}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 transition-transform ${briefingExpanded ? 'rotate-180' : ''}`}
+                  />
                 </button>
-              )}
-            </div>
-          )}
-
-          {/* Incident Briefing & Objective */}
-          <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-5 grid grid-cols-1 lg:grid-cols-12 gap-4">
-            <div className="lg:col-span-7 space-y-1.5">
-              <h2 className="text-xs font-semibold text-slate-400">Incident Briefing</h2>
-              <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
-                {challenge.briefing}
-              </p>
-            </div>
-            <div className="lg:col-span-5 space-y-1.5 lg:pl-5 lg:border-l border-slate-800">
-              <h2 className="text-xs font-semibold text-sky-400">Investigation Objective</h2>
-              <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
-                {challenge.objective}
-              </p>
-            </div>
-          </div>
-
-          {hintError && (
-            <div className="flex items-center gap-2.5 p-3 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-xs">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
-              <span>{hintError}</span>
-            </div>
-          )}
-
-          {(challenge.revealedHints ?? []).length > 0 && (
-            <div className="bg-amber-950/20 border border-amber-800/60 rounded-xl p-4 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                <span className="font-semibold text-amber-300">
-                  Investigation Hints ({challenge.hintsRevealed ?? 0} of {challenge.hintsTotal ?? 3}{' '}
-                  unlocked)
-                </span>
-                <span className="font-mono text-amber-400/80 tabular-nums">
-                  -{(challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)} pts server
-                  deduction
-                </span>
               </div>
-              <div className="space-y-2">
-                {(challenge.revealedHints ?? []).map((hint, i) => (
-                  <p
-                    key={`${challenge.sessionId}-hint-${i}`}
-                    className="text-sm text-slate-200 leading-relaxed"
-                  >
-                    <span className="font-mono text-xs text-amber-300 mr-2">Hint {i + 1}:</span>
-                    {hint}
-                  </p>
-                ))}
-              </div>
-            </div>
-          )}
 
-          {/* Mobile Workspace Tab Switcher (visible below lg) */}
-          <div
-            role="tablist"
-            aria-label="Investigation workspace panels"
-            className="flex lg:hidden items-center gap-1.5 p-1 bg-slate-900 border border-slate-800 rounded-xl overflow-x-auto"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mobileTab === 'evidence'}
-              onClick={() => {
-                soundFX.click();
-                setMobileTab('evidence');
-              }}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                mobileTab === 'evidence'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              Evidence ({challenge.evidence.length})
-            </button>
-            {hasTopology && (
-              <button
-                type="button"
-                role="tab"
-                aria-selected={mobileTab === 'topology'}
-                onClick={() => {
-                  soundFX.click();
-                  setMobileTab('topology');
-                }}
-                className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                  mobileTab === 'topology'
-                    ? 'bg-sky-500 text-slate-950'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <Network className="w-3.5 h-3.5" />
-                Topology
-              </button>
-            )}
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mobileTab === 'report'}
-              onClick={() => {
-                soundFX.click();
-                setMobileTab('report');
-              }}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                mobileTab === 'report'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <ListChecks className="w-3.5 h-3.5" />
-              Report
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mobileTab === 'notes'}
-              onClick={() => {
-                soundFX.click();
-                setMobileTab('notes');
-              }}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                mobileTab === 'notes'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <NotebookPen className="w-3.5 h-3.5" />
-              Notes
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={mobileTab === 'tutor'}
-              onClick={() => {
-                soundFX.click();
-                setMobileTab('tutor');
-                setShowTutor(true);
-                setEvidenceExpanded(false);
-              }}
-              className={`flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-2.5 min-h-[44px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                mobileTab === 'tutor'
-                  ? 'bg-sky-500 text-slate-950'
-                  : 'text-slate-300 hover:text-white'
-              }`}
-            >
-              <Bot className="w-3.5 h-3.5" />
-              Ask Gemini
-            </button>
-          </div>
-
-          {/* Primary Investigation Workstation Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Main Investigation Columns (Evidence + Report) */}
-            <div
-              className={`${
-                showTutor && !evidenceExpanded ? 'lg:col-span-8' : 'lg:col-span-12'
-              } grid grid-cols-1 lg:grid-cols-12 gap-6 items-start min-w-0`}
-            >
-              {/* Evidence & Topology column */}
               <div
-                className={`space-y-6 min-w-0 ${
-                  showTutor || evidenceExpanded ? 'lg:col-span-12' : 'lg:col-span-7'
+                className={
+                  briefingExpanded
+                    ? 'px-4 pb-3.5 pt-2.5 border-t border-slate-800/80 space-y-2'
+                    : 'hidden'
+                }
+              >
+                <p className="text-sm text-slate-300 leading-relaxed whitespace-pre-wrap">
+                  {challenge.briefing}
+                </p>
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono text-slate-500">
+                  {challenge.incidentId && <span>{challenge.incidentId}</span>}
+                  {challenge.severity && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>Severity: {challenge.severity}</span>
+                    </>
+                  )}
+                  {challenge.environment && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{challenge.environment}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span>Max {(challenge.maxScore ?? 1000).toLocaleString()} pts</span>
+                </div>
+              </div>
+            </section>
+
+            {/* Hint Error & Unlocked Hints */}
+            {hintError && (
+              <div className="flex items-center gap-2 p-3 rounded-lg border bg-rose-950/35 border-rose-800/70 text-rose-200 text-xs">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                <span>{hintError}</span>
+              </div>
+            )}
+
+            {(challenge.revealedHints ?? []).length > 0 && (
+              <details
+                open
+                className="bg-amber-950/15 border border-amber-800/50 rounded-xl group"
+              >
+                <summary className="px-4 py-2.5 min-h-[42px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs select-none">
+                  <span className="font-semibold text-amber-300 inline-flex items-center gap-1.5">
+                    <Lightbulb className="w-3.5 h-3.5" />
+                    Hints ({challenge.hintsRevealed ?? 0}/{challenge.hintsTotal ?? 3})
+                  </span>
+                  <span className="inline-flex items-center gap-2 font-mono text-[11px] text-amber-400/80 tabular-nums">
+                    <span>
+                      -{(challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)} pts
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
+                  </span>
+                </summary>
+                <div className="px-4 pb-3 pt-2 border-t border-amber-800/30 space-y-1.5">
+                  {(challenge.revealedHints ?? []).map((hint, i) => (
+                    <p
+                      key={`${challenge.sessionId}-hint-${i}`}
+                      className="text-xs sm:text-sm text-slate-200 leading-relaxed"
+                    >
+                      <span className="font-mono text-xs text-amber-300 mr-2">#{i + 1}</span>
+                      {hint}
+                    </p>
+                  ))}
+                </div>
+              </details>
+            )}
+
+            {/* Unified Workspace Navigation Bar */}
+            <div className="flex items-center justify-between gap-2">
+              {/* Mobile Primary Navigation: Evidence, (Topology), Report, Notes */}
+              <div
+                role="tablist"
+                aria-label="Investigation workspace panels"
+                className="flex lg:hidden w-full items-center gap-1 p-1 bg-slate-900/90 border border-slate-800 rounded-xl"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'evidence'}
+                  onClick={() => {
+                    soundFX.click();
+                    setWorkspaceTab('evidence');
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[42px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    workspaceTab === 'evidence'
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <FileText className="w-3.5 h-3.5 shrink-0" />
+                  <span>Evidence</span>
+                </button>
+
+                {hasTopology && (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={workspaceTab === 'topology'}
+                    onClick={() => {
+                      soundFX.click();
+                      setWorkspaceTab('topology');
+                    }}
+                    className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[42px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                      workspaceTab === 'topology'
+                        ? 'bg-sky-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    <Network className="w-3.5 h-3.5 shrink-0" />
+                    <span>Topology</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'report'}
+                  onClick={() => {
+                    soundFX.click();
+                    setWorkspaceTab('report');
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[42px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    workspaceTab === 'report'
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <ListChecks className="w-3.5 h-3.5 shrink-0" />
+                  <span>Report</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={workspaceTab === 'notes'}
+                  onClick={() => {
+                    soundFX.click();
+                    setWorkspaceTab('notes');
+                  }}
+                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[42px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                    workspaceTab === 'notes'
+                      ? 'bg-sky-500 text-slate-950'
+                      : 'text-slate-300 hover:text-white'
+                  }`}
+                >
+                  <NotebookPen className="w-3.5 h-3.5 shrink-0" />
+                  <span>Notes</span>
+                </button>
+              </div>
+
+              {/* Desktop Workspace Bar: Evidence / (Topology) on Left + Collapsible Report / Notes Side Panel Toggle on Right */}
+              <div className="hidden lg:flex w-full items-center justify-between gap-3">
+                <div
+                  role="tablist"
+                  aria-label="Primary investigation view"
+                  className="inline-flex items-center gap-1 p-1 bg-slate-900/80 border border-slate-800 rounded-lg"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={desktopMainView === 'evidence'}
+                    onClick={() => {
+                      soundFX.click();
+                      setDesktopMainView('evidence');
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-md transition-colors ${
+                      desktopMainView === 'evidence'
+                        ? 'bg-sky-500/20 text-sky-200'
+                        : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    Evidence ({challenge.evidence.length})
+                  </button>
+
+                  {hasTopology && (
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={desktopMainView === 'topology'}
+                      onClick={() => {
+                        soundFX.click();
+                        setDesktopMainView('topology');
+                      }}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-md transition-colors ${
+                        desktopMainView === 'topology'
+                          ? 'bg-sky-500/20 text-sky-200'
+                          : 'text-slate-400 hover:text-slate-100'
+                      }`}
+                    >
+                      <Network className="w-3.5 h-3.5" />
+                      Topology
+                    </button>
+                  )}
+                </div>
+
+                <div
+                  role="group"
+                  aria-label="Side panel controls"
+                  className="inline-flex items-center gap-1 p-1 bg-slate-900/80 border border-slate-800 rounded-lg"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={desktopSidePanel === 'report'}
+                    onClick={() => {
+                      soundFX.click();
+                      setDesktopSidePanel((cur) => (cur === 'report' ? 'hidden' : 'report'));
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors ${
+                      desktopSidePanel === 'report'
+                        ? 'bg-sky-500/20 text-sky-200 font-semibold'
+                        : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    <ListChecks className="w-3.5 h-3.5" />
+                    Report
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-pressed={desktopSidePanel === 'notes'}
+                    onClick={() => {
+                      soundFX.click();
+                      setDesktopSidePanel((cur) => (cur === 'notes' ? 'hidden' : 'notes'));
+                    }}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors ${
+                      desktopSidePanel === 'notes'
+                        ? 'bg-sky-500/20 text-sky-200 font-semibold'
+                        : 'text-slate-400 hover:text-slate-100'
+                    }`}
+                  >
+                    <NotebookPen className="w-3.5 h-3.5" />
+                    Notes
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setDesktopSidePanel((cur) => (cur === 'hidden' ? 'report' : 'hidden'));
+                    }}
+                    aria-label={
+                      desktopSidePanel === 'hidden'
+                        ? 'Show side panel'
+                        : 'Hide side panel for full-width evidence'
+                    }
+                    title={
+                      desktopSidePanel === 'hidden'
+                        ? 'Show Report & Notes side panel'
+                        : 'Hide side panel'
+                    }
+                    className="p-1.5 min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-md text-slate-400 hover:text-slate-100 transition-colors"
+                  >
+                    {desktopSidePanel === 'hidden' ? (
+                      <PanelRightOpen className="w-3.5 h-3.5" />
+                    ) : (
+                      <PanelRightClose className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Spacious Investigation Workspace Grid (Gemini is a slide-over drawer so Evidence NEVER gets squeezed!) */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Primary Canvas: Evidence Explorer + Topology (kept mounted to preserve scroll/filter state) */}
+              <div
+                className={`space-y-5 min-w-0 ${
+                  desktopSidePanel === 'hidden' ? 'lg:col-span-12' : 'lg:col-span-7 xl:col-span-8'
                 }`}
               >
-                <div className={mobileTab === 'evidence' ? 'block' : 'hidden lg:block'}>
+                <div
+                  ref={evidenceSectionRef}
+                  className={`${
+                    workspaceTab === 'evidence' ? 'block' : 'hidden'
+                  } ${desktopMainView === 'evidence' ? 'lg:block' : 'lg:hidden'}`}
+                >
                   <EvidenceExplorer
                     evidence={challenge.evidence}
                     activeArtifactId={activeArtifactId}
@@ -2193,15 +2723,21 @@ export function DynamicChallengeWorkspace({
                     onToggleBookmark={handleToggleBookmark}
                     markedLines={markedLines}
                     onToggleMarkLine={handleToggleMarkLine}
-                    expanded={evidenceExpanded}
-                    onToggleExpanded={() => setEvidenceExpanded((v) => !v)}
+                    expanded={desktopSidePanel === 'hidden'}
+                    onToggleExpanded={() =>
+                      setDesktopSidePanel((cur) => (cur === 'hidden' ? 'report' : 'hidden'))
+                    }
                     onAskGeminiAboutEvidence={handleAskGeminiAboutEvidence}
                     focusTarget={evidenceFocusTarget}
                   />
                 </div>
 
                 {hasTopology && challenge.topology && (
-                  <div className={mobileTab === 'topology' ? 'block' : 'hidden lg:block'}>
+                  <div
+                    className={`${
+                      workspaceTab === 'topology' ? 'block' : 'hidden'
+                    } ${desktopMainView === 'topology' ? 'lg:block' : 'lg:hidden'}`}
+                  >
                     <NetworkTopologyViewer
                       topology={challenge.topology}
                       evidence={challenge.evidence}
@@ -2211,13 +2747,19 @@ export function DynamicChallengeWorkspace({
                 )}
               </div>
 
-              {/* Report & Notebook column */}
+              {/* Collapsible Report & Notes Side Panel */}
               <div
                 className={`space-y-4 min-w-0 ${
-                  showTutor || evidenceExpanded ? 'lg:col-span-12' : 'lg:col-span-5'
+                  desktopSidePanel === 'hidden'
+                    ? 'lg:hidden'
+                    : 'lg:col-span-5 xl:col-span-4'
                 }`}
               >
-                <div className={mobileTab === 'report' ? 'block' : 'hidden lg:block'}>
+                <div
+                  className={`${
+                    workspaceTab === 'report' ? 'block' : 'hidden'
+                  } ${desktopSidePanel === 'report' ? 'lg:block' : 'lg:hidden'}`}
+                >
                   <InvestigationReportForm
                     answerFormat={answerFormat}
                     onChangeAnswerFormat={(nextFormat) =>
@@ -2244,7 +2786,8 @@ export function DynamicChallengeWorkspace({
                     onChangeNotes={(nextNotes) =>
                       setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
                     }
-                    showNotebookInline={true}
+                    showNotebookInline={false}
+                    hideSubmitButton={isMobileViewport}
                     attemptsUsed={attemptsUsed}
                     maxAttempts={maxAttempts}
                     isCompleted={isCompleted}
@@ -2271,449 +2814,448 @@ export function DynamicChallengeWorkspace({
                   />
                 </div>
 
-                {/* Dedicated mobile Notes panel (below lg when Notes tab is active) */}
-                {mobileTab === 'notes' && (
-                  <div className="block lg:hidden">
-                    <InvestigationNotebook
-                      inputId="investigation-notebook-input-mobile"
-                      notes={notes}
-                      onChangeNotes={(nextNotes) =>
-                        setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
-                      }
-                    />
-                  </div>
-                )}
+                {/* Investigation Notebook (mounted persistently for Notes tab on mobile & Notes panel on desktop) */}
+                <div
+                  className={`${
+                    workspaceTab === 'notes' ? 'block' : 'hidden'
+                  } ${desktopSidePanel === 'notes' ? 'lg:block' : 'lg:hidden'}`}
+                >
+                  <InvestigationNotebook
+                    inputId="investigation-notebook-input"
+                    notes={notes}
+                    onChangeNotes={(nextNotes) =>
+                      setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
+                    }
+                  />
+                </div>
               </div>
             </div>
 
-            {/* Single Ask Gemini Tutor Panel (Desktop Drawer + Mobile Tab) */}
-            {(showTutor || mobileTab === 'tutor') && (
+            {/* Grading Loading State */}
+            {(submitting || viewingSolution) && (
               <div
-                className={`${mobileTab === 'tutor' ? 'block' : 'hidden'} ${
-                  showTutor
-                    ? evidenceExpanded
-                      ? 'lg:block lg:col-span-12'
-                      : 'lg:block lg:col-span-4 lg:sticky lg:top-6'
-                    : 'lg:hidden'
-                } min-w-0`}
+                role="status"
+                aria-live="polite"
+                className="bg-slate-900/90 border border-sky-700/50 rounded-xl p-5 flex items-center gap-3.5"
               >
-                <AskGeminiPanel
-                  challengeType="dynamic"
-                  threadKey={buildDynamicTutorThreadKey(
-                    challenge.challengeId || challenge.sessionId
-                  )}
-                  challengeTitle={challenge.title}
-                  domain={challenge.domain}
-                  difficulty={challenge.difficulty}
-                  sessionId={challenge.sessionId}
-                  challengeId={challenge.challengeId ?? undefined}
-                  isCompleted={isCompleted}
-                  revealedHintsCount={challenge.hintsRevealed ?? 0}
-                  attemptsUsed={attemptsUsed}
-                  notes={notes}
-                  answerDraft={getEffectiveSubmissionAnswer()}
-                  knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
-                  selectedEvidence={tutorSelectedEvidence}
-                  onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
-                  onCiteEvidence={handleCiteEvidenceFromTutor}
-                  quota={entitlement?.tutorQuota}
-                  onQuotaUpdate={(nextQuota) =>
-                    setEntitlement((prev) =>
-                      prev ? { ...prev, tutorQuota: nextQuota } : prev
-                    )
-                  }
-                  onRequestSignIn={onRequestSignIn}
-                  onClose={() => {
-                    setShowTutor(false);
-                    if (mobileTab === 'tutor') {
-                      setMobileTab('evidence');
-                    }
-                  }}
-                />
+                <Loader2 className="w-5 h-5 text-sky-400 animate-spin shrink-0" />
+                <div className="space-y-0.5">
+                  <p className="text-sm font-semibold text-slate-100">
+                    {viewingSolution
+                      ? 'Loading the official solution guide and technical explanation...'
+                      : 'Grading your submission against the original scenario rubric...'}
+                  </p>
+                  <p className="text-xs text-slate-400">
+                    {viewingSolution
+                      ? 'Retrieving the verified solution, key forensic evidence, and defensive guidance.'
+                      : 'Analyzing technical accuracy, rubric categories, and next steps.'}
+                  </p>
+                </div>
               </div>
             )}
-          </div>
 
-          {/* Grading Loading State */}
-          {(submitting || viewingSolution) && (
-            <div
-              role="status"
-              aria-live="polite"
-              className="bg-slate-900/90 border border-sky-700/60 rounded-xl p-6 flex items-center gap-4"
-            >
-              <Loader2 className="w-6 h-6 text-sky-400 animate-spin shrink-0" />
-              <div className="space-y-1">
-                <p className="text-sm font-semibold text-slate-100">
-                  {viewingSolution
-                    ? 'Loading the official solution guide and technical explanation...'
-                    : 'Grading your submission against the original scenario rubric...'}
-                </p>
-                <p className="text-xs text-slate-400">
-                  {viewingSolution
-                    ? 'Retrieving the verified solution, key forensic evidence, and defensive guidance.'
-                    : 'Analyzing technical accuracy, rubric categories, missed evidence, and tailored next steps.'}
-                </p>
-              </div>
-            </div>
-          )}
-
-          {/* Evaluation & Technical Debrief Panel */}
-          {evaluation && resultMeta && (
-            <div
-              ref={evaluationRef}
-              className={`bg-slate-900 border rounded-xl p-6 space-y-6 ${resultMeta.borderClass}`}
-            >
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-800">
-                <div className="flex items-start gap-3.5">
-                  <div
-                    className={`w-10 h-10 rounded-lg border flex items-center justify-center shrink-0 ${resultMeta.iconBoxClass}`}
-                  >
-                    {resolvedStatus === 'correct' ? (
-                      <CheckCircle2 className="w-5 h-5" />
-                    ) : resolvedStatus === 'partially_correct' ? (
-                      <ShieldAlert className="w-5 h-5" />
-                    ) : (
-                      <XCircle className="w-5 h-5" />
-                    )}
+            {/* Progressive-Disclosure Evaluation Feedback */}
+            {evaluation && resultMeta && (
+              <section
+                ref={evaluationRef}
+                aria-label="Evaluation Results"
+                className={`bg-slate-900/80 border rounded-xl p-5 space-y-4 ${resultMeta.borderClass}`}
+              >
+                {/* Essential Summary First: Status, Score, Concise Feedback, Remaining Attempts */}
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800/90">
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div
+                      className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${resultMeta.iconBoxClass}`}
+                    >
+                      {resolvedStatus === 'correct' ? (
+                        <CheckCircle2 className="w-5 h-5" />
+                      ) : resolvedStatus === 'partially_correct' ? (
+                        <ShieldAlert className="w-5 h-5" />
+                      ) : (
+                        <XCircle className="w-5 h-5" />
+                      )}
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
+                        <span className="font-semibold text-slate-100">
+                          Result: {resultMeta.label}
+                        </span>
+                        <span aria-hidden="true" className="text-slate-700">·</span>
+                        <span className="font-mono text-slate-400 tabular-nums">
+                          Attempt {attemptsUsed} of {maxAttempts}
+                        </span>
+                        {evaluation.canRetry && (
+                          <>
+                            <span aria-hidden="true" className="text-slate-700">·</span>
+                            <span className="text-sky-300 font-medium">
+                              {attemptsRemaining} remaining
+                            </span>
+                          </>
+                        )}
+                      </div>
+                      <h4 className="sr-only">Explanation</h4>
+                      <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+                        {evaluation.feedback}
+                      </p>
+                    </div>
                   </div>
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`inline-flex items-center px-2.5 py-0.5 text-xs font-semibold border rounded-md ${resultMeta.badgeClass}`}
-                      >
-                        Result: {resultMeta.label}
+
+                  <div className="text-left sm:text-right space-y-0.5 shrink-0">
+                    <div className="flex sm:justify-end items-baseline gap-2">
+                      <span className="text-2xl font-bold font-mono text-sky-300 tabular-nums">
+                        {evaluation.scorePercent ?? 0}%
                       </span>
                       <span className="text-xs font-mono text-slate-400 tabular-nums">
-                        Attempt {attemptsUsed} of {maxAttempts}
+                        {(evaluation.score ?? 0).toLocaleString()} /{' '}
+                        {(evaluation.maxScore ?? challenge.maxScore ?? 1000).toLocaleString()} pts
                       </span>
                     </div>
-                    <h3 className="text-lg font-bold text-slate-100">{resultMeta.headline}</h3>
+                    {evaluation.isReplay || evaluation.unrankedPractice ? (
+                      <p className="text-xs font-mono text-sky-300">Unranked Replay (+0 pts)</p>
+                    ) : (
+                      !evaluation.alreadySubmitted &&
+                      evaluation.pointsAwarded > 0 && (
+                        <p className="text-xs font-mono text-emerald-400 tabular-nums">
+                          +{evaluation.pointsAwarded.toLocaleString()} pts earned
+                        </p>
+                      )
+                    )}
                   </div>
                 </div>
 
-                <div className="text-left sm:text-right space-y-0.5">
-                  <p className="text-xs text-slate-400">
-                    {evaluation.alreadySubmitted
-                      ? 'Final Recorded Score'
-                      : evaluation.hintPenalty > 0
-                      ? `Score (-${evaluation.hintPenalty} hint penalty)`
-                      : 'Score'}
-                  </p>
-                  <div className="flex sm:justify-end items-baseline gap-2.5">
-                    <span className="text-2xl font-bold font-mono text-sky-300 tabular-nums">
-                      {evaluation.scorePercent ?? 0}%
-                    </span>
-                    <span className="text-sm font-mono text-slate-300 tabular-nums">
-                      ({(evaluation.score ?? 0).toLocaleString()} /{' '}
-                      {(evaluation.maxScore ?? challenge.maxScore ?? 1000).toLocaleString()} pts)
-                    </span>
-                  </div>
-                  {evaluation.isReplay || evaluation.unrankedPractice ? (
-                    <p className="text-xs font-mono text-sky-300">
-                      Unranked Replay Practice (+0 ranked pts)
-                    </p>
-                  ) : (
-                    !evaluation.alreadySubmitted &&
-                    evaluation.pointsAwarded > 0 && (
-                      <p className="text-xs font-mono text-emerald-400 tabular-nums">
-                        +{evaluation.pointsAwarded.toLocaleString()} pts earned
-                      </p>
-                    )
-                  )}
-                </div>
-              </div>
-
-              {evaluation.canRetry && (
-                <div className="bg-sky-950/30 border border-sky-800/60 rounded-lg p-3.5 text-xs text-sky-200 leading-relaxed">
-                  You have <span className="font-semibold font-mono">{attemptsRemaining}</span>{' '}
-                  attempt{attemptsRemaining === 1 ? '' : 's'} remaining. Use the rubric feedback
-                  below to refine your investigation, or select{' '}
-                  <span className="font-semibold">View Solution</span> to study the complete
-                  walkthrough.
-                </div>
-              )}
-
-              {/* Per-category Rubric Breakdown */}
-              {rubricBreakdown.length > 0 && (
-                <section aria-label="Rubric Breakdown" className="space-y-3">
-                  <h4 className="text-xs font-semibold text-slate-300">Rubric Breakdown</h4>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                    {rubricBreakdown.map((item, idx) => {
-                      const style = getRubricAssessmentStyles(item.assessment);
-                      return (
-                        <div
-                          key={`rubric-${idx}-${item.category}`}
-                          className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-2"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-slate-100">{item.category}</span>
-                            <span className={`font-mono tabular-nums font-semibold ${style.textClass}`}>
-                              {style.label} · {item.scorePercent}%
-                            </span>
-                          </div>
-                          <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                {/* Expandable Detailed Breakdowns */}
+                <div className="divide-y divide-slate-800/80 border border-slate-800/80 rounded-xl bg-slate-950/50">
+                  {/* Rubric Breakdown */}
+                  {rubricBreakdown.length > 0 && (
+                    <details className="group">
+                      <summary className="px-4 py-3 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-slate-200 hover:text-white select-none">
+                        <span className="inline-flex items-center gap-1.5">
+                          <span>Rubric Breakdown</span>
+                          <span className="font-mono text-[11px] font-normal text-slate-400">
+                            ({rubricBreakdown.length})
+                          </span>
+                        </span>
+                        <ChevronDown className="w-4 h-4 text-slate-500 transition-transform group-open:rotate-180" />
+                      </summary>
+                      <div className="px-4 pb-4 pt-1 grid grid-cols-1 md:grid-cols-2 gap-3">
+                        {rubricBreakdown.map((item, idx) => {
+                          const style = getRubricAssessmentStyles(item.assessment);
+                          return (
                             <div
-                              className={`h-full rounded-full ${style.barClass}`}
-                              style={{ width: `${Math.max(4, Math.min(100, item.scorePercent))}%` }}
-                            />
-                          </div>
-                          {item.rationale && (
-                            <p className="text-xs text-slate-300 leading-relaxed">
-                              {item.rationale}
+                              key={`rubric-${idx}-${item.category}`}
+                              className="bg-slate-900/70 border border-slate-800/80 rounded-lg p-3 space-y-1.5"
+                            >
+                              <div className="flex items-center justify-between gap-2 text-xs">
+                                <span className="font-semibold text-slate-100">
+                                  {item.category}
+                                </span>
+                                <span
+                                  className={`font-mono tabular-nums font-semibold ${style.textClass}`}
+                                >
+                                  {style.label} · {item.scorePercent}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 w-full bg-slate-800 rounded-full overflow-hidden">
+                                <div
+                                  className={`h-full rounded-full ${style.barClass}`}
+                                  style={{
+                                    width: `${Math.max(4, Math.min(100, item.scorePercent))}%`,
+                                  }}
+                                />
+                              </div>
+                              {item.rationale && (
+                                <p className="text-xs text-slate-300 leading-relaxed">
+                                  {item.rationale}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </details>
+                  )}
+
+                  {/* Detailed Feedback: What You Got Right, Missed, Explanation & Next Steps */}
+                  <details className="group">
+                    <summary className="px-4 py-3 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-slate-200 hover:text-white select-none">
+                      <span>Detailed Feedback &amp; Next Steps</span>
+                      <ChevronDown className="w-4 h-4 text-slate-500 transition-transform group-open:rotate-180" />
+                    </summary>
+                    <div className="px-4 pb-4 pt-1 space-y-4">
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-2">
+                          <h4 className="text-xs font-semibold text-emerald-400">
+                            What You Got Right
+                          </h4>
+                          {whatYouGotRight.length > 0 ? (
+                            <ul className="space-y-1 text-xs text-slate-200 list-disc list-inside leading-relaxed">
+                              {whatYouGotRight.map((pt, idx) => (
+                                <li key={`right-${idx}-${pt}`}>{pt}</li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="text-xs text-slate-500">
+                              No validated technical concepts were identified in this attempt.
                             </p>
                           )}
                         </div>
-                      );
-                    })}
-                  </div>
-                </section>
-              )}
 
-              {/* Explanation */}
-              <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-1.5">
-                <h4 className="text-xs font-semibold text-slate-300">Explanation</h4>
-                <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
-                  {evaluation.feedback}
-                </p>
-              </div>
-
-              {/* What You Got Right / What You Missed */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
-                  <h4 className="text-xs font-semibold text-emerald-400">What You Got Right</h4>
-                  {whatYouGotRight.length > 0 ? (
-                    <ul className="space-y-1.5 text-xs text-slate-200 list-disc list-inside leading-relaxed">
-                      {whatYouGotRight.map((pt, idx) => (
-                        <li key={`right-${idx}-${pt}`}>{pt}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-xs text-slate-500">
-                      No validated technical concepts were identified in this attempt.
-                    </p>
-                  )}
-                </div>
-
-                <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
-                  <h4 className="text-xs font-semibold text-amber-400">What You Missed</h4>
-                  {whatYouMissed.length > 0 ? (
-                    <ul className="space-y-1.5 text-xs text-slate-200 list-disc list-inside leading-relaxed">
-                      {whatYouMissed.map((pt, idx) => (
-                        <li key={`missed-${idx}-${pt}`}>{pt}</li>
-                      ))}
-                    </ul>
-                  ) : (
-                    <p className="text-xs text-emerald-400">
-                      All critical forensic findings and remediation points were covered.
-                    </p>
-                  )}
-                </div>
-              </div>
-
-              {/* Unsupported Assumptions & Dangerous Recommendations Callouts */}
-              {(unsupportedAssumptions.length > 0 || dangerousRecommendations.length > 0) && (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {unsupportedAssumptions.length > 0 && (
-                    <div className="bg-amber-950/25 border border-amber-800/60 rounded-lg p-4 space-y-2">
-                      <div className="flex items-center gap-2">
-                        <HelpCircle className="w-4 h-4 text-amber-400 shrink-0" />
-                        <h4 className="text-xs font-semibold text-amber-300">
-                          Unsupported Assumptions
-                        </h4>
-                      </div>
-                      <ul className="space-y-1.5 text-xs text-amber-100/90 list-disc list-inside leading-relaxed">
-                        {unsupportedAssumptions.map((item, idx) => (
-                          <li key={`assume-${idx}-${item}`}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-
-                  {dangerousRecommendations.length > 0 && (
-                    <div className="bg-rose-950/30 border border-rose-800/70 rounded-lg p-4 space-y-2">
-                      <div className="flex items-center gap-2">
-                        <AlertOctagon className="w-4 h-4 text-rose-400 shrink-0" />
-                        <h4 className="text-xs font-semibold text-rose-300">
-                          Operational &amp; Safety Warnings
-                        </h4>
-                      </div>
-                      <ul className="space-y-1.5 text-xs text-rose-100/90 list-disc list-inside leading-relaxed">
-                        {dangerousRecommendations.map((item, idx) => (
-                          <li key={`danger-${idx}-${item}`}>{item}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {/* Recommended Next Steps */}
-              <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2">
-                <div className="flex items-center gap-2">
-                  <Compass className="w-4 h-4 text-sky-400 shrink-0" />
-                  <h4 className="text-xs font-semibold text-sky-300">Recommended Next Steps</h4>
-                </div>
-                {recommendedNextSteps.length > 0 ? (
-                  <ul className="space-y-1.5 text-xs text-slate-200 list-disc list-inside leading-relaxed">
-                    {recommendedNextSteps.map((step, idx) => (
-                      <li key={`next-${idx}-${step}`}>{step}</li>
-                    ))}
-                  </ul>
-                ) : (
-                  <p className="text-xs text-slate-400">
-                    Compare your findings directly against the forensic artifacts above before
-                    finalizing your answer.
-                  </p>
-                )}
-              </div>
-
-              {/* Recorded Attempt History (Review & Resumed Investigations) */}
-              {attemptHistory.length > 0 && (
-                <section
-                  aria-label="Submitted Answer History"
-                  className="pt-4 border-t border-slate-800 space-y-3"
-                >
-                  <div className="flex items-center gap-2">
-                    <History className="w-4 h-4 text-sky-400 shrink-0" />
-                    <h4 className="text-xs font-semibold text-slate-200">
-                      Recorded Submissions ({attemptHistory.length})
-                    </h4>
-                  </div>
-                  <div className="space-y-2.5">
-                    {attemptHistory.map((item, idx) => (
-                      <div
-                        key={item.attemptId || `hist-${idx}`}
-                        className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-1.5 text-xs"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
-                          <span>
-                            {item.runMode === 'replay' ? 'Replay Practice' : 'Primary Run'} · Attempt{' '}
-                            {item.attemptNumber}
-                          </span>
-                          <span className="text-slate-200">
-                            {item.evaluation.scorePercent ?? 0}% ({item.evaluation.score} pts)
-                          </span>
+                        <div className="space-y-2">
+                          <h4 className="text-xs font-semibold text-amber-400">
+                            What You Missed
+                          </h4>
+                          {whatYouMissed.length > 0 ? (
+                            <ul className="space-y-1 text-xs text-slate-200 list-disc list-inside leading-relaxed">
+                              {whatYouMissed.map((pt, idx) => (
+                                <li key={`missed-${idx}-${pt}`}>{pt}</li>
+                              ))}
+                            </ul>
+                          ) : (
+                            <p className="text-xs text-emerald-400">
+                              All critical forensic findings and remediation points were covered.
+                            </p>
+                          )}
                         </div>
-                        {item.submittedAnswer && (
-                          <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">
-                            {item.submittedAnswer}
+                      </div>
+
+                      <div className="pt-3 border-t border-slate-800/80 space-y-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <Compass className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                          <h4 className="text-xs font-semibold text-sky-300">
+                            Recommended Next Steps
+                          </h4>
+                        </div>
+                        {recommendedNextSteps.length > 0 ? (
+                          <ul className="space-y-1 text-xs text-slate-200 list-disc list-inside leading-relaxed">
+                            {recommendedNextSteps.map((step, idx) => (
+                              <li key={`next-${idx}-${step}`}>{step}</li>
+                            ))}
+                          </ul>
+                        ) : (
+                          <p className="text-xs text-slate-400">
+                            Compare your findings directly against the forensic artifacts above before finalizing your answer.
                           </p>
                         )}
                       </div>
-                    ))}
-                  </div>
-                </section>
-              )}
-
-              {/* Official Technical Debrief */}
-              {solutionBreakdown && (
-                <section className="pt-5 border-t border-slate-800 space-y-4">
-                  <div className="flex items-center gap-2">
-                    <BookOpen className="w-4 h-4 text-emerald-400 shrink-0" />
-                    <h4 className="text-base font-bold text-slate-100">
-                      Official Solution &amp; Technical Debrief
-                    </h4>
-                  </div>
-
-                  <div className="bg-emerald-950/20 border border-emerald-800/60 rounded-lg p-4 space-y-1.5">
-                    <h5 className="text-xs font-semibold text-emerald-300">Correct Solution</h5>
-                    <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
-                      {solutionBreakdown.correctSolution}
-                    </p>
-                  </div>
-
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <ListChecks className="w-4 h-4 text-sky-400 shrink-0" />
-                        <h5 className="text-xs font-semibold text-slate-200">
-                          Step-by-Step Technical Explanation
-                        </h5>
-                      </div>
-                      <ol className="space-y-2 text-xs text-slate-300 list-decimal list-inside leading-relaxed">
-                        {solutionBreakdown.stepByStepExplanation.map((step, idx) => (
-                          <li key={`step-${idx}-${step}`}>{step}</li>
-                        ))}
-                      </ol>
                     </div>
+                  </details>
 
-                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <FileSearch className="w-4 h-4 text-amber-400 shrink-0" />
-                        <h5 className="text-xs font-semibold text-slate-200">
-                          Key Evidence Supporting the Solution
-                        </h5>
+                  {/* Warnings & Unsupported Assumptions */}
+                  {(unsupportedAssumptions.length > 0 || dangerousRecommendations.length > 0) && (
+                    <details className="group">
+                      <summary className="px-4 py-3 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-amber-300 hover:text-amber-200 select-none">
+                        <span>
+                          Safety Warnings &amp; Assumptions (
+                          {unsupportedAssumptions.length + dangerousRecommendations.length})
+                        </span>
+                        <ChevronDown className="w-4 h-4 text-slate-500 transition-transform group-open:rotate-180" />
+                      </summary>
+                      <div className="px-4 pb-4 pt-1 grid grid-cols-1 md:grid-cols-2 gap-4">
+                        {unsupportedAssumptions.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <HelpCircle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                              <h4 className="text-xs font-semibold text-amber-300">
+                                Unsupported Assumptions
+                              </h4>
+                            </div>
+                            <ul className="space-y-1 text-xs text-amber-100/90 list-disc list-inside leading-relaxed">
+                              {unsupportedAssumptions.map((item, idx) => (
+                                <li key={`assume-${idx}-${item}`}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
+
+                        {dangerousRecommendations.length > 0 && (
+                          <div className="space-y-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <AlertOctagon className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                              <h4 className="text-xs font-semibold text-rose-300">
+                                Operational &amp; Safety Warnings
+                              </h4>
+                            </div>
+                            <ul className="space-y-1 text-xs text-rose-100/90 list-disc list-inside leading-relaxed">
+                              {dangerousRecommendations.map((item, idx) => (
+                                <li key={`danger-${idx}-${item}`}>{item}</li>
+                              ))}
+                            </ul>
+                          </div>
+                        )}
                       </div>
-                      <ul className="space-y-1.5 text-xs text-slate-300 list-disc list-inside leading-relaxed">
-                        {solutionBreakdown.keyEvidence.map((ev, idx) => (
-                          <li key={`ev-${idx}-${ev}`}>{ev}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
+                    </details>
+                  )}
 
-                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
-                      <h5 className="text-xs font-semibold text-slate-200">
-                        Relevant Cybersecurity Concepts
-                      </h5>
-                      <div className="flex flex-wrap gap-2">
-                        {solutionBreakdown.cybersecurityConcepts.map((concept, idx) => (
-                          <span
-                            key={`concept-${idx}-${concept}`}
-                            className="inline-flex items-center px-2.5 py-1 text-xs font-medium bg-slate-900 border border-slate-700 text-sky-300 rounded-md"
+                  {/* Recorded Submission History */}
+                  {attemptHistory.length > 0 && (
+                    <details className="group">
+                      <summary className="px-4 py-3 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-slate-200 hover:text-white select-none">
+                        <span className="inline-flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5 text-sky-400" />
+                          Recorded Submissions ({attemptHistory.length})
+                        </span>
+                        <ChevronDown className="w-4 h-4 text-slate-500 transition-transform group-open:rotate-180" />
+                      </summary>
+                      <div className="px-4 pb-4 pt-1 space-y-2.5">
+                        {attemptHistory.map((item, idx) => (
+                          <div
+                            key={item.attemptId || `hist-${idx}`}
+                            className="bg-slate-900/70 border border-slate-800 rounded-lg p-3 space-y-1 text-xs"
                           >
-                            {concept}
-                          </span>
+                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-400">
+                              <span>
+                                {item.runMode === 'replay' ? 'Replay Practice' : 'Primary Run'} ·
+                                Attempt {item.attemptNumber}
+                              </span>
+                              <span className="text-slate-200">
+                                {item.evaluation.scorePercent ?? 0}% ({item.evaluation.score} pts)
+                              </span>
+                            </div>
+                            {item.submittedAnswer && (
+                              <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">
+                                {item.submittedAnswer}
+                              </p>
+                            )}
+                          </div>
                         ))}
                       </div>
-                    </div>
+                    </details>
+                  )}
 
-                    <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-4 space-y-2.5">
-                      <div className="flex items-center gap-2">
-                        <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
-                        <h5 className="text-xs font-semibold text-slate-200">
-                          Real-World Defensive Recommendations
-                        </h5>
-                      </div>
-                      <ul className="space-y-1.5 text-xs text-slate-300 list-disc list-inside leading-relaxed">
-                        {solutionBreakdown.defensiveRecommendations.map((rec, idx) => (
-                          <li key={`def-${idx}-${rec}`}>{rec}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  </div>
-                </section>
+                  {/* Unified Solution & Analysis (accessible only after legitimate unlock) */}
+                  {solutionBreakdown && (
+                    <SolutionAndAnalysisSection
+                      analysis={buildDynamicSolutionAnalysis(challenge, solutionBreakdown)}
+                      variant="embedded"
+                      onSelectEvidence={handleSelectEvidenceFromAnalysis}
+                    />
+                  )}
+                </div>
+
+                {/* Footer Actions */}
+                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setActiveSection('library');
+                      void refreshLibrary();
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] text-xs font-medium bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <FolderArchive className="w-3.5 h-3.5 text-sky-400" />
+                    Challenge Library
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setShowSetupView(true);
+                    }}
+                    disabled={generating}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Start Another Challenge
+                  </button>
+                </div>
+              </section>
+            )}
+
+            {/* Single Ask Gemini Slide-Over Drawer (Desktop) / Fullscreen Chat (Mobile) */}
+            <AskGeminiPanel
+              open={showTutor}
+              presentation="drawer"
+              challengeType="dynamic"
+              threadKey={buildDynamicTutorThreadKey(
+                challenge.challengeId || challenge.sessionId
               )}
+              challengeTitle={challenge.title}
+              domain={challenge.domain}
+              difficulty={challenge.difficulty}
+              sessionId={challenge.sessionId}
+              challengeId={challenge.challengeId ?? undefined}
+              isCompleted={isCompleted}
+              revealedHintsCount={challenge.hintsRevealed ?? 0}
+              attemptsUsed={attemptsUsed}
+              notes={notes}
+              answerDraft={getEffectiveSubmissionAnswer()}
+              knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
+              selectedEvidence={tutorSelectedEvidence}
+              onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
+              onCiteEvidence={handleCiteEvidenceFromTutor}
+              quota={entitlement?.tutorQuota}
+              onQuotaUpdate={(nextQuota) =>
+                setEntitlement((prev) =>
+                  prev ? { ...prev, tutorQuota: nextQuota } : prev
+                )
+              }
+              onRequestSignIn={onRequestSignIn}
+              onClose={closeTutorDrawer}
+            />
 
-              <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setActiveSection('library');
-                    void refreshLibrary();
-                  }}
-                  className="inline-flex items-center gap-2 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  <FolderArchive className="w-4 h-4 text-sky-400" />
-                  View Challenge Library
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleGenerate()}
-                  disabled={generating}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  <RefreshCw className="w-4 h-4" />
-                  Start Another Challenge
-                </button>
+            {/* Compact Mobile Bottom Action Bar (hidden on desktop, hidden when Gemini or virtual keyboard is open) */}
+            {isMobileViewport && !showTutor && !virtualKeyboardOpen && (
+              <div
+                role="region"
+                aria-label="Investigation quick actions"
+                className="fixed bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+              >
+                <div className="flex items-center gap-2 max-w-lg mx-auto">
+                  <button
+                    type="button"
+                    onClick={handleMobilePrimaryAction}
+                    disabled={submitting || viewingSolution || currentAnswerLength > 6000}
+                    className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    {submitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        Evaluating...
+                      </>
+                    ) : isCompleted ? (
+                      <>
+                        <BookOpen className="w-4 h-4 shrink-0" />
+                        {evaluation ? 'View Results' : 'New Challenge'}
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-4 h-4 shrink-0" />
+                        {evaluation?.canRetry ? 'Revise Answer' : 'Submit Answer'}
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleRevealHint}
+                    disabled={
+                      revealingHint ||
+                      challenge.hintsRevealed >= challenge.hintsTotal ||
+                      isCompleted
+                    }
+                    aria-label={`Reveal Hint (${challenge.hintsRevealed}/${challenge.hintsTotal})`}
+                    title={`Hint (${challenge.hintsRevealed}/${challenge.hintsTotal})`}
+                    className="inline-flex items-center justify-center gap-1 px-2.5 py-2 min-h-[44px] min-w-[52px] text-xs font-mono font-semibold bg-slate-900 hover:bg-slate-800 disabled:opacity-40 border border-slate-800 text-amber-300 rounded-lg transition-colors shrink-0"
+                  >
+                    <Lightbulb className="w-4 h-4 shrink-0" />
+                    <span>
+                      {challenge.hintsRevealed}/{challenge.hintsTotal}
+                    </span>
+                  </button>
+
+                  <AskGeminiButton
+                    active={showTutor}
+                    onClick={() => {
+                      soundFX.click();
+                      openTutorDrawer();
+                    }}
+                  />
+                </div>
               </div>
-            </div>
-          )}
-        </div>
-      )}
-        </>
+            )}
+          </div>
+        )
       )}
     </div>
   );

@@ -207,21 +207,28 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(
       await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
     ).toBeInTheDocument();
-    expect(screen.getByText('INC-2026-4402')).toBeInTheDocument();
+
+    // Secondary metadata (Incident ID) lives cleanly inside the Challenge details and actions overflow menu
+    fireEvent.click(screen.getByRole('button', { name: 'Challenge details and actions' }));
+    const challengeMenu = screen.getByRole('menu', { name: 'Challenge options' });
+    expect(within(challengeMenu).getByText('INC-2026-4402')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Challenge details and actions' }));
 
     // Unified untimed mode has no Learning/Timed Mode selector or elapsed timer
     expect(screen.queryByRole('button', { name: 'Learning Mode' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Timed Mode' })).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Elapsed challenge timer')).not.toBeInTheDocument();
 
-    // 2. EvidenceExplorer: defaults to Formatted View (table) for CSV, zero lines auto-marked; user marks line 3 suspicious, bookmarks, switches Raw View & back
+    // 2. EvidenceExplorer: defaults to Formatted View (table) for CSV, zero lines auto-marked; user marks line 3 suspicious, bookmarks via overflow menu, switches Raw View & back
     const evidenceSection = screen.getByRole('region', { name: 'Evidence Explorer' });
     expect(within(evidenceSection).getByRole('table')).toBeInTheDocument();
+    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Filters and display settings' }));
     expect(within(evidenceSection).getByRole('button', { name: 'Marked (0)' })).toBeInTheDocument();
     fireEvent.click(within(evidenceSection).getAllByRole('button', { name: 'Mark line 3 suspicious' })[0]);
     expect(within(evidenceSection).getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
 
-    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Bookmark' }));
+    fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Artifact actions' }));
+    fireEvent.click(within(evidenceSection).getByRole('menuitem', { name: 'Bookmark Artifact' }));
     expect(within(evidenceSection).getByRole('button', { name: 'Bookmarked (1)' })).toBeInTheDocument();
 
     fireEvent.click(within(evidenceSection).getByRole('button', { name: 'Raw View' }));
@@ -230,6 +237,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(within(evidenceSection).getByRole('table')).toBeInTheDocument();
 
     // 3. NetworkTopologyViewer: neutral display & clicking Inspect switches active artifact in EvidenceExplorer
+    fireEvent.click(screen.getAllByRole('button', { name: /Topology/i })[0]);
     const topologySection = screen.getByRole('region', { name: 'Network Topology' });
     expect(topologySection).toBeInTheDocument();
     fireEvent.click(within(topologySection).getByRole('button', { name: 'core-sw-01' }));
@@ -338,13 +346,15 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     fireEvent.change(answerInput, { target: { value: 'Preserved investigation draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Mark line 2 suspicious' }));
 
-    fireEvent.click(screen.getByRole('button', { name: 'Switch to Campaign Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Challenge details and actions' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Switch to Campaign Mode' }));
     expect(screen.getByText('Guided Incident Containment Campaign')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Switch to Dynamic Mode' }));
     expect(
       (screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement).value
     ).toBe('Preserved investigation draft');
+    fireEvent.click(screen.getByRole('button', { name: 'Filters and display settings' }));
     expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
   });
 

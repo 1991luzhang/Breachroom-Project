@@ -218,7 +218,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
   });
 
-  it('preserves RoomWorkspace hints, scoring, and Threat Brief', () => {
+  it('removes standalone Threat Brief button, protects solution until solved, and unlocks unified 7-section Solution & Analysis on completion', () => {
     const onCompleteRoom = vi.fn().mockReturnValue(['First Breach']);
     const onReadIntel = vi.fn();
 
@@ -237,11 +237,42 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Threat Brief' }));
-    expect(onReadIntel).toHaveBeenCalledWith(ROOMS[0].threatIntel.id);
+    // Standalone Threat Brief button is removed; objective & briefing stay accessible; Solution & Analysis is locked
+    expect(screen.queryByRole('button', { name: /Threat Brief/i })).not.toBeInTheDocument();
+    expect(screen.getByText('Escape Objective')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Incident Briefing/i })).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Solution & Analysis' })).not.toBeInTheDocument();
+    expect(onReadIntel).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: 'Reveal Hint (0/3)' }));
     expect(screen.getByText(/Beginner Hints \(1 of 3 unlocked\)/)).toBeInTheDocument();
+
+    // Solve Room 01 -> unlocks unified Solution & Analysis in canonical 7-section order
+    fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
+    fireEvent.click(screen.getByText('Q4 Direct Deposit Statement Available'));
+    fireEvent.click(screen.getByRole('button', { name: 'Mark Safe' }));
+    fireEvent.click(screen.getByText('OVERDUE: Final Wire Notice Invoice #88412'));
+    fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
+    fireEvent.click(screen.getByText('Unrecognized Login Attempt From Unknown Device'));
+    fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
+
+    expect(onReadIntel).toHaveBeenCalledWith(ROOMS[0].threatIntel.id);
+    const analysisRegion = screen.getByRole('region', { name: 'Solution & Analysis' });
+    const headings = Array.from(analysisRegion.querySelectorAll('h4')).map((el) =>
+      el.textContent?.trim()
+    );
+    expect(headings).toEqual([
+      'Incident summary',
+      'Root cause',
+      'Supporting evidence',
+      'Step-by-step solution',
+      'Containment',
+      'Remediation',
+      'Verification',
+      'Key takeaways',
+    ]);
   });
 
   it('preserves sequential room unlocking, achievement unlocking, and mode switching in App', () => {
@@ -508,9 +539,34 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
               gaveUp: true,
               solutionBreakdown: {
                 correctSolution: 'Block metadata IP in proxy allowlist and require IMDSv2 session tokens.',
+                incidentSummary:
+                  'An unvalidated URL parameter on the /fetch endpoint enabled SSRF requests to 169.254.169.254, exposing temporary IAM credentials via IMDSv1.',
+                rootCause:
+                  'The /fetch service did not validate destination IP ranges against link-local addresses and the EC2 instance still permitted headerless IMDSv1 requests.',
+                supportingEvidence: [
+                  {
+                    evidenceId: 'ev-1',
+                    artifactLabel: 'Proxy Access Log',
+                    finding: 'Recorded HTTP 200 responses from /fetch targeting http://169.254.169.254/latest/meta-data/iam/security-credentials/.',
+                    supportsConclusion: 'Confirms server-side traversal to the link-local metadata service without an IMDSv2 session token.',
+                  },
+                ],
                 stepByStepExplanation: [
-                  'Trace /fetch SSRF request to 169.254.169.254.',
-                  'Mandate HttpTokens=required (IMDSv2).',
+                  'Trace /fetch SSRF requests in the Proxy Access Log to 169.254.169.254.',
+                  'Correlate the HTTP 200 metadata responses with the absence of IMDSv2 session token headers.',
+                ],
+                containmentSteps: [
+                  'Revoke and rotate the exposed IAM role temporary credentials immediately.',
+                ],
+                remediationSteps: [
+                  'Enforce IMDSv2 (HttpTokens=required) on the affected compute instances.',
+                  'Restrict outbound proxy destinations to an explicit allowlist that blocks 169.254.0.0/16.',
+                ],
+                verificationSteps: [
+                  'Re-issue a test request against /fetch targeting 169.254.169.254 and confirm HTTP 403 rejection.',
+                ],
+                keyTakeaways: [
+                  'Enforcing IMDSv2 session tokens prevents headerless SSRF exploits from retrieving cloud instance credentials.',
                 ],
                 keyEvidence: ['Proxy Access Log shows HTTP 200 to 169.254.169.254'],
                 cybersecurityConcepts: ['Server-Side Request Forgery', 'IMDSv2'],
@@ -591,7 +647,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.getByText('Did not specify IMDSv2 token enforcement')).toBeInTheDocument();
     expect(screen.getByText('Explanation')).toBeInTheDocument();
     expect(screen.getByText('Recommended Next Steps')).toBeInTheDocument();
-    expect(screen.queryByText(/Official Solution & Technical Debrief/)).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'Solution & Analysis' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Revise & Resubmit' })).toBeEnabled();
 
     // 3. Click View Solution -> verify confirmation box appears, then click Confirm & View Solution
@@ -601,14 +657,26 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & View Solution' }));
-    expect(await screen.findByText(/Official Solution & Technical Debrief/)).toBeInTheDocument();
+    const analysisRegion = await screen.findByRole('region', { name: 'Solution & Analysis' });
+    expect(analysisRegion).toBeInTheDocument();
+    const headings = Array.from(analysisRegion.querySelectorAll('h4')).map((el) =>
+      el.textContent?.trim()
+    );
+    expect(headings).toEqual([
+      'Incident summary',
+      'Root cause',
+      'Supporting evidence',
+      'Step-by-step solution',
+      'Containment',
+      'Remediation',
+      'Verification',
+      'Key takeaways',
+    ]);
     expect(
-      screen.getByText('Block metadata IP in proxy allowlist and require IMDSv2 session tokens.')
+      screen.getByText(/The \/fetch service did not validate destination IP ranges/)
     ).toBeInTheDocument();
-    expect(screen.getByText('Step-by-Step Technical Explanation')).toBeInTheDocument();
-    expect(screen.getByText('Key Evidence Supporting the Solution')).toBeInTheDocument();
-    expect(screen.getByText('Relevant Cybersecurity Concepts')).toBeInTheDocument();
-    expect(screen.getByText('Real-World Defensive Recommendations')).toBeInTheDocument();
-    expect(screen.getByText('Server-Side Request Forgery')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Enforcing IMDSv2 session tokens prevents headerless SSRF exploits/)
+    ).toBeInTheDocument();
   });
 });

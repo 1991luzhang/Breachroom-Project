@@ -1,13 +1,22 @@
 import crypto from 'crypto';
+import type { ServerConfig } from './config';
 import type { ChallengeDifficulty } from './entitlements';
-import type { GeneratedScenarioData } from './gemini';
+import {
+  AllModelsUnavailableError,
+  classifyGeminiError,
+  GlobalBudgetExceededError,
+  type GeminiGateway,
+  type GeneratedScenarioData,
+} from './gemini';
+import type { StructuredLogger } from './logger';
 import {
   DETERMINISTIC_REFERENCE_SCENARIOS,
   DIFFICULTY_STANDARDS,
   type NetworkTopologyData,
   type ScenarioRubricCategory,
 } from './scenarioQuality';
-import type { DynamicEvidenceItem } from './store';
+import type { SupportingEvidenceFinding } from './scenarioPipeline';
+import type { DynamicEvidenceItem, PersistenceStore } from './store';
 
 export interface ValidatedPoolScenario {
   id: string;
@@ -28,12 +37,20 @@ export interface ValidatedPoolScenario {
   evaluationCriteria: string[];
   rubric?: ScenarioRubricCategory[];
   explanation: string;
+  incidentSummary?: string;
+  rootCause?: string;
+  supportingEvidence?: SupportingEvidenceFinding[];
   stepByStepExplanation?: string[];
+  containmentSteps?: string[];
+  remediationSteps?: string[];
+  recoverySteps?: string[];
+  verificationSteps?: string[];
+  keyTakeaways?: string[];
   keyEvidenceSupportingSolution?: string[];
   cybersecurityConcepts?: string[];
   defensiveRecommendations?: string[];
   validatedAt: string;
-  source: 'seed' | 'live_validated';
+  source: 'seed' | 'live_validated' | 'pregenerated';
 }
 
 export function normalizeScenarioKey(difficulty: ChallengeDifficulty, title: string): string {
@@ -48,7 +65,7 @@ export function normalizeScenarioKey(difficulty: ChallengeDifficulty, title: str
 export function buildPoolScenarioFromGenerated(
   difficulty: ChallengeDifficulty,
   generated: GeneratedScenarioData,
-  source: 'seed' | 'live_validated' = 'live_validated'
+  source: ValidatedPoolScenario['source'] = 'live_validated'
 ): ValidatedPoolScenario {
   const key = normalizeScenarioKey(difficulty, generated.title);
   const id = `pool-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
@@ -72,7 +89,19 @@ export function buildPoolScenarioFromGenerated(
     evaluationCriteria: generated.evaluationCriteria,
     rubric: generated.rubric,
     explanation: generated.explanation,
+    ...(generated.incidentSummary ? { incidentSummary: generated.incidentSummary } : {}),
+    ...(generated.rootCause ? { rootCause: generated.rootCause } : {}),
+    ...(generated.supportingEvidence?.length
+      ? { supportingEvidence: generated.supportingEvidence }
+      : {}),
     stepByStepExplanation: generated.stepByStepExplanation,
+    ...(generated.containmentSteps?.length ? { containmentSteps: generated.containmentSteps } : {}),
+    ...(generated.remediationSteps?.length ? { remediationSteps: generated.remediationSteps } : {}),
+    ...(generated.recoverySteps !== undefined ? { recoverySteps: generated.recoverySteps } : {}),
+    ...(generated.verificationSteps?.length
+      ? { verificationSteps: generated.verificationSteps }
+      : {}),
+    ...(generated.keyTakeaways?.length ? { keyTakeaways: generated.keyTakeaways } : {}),
     keyEvidenceSupportingSolution: generated.keyEvidenceSupportingSolution,
     cybersecurityConcepts: generated.cybersecurityConcepts,
     defensiveRecommendations: generated.defensiveRecommendations,
@@ -101,7 +130,19 @@ export function poolScenarioToGeneratedData(scenario: ValidatedPoolScenario): Ge
     evaluationCriteria: scenario.evaluationCriteria,
     rubric: scenario.rubric,
     explanation: scenario.explanation,
+    ...(scenario.incidentSummary ? { incidentSummary: scenario.incidentSummary } : {}),
+    ...(scenario.rootCause ? { rootCause: scenario.rootCause } : {}),
+    ...(scenario.supportingEvidence?.length
+      ? { supportingEvidence: scenario.supportingEvidence }
+      : {}),
     stepByStepExplanation: scenario.stepByStepExplanation,
+    ...(scenario.containmentSteps?.length ? { containmentSteps: scenario.containmentSteps } : {}),
+    ...(scenario.remediationSteps?.length ? { remediationSteps: scenario.remediationSteps } : {}),
+    ...(scenario.recoverySteps !== undefined ? { recoverySteps: scenario.recoverySteps } : {}),
+    ...(scenario.verificationSteps?.length
+      ? { verificationSteps: scenario.verificationSteps }
+      : {}),
+    ...(scenario.keyTakeaways?.length ? { keyTakeaways: scenario.keyTakeaways } : {}),
     keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
     cybersecurityConcepts: scenario.cybersecurityConcepts,
     defensiveRecommendations: scenario.defensiveRecommendations,
@@ -112,7 +153,15 @@ export function poolScenarioToGeneratedData(scenario: ValidatedPoolScenario): Ge
 function fromReferenceScenario(
   difficulty: ChallengeDifficulty,
   extras: {
+    incidentSummary: string;
+    rootCause: string;
+    supportingEvidence: SupportingEvidenceFinding[];
     stepByStepExplanation: string[];
+    containmentSteps: string[];
+    remediationSteps: string[];
+    recoverySteps?: string[];
+    verificationSteps: string[];
+    keyTakeaways: string[];
     keyEvidenceSupportingSolution: string[];
     cybersecurityConcepts: string[];
     defensiveRecommendations: string[];
@@ -223,15 +272,51 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       ],
       explanation:
         'Firewalls evaluate ACL entries top-down on first match. A broad port range such as 443-8443 unintentionally exposes thousands of intermediate service ports including PostgreSQL (5432), shadowing lower deny statements.',
+      incidentSummary:
+        'Public internet host 198.51.100.77 established an inbound TCP/5432 session to internal database relay 10.40.20.15 through perimeter firewall FW-EDGE-01, while legitimate HTTPS traffic from 203.0.113.45 to 10.40.20.10:443 continued normally.',
+      rootCause:
+        'FW-EDGE-01 inbound rule 10 permits TCP range 443 through 8443 from any source to the entire 10.40.20.0/24 subnet. Because firewalls enforce first-match top-down evaluation and port 5432 falls inside 443–8443, rule 10 matched PostgreSQL connections and shadowed the explicit deny in rule 30.',
+      supportingEvidence: [
+        {
+          evidenceId: 'ev-1',
+          artifactLabel: 'FW-EDGE-01 Inbound ACL Policy',
+          finding: 'Rule 10 allows "tcp any 10.40.20.0/24 range 443 8443" ahead of rule 30 ("deny tcp any 10.40.20.0/24 eq 5432 log").',
+          supportsConclusion: 'Confirms top-down ACL shadowing because port 5432 is subsumed within the broader port range in rule 10.',
+        },
+        {
+          evidenceId: 'ev-2',
+          artifactLabel: 'FW-EDGE-01 Session Traffic Log',
+          finding: 'Records PERMIT on rule=10 for external source 198.51.100.77 connecting to 10.40.20.15:5432, alongside legitimate 203.0.113.45 -> 10.40.20.10:443 traffic.',
+          supportsConclusion: 'Proves that rule 10 actively permitted unauthorized database exposure and identifies legitimate HTTPS traffic that remediation must preserve.',
+        },
+      ],
       stepByStepExplanation: [
-        'Review FW-EDGE-01 inbound ACL in top-down evaluation order (ev-1).',
-        'Notice rule 10 uses "range 443 8443", which includes TCP port 5432.',
-        'Confirm in ev-2 that external host 198.51.100.77 connected to 10.40.20.15:5432 via rule=10.',
-        'Replace the port range with explicit port entries (eq 443 and eq 8443) scoped to specific web hosts so 10.40.20.10:443 continues working while 5432 is blocked.',
+        'Inspect FW-EDGE-01 Inbound ACL Policy from lowest to highest sequence number to trace first-match rule evaluation.',
+        'Identify that rule 10 specifies a continuous TCP port range (443–8443) across 10.40.20.0/24, which silently includes TCP/5432 before rule 30 is ever reached.',
+        'Correlate with FW-EDGE-01 Session Traffic Log to verify that 198.51.100.77 -> 10.40.20.15:5432 matched rule=10 rather than hitting rule 30.',
+        'Note the concurrent legitimate HTTPS connection to 10.40.20.10:443 so corrective policy changes preserve authorized web traffic.',
+      ],
+      containmentSteps: [
+        'Insert an explicit high-priority deny for inbound TCP/5432 to 10.40.20.0/24 above rule 10 and clear active sessions from 198.51.100.77 to 10.40.20.15:5432.',
+        'Audit PostgreSQL authentication logs on 10.40.20.15 to determine whether 198.51.100.77 authenticated or extracted data.',
+      ],
+      remediationSteps: [
+        'Replace the wide port range in rule 10 with explicit service entries (eq 443 and eq 8443) scoped strictly to authorized web hosts such as 10.40.20.10.',
+        'Enforce automated ACL shadow-rule analysis in network change pipelines prior to pushing firewall policy updates.',
+        'Move database relay 10.40.20.15 behind an internal-only segment or authenticated bastion/VPN boundary.',
+      ],
+      recoverySteps: [],
+      verificationSteps: [
+        'Test external TCP/5432 reachability to 10.40.20.15 and confirm FW-EDGE-01 logs explicit deny hits on the database deny rule.',
+        'Confirm legitimate external HTTPS traffic to 10.40.20.10:443 continues succeeding without session drops.',
+      ],
+      keyTakeaways: [
+        'Never use broad TCP/UDP port ranges in perimeter firewall policies; explicitly enumerate approved ports and destination hosts to prevent accidental service exposure.',
+        'Always evaluate firewall policies top-down for rule shadowing, since a broad permit above a specific deny silently neutralizes the deny.',
       ],
       keyEvidenceSupportingSolution: [
-        'ev-1: rule 10 permits tcp any 10.40.20.0/24 range 443 8443 before rule 30 denies 5432.',
-        'ev-2: rule=10 action=PERMIT src=198.51.100.77 -> dst=10.40.20.15:5432.',
+        'FW-EDGE-01 Inbound ACL Policy: rule 10 permits tcp any 10.40.20.0/24 range 443 8443 before rule 30 denies 5432.',
+        'FW-EDGE-01 Session Traffic Log: rule=10 action=PERMIT src=198.51.100.77 -> dst=10.40.20.15:5432.',
       ],
       cybersecurityConcepts: [
         'Firewall First-Match Evaluation',
@@ -239,7 +324,7 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
         'Principle of Least Privilege',
       ],
       defensiveRecommendations: [
-        'Avoid broad TCP/UDP port ranges in perimeter ACLs; use explicit object-groups for approved ports.',
+        'Replace the wide port range in rule 10 with explicit service entries (eq 443 and eq 8443) scoped strictly to authorized web hosts.',
         'Run automated policy-shadowing and rule-audit checks in CI/CD before firewall pushes.',
         'Restrict database relays to internal-only interfaces or authenticated VPN/bastion paths.',
       ],
@@ -332,16 +417,59 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       ],
       explanation:
         'Even when direct internet access is blocked by a proxy, an unfiltered internal recursive DNS resolver can act as a covert exfiltration relay via high-entropy TXT/A subdomain queries.',
+      incidentSummary:
+        'Finance workstation 10.22.4.18 exfiltrated hex-encoded accounting strings ("acct-9841", "settlement") over DNS TXT queries to exfil-metrics.example via internal recursive resolver DNS-RES-01 (10.22.0.53), bypassing corporate web proxy controls, while 10.22.4.99 performed a benign cached CDN lookup.',
+      rootCause:
+        'Although FW-CAMPUS-01 blocks direct internet egress from campus workstations, rule 30 permits internal resolver DNS-RES-01 (10.22.0.53) unrestricted outbound UDP/53 recursion without RPZ filtering or DNS tunneling controls. This allowed compromised endpoint 10.22.4.18 to tunnel encoded payloads through recursive TXT lookups forwarded to external nameserver 198.51.100.53.',
+      supportingEvidence: [
+        {
+          evidenceId: 'ev-1',
+          artifactLabel: 'Campus Tap Packet Summary',
+          finding: 'Shows 10.22.4.18 issuing sequential hex-encoded TXT queries (c1/c2.exfil-metrics.example) receiving "ack-01" responses, whereas 10.22.4.99 queries updates.vendor-cdn.example.',
+          supportsConclusion: 'Confirms active bidirectional DNS tunneling from 10.22.4.18 and distinguishes normal CDN resolution from 10.22.4.99.',
+        },
+        {
+          evidenceId: 'ev-2',
+          artifactLabel: 'DNS-RES-01 Query Telemetry',
+          finding: 'Logs DNS-RES-01 recursively forwarding both TXT queries for exfil-metrics.example to external nameserver 198.51.100.53 while serving updates.vendor-cdn.example from cache.',
+          supportsConclusion: 'Proves the internal recursive resolver acted as the covert egress relay out of the Finance VLAN.',
+        },
+        {
+          evidenceId: 'ev-3',
+          artifactLabel: 'FW-CAMPUS-01 Egress Policy',
+          finding: 'Rule 40 blocks direct workstation egress, but rules 20 and 30 permit endpoints to query 10.22.0.53 and allow 10.22.0.53 unrestricted outbound UDP/53.',
+          supportsConclusion: 'Explains why web-proxy restrictions did not stop data exfiltration over DNS.',
+        },
+      ],
       stepByStepExplanation: [
-        'Examine ev-1 packet capture: 10.22.4.18 sends sequential hex-encoded TXT queries (616363742d39383431 = "acct-9841", 736574746c656d656e74 = "settlement") to exfil-metrics.example.',
-        'Confirm in ev-2 that DNS-RES-01 recursively forwards these queries to 198.51.100.53, while 10.22.4.99 is a normal cached CDN lookup.',
-        'Check ev-3: FW-CAMPUS-01 blocks direct egress from workstations but allows 10.22.0.53 unrestricted UDP/53 outbound.',
-        'Quarantine 10.22.4.18 for forensic triage, apply a DNS RPZ block on exfil-metrics.example, and deploy DNS anomaly/RPZ filtering.',
+        'Analyze Campus Tap Packet Summary and decode the hex subdomain labels queried by 10.22.4.18 ("616363742d39383431" = "acct-9841"; "736574746c656d656e74" = "settlement") sent via TXT records.',
+        'Cross-reference DNS-RES-01 Query Telemetry to confirm DNS-RES-01 forwarded those uncached TXT lookups to 198.51.100.53 while ruling out 10.22.4.99 (cache HIT for updates.vendor-cdn.example) as benign.',
+        'Inspect FW-CAMPUS-01 Egress Policy to trace how rule 20 and unrestricted rule 30 enabled DNS recursion to bypass the HTTP proxy on 10.22.0.80:8080.',
+      ],
+      containmentSteps: [
+        'Network-quarantine Finance workstation 10.22.4.18 via EDR or switch port isolation while preserving memory and disk artifacts for forensic triage.',
+        'Add a Response Policy Zone (RPZ) sinkhole/NXDOMAIN block for exfil-metrics.example and block upstream DNS traffic to 198.51.100.53 without interrupting normal campus DNS resolution.',
+      ],
+      remediationSteps: [
+        'Deploy DNS RPZ threat feeds and entropy/TXT-volume anomaly detection on DNS-RES-01 to automatically block covert tunneling domains.',
+        'Forward complete DNS query and response telemetry (client IP, qtype, qname, response code) to the SIEM with alerting on high-entropy subdomain bursts.',
+        'Restrict external TXT/NULL record recursion where not operationally required and enforce EDR inspection across the Finance VLAN.',
+      ],
+      recoverySteps: [
+        'Reimage workstation 10.22.4.18 from a known-good gold image after forensic acquisition, rotate any credentials accessed from the host, and restore it to the Finance VLAN under enhanced monitoring.',
+      ],
+      verificationSteps: [
+        'Query exfil-metrics.example from a test client against DNS-RES-01 and confirm an immediate RPZ NXDOMAIN/sinkhole response with zero forwarding to 198.51.100.53.',
+        'Confirm legitimate campus DNS resolution (such as updates.vendor-cdn.example) continues functioning without latency degradation.',
+      ],
+      keyTakeaways: [
+        'Blocking direct outbound HTTP/HTTPS does not prevent data exfiltration when internal recursive DNS resolvers can forward arbitrary external queries unchecked.',
+        'Always treat DNS as an inspected egress channel by combining RPZ filtering, query-entropy monitoring, and full resolver logging.',
       ],
       keyEvidenceSupportingSolution: [
-        'ev-1: Sequential hex-encoded TXT labels c1/c2.exfil-metrics.example from 10.22.4.18.',
-        'ev-2: DNS-RES-01 forwarding TXT queries to 198.51.100.53.',
-        'ev-3: Rule 30 permits 10.22.0.53 -> any UDP/53.',
+        'Campus Tap Packet Summary: Sequential hex-encoded TXT labels c1/c2.exfil-metrics.example from 10.22.4.18.',
+        'DNS-RES-01 Query Telemetry: DNS-RES-01 forwarding TXT queries to 198.51.100.53.',
+        'FW-CAMPUS-01 Egress Policy: Rule 30 permits 10.22.0.53 -> any UDP/53.',
       ],
       cybersecurityConcepts: [
         'DNS Tunneling & Covert Channels',
@@ -476,17 +604,66 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       ],
       explanation:
         'A VPC S3 Gateway Endpoint reaches all public S3 buckets in the region unless constrained by an endpoint policy (such as aws:ResourceOrgID) and least-privilege IAM resource ARNs.',
+      incidentSummary:
+        'Workload analytics-worker (i-0f9e8d7c) copied corp-warehouse-prod/ledger.csv out of an isolated private subnet to external bucket ext-drop-9988 in account 999988887777 via S3 Gateway Endpoint vpce-0a1b2c3d4e, while backup-runner wrote legitimately to corp-backup-vault inside corporate account 111122223333.',
+      rootCause:
+        'Although the private analytics subnet lacks an internet or NAT gateway, its route table forwards regional S3 traffic to Gateway Endpoint vpce-0a1b2c3d4e, which carries a wildcard policy ("Principal": "*", "Action": "s3:*", "Resource": "*") with no organization boundary. Paired with the analytics-worker IAM role permitting s3:PutObject on Resource: "*", this allowed cross-account object exfiltration over the private AWS backbone.',
+      supportingEvidence: [
+        {
+          evidenceId: 'ev-1',
+          artifactLabel: 'Private Subnet Route Table',
+          finding: 'Contains only a local VPC route and a prefix-list route (pl-s3-region) pointing to vpce-0a1b2c3d4e, with no IGW or NAT gateway.',
+          supportsConclusion: 'Demonstrates that the S3 Gateway Endpoint is the sole data egress path out of the private subnet.',
+        },
+        {
+          evidenceId: 'ev-2',
+          artifactLabel: 'S3 Gateway VPC Endpoint Policy (vpce-0a1b2c3d4e)',
+          finding: 'Grants Principal "*", Action "s3:*", Resource "*" without an aws:ResourceOrgID or explicit bucket restriction.',
+          supportsConclusion: 'Proves the network-layer data perimeter failed to block writes to external AWS accounts.',
+        },
+        {
+          evidenceId: 'ev-3',
+          artifactLabel: 'CloudTrail S3 Data Events',
+          finding: 'Logs analytics-worker executing CopyObject to external bucket ext-drop-9988 (account 999988887777) via vpce-0a1b2c3d4e, alongside benign backup-runner PutObject to corp-backup-vault (account 111122223333).',
+          supportsConclusion: 'Confirms cross-account exfiltration and distinguishes the legitimate nightly backup job.',
+        },
+        {
+          evidenceId: 'ev-4',
+          artifactLabel: 'IAM Policy: analytics-worker',
+          finding: 'Allows s3:GetObject, s3:PutObject, and s3:ListBucket across Resource "*".',
+          supportsConclusion: 'Explains why IAM authorization permitted the role to write to an untrusted external bucket.',
+        },
+      ],
       stepByStepExplanation: [
-        'Inspect ev-1: rtb-analytics-priv has no default route to an IGW/NAT, only local and pl-s3-region -> vpce-0a1b2c3d4e.',
-        'Inspect ev-2 and ev-4: both vpce-0a1b2c3d4e and analytics-worker allow wildcard s3:* / s3:PutObject to Resource: "*".',
-        'Review ev-3: analytics-worker copied corp-warehouse-prod/ledger.csv to external bucket ext-drop-9988 in account 999988887777 via vpce-0a1b2c3d4e; backup-runner wrote within account 111122223333.',
-        'Contain i-0f9e8d7c and revoke analytics-worker sessions, then add aws:ResourceOrgID / explicit corporate bucket ARNs to both the VPC endpoint policy and IAM role policy.',
+        'Inspect Private Subnet Route Table to determine how data could exit an air-gapped subnet without an IGW or NAT gateway, identifying the pl-s3-region route to vpce-0a1b2c3d4e.',
+        'Audit S3 Gateway VPC Endpoint Policy (vpce-0a1b2c3d4e) and IAM Policy: analytics-worker to confirm both layers grant unrestricted wildcard s3:* / s3:PutObject access across any bucket.',
+        'Correlate CloudTrail S3 Data Events to confirm analytics-worker copied ledger.csv to external account 999988887777 while ruling out backup-runner writes to corporate account 111122223333 as benign.',
+      ],
+      containmentSteps: [
+        'Revoke active STS sessions for the analytics-worker role and isolate instance i-0f9e8d7c via a restrictive security group for forensic investigation.',
+        'Add an immediate aws:ResourceOrgID condition to vpce-0a1b2c3d4e so cross-organization S3 writes fail immediately while preserving internal corporate bucket operations.',
+      ],
+      remediationSteps: [
+        'Restrict S3 Gateway VPC Endpoint Policy (vpce-0a1b2c3d4e) using aws:ResourceOrgID and explicit corporate bucket ARNs while retaining access for corp-backup-vault.',
+        'Replace Resource "*" in IAM Policy: analytics-worker with least-privilege corporate warehouse bucket ARNs and remove unnecessary s3:PutObject permissions.',
+        'Deploy AWS Organizations SCP data-perimeter guardrails and CloudTrail alerting on cross-account S3 CopyObject/PutObject events.',
+      ],
+      recoverySteps: [
+        'Rebuild analytics-worker from a verified AMI after forensic inspection, re-enable scheduled analytics jobs under the least-privilege IAM role, and confirm nightly corp-backup-vault runs succeed.',
+      ],
+      verificationSteps: [
+        'Attempt a test PutObject/CopyObject from the analytics subnet to a non-organization S3 bucket and confirm AccessDenied at the VPC endpoint policy.',
+        'Verify legitimate read/write operations to corp-warehouse-prod and nightly backup-runner uploads to corp-backup-vault succeed cleanly.',
+      ],
+      keyTakeaways: [
+        'Private subnets without internet or NAT gateways can still exfiltrate data through cloud service VPC endpoints unless endpoint policies enforce a strict data perimeter.',
+        'Always combine least-privilege IAM resource ARNs with aws:ResourceOrgID conditions on VPC endpoints to prevent cross-account data exfiltration.',
       ],
       keyEvidenceSupportingSolution: [
-        'ev-1: pl-s3-region routes directly to vpce-0a1b2c3d4e.',
-        'ev-2: S3 VPC endpoint allows Principal:* Action:s3:* Resource:*.',
-        'ev-3: CopyObject dst=ext-drop-9988 dstAccount=999988887777 vs benign backup in 111122223333.',
-        'ev-4: analytics-worker IAM allows s3:PutObject on Resource:*.',
+        'Private Subnet Route Table: pl-s3-region routes directly to vpce-0a1b2c3d4e.',
+        'S3 Gateway VPC Endpoint Policy (vpce-0a1b2c3d4e): allows Principal:* Action:s3:* Resource:*.',
+        'CloudTrail S3 Data Events: CopyObject dst=ext-drop-9988 dstAccount=999988887777 vs benign backup in 111122223333.',
+        'IAM Policy: analytics-worker: allows s3:PutObject on Resource:*.',
       ],
       cybersecurityConcepts: [
         'Cloud Data Perimeter Controls',
@@ -570,7 +747,9 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
           category: 'Syslog',
           formatHint: 'syslog',
           content: [
+            '2026-12-10T02:05:00Z siem-collector-01 healthd[502]: Heartbeat OK; syslog forwarder pipeline latency 18ms',
             '2026-12-10T02:14:30Z siem-collector-01 healthd[502]: Disk buffer 42% utilized; ingestion queue nominal on eth0',
+            '2026-12-10T02:20:00Z siem-collector-01 healthd[502]: Zero dropped packets across last 15-minute collection window',
           ].join('\n'),
         },
       ],
@@ -612,18 +791,77 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       ],
       explanation:
         'Unrestricted SNMPv2c read-write communities allow remote configuration modification via Cisco-CONFIG-COPY-MIB, and permissive GRE egress rules enable covert traffic redirection tunnels.',
+      incidentSummary:
+        'An external attacker (203.0.113.88) compromised account legacy_net on jump-ops-02 (10.10.88.41), pushed a rogue configuration onto CORE-RTR-02 via SNMPv2c write access, and hijacked R&D subnet 10.70.40.0/24 traffic into GRE Tunnel99 toward 198.51.100.205, creating the observed NetFlow blindspot. Both the ranciid-svc SSH backup and SIEM collector health telemetry were benign.',
+      rootCause:
+        'Three chained security control failures enabled the hijack: password-authenticated SSH remained enabled for legacy_net on jump-ops-02, CORE-RTR-02 retained an unrestricted SNMPv2c read-write community string ("corp_rw_2024") allowing Cisco-CONFIG-COPY-MIB TFTP config merges, and the edge firewall rule legacy-vpn-any allowed unrestricted outbound GRE (IP protocol 47) to arbitrary external peers.',
+      supportingEvidence: [
+        {
+          evidenceId: 'ev-3',
+          artifactLabel: 'Jump Host 10.10.88.41 Auth & Process Log',
+          finding: 'Records password SSH login by legacy_net from 203.0.113.88 at 02:09:40Z followed by snmpset using community corp_rw_2024 targeting Cisco-CONFIG-COPY-MIB on 10.10.0.2.',
+          supportsConclusion: 'Establishes initial access and proves how unauthorized configuration changes were pushed to CORE-RTR-02.',
+        },
+        {
+          evidenceId: 'ev-2',
+          artifactLabel: 'CORE-RTR-02 Syslog Configuration Events',
+          finding: 'Logs CORE-RTR-02 merging tftp://10.10.88.41/t99.cfg via SNMP at 02:11:04Z and bringing Tunnel99 up five seconds later, separate from the benign 02:15:00Z ranciid-svc SSH backup from 10.10.90.15.',
+          supportsConclusion: 'Links the jump-host SNMP command directly to the creation of Tunnel99 and eliminates the scheduled backup job as a suspect.',
+        },
+        {
+          evidenceId: 'ev-1',
+          artifactLabel: 'CORE-RTR-02 Running Config Excerpt',
+          finding: 'Contains "snmp-server community corp_rw_2024 RW", GRE Tunnel99 pointing to 198.51.100.205, and "ip route 10.70.40.0 255.255.255.0 Tunnel99 5".',
+          supportsConclusion: 'Shows both the exploitable SNMPv2c RW misconfiguration and the low-administrative-distance (AD 5) static route overriding dynamic R&D routing.',
+        },
+        {
+          evidenceId: 'ev-4',
+          artifactLabel: 'Edge Firewall GRE & Egress Flow Log',
+          finding: 'Shows outbound GRE (IP protocol 47) packets from 10.10.0.2 to 198.51.100.205 permitted under rule legacy-vpn-any.',
+          supportsConclusion: 'Confirms why the rogue GRE exfiltration tunnel traversed the network perimeter without being blocked.',
+        },
+        {
+          evidenceId: 'ev-5',
+          artifactLabel: 'SIEM Sensor Health Log (Distractor)',
+          finding: 'Reports nominal disk buffer (42%) and healthy ingestion queue on siem-collector-01.',
+          supportsConclusion: 'Rules out SIEM sensor failure, confirming the alert gap resulted from traffic redirection rather than collector outage.',
+        },
+      ],
       stepByStepExplanation: [
-        'Correlate ev-3: 203.0.113.88 logged into jump-ops-02 (10.10.88.41) as legacy_net via password SSH and invoked snmpset with community corp_rw_2024 targeting Cisco CONFIG-COPY-MIB.',
-        'Correlate ev-2 and ev-1: CORE-RTR-02 merged tftp://10.10.88.41/t99.cfg, bringing up Tunnel99 to 198.51.100.205 with an AD-5 static route overriding dynamic routing for 10.70.40.0/24.',
-        'Correlate ev-4: Edge firewall permitted GRE protocol 47 to 198.51.100.205 under rule legacy-vpn-any.',
-        'Rule out ev-2 ranciid-svc backup from 10.10.90.15 and ev-5 healthy SIEM collector telemetry.',
-        'Contain by removing the rogue static route and Tunnel99, blocking GRE to 198.51.100.205, locking legacy_net, isolating 10.10.88.41, and migrating CORE-RTR-02 to SNMPv3 authPriv with management ACLs.',
+        'Inspect CORE-RTR-02 Running Config Excerpt and CORE-RTR-02 Syslog Configuration Events to identify rogue interface Tunnel99 (to 198.51.100.205) and the AD-5 static route redirecting 10.70.40.0/24 after a TFTP config merge at 02:11:04Z.',
+        'Trace the TFTP/SNMP source 10.10.88.41 back to Jump Host 10.10.88.41 Auth & Process Log to uncover the 02:09:40Z password SSH login by legacy_net from 203.0.113.88 and the subsequent Cisco-CONFIG-COPY-MIB snmpset command.',
+        'Correlate Edge Firewall GRE & Egress Flow Log to confirm rule legacy-vpn-any permitted GRE protocol 47 egress to 198.51.100.205.',
+        'Eliminate benign operational telemetry: the 02:15:00Z ranciid-svc read-only SSH backup from 10.10.90.15 and the nominal SIEM Sensor Health Log.',
+      ],
+      containmentSteps: [
+        'Remove the rogue AD-5 static route for 10.70.40.0/24 and shut down/delete interface Tunnel99 on CORE-RTR-02 so R&D traffic immediately returns to legitimate dynamic routing.',
+        'Block outbound GRE (IP protocol 47) to 198.51.100.205 at the edge firewall and terminate active sessions from 203.0.113.88.',
+        'Disable account legacy_net and isolate jump-ops-02 (10.10.88.41) for forensic investigation while keeping legitimate ranciid-svc backups operational.',
+      ],
+      remediationSteps: [
+        'Remove all SNMPv1/v2c read-write communities ("no snmp-server community corp_rw_2024") on CORE-RTR-02 and enforce SNMPv3 authPriv bound to an explicit management-plane ACL.',
+        'Disable password SSH on all jump hosts, requiring phishing-resistant MFA and short-lived SSH certificates, and remove legacy accounts.',
+        'Replace the permissive legacy-vpn-any firewall rule with peer-specific GRE/IPsec rules restricted to approved tunnel endpoints.',
+        'Enable real-time SIEM alerting on router %SYS-5-CONFIG_I events, new tunnel interfaces, and unexpected static route insertions.',
+      ],
+      recoverySteps: [
+        'Confirm R&D 10.70.40.0/24 flows return to normal dynamic paths and NetFlow telemetry resumes across core monitors.',
+        'Rebuild jump-ops-02 from a trusted hardened image, rotate all network device credentials accessible from the jump host, and verify ranciid-svc configuration archival.',
+      ],
+      verificationSteps: [
+        'Run "show ip route 10.70.40.0" and "show ip interface brief" on CORE-RTR-02 to confirm Tunnel99 is absent and dynamic routing is restored.',
+        'Verify SNMPv2c queries against CORE-RTR-02 time out while authorized SNMPv3 authPriv polling from 10.10.90.20 succeeds.',
+        'Confirm edge firewall logs deny any unauthorized GRE protocol 47 traffic to 198.51.100.205.',
+      ],
+      keyTakeaways: [
+        'SNMPv2c read-write access is equivalent to administrative shell access on network infrastructure because MIBs like Cisco-CONFIG-COPY-MIB allow arbitrary configuration merges.',
+        'Always restrict tunneling protocols such as GRE (IP protocol 47) at the perimeter to explicitly enumerated peers so compromised routers cannot divert traffic past internal monitoring.',
       ],
       keyEvidenceSupportingSolution: [
-        'ev-1: snmp-server community corp_rw_2024 RW, Tunnel99 to 198.51.100.205, ip route 10.70.40.0/24 Tunnel99 5.',
-        'ev-2: Configured from tftp://10.10.88.41/t99.cfg by snmp at 02:11:04Z.',
-        'ev-3: SSH password login from 203.0.113.88 and snmpset CONFIG-COPY-MIB command.',
-        'ev-4: GRE protocol 47 allowed by legacy-vpn-any.',
+        'CORE-RTR-02 Running Config Excerpt: snmp-server community corp_rw_2024 RW, Tunnel99 to 198.51.100.205, ip route 10.70.40.0/24 Tunnel99 5.',
+        'CORE-RTR-02 Syslog Configuration Events: Configured from tftp://10.10.88.41/t99.cfg by snmp at 02:11:04Z.',
+        'Jump Host 10.10.88.41 Auth & Process Log: SSH password login from 203.0.113.88 and snmpset CONFIG-COPY-MIB command.',
+        'Edge Firewall GRE & Egress Flow Log: GRE protocol 47 allowed by legacy-vpn-any.',
       ],
       cybersecurityConcepts: [
         'SNMPv2c Read-Write Exploitation (CONFIG-COPY-MIB)',
@@ -643,14 +881,52 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
 
 export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
   fromReferenceScenario('Easy', {
+    incidentSummary:
+      'During a TACACS+ reachability outage on branch router BR-RTR-01, external source 198.51.100.22 gained unauthenticated privilege-15 SSH access as user ops_temp via AAA fallback method "none".',
+    rootCause:
+      'BR-RTR-01 is configured with "aaa authentication login default group tacacs+ none" and "aaa authorization exec default group tacacs+ none", with no VTY access-class ACL. When TACACS+ server CORP-ISE-01 (10.10.50.10) became unreachable, Cisco IOS-XE fell back sequentially to method "none", bypassing authentication and granting full exec access without password verification.',
+    supportingEvidence: [
+      {
+        evidenceId: 'ev-1',
+        artifactLabel: 'BR-RTR-01 Running AAA Config',
+        finding: 'Configures "group tacacs+ none" on both login authentication and exec authorization default lists and lacks an inbound VTY access-class ACL.',
+        supportsConclusion: 'Reveals the fail-open AAA fallback misconfiguration and unrestricted VTY exposure.',
+      },
+      {
+        evidenceId: 'ev-2',
+        artifactLabel: 'BR-RTR-01 Syslog Auth Events',
+        finding: 'Logs TACACS+ server 10.10.50.10 unreachable at 09:14:02Z, followed 16 seconds later by LOGIN_SUCCESS for ops_temp from 198.51.100.22 with [method: none].',
+        supportsConclusion: 'Directly proves that the TACACS+ link flap triggered the fail-open authentication bypass.',
+      },
+    ],
     stepByStepExplanation: [
-      'Inspect ev-1 AAA lines on BR-RTR-01: both login and exec default lists end with fallback method "none".',
-      'Correlate ev-2 syslog: TACACS+ server 10.10.50.10 became unreachable at 09:14:02Z, followed 16 seconds later by an unauthenticated method:none login from 198.51.100.22.',
-      'Replace "none" with "local" backed by an encrypted break-glass account and apply a VTY access-class ACL.',
+      'Inspect BR-RTR-01 Running AAA Config to examine the default authentication and exec authorization method lists applied to line vty 0 4.',
+      'Identify that both method lists end with "none", which instructs IOS-XE to skip credential checks whenever the TACACS+ group is unreachable, and note the absence of a VTY access-class ACL.',
+      'Correlate timestamps in BR-RTR-01 Syslog Auth Events to confirm that 10.10.50.10 became unreachable at 09:14:02Z immediately before 198.51.100.22 authenticated via [method: none] at 09:14:18Z.',
+    ],
+    containmentSteps: [
+      'Terminate active VTY sessions from 198.51.100.22 and immediately apply an inbound VTY access-class ACL permitting SSH only from trusted management subnets.',
+      'Audit BR-RTR-01 running configuration and accounting logs for any unauthorized changes made by ops_temp.',
+    ],
+    remediationSteps: [
+      'Replace fallback method "none" with "local" on both "aaa authentication login default" and "aaa authorization exec default" backed by a strong scrypt (type-9) break-glass account.',
+      'Configure a redundant secondary TACACS+ server in the AAA group so a single link flap does not force local fallback.',
+      'Maintain a strict VTY management-plane access-class ACL blocking untrusted external sources.',
+    ],
+    recoverySteps: [
+      'Restore connectivity to CORP-ISE-01 (10.10.50.10), rotate any local or TACACS+ secrets exposed during the session, and diff BR-RTR-01 against its golden configuration backup.',
+    ],
+    verificationSteps: [
+      'Confirm "show running-config | include aaa" shows "group tacacs+ local" with zero "none" fallback methods.',
+      'Test SSH authentication during a simulated TACACS+ outage to verify valid local break-glass credentials are required and invalid logins are rejected.',
+    ],
+    keyTakeaways: [
+      'Never configure "none" as an AAA fallback method on network infrastructure; fail-open authentication turns transient network outages into instant administrative compromises.',
+      'Pair centralized AAA redundancy with strong local break-glass credentials and VTY management-plane ACLs for defense in depth.',
     ],
     keyEvidenceSupportingSolution: [
-      'ev-1: aaa authentication login default group tacacs+ none',
-      'ev-2: TACACS+ unreachable followed by Login Success [method: none] from 198.51.100.22',
+      'BR-RTR-01 Running AAA Config: aaa authentication login default group tacacs+ none',
+      'BR-RTR-01 Syslog Auth Events: TACACS+ unreachable followed by Login Success [method: none] from 198.51.100.22',
     ],
     cybersecurityConcepts: ['AAA Fail-Open Misconfiguration', 'TACACS+ Fallback Hardening', 'Management-Plane ACLs'],
     defensiveRecommendations: [
@@ -660,16 +936,56 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
     ],
   }),
   fromReferenceScenario('Medium', {
+    incidentSummary:
+      'Dual-homed enterprise edge router EDGE-R1 (AS65100) leaked prefixes learned from ISP-A (AS64501) outbound to ISP-B (AS64502), turning AS65100 into an unintended transit AS and saturating Gi0/0/1 at 98% utilization.',
+    rootCause:
+      'EDGE-R1 activates eBGP neighbors 198.51.100.1 (AS64501) and 203.0.113.1 (AS64502) under IPv4 unicast without outbound prefix-list, route-map, or AS-path (^$) filtering. By default in BGP, a router re-advertises best paths learned from one eBGP peer to another unless explicitly constrained.',
+    supportingEvidence: [
+      {
+        evidenceId: 'ev-1',
+        artifactLabel: 'EDGE-R1 BGP Configuration',
+        finding: 'Activates both eBGP peers 198.51.100.1 and 203.0.113.1 with no outbound prefix-list, route-map, or filter-list.',
+        supportsConclusion: 'Identifies the missing outbound eBGP routing policy that enabled route re-advertisement.',
+      },
+      {
+        evidenceId: 'ev-2',
+        artifactLabel: 'Advertised Routes to AS64502',
+        finding: 'Shows EDGE-R1 advertising external prefixes 198.51.100.0/24 and 203.0.113.128/25 (AS-paths starting with 64501) to AS64502 alongside local 192.0.2.0/24.',
+        supportsConclusion: 'Directly proves AS65100 is leaking AS64501 routes to AS64502.',
+      },
+      {
+        evidenceId: 'ev-3',
+        artifactLabel: 'WAN Interface Utilization Log',
+        finding: 'Records Gi0/0/1 outbound utilization hitting 98% with transit flows AS64501 -> AS64502 35 seconds after peer 203.0.113.1 came up.',
+        supportsConclusion: 'Confirms operational bandwidth saturation caused directly by the BGP route leak.',
+      },
+    ],
     stepByStepExplanation: [
-      'Inspect ev-1 BGP config on EDGE-R1: both eBGP peers (AS64501 and AS64502) are activated with no outbound prefix-list or route-map.',
-      'Inspect ev-2 advertised-routes to AS64502: EDGE-R1 advertises prefixes learned from AS64501 (198.51.100.0/24 and 203.0.113.128/25).',
-      'Correlate ev-3 syslog showing Gi0/0/1 outbound utilization spiking to 98% with transit flows AS64501 -> AS64502.',
-      'Apply outbound prefix-lists permitting only local 192.0.2.0/24 (and AS-path ^$) to both ISP peers and run a soft outbound BGP reset.',
+      'Review EDGE-R1 BGP Configuration and note that AS65100 originates only 192.0.2.0/24 yet peers with two upstream ISPs (AS64501 and AS64502) without any outbound route filtering.',
+      'Examine Advertised Routes to AS64502 to confirm EDGE-R1 is advertising AS64501-learned prefixes (198.51.100.0/24 and 203.0.113.128/25) to 203.0.113.1.',
+      'Correlate WAN Interface Utilization Log timestamps showing Gi0/0/1 saturating to 98% immediately after neighbor 203.0.113.1 established.',
+    ],
+    containmentSteps: [
+      'Apply an outbound prefix-list permitting only local 192.0.2.0/24 (and/or AS-path filter ^$) to both eBGP neighbors and execute a non-disruptive soft outbound reset ("clear bgp ipv4 unicast * soft out") to withdraw leaked routes immediately.',
+    ],
+    remediationSteps: [
+      'Standardize explicit outbound prefix-lists and AS-path ^$ filters on every non-transit enterprise eBGP session.',
+      'Configure inbound maximum-prefix limits and RPKI Route Origin Validation (ROV) on upstream BGP peers.',
+      'Enforce pre-deployment BGP policy validation in CI/CD so new eBGP neighbors cannot be activated without explicit export policies.',
+    ],
+    recoverySteps: [],
+    verificationSteps: [
+      'Run "show bgp ipv4 unicast neighbors 203.0.113.1 advertised-routes" and verify only 192.0.2.0/24 is advertised to both ISPs.',
+      'Monitor Gi0/0/1 interface utilization to confirm transit flows cease and WAN bandwidth returns to baseline.',
+    ],
+    keyTakeaways: [
+      'Dual-homed enterprise networks must always apply explicit outbound prefix-lists and local-only AS-path (^$) filters to prevent accidental BGP route leaks.',
+      'Use soft outbound BGP reconfiguration rather than hard session resets to withdraw leaked prefixes without dropping legitimate connectivity.',
     ],
     keyEvidenceSupportingSolution: [
-      'ev-1: neighbor 198.51.100.1 and 203.0.113.1 lack outbound prefix-list / route-map.',
-      'ev-2: AS64501 prefixes advertised to AS64502.',
-      'ev-3: Gi0/0/1 98% outbound transit saturation.',
+      'EDGE-R1 BGP Configuration: neighbor 198.51.100.1 and 203.0.113.1 lack outbound prefix-list / route-map.',
+      'Advertised Routes to AS64502: AS64501 prefixes advertised to AS64502.',
+      'WAN Interface Utilization Log: Gi0/0/1 98% outbound transit saturation.',
     ],
     cybersecurityConcepts: ['BGP Route Leak Prevention', 'eBGP Outbound Prefix-Lists', 'AS-Path Filtering (^$)'],
     defensiveRecommendations: [
@@ -679,18 +995,64 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
     ],
   }),
   fromReferenceScenario('Hard', {
+    incidentSummary:
+      'A post-change bidirectional route-target import error on PE-LEAF-01 leaked management subnet 10.250.99.0/24 into VRF-GUEST, allowing guest host 10.100.10.54 to probe SSH on mgmt-bastion, while the VRF-APP Prometheus latency message was benign operational noise.',
+    rootCause:
+      'On PE-LEAF-01, Junos policy-statement IMP-GUEST imports community RT-MGMT and policy-statement IMP-MGMT imports community RT-GUEST. Importing each other’s route targets collapsed Layer 3 VRF isolation between the untrusted guest tenant (10.100.10.0/24) and the out-of-band management plane (10.250.99.0/24).',
+    supportingEvidence: [
+      {
+        evidenceId: 'ev-1',
+        artifactLabel: 'PE-LEAF-01 VRF Config (Junos)',
+        finding: 'IMP-GUEST accepts [ RT-GUEST RT-MGMT ] and IMP-MGMT accepts [ RT-MGMT RT-GUEST ].',
+        supportsConclusion: 'Pinpoints the bidirectional route-target misconfiguration breaking VRF segmentation.',
+      },
+      {
+        evidenceId: 'ev-2',
+        artifactLabel: 'PE-LEAF-01 VRF Routing Table',
+        finding: 'Shows 10.250.99.0/24 installed inside VRF-GUEST.inet.0 as a BGP route imported via community RT-MGMT.',
+        supportsConclusion: 'Proves the policy error actively leaked management routes into the guest VRF.',
+      },
+      {
+        evidenceId: 'ev-3',
+        artifactLabel: 'MGMT Bastion Auth Log',
+        finding: 'Logs failed SSH password login from guest IP 10.100.10.54 alongside legitimate key-based SSH access by netops from 10.250.99.12.',
+        supportsConclusion: 'Confirms live cross-VRF reachability from the guest subnet to the management bastion and identifies authorized management access to preserve.',
+      },
+      {
+        evidenceId: 'ev-4',
+        artifactLabel: 'VRF-APP Health Monitor (Operational Noise)',
+        finding: 'Shows 210ms Prometheus scrape latency within SLA followed by health check OK.',
+        supportsConclusion: 'Rules out VRF-APP as unrelated noise so responders avoid touching healthy production application routing.',
+      },
+    ],
     stepByStepExplanation: [
-      'Inspect ev-1 Junos VRF import policies: IMP-GUEST imports RT-MGMT and IMP-MGMT imports RT-GUEST.',
-      'Confirm in ev-2 that VRF-GUEST.inet.0 contains management subnet 10.250.99.0/24 imported via RT-MGMT.',
-      'Correlate ev-3 bastion auth log showing SSH attempt from guest IP 10.100.10.54 while netops 10.250.99.12 is legitimate.',
-      'Rule out ev-4 VRF-APP Prometheus scrape latency (210ms, within SLA) as benign noise.',
-      'Remove RT-MGMT from IMP-GUEST and RT-GUEST from IMP-MGMT without impacting VRF-APP, then verify route removal.',
+      'Audit PE-LEAF-01 VRF Config (Junos) and compare each VRF’s vrf-import policy communities against intended tenant isolation.',
+      'Verify in PE-LEAF-01 VRF Routing Table that 10.250.99.0/24 is present inside VRF-GUEST.inet.0 via community RT-MGMT.',
+      'Correlate MGMT Bastion Auth Log to confirm guest host 10.100.10.54 reached SSH on mgmt-bastion while netops (10.250.99.12) is legitimate.',
+      'Inspect VRF-APP Health Monitor (Operational Noise) to rule out VRF-APP latency as within-SLA noise unrelated to the segmentation breach.',
+    ],
+    containmentSteps: [
+      'Block source subnet 10.100.10.0/24 on mgmt-bastion host firewall/SSH AllowUsers while preparing the Junos route-target commit, preserving netops access from 10.250.99.12.',
+    ],
+    remediationSteps: [
+      'Remove RT-MGMT from policy-statement IMP-GUEST and remove RT-GUEST from policy-statement IMP-MGMT on PE-LEAF-01 using commit-confirmed without modifying VRF-APP.',
+      'Enforce host-level management ACLs and disable password authentication on mgmt-bastion.',
+      'Add automated route-target isolation validation tests to network CI/CD pipelines and alert on unexpected prefixes entering untrusted VRFs.',
+    ],
+    recoverySteps: [],
+    verificationSteps: [
+      'Inspect "show route table VRF-GUEST.inet.0" and "show route table VRF-MGMT.inet.0" to confirm 10.250.99.0/24 and 10.100.10.0/24 no longer appear in each other’s tables.',
+      'Confirm SSH from 10.100.10.54 fails at the network layer while legitimate netops SSH from 10.250.99.12 and VRF-APP services remain uninterrupted.',
+    ],
+    keyTakeaways: [
+      'A single misplaced MPLS/BGP route-target community in a VRF import policy can silently bridge untrusted guest networks directly to out-of-band management planes.',
+      'Never rely solely on network-layer VRF isolation to protect management hosts; layer host-level ACLs, key-only SSH, and automated config-drift tests.',
     ],
     keyEvidenceSupportingSolution: [
-      'ev-1: Bidirectional cross-VRF RT-MGMT / RT-GUEST imports.',
-      'ev-2: 10.250.99.0/24 present in VRF-GUEST.inet.0.',
-      'ev-3: Failed SSH from 10.100.10.54 to mgmt-bastion.',
-      'ev-4: VRF-APP latency within SLA (benign noise).',
+      'PE-LEAF-01 VRF Config (Junos): Bidirectional cross-VRF RT-MGMT / RT-GUEST imports.',
+      'PE-LEAF-01 VRF Routing Table: 10.250.99.0/24 present in VRF-GUEST.inet.0.',
+      'MGMT Bastion Auth Log: Failed SSH from 10.100.10.54 to mgmt-bastion.',
+      'VRF-APP Health Monitor (Operational Noise): VRF-APP latency within SLA (benign noise).',
     ],
     cybersecurityConcepts: ['MPLS/VRF Route-Target Isolation', 'Management-Plane Segmentation', 'Change-Window Drift Verification'],
     defensiveRecommendations: [
@@ -700,18 +1062,73 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
     ],
   }),
   fromReferenceScenario('Expert', {
+    incidentSummary:
+      'Compromised pod web-public/marketing-cms bypassed payments namespace isolation to reach payments/ledger-api:8443, pivoted via SSRF to EC2 node IMDS (169.254.169.254) to steal eks-node-payments IAM credentials, and read corp-settlement-vault/q4.parquet from external IP 198.51.100.99. The staging OOMKill was unrelated stress-test noise.',
+    rootCause:
+      'Two compound cloud-native security control failures enabled the breach: the payments NetworkPolicy used an empty "namespaceSelector: {}"—which in Kubernetes selects ALL namespaces rather than restricting traffic to payments—and worker nodes allowed unauthenticated pod egress to the node metadata service (169.254.169.254) with an over-privileged node IAM role (eks-node-payments).',
+    supportingEvidence: [
+      {
+        evidenceId: 'ev-1',
+        artifactLabel: 'payments Namespace NetworkPolicy',
+        finding: 'Defines ingress rule "from: [{ namespaceSelector: {} }]" on TCP/8443 for app=ledger-api with no Egress policy.',
+        supportsConclusion: 'Explains why cross-namespace ingress from web-public was permitted and why outbound metadata requests were unrestricted.',
+      },
+      {
+        evidenceId: 'ev-3',
+        artifactLabel: 'CNI Flow Telemetry (Cilium/Hubble)',
+        finding: 'Logs ALLOW from web-public/marketing-cms (10.42.4.18) to payments/ledger-api:8443 (10.42.9.22), followed five seconds later by ledger-api reaching 169.254.169.254:80 via an SSRF proxy endpoint.',
+        supportsConclusion: 'Traces the exact lateral movement and SSRF pivot path inside the cluster.',
+      },
+      {
+        evidenceId: 'ev-4',
+        artifactLabel: 'Cloud IAM Audit Log',
+        finding: 'Shows eks-node-payments calling sts:GetCallerIdentity from 10.42.9.22 at 16:10:09Z and then executing s3:GetObject on corp-settlement-vault/q4.parquet from external IP 198.51.100.99 at 16:10:41Z.',
+        supportsConclusion: 'Proves temporary node IAM credentials were exfiltrated and replayed externally to read sensitive settlement data.',
+      },
+      {
+        evidenceId: 'ev-2',
+        artifactLabel: 'Pod Spec: marketing-cms',
+        finding: 'Runs in web-public with default serviceAccountName and automountServiceAccountToken: true.',
+        supportsConclusion: 'Highlights overly permissive workload identity posture on the public-facing entry pod.',
+      },
+      {
+        evidenceId: 'ev-5',
+        artifactLabel: 'Staging Namespace Pod Events (Distractor)',
+        finding: 'Records staging/loadgen-02 OOMKilled (Exit Code 137) during a scheduled stress test.',
+        supportsConclusion: 'Rules out the staging restart burst as benign operational noise unrelated to the IAM compromise.',
+      },
+    ],
     stepByStepExplanation: [
-      'Inspect ev-1 NetworkPolicy in payments: namespaceSelector: {} matches ALL namespaces instead of restricting ingress to payments.',
-      'Trace ev-3 CNI flow logs: web-public/marketing-cms reached payments/ledger-api:8443, which then sent HTTP requests to node IMDS 169.254.169.254.',
-      'Correlate ev-4 CloudTrail: stolen eks-node-payments role credentials were used from external IP 198.51.100.99 to read corp-settlement-vault/q4.parquet.',
-      'Rule out ev-5 staging/loadgen-02 OOMKilled during scheduled stress test as unrelated operational noise.',
-      'Contain by revoking active STS sessions for eks-node-payments and isolating marketing-cms without halting payments checkout; remediate NetworkPolicy ingress/egress, enforce IMDSv2 hop-limit=1, and migrate workloads to least-privilege IRSA.',
+      'Inspect payments Namespace NetworkPolicy and identify that an empty "namespaceSelector: {}" matches every namespace in the cluster and lacks any egress restriction.',
+      'Trace CNI Flow Telemetry (Cilium/Hubble) chronologically to link web-public/marketing-cms reaching payments/ledger-api:8443 with the subsequent HTTP request to node IMDS 169.254.169.254:80.',
+      'Correlate Cloud IAM Audit Log timestamps (16:10:09Z -> 16:10:41Z) proving the eks-node-payments credentials accessed from 10.42.9.22 were replayed from external IP 198.51.100.99 against corp-settlement-vault/q4.parquet.',
+      'Review Staging Namespace Pod Events (Distractor) and rule out the scheduled stress-test OOMKill as unrelated noise.',
+    ],
+    containmentSteps: [
+      'Revoke all active STS sessions for eks-node-payments immediately (via an inline deny-before-timestamp policy) to cut off external access from 198.51.100.99.',
+      'Isolate web-public/marketing-cms with a quarantine NetworkPolicy and block pod egress to 169.254.169.254/32 without disrupting legitimate payments checkout traffic to ledger-api.',
+    ],
+    remediationSteps: [
+      'Update payments Namespace NetworkPolicy to require explicit namespaceSelector/podSelector matchLabels (authorized payments callers only) and add a default-deny Egress policy blocking 169.254.169.254/32.',
+      'Enforce IMDSv2 with http-put-response-hop-limit=1 across all EKS worker nodes so pods cannot query node metadata credentials.',
+      'Migrate payments workloads to dedicated least-privilege IRSA service accounts, strip S3 vault access from the shared node role, disable automountServiceAccountToken where unused, and patch the SSRF proxy endpoint in ledger-api.',
+    ],
+    recoverySteps: [
+      'Redeploy marketing-cms and ledger-api from patched, verified container images, rotate affected IAM trust/bucket access policies, and audit corp-settlement-vault access logs for full data-exposure scope.',
+    ],
+    verificationSteps: [
+      'Confirm CNI flow tests block connections from web-public to payments/ledger-api:8443 while authorized payments namespace checkout traffic succeeds.',
+      'Verify HTTP requests from pods to 169.254.169.254 fail at both NetworkPolicy and IMDSv2 hop-limit layers, and confirm CloudTrail shows zero further external usage of eks-node-payments.',
+    ],
+    keyTakeaways: [
+      'In Kubernetes NetworkPolicies, an empty selector ("namespaceSelector: {}") means allow all—always specify explicit matchLabels and pair ingress policies with egress controls.',
+      'Defense in depth against container SSRF requires both blocking 169.254.169.254/32 egress and enforcing IMDSv2 with hop-limit=1 alongside least-privilege workload IRSA.',
     ],
     keyEvidenceSupportingSolution: [
-      'ev-1: namespaceSelector: {} permits all namespaces to reach ledger-api:8443.',
-      'ev-3: marketing-cms -> ledger-api:8443 -> 169.254.169.254 IMDS.',
-      'ev-4: eks-node-payments s3:GetObject from 198.51.100.99.',
-      'ev-5: Benign staging stress-test OOMKill.',
+      'payments Namespace NetworkPolicy: namespaceSelector: {} permits all namespaces to reach ledger-api:8443.',
+      'CNI Flow Telemetry (Cilium/Hubble): marketing-cms -> ledger-api:8443 -> 169.254.169.254 IMDS.',
+      'Cloud IAM Audit Log: eks-node-payments s3:GetObject from 198.51.100.99.',
+      'Staging Namespace Pod Events (Distractor): Benign staging stress-test OOMKill.',
     ],
     cybersecurityConcepts: ['Kubernetes NetworkPolicy Semantics', 'IMDSv2 Hop-Limit Hardening', 'Least-Privilege IRSA'],
     defensiveRecommendations: [
@@ -728,57 +1145,432 @@ export interface FallbackSelectionParams {
   difficulty: ChallengeDifficulty;
   domain?: string;
   completedKeys: Iterable<string>;
+  encounteredKeys?: Iterable<string>;
   excludeTitles?: Iterable<string>;
+  requireExactDomain?: boolean;
+  requireUnseen?: boolean;
+  allowedSources?: Array<ValidatedPoolScenario['source']>;
 }
+
+const SOURCE_PRIORITY: Record<ValidatedPoolScenario['source'], number> = {
+  pregenerated: 0,
+  live_validated: 1,
+  seed: 2,
+};
 
 export function selectBestFallbackScenario(
   params: FallbackSelectionParams
 ): ValidatedPoolScenario | null {
-  const candidates = params.pool.filter((item) => item.difficulty === params.difficulty);
+  const allowedSourceSet =
+    params.allowedSources && params.allowedSources.length > 0
+      ? new Set(params.allowedSources)
+      : null;
+  const requestedDomain = params.domain?.trim().toLowerCase() || '';
+
+  const candidates = params.pool.filter((item) => {
+    if (item.difficulty !== params.difficulty) return false;
+    if (allowedSourceSet && !allowedSourceSet.has(item.source)) return false;
+    if (params.requireExactDomain && requestedDomain) {
+      return item.domain.trim().toLowerCase() === requestedDomain;
+    }
+    return true;
+  });
   if (candidates.length === 0) return null;
 
   const completedSet = new Set(Array.from(params.completedKeys, (k) => k.toLowerCase()));
+  const encounteredSet = new Set(
+    Array.from(params.encounteredKeys ?? [], (k) => k.toLowerCase())
+  );
   const excludedTitleSet = new Set(
     Array.from(params.excludeTitles ?? [], (t) => normalizeScenarioKey(params.difficulty, t))
   );
-  const requestedDomain = params.domain?.trim().toLowerCase() || '';
 
   const isCompleted = (s: ValidatedPoolScenario) =>
     completedSet.has(normalizeScenarioKey(s.difficulty, s.title));
+  const isEncountered = (s: ValidatedPoolScenario) =>
+    encounteredSet.has(normalizeScenarioKey(s.difficulty, s.title));
+  const isUnseen = (s: ValidatedPoolScenario) => !isCompleted(s) && !isEncountered(s);
   const isExcluded = (s: ValidatedPoolScenario) =>
     excludedTitleSet.has(normalizeScenarioKey(s.difficulty, s.title));
   const matchesDomain = (s: ValidatedPoolScenario) =>
     Boolean(requestedDomain) && s.domain.trim().toLowerCase() === requestedDomain;
 
-  // Prefer live-validated scenarios before static seed scenarios within the same priority bucket
+  // Prefer pregenerated -> live_validated -> seed within the same priority bucket, then newest first
   const sorted = [...candidates].sort((a, b) => {
-    if (a.source !== b.source) return a.source === 'live_validated' ? -1 : 1;
+    const diff = (SOURCE_PRIORITY[a.source] ?? 9) - (SOURCE_PRIORITY[b.source] ?? 9);
+    if (diff !== 0) return diff;
     return b.validatedAt.localeCompare(a.validatedAt);
   });
 
   const tiers: Array<(s: ValidatedPoolScenario) => boolean> = [];
+  // Tier 1: Truly unseen (neither completed nor previously encountered)
+  if (requestedDomain) {
+    tiers.push(
+      (s) => isUnseen(s) && matchesDomain(s) && !isExcluded(s),
+      (s) => isUnseen(s) && matchesDomain(s)
+    );
+  }
+  if (!params.requireExactDomain || !requestedDomain) {
+    tiers.push(
+      (s) => isUnseen(s) && !isExcluded(s),
+      (s) => isUnseen(s)
+    );
+  }
+
+  if (params.requireUnseen) {
+    for (const predicate of tiers) {
+      const match = sorted.find(predicate);
+      if (match) return match;
+    }
+    return null;
+  }
+
+  // Tier 2: Encountered before, but not yet completed
   if (requestedDomain) {
     tiers.push(
       (s) => !isCompleted(s) && matchesDomain(s) && !isExcluded(s),
       (s) => !isCompleted(s) && matchesDomain(s)
     );
   }
-  tiers.push(
-    (s) => !isCompleted(s) && !isExcluded(s),
-    (s) => !isCompleted(s)
-  );
+  if (!params.requireExactDomain || !requestedDomain) {
+    tiers.push(
+      (s) => !isCompleted(s) && !isExcluded(s),
+      (s) => !isCompleted(s)
+    );
+  }
+
+  // Tier 3: Completed fallback (only used during outage recovery when no unseen/unfinished exist)
   if (requestedDomain) {
     tiers.push(
       (s) => matchesDomain(s) && !isExcluded(s),
       (s) => matchesDomain(s)
     );
   }
-  tiers.push((s) => !isExcluded(s), () => true);
+  if (!params.requireExactDomain || !requestedDomain) {
+    tiers.push((s) => !isExcluded(s), () => true);
+  }
 
   for (const predicate of tiers) {
     const match = sorted.find(predicate);
     if (match) return match;
   }
 
-  return sorted[0] ?? null;
+  return null;
 }
+
+export interface PoolDifficultySummary {
+  total: number;
+  unseen: number;
+  domains: Record<string, { total: number; unseen: number }>;
+}
+
+export interface PoolAvailabilitySummary {
+  hasUnseenMatch: boolean;
+  unseenCount: number;
+  totalMatchingCount: number;
+  byDifficulty: Record<ChallengeDifficulty, PoolDifficultySummary>;
+}
+
+const ALL_DIFFICULTIES: ChallengeDifficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
+
+export function summarizePoolByDifficultyAndDomain(params: {
+  pool: ValidatedPoolScenario[];
+  difficulty?: ChallengeDifficulty;
+  domain?: string;
+  completedKeys?: Iterable<string>;
+  encounteredKeys?: Iterable<string>;
+}): PoolAvailabilitySummary {
+  const completedSet = new Set(Array.from(params.completedKeys ?? [], (k) => k.toLowerCase()));
+  const encounteredSet = new Set(Array.from(params.encounteredKeys ?? [], (k) => k.toLowerCase()));
+  const isUnseen = (s: ValidatedPoolScenario) => {
+    const key = normalizeScenarioKey(s.difficulty, s.title);
+    return !completedSet.has(key) && !encounteredSet.has(key);
+  };
+
+  const byDifficulty: Record<ChallengeDifficulty, PoolDifficultySummary> = {
+    Easy: { total: 0, unseen: 0, domains: {} },
+    Medium: { total: 0, unseen: 0, domains: {} },
+    Hard: { total: 0, unseen: 0, domains: {} },
+    Expert: { total: 0, unseen: 0, domains: {} },
+  };
+
+  for (const item of params.pool) {
+    const bucket = byDifficulty[item.difficulty];
+    if (!bucket) continue;
+    const unseen = isUnseen(item);
+    bucket.total += 1;
+    if (unseen) bucket.unseen += 1;
+    const domainKey = item.domain.trim() || 'General';
+    if (!bucket.domains[domainKey]) {
+      bucket.domains[domainKey] = { total: 0, unseen: 0 };
+    }
+    bucket.domains[domainKey].total += 1;
+    if (unseen) bucket.domains[domainKey].unseen += 1;
+  }
+
+  const requestedDomain = params.domain?.trim().toLowerCase() || '';
+  const matching = params.pool.filter((item) => {
+    if (params.difficulty && item.difficulty !== params.difficulty) return false;
+    if (requestedDomain && item.domain.trim().toLowerCase() !== requestedDomain) return false;
+    return true;
+  });
+  const unseenMatching = matching.filter(isUnseen);
+
+  return {
+    hasUnseenMatch: unseenMatching.length > 0,
+    unseenCount: unseenMatching.length,
+    totalMatchingCount: matching.length,
+    byDifficulty,
+  };
+}
+
+export interface PoolReplenishResult {
+  generated: number;
+  skippedReason?: string;
+  bucketsAttempted: string[];
+  bucketsSucceeded: string[];
+  bucketsFailed: string[];
+}
+
+export class ValidatedPoolManager {
+  private readonly inFlightBuckets = new Set<string>();
+  private activeGenerations = 0;
+  private timer: ReturnType<typeof setInterval> | null = null;
+  private stopped = false;
+
+  constructor(
+    private readonly deps: {
+      config: ServerConfig;
+      store: PersistenceStore;
+      gemini: GeminiGateway;
+      logger: StructuredLogger;
+    }
+  ) {}
+
+  getStatus() {
+    return {
+      autoReplenishEnabled: this.deps.config.poolAutoReplenishEnabled,
+      running: Boolean(this.timer),
+      activeGenerations: this.activeGenerations,
+      inFlightBuckets: Array.from(this.inFlightBuckets),
+      targetPerBucket: this.deps.config.poolTargetPerBucket,
+      maxPerRun: this.deps.config.poolReplenishMaxPerRun,
+      maxConcurrent: this.deps.config.poolReplenishMaxConcurrent,
+    };
+  }
+
+  startBackgroundTimer(): void {
+    if (!this.deps.config.poolAutoReplenishEnabled || this.stopped || this.timer) {
+      return;
+    }
+    const intervalMs = Math.max(60_000, this.deps.config.poolReplenishIntervalMs);
+    this.timer = setInterval(() => {
+      void this.replenishOnce({ trigger: 'background' }).catch(() => {});
+    }, intervalMs);
+    this.timer.unref?.();
+    this.deps.logger.info('validated_pool_auto_replenish_started', {
+      intervalMs,
+      targetPerBucket: this.deps.config.poolTargetPerBucket,
+      maxPerRun: this.deps.config.poolReplenishMaxPerRun,
+      maxConcurrent: this.deps.config.poolReplenishMaxConcurrent,
+    });
+  }
+
+  stop(): void {
+    this.stopped = true;
+    if (this.timer) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
+  }
+
+  async replenishOnce(options?: {
+    difficulty?: ChallengeDifficulty;
+    domain?: string;
+    maxToGenerate?: number;
+    trigger?: 'manual' | 'background';
+  }): Promise<PoolReplenishResult> {
+    const { config, store, gemini, logger } = this.deps;
+    const trigger = options?.trigger ?? 'manual';
+
+    if (this.stopped) {
+      return {
+        generated: 0,
+        skippedReason: 'manager_stopped',
+        bucketsAttempted: [],
+        bucketsSucceeded: [],
+        bucketsFailed: [],
+      };
+    }
+
+    if (this.activeGenerations >= config.poolReplenishMaxConcurrent) {
+      return {
+        generated: 0,
+        skippedReason: 'concurrency_limit_reached',
+        bucketsAttempted: [],
+        bucketsSucceeded: [],
+        bucketsFailed: [],
+      };
+    }
+
+    // Enforce global budget headroom (never let replenishment consume more than 75% of daily/monthly caps)
+    const usage = await store.getGlobalGeminiUsage();
+    const dailyReqRatio =
+      config.globalGeminiDailyRequests > 0
+        ? usage.dailyRequests / config.globalGeminiDailyRequests
+        : 0;
+    const monthlyReqRatio =
+      config.globalGeminiMonthlyRequests > 0
+        ? usage.monthlyRequests / config.globalGeminiMonthlyRequests
+        : 0;
+    const dailyTokRatio =
+      config.globalGeminiDailyTokens > 0
+        ? (usage.dailyTokens + usage.reservedDailyTokens) / config.globalGeminiDailyTokens
+        : 0;
+    const monthlyTokRatio =
+      config.globalGeminiMonthlyTokens > 0
+        ? (usage.monthlyTokens + usage.reservedMonthlyTokens) / config.globalGeminiMonthlyTokens
+        : 0;
+
+    if (
+      dailyReqRatio >= 0.75 ||
+      monthlyReqRatio >= 0.75 ||
+      dailyTokRatio >= 0.75 ||
+      monthlyTokRatio >= 0.75
+    ) {
+      return {
+        generated: 0,
+        skippedReason: 'budget_headroom_low',
+        bucketsAttempted: [],
+        bucketsSucceeded: [],
+        bucketsFailed: [],
+      };
+    }
+
+    const health = gemini.getModelHealthSnapshot?.();
+    if (health) {
+      const candidateModels = [config.geminiModelGenerate, ...config.geminiFallbackModelsGenerate];
+      const anyHealthy = candidateModels.some((m) => health[m]?.available !== false);
+      if (!anyHealthy) {
+        return {
+          generated: 0,
+          skippedReason: 'models_unavailable',
+          bucketsAttempted: [],
+          bucketsSucceeded: [],
+          bucketsFailed: [],
+        };
+      }
+    }
+
+    const pool = await store.getValidatedPoolScenarios();
+    const targetDifficulties: ChallengeDifficulty[] = options?.difficulty
+      ? [options.difficulty]
+      : ALL_DIFFICULTIES;
+    const requestedDomain = options?.domain?.trim() || undefined;
+
+    const neededBuckets: Array<{ difficulty: ChallengeDifficulty; domain?: string; key: string }> =
+      [];
+
+    for (const diff of targetDifficulties) {
+      const matching = pool.filter((item) => {
+        if (item.difficulty !== diff) return false;
+        if (item.source === 'seed') return false;
+        if (requestedDomain) {
+          return item.domain.trim().toLowerCase() === requestedDomain.toLowerCase();
+        }
+        return true;
+      });
+      const bucketKey = `${diff}::${requestedDomain ?? '*'}`;
+      if (
+        (trigger === 'manual' && options?.difficulty) ||
+        matching.length < config.poolTargetPerBucket
+      ) {
+        if (!this.inFlightBuckets.has(bucketKey)) {
+          neededBuckets.push({ difficulty: diff, domain: requestedDomain, key: bucketKey });
+        }
+      }
+    }
+
+    if (neededBuckets.length === 0) {
+      return {
+        generated: 0,
+        skippedReason: 'pool_at_target',
+        bucketsAttempted: [],
+        bucketsSucceeded: [],
+        bucketsFailed: [],
+      };
+    }
+
+    const maxCount = Math.max(
+      1,
+      Math.min(options?.maxToGenerate ?? config.poolReplenishMaxPerRun, config.poolReplenishMaxPerRun)
+    );
+    const selected = neededBuckets.slice(0, maxCount);
+    const bucketsAttempted: string[] = [];
+    const bucketsSucceeded: string[] = [];
+    const bucketsFailed: string[] = [];
+
+    for (const bucket of selected) {
+      if (this.stopped || this.activeGenerations >= config.poolReplenishMaxConcurrent) break;
+      if (this.inFlightBuckets.has(bucket.key)) continue;
+
+      this.inFlightBuckets.add(bucket.key);
+      this.activeGenerations += 1;
+      bucketsAttempted.push(bucket.key);
+
+      try {
+        const existingTitles = pool
+          .filter((item) => item.difficulty === bucket.difficulty)
+          .map((item) => item.title)
+          .slice(0, 20);
+        const generated = await gemini.generateScenario({
+          difficulty: bucket.difficulty,
+          domain: bucket.domain,
+          avoidTitles: existingTitles,
+          fallbackRecoveryAvailable: true,
+          deadlineMs: config.generationDeadlineMs,
+        });
+        const poolItem = buildPoolScenarioFromGenerated(
+          bucket.difficulty,
+          generated,
+          'pregenerated'
+        );
+        await store.saveValidatedPoolScenario(poolItem);
+        bucketsSucceeded.push(bucket.key);
+        logger.info('validated_pool_scenario_pregenerated', {
+          trigger,
+          difficulty: bucket.difficulty,
+          domain: poolItem.domain,
+          title: poolItem.title,
+          tokensUsed: generated.tokensUsed,
+        });
+      } catch (err) {
+        bucketsFailed.push(bucket.key);
+        const details = classifyGeminiError(err, [config.geminiApiKey]);
+        logger.warn('validated_pool_replenish_failed', {
+          trigger,
+          bucket: bucket.key,
+          category: details.category,
+        });
+        if (
+          err instanceof AllModelsUnavailableError ||
+          err instanceof GlobalBudgetExceededError ||
+          details.category === 'provider_daily_quota'
+        ) {
+          break;
+        }
+      } finally {
+        this.inFlightBuckets.delete(bucket.key);
+        this.activeGenerations = Math.max(0, this.activeGenerations - 1);
+      }
+    }
+
+    return {
+      generated: bucketsSucceeded.length,
+      bucketsAttempted,
+      bucketsSucceeded,
+      bucketsFailed,
+    };
+  }
+}
+

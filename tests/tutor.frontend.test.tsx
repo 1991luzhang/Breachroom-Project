@@ -372,10 +372,90 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: /Ask Gemini/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Ask Gemini' }));
     await waitFor(() => {
       expect(screen.getByLabelText('Ask Gemini Cybersecurity Tutor')).toBeInTheDocument();
     });
     expect(screen.getByText(/Guided Tutor \(No Spoilers\)/)).toBeInTheDocument();
+  });
+
+  it('renders identical shared Ask Gemini primary button across Campaign Mode and Dynamic Challenge Mode on desktop and mobile', () => {
+    const challenge = makeMockDynamicChallenge();
+    const draft: DynamicSessionDraft = {
+      difficulty: 'Medium',
+      selectedDomain: 'Firewall & ACL Hardening',
+      challenge,
+      answer: '',
+      answerFormat: 'freeform',
+      notes: '',
+      bookmarkedEvidenceIds: [],
+      markedLines: {},
+      evaluation: null,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ authenticated: true, tier: 'free', status: 'active' }), {
+        status: 200,
+      })
+    );
+
+    for (const mobileMatches of [false, true]) {
+      Object.defineProperty(window, 'matchMedia', {
+        writable: true,
+        value: vi.fn().mockImplementation((query: string) => ({
+          matches: query.includes('max-width: 1023px') ? mobileMatches : false,
+          media: query,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        })),
+      });
+
+      const campaignView = render(
+        <RoomWorkspace
+          room={ROOMS[0]}
+          muted={true}
+          onToggleMute={vi.fn()}
+          onBack={vi.fn()}
+          onReadIntel={vi.fn()}
+          onCompleteRoom={vi.fn(() => [])}
+          onGoNextRoom={vi.fn()}
+          onOpenLeaderboard={vi.fn()}
+        />
+      );
+      const campaignPrimaryTriggers = campaignView.container.querySelectorAll(
+        'button[data-ask-gemini-trigger="primary"]'
+      );
+      expect(campaignPrimaryTriggers).toHaveLength(1);
+      const campaignBtn = campaignPrimaryTriggers[0] as HTMLButtonElement;
+      const campaignLabel = campaignBtn.textContent?.trim();
+      const campaignClass = campaignBtn.className;
+      campaignView.unmount();
+
+      const dynamicView = render(
+        <DynamicChallengeWorkspace
+          muted={true}
+          onToggleMute={vi.fn()}
+          onBackHome={vi.fn()}
+          onRequestSignIn={vi.fn()}
+          draft={draft}
+          onDraftChange={vi.fn()}
+        />
+      );
+      const dynamicPrimaryTriggers = dynamicView.container.querySelectorAll(
+        'button[data-ask-gemini-trigger="primary"]'
+      );
+      expect(dynamicPrimaryTriggers).toHaveLength(1);
+      const dynamicBtn = dynamicPrimaryTriggers[0] as HTMLButtonElement;
+
+      expect(dynamicBtn.textContent?.trim()).toBe('Ask Gemini');
+      expect(campaignLabel).toBe('Ask Gemini');
+      expect(dynamicBtn.className).toBe(campaignClass);
+      expect(dynamicBtn.querySelector('svg')).toBeTruthy();
+      expect(dynamicBtn.getAttribute('aria-pressed')).toBe('false');
+      dynamicView.unmount();
+    }
   });
 });

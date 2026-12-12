@@ -57,21 +57,32 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [idToken, setIdToken] = useState<string | null>(null);
 
   useEffect(() => {
+    let active = true;
+    let seq = 0;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
+      const currentSeq = ++seq;
       if (nextUser) {
         try {
           const token = await nextUser.getIdToken();
+          if (!active || currentSeq !== seq) return;
+          setUser(nextUser);
           setIdToken(token);
         } catch {
+          if (!active || currentSeq !== seq) return;
+          setUser(null);
           setIdToken(null);
         }
       } else {
+        if (!active || currentSeq !== seq) return;
+        setUser(null);
         setIdToken(null);
       }
       setAuthReady(true);
     });
-    return unsubscribe;
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const signInWithGoogle = useCallback(async () => {
@@ -107,8 +118,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOutUser = useCallback(async () => {
-    await signOut(auth);
+    setUser(null);
     setIdToken(null);
+    await signOut(auth);
   }, []);
 
   const getFreshToken = useCallback(async (): Promise<string | null> => {

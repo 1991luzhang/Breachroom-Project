@@ -21,9 +21,37 @@ import type {
   TutorMessageRecord,
   TutorThreadSummary,
 } from '../types/game';
-import { db, handleFirestoreError, isFirestoreOfflineError, OperationType } from './firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirestoreOfflineError,
+  OperationType,
+} from './firebase';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
+
+function isActiveAuthenticatedUser(user: User | null | undefined): user is User {
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      auth.currentUser &&
+      auth.currentUser.uid === user.uid
+  );
+}
+
+function isSignedOutPermissionError(err: unknown, user: User): boolean {
+  if (auth.currentUser && auth.currentUser.uid === user.uid) return false;
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? String((err as { code?: unknown }).code) : '';
+  const message =
+    err instanceof Error
+      ? err.message
+      : 'message' in err
+      ? String((err as { message?: unknown }).message)
+      : '';
+  return code === 'permission-denied' || /missing or insufficient permissions/i.test(message);
+}
 
 export interface FirestoreUserProgressSnapshot {
   callsign: string;
@@ -46,7 +74,7 @@ function toIsoString(val: unknown): string {
 export async function loadUserProgressFromFirestore(
   user: User
 ): Promise<FirestoreUserProgressSnapshot | null> {
-  if (!user.emailVerified) return null;
+  if (!isActiveAuthenticatedUser(user)) return null;
 
   let callsign = '';
   let unlockedAchievements: string[] = [];
@@ -64,9 +92,11 @@ export async function loadUserProgressFromFirestore(
       }
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return null;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
     handleFirestoreError(err, OperationType.GET, publicPath);
   }
+
+  if (!isActiveAuthenticatedUser(user)) return null;
 
   const campaignPath = `users/${user.uid}/progress/campaign`;
   try {
@@ -90,9 +120,11 @@ export async function loadUserProgressFromFirestore(
       }
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return null;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
     handleFirestoreError(err, OperationType.GET, campaignPath);
   }
+
+  if (!isActiveAuthenticatedUser(user)) return null;
 
   const roomsPath = `users/${user.uid}/rooms`;
   try {
@@ -117,7 +149,7 @@ export async function loadUserProgressFromFirestore(
       };
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return null;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
     handleFirestoreError(err, OperationType.LIST, roomsPath);
   }
 
@@ -134,7 +166,7 @@ export async function syncUserProfileToFirestore(
   user: User,
   callsign?: string
 ): Promise<void> {
-  if (!user.emailVerified) return;
+  if (!isActiveAuthenticatedUser(user)) return;
 
   const safeCallsign =
     callsign && CALLSIGN_REGEX.test(callsign.trim())
@@ -159,9 +191,11 @@ export async function syncUserProfileToFirestore(
       });
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
     handleFirestoreError(err, OperationType.WRITE, publicPath);
   }
+
+  if (!isActiveAuthenticatedUser(user)) return;
 
   const privateRef = doc(db, 'users', user.uid, 'private', 'info');
   const privatePath = `users/${user.uid}/private/info`;
@@ -176,7 +210,7 @@ export async function syncUserProfileToFirestore(
       });
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
     handleFirestoreError(err, OperationType.WRITE, privatePath);
   }
 }
@@ -185,7 +219,7 @@ export async function syncRoomCompletionToFirestore(
   user: User,
   record: RoomCompletionRecord
 ): Promise<void> {
-  if (!user.emailVerified) return;
+  if (!isActiveAuthenticatedUser(user)) return;
   const roomIdStr = String(record.roomId);
   const path = `users/${user.uid}/rooms/${roomIdStr}`;
   const ref = doc(db, 'users', user.uid, 'rooms', roomIdStr);
@@ -217,7 +251,7 @@ export async function syncRoomCompletionToFirestore(
       });
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -230,7 +264,7 @@ export async function syncCampaignSummaryToFirestore(
     muted: boolean;
   }
 ): Promise<void> {
-  if (!user.emailVerified) return;
+  if (!isActiveAuthenticatedUser(user)) return;
   const path = `users/${user.uid}/progress/campaign`;
   const ref = doc(db, 'users', user.uid, 'progress', 'campaign');
 
@@ -256,7 +290,7 @@ export async function syncCampaignSummaryToFirestore(
       });
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -270,7 +304,7 @@ export async function loadTutorThreadFromFirestore(
   user: User,
   threadKey: string
 ): Promise<{ thread: TutorThreadSummary | null; messages: TutorMessageRecord[] }> {
-  if (!user.emailVerified) {
+  if (!isActiveAuthenticatedUser(user)) {
     return { thread: null, messages: [] };
   }
   const threadId = toFirestoreThreadDocId(threadKey);
@@ -294,8 +328,14 @@ export async function loadTutorThreadFromFirestore(
       updatedAt: toIsoString(data.updatedAt),
     };
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return { thread: null, messages: [] };
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) {
+      return { thread: null, messages: [] };
+    }
     handleFirestoreError(err, OperationType.GET, threadPath);
+  }
+
+  if (!isActiveAuthenticatedUser(user)) {
+    return { thread, messages: [] };
   }
 
   const messages: TutorMessageRecord[] = [];
@@ -341,7 +381,9 @@ export async function loadTutorThreadFromFirestore(
       });
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return { thread, messages: [] };
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) {
+      return { thread, messages: [] };
+    }
     handleFirestoreError(err, OperationType.LIST, messagesPath);
   }
 
@@ -360,7 +402,7 @@ export async function saveTutorTurnToFirestore(
     assistantMessage: TutorMessageRecord;
   }
 ): Promise<void> {
-  if (!user.emailVerified) return;
+  if (!isActiveAuthenticatedUser(user)) return;
   const threadId = toFirestoreThreadDocId(params.threadKey);
   const threadRef = doc(db, 'users', user.uid, 'tutorThreads', threadId);
   const threadPath = `users/${user.uid}/tutorThreads/${threadId}`;
@@ -432,7 +474,7 @@ export async function saveTutorTurnToFirestore(
 
     await batch.commit();
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
     handleFirestoreError(err, OperationType.WRITE, threadPath);
   }
 }
@@ -441,7 +483,7 @@ export async function clearTutorThreadInFirestore(
   user: User,
   threadKey: string
 ): Promise<void> {
-  if (!user.emailVerified) return;
+  if (!isActiveAuthenticatedUser(user)) return;
   const threadId = toFirestoreThreadDocId(threadKey);
   const threadRef = doc(db, 'users', user.uid, 'tutorThreads', threadId);
   const threadPath = `users/${user.uid}/tutorThreads/${threadId}`;
@@ -470,7 +512,7 @@ export async function clearTutorThreadInFirestore(
       await batch.commit();
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err)) return;
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
     handleFirestoreError(err, OperationType.DELETE, threadPath);
   }
 }

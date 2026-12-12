@@ -35,7 +35,15 @@ export type QualityIssueTargetSection =
   | 'expectedAnswer'
   | 'rubric'
   | 'remediation'
-  | 'explanation';
+  | 'explanation'
+  | 'solutionAnalysis';
+
+export interface SupportingEvidenceFinding {
+  evidenceId?: string;
+  artifactLabel: string;
+  finding: string;
+  supportsConclusion: string;
+}
 
 export interface QualityIssue {
   id: string;
@@ -189,7 +197,15 @@ export interface TargetedCorrectionPatch {
   evaluationCriteria?: string[];
   rubric?: ScenarioRubricCategory[];
   explanation?: string;
+  incidentSummary?: string;
+  rootCause?: string;
+  supportingEvidence?: SupportingEvidenceFinding[];
   stepByStepExplanation?: string[];
+  containmentSteps?: string[];
+  remediationSteps?: string[];
+  recoverySteps?: string[];
+  verificationSteps?: string[];
+  keyTakeaways?: string[];
   keyEvidenceSupportingSolution?: string[];
   defensiveRecommendations?: string[];
   tokensUsed: number;
@@ -208,6 +224,7 @@ const VALID_TARGETS_SET = new Set<string>([
   'rubric',
   'remediation',
   'explanation',
+  'solutionAnalysis',
 ]);
 
 const PLACEHOLDER_REGEX =
@@ -550,6 +567,185 @@ export function validateCanonicalScenario(
   return issues;
 }
 
+function tryParseJsonWithTrailingCommaCleanup(raw: string): { ok: true; value: unknown } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(raw) };
+  } catch {
+    const cleaned = raw.replace(/,\s*([}\]])/g, '$1');
+    if (cleaned !== raw) {
+      try {
+        return { ok: true, value: JSON.parse(cleaned) };
+      } catch {
+        return { ok: false };
+      }
+    }
+    return { ok: false };
+  }
+}
+
+function extractConcatenatedTopLevelJsonObjects(raw: string): unknown[] | null {
+  const results: unknown[] = [];
+  let i = 0;
+  const n = raw.length;
+
+  const skipSeparators = () => {
+    while (i < n) {
+      const ch = raw[i];
+      if (ch === ' ' || ch === '\t' || ch === '\r' || ch === '\n' || ch === ',' || ch === ';') {
+        i += 1;
+      } else {
+        break;
+      }
+    }
+  };
+
+  skipSeparators();
+  while (i < n) {
+    const open = raw[i];
+    if (open !== '{' && open !== '[') {
+      return null;
+    }
+    const close = open === '{' ? '}' : ']';
+    const start = i;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+
+    for (; i < n; i += 1) {
+      const ch = raw[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === open) {
+        depth += 1;
+      } else if (ch === close) {
+        depth -= 1;
+        if (depth === 0) {
+          i += 1;
+          break;
+        }
+      }
+    }
+
+    if (depth !== 0) {
+      return null;
+    }
+
+    const slice = raw.slice(start, i);
+    const parsed = tryParseJsonWithTrailingCommaCleanup(slice);
+    if (!parsed.ok || typeof parsed.value !== 'object' || parsed.value === null) {
+      return null;
+    }
+    results.push(parsed.value);
+    skipSeparators();
+  }
+
+  return results.length > 0 ? results : null;
+}
+
+/**
+ * Validates and normalizes JSON / NDJSON evidence artifacts (e.g., Kubernetes Audit Logs,
+ * CloudTrail events, JSON API responses). Handles optional markdown code fences, harmless
+ * trailing commas, strict single-line NDJSON, and multi-line concatenated JSON object streams,
+ * while rejecting genuinely malformed JSON syntax.
+ */
+export function normalizeJsonEvidenceContent(content: string): {
+  valid: boolean;
+  normalizedContent: string;
+  format: 'json' | 'ndjson' | 'invalid';
+} {
+  let trimmed = content.trim();
+  if (!trimmed) {
+    return { valid: false, normalizedContent: content, format: 'invalid' };
+  }
+
+  // Strip surrounding markdown code fence if present
+  const fenceMatch = trimmed.match(/^```(?:json|jsonl|ndjson)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
+  if (fenceMatch) {
+    trimmed = fenceMatch[1].trim();
+  }
+
+  // 1. Single JSON document (object or array)
+  const single = tryParseJsonWithTrailingCommaCleanup(trimmed);
+  if (single.ok && typeof single.value === 'object' && single.value !== null) {
+    const needsRepair =
+      trimmed !== content.trim() ||
+      (() => {
+        try {
+          JSON.parse(trimmed);
+          return false;
+        } catch {
+          return true;
+        }
+      })();
+    return {
+      valid: true,
+      normalizedContent: needsRepair ? JSON.stringify(single.value, null, 2) : trimmed,
+      format: 'json',
+    };
+  }
+
+  // 2. Single-line NDJSON / JSONL (ignoring blank lines and optional # or // header comments)
+  const nonEmptyLines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0);
+  const dataLines = nonEmptyLines.filter((l) => !l.startsWith('#') && !l.startsWith('//'));
+  if (
+    dataLines.length >= 2 &&
+    dataLines.every((l) => (l.startsWith('{') && l.endsWith('}')) || (l.startsWith('[') && l.endsWith(']')))
+  ) {
+    const parsedLines: string[] = [];
+    let allValid = true;
+    for (const line of dataLines) {
+      const res = tryParseJsonWithTrailingCommaCleanup(line);
+      if (!res.ok || typeof res.value !== 'object' || res.value === null) {
+        allValid = false;
+        break;
+      }
+      parsedLines.push(JSON.stringify(res.value));
+    }
+    if (allValid && parsedLines.length >= 2) {
+      return {
+        valid: true,
+        normalizedContent: parsedLines.join('\n'),
+        format: 'ndjson',
+      };
+    }
+  }
+
+  // 3. Multi-line concatenated JSON objects (e.g., pretty-printed Kubernetes Audit Log stream)
+  const strippedComments = nonEmptyLines
+    .filter((l) => !l.startsWith('#') && !l.startsWith('//'))
+    .join('\n');
+  const concatenated = extractConcatenatedTopLevelJsonObjects(strippedComments);
+  if (concatenated && concatenated.length > 0) {
+    if (concatenated.length === 1) {
+      return {
+        valid: true,
+        normalizedContent: JSON.stringify(concatenated[0], null, 2),
+        format: 'json',
+      };
+    }
+    return {
+      valid: true,
+      normalizedContent: concatenated.map((obj) => JSON.stringify(obj)).join('\n'),
+      format: 'ndjson',
+    };
+  }
+
+  return { valid: false, normalizedContent: content, format: 'invalid' };
+}
+
 /**
  * Stage 2/4 Deterministic Quality & Cross-Evidence Validator.
  * Runs comprehensive checks without spending AI API tokens, classifying every issue
@@ -558,7 +754,16 @@ export function validateCanonicalScenario(
 export function runDeterministicQualityChecks(
   candidate: ScenarioQualityCandidate & {
     defensiveRecommendations?: string[];
+    incidentSummary?: string;
+    rootCause?: string;
+    supportingEvidence?: SupportingEvidenceFinding[];
     stepByStepExplanation?: string[];
+    containmentSteps?: string[];
+    remediationSteps?: string[];
+    recoverySteps?: string[];
+    verificationSteps?: string[];
+    keyTakeaways?: string[];
+    keyEvidenceSupportingSolution?: string[];
     acceptableAlternativeAnswers?: string[];
   },
   canonical?: CanonicalScenario | null
@@ -665,38 +870,22 @@ export function runDeterministicQualityChecks(
       }
     }
 
-    // 2b. Valid JSON check for JSON-typed artifacts
+    // 2b. Valid JSON/NDJSON check for JSON-typed artifacts (auto-normalizes fenced, trailing-comma, or pretty-printed multi-object JSON logs like Kubernetes Audit Logs)
     if (ev.formatHint === 'json' || /\bjson\b/i.test(ev.category)) {
-      const looksNdjson = lines.length > 1 && lines.every((l) => l.trim().startsWith('{') && l.trim().endsWith('}'));
-      if (looksNdjson) {
-        for (let i = 0; i < lines.length; i++) {
-          try {
-            JSON.parse(lines[i]);
-          } catch {
-            pushIssue(
-              'critical',
-              'technical_accuracy',
-              'evidence',
-              `Artifact ${ev.id} (${ev.label}) is labeled JSON/NDJSON but line ${i + 1} is not valid JSON.`,
-              `Emit strictly valid JSON or NDJSON in ${ev.id} without prose commentary.`,
-              ev.id
-            );
-            break;
-          }
+      const normalizedJson = normalizeJsonEvidenceContent(content);
+      if (normalizedJson.valid) {
+        if (normalizedJson.normalizedContent !== ev.content) {
+          ev.content = normalizedJson.normalizedContent;
         }
       } else {
-        try {
-          JSON.parse(content);
-        } catch {
-          pushIssue(
-            'critical',
-            'technical_accuracy',
-            'evidence',
-            `Artifact ${ev.id} (${ev.label}) is labeled JSON but fails JSON.parse().`,
-            `Fix malformed JSON syntax in ${ev.id} and remove any non-JSON commentary.`,
-            ev.id
-          );
-        }
+        pushIssue(
+          'critical',
+          'technical_accuracy',
+          'evidence',
+          `Artifact ${ev.id} (${ev.label}) is labeled JSON but fails JSON.parse().`,
+          `Emit strictly valid JSON or single-line NDJSON (one valid JSON object per line, no prose commentary) in ${ev.id} while preserving every IP address, CIDR, hostname, timestamp, and security indicator.`,
+          ev.id
+        );
       }
     }
 
@@ -1054,6 +1243,8 @@ export function runDeterministicQualityChecks(
   const remediationCorpus = [
     candidate.expectedAnswer,
     ...(candidate.defensiveRecommendations ?? []),
+    ...(candidate.containmentSteps ?? []),
+    ...(candidate.remediationSteps ?? []),
   ].join('\n');
   if (DANGEROUS_REMEDIATION_AS_FIX_REGEX.test(remediationCorpus)) {
     pushIssue(
@@ -1065,10 +1256,367 @@ export function runDeterministicQualityChecks(
     );
   }
 
+  // 7. Solution & Analysis semantic accuracy checks (0 extra AI calls)
+  const semanticIssues = validateSolutionAnalysisSemantics({
+    briefing: candidate.briefing,
+    objective: candidate.objective,
+    evidence: candidate.evidence,
+    topology: baseline.sanitizedTopology ?? candidate.topology,
+    expectedAnswer: candidate.expectedAnswer,
+    incidentSummary: candidate.incidentSummary,
+    rootCause: candidate.rootCause,
+    supportingEvidence: candidate.supportingEvidence,
+    stepByStepExplanation: candidate.stepByStepExplanation,
+    containmentSteps: candidate.containmentSteps,
+    remediationSteps: candidate.remediationSteps,
+    recoverySteps: candidate.recoverySteps,
+    verificationSteps: candidate.verificationSteps,
+    keyTakeaways: candidate.keyTakeaways,
+    keyEvidenceSupportingSolution: candidate.keyEvidenceSupportingSolution,
+  });
+  for (const sIssue of semanticIssues) {
+    pushIssue(
+      sIssue.severity,
+      sIssue.criterion,
+      sIssue.targetSection,
+      sIssue.description,
+      sIssue.suggestedFix,
+      sIssue.evidenceId
+    );
+  }
+
   return {
     issues,
     sanitizedTopology: baseline.sanitizedTopology,
   };
+}
+
+const IMPERATIVE_REMEDIATION_LEAD_REGEX =
+  /^\s*(?:please\s+|immediately\s+|first\s*,?\s*)?(?:configure|apply|enable|disable|block|update|add|remove|delete|run|execute|isolate|patch|revoke|rotate|enforce|restrict|replace|restart|re-enable|modify|change|insert|move|deploy|install|implement|terminate|quarantine|reset|create\s+an?\s+(?:acl|rule|policy)|set\s+the\s+(?:policy|rule|acl))\b/i;
+
+const CAUSAL_EXPLANATION_SIGNAL_REGEX =
+  /\b(?:because|due\s+to|caused\s+by|resulted\s+(?:in|from)|stemmed\s+from|triggered\s+by|misconfigur\w*|omitted|missing\b|lacked|lacking|allowed|permitted|exposed|failed\s+to|vulnerab\w*|bypass\w*|shadowed|overrode|overwrote|unrestricted|wildcard|expired|leaked|weak\b|unauthenticated|stale\b|incorrect\w*|mismatch\w*|conflict\w*|exhaustion|poison\w*|hijack\w*|spoof\w*|inject\w*|falls?\s+back|fallback|evaluated\s+before|preceded|accepted|trusted|reused|over-?permissive|over-?privileged|lacks\b|broken|flaw|defect|compromis\w*)\b/i;
+
+const RAW_INTERNAL_EVIDENCE_ID_PREFIX_REGEX = /^\s*ev-\d+(?:\s*[:\-–—]|\s*$)/i;
+const RAW_INTERNAL_EVIDENCE_ID_STANDALONE_REGEX = /\bev-\d+\b/i;
+
+function normalizeCompareText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/^(?:\d+[.)]\s*|step\s+\d+\s*[:.\-–—]\s*)+/i, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tokenJaccardOverlap(a: string, b: string): number {
+  const aTokens = tokenizeSignificantWords(a);
+  const bTokens = tokenizeSignificantWords(b);
+  if (aTokens.size === 0 || bTokens.size === 0) return 0;
+  let intersection = 0;
+  for (const t of aTokens) {
+    if (bTokens.has(t)) intersection += 1;
+  }
+  const union = aTokens.size + bTokens.size - intersection;
+  return union > 0 ? intersection / union : 0;
+}
+
+export function isRemediationDisguisedAsRootCause(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  const startsImperative = IMPERATIVE_REMEDIATION_LEAD_REGEX.test(trimmed);
+  const hasCausalSignal = CAUSAL_EXPLANATION_SIGNAL_REGEX.test(trimmed);
+  if (startsImperative && !hasCausalSignal) {
+    return true;
+  }
+  // Multi-sentence check: if every sentence starts with an imperative fix verb and there is no causal signal
+  const sentences = trimmed
+    .split(/(?<=[.!?])\s+|\n+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 8);
+  if (sentences.length > 0) {
+    const imperativeCount = sentences.filter((s) => IMPERATIVE_REMEDIATION_LEAD_REGEX.test(s)).length;
+    if (imperativeCount >= Math.ceil(sentences.length * 0.6) && !hasCausalSignal) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function validateSolutionAnalysisSemantics(params: {
+  briefing: string;
+  objective: string;
+  evidence: DynamicEvidenceItem[];
+  topology?: NetworkTopologyData | null;
+  expectedAnswer: string;
+  incidentSummary?: string;
+  rootCause?: string;
+  supportingEvidence?: SupportingEvidenceFinding[];
+  stepByStepExplanation?: string[];
+  containmentSteps?: string[];
+  remediationSteps?: string[];
+  recoverySteps?: string[];
+  verificationSteps?: string[];
+  keyTakeaways?: string[];
+  keyEvidenceSupportingSolution?: string[];
+}): Array<{
+  severity: QualityIssueSeverity;
+  criterion: QualityGateCriterion;
+  targetSection: QualityIssueTargetSection;
+  description: string;
+  suggestedFix: string;
+  evidenceId?: string;
+}> {
+  const issues: Array<{
+    severity: QualityIssueSeverity;
+    criterion: QualityGateCriterion;
+    targetSection: QualityIssueTargetSection;
+    description: string;
+    suggestedFix: string;
+    evidenceId?: string;
+  }> = [];
+
+  const hasStructuredFields = Boolean(
+    params.incidentSummary !== undefined ||
+      params.rootCause !== undefined ||
+      params.supportingEvidence !== undefined ||
+      params.containmentSteps !== undefined ||
+      params.remediationSteps !== undefined ||
+      params.verificationSteps !== undefined ||
+      params.keyTakeaways !== undefined
+  );
+
+  const evidenceIds = new Set(params.evidence.map((e) => e.id));
+  const combinedEvidenceText = params.evidence.map((e) => `${e.label}\n${e.content}`).join('\n\n');
+  const topologyText = JSON.stringify(params.topology ?? {});
+  const playerVisibleText = `${params.briefing}\n${params.objective}\n${combinedEvidenceText}\n${topologyText}`;
+  const playerVisibleHostIps = extractIpv4Tokens(playerVisibleText).filter(
+    (ip) => isValidIpv4Address(ip) && !isSubnetMaskToken(ip) && ip !== '0.0.0.0'
+  );
+
+  // 1. Root Cause semantic validation
+  if (hasStructuredFields) {
+    const rc = (params.rootCause ?? '').trim();
+    if (rc.length < 20) {
+      issues.push({
+        severity: 'critical',
+        criterion: 'answer_correctness',
+        targetSection: 'solutionAnalysis',
+        description: 'Solution & Analysis is missing a substantive evidence-supported rootCause explanation.',
+        suggestedFix:
+          'Write a clear causal rootCause explaining why the incident occurred (the underlying technical failure, vulnerability, or misconfiguration grounded in the evidence).',
+      });
+    } else {
+      if (isRemediationDisguisedAsRootCause(rc)) {
+        issues.push({
+          severity: 'critical',
+          criterion: 'logical_reasoning',
+          targetSection: 'solutionAnalysis',
+          description:
+            'rootCause contains imperative remediation instructions instead of a causal explanation of why the incident occurred.',
+          suggestedFix:
+            'Rewrite rootCause to explain the underlying technical failure, vulnerability, or misconfiguration that caused the incident, and move fix commands into remediationSteps.',
+        });
+      }
+
+      // Check IPv4/CIDRs cited in rootCause are grounded in player-visible evidence, briefing, or topology
+      const rcIps = extractIpv4AndCidrTokens(rc).filter(
+        (t) =>
+          isValidIpv4Address(t.ip) &&
+          !isSubnetMaskToken(t.ip) &&
+          !isWildcardMaskToken(t.ip) &&
+          t.ip !== '0.0.0.0' &&
+          t.ip !== '127.0.0.1' &&
+          t.ip !== '169.254.169.254'
+      );
+      const seenRcIps = new Set<string>();
+      for (const token of rcIps) {
+        if (seenRcIps.has(token.raw)) continue;
+        seenRcIps.add(token.raw);
+        const grounded =
+          hasExactIpToken(playerVisibleText, token.ip) ||
+          (token.prefix !== undefined &&
+            token.prefix < 32 &&
+            playerVisibleHostIps.some((visIp) => isIpInCidr(visIp, token.ip, token.prefix!))) ||
+          (token.prefix === undefined &&
+            token.ip.endsWith('.0') &&
+            playerVisibleHostIps.some((visIp) =>
+              isIpInCidr(visIp, token.ip, token.ip.endsWith('.0.0') ? 16 : 24)
+            ));
+        if (!grounded) {
+          issues.push({
+            severity: 'critical',
+            criterion: 'challenge_solvability',
+            targetSection: 'solutionAnalysis',
+            description: `rootCause cites IP/subnet "${token.raw}", which does not appear in player-visible evidence, briefing, or topology.`,
+            suggestedFix: `Ground rootCause exclusively in artifacts and IP addresses observable by the analyst (or corroborate "${token.raw}" in evidence).`,
+          });
+        }
+      }
+    }
+  }
+
+  // 2. Incident Summary validation (must summarize what occurred + confirmed findings, not copy raw briefing)
+  if (params.incidentSummary !== undefined) {
+    const summary = params.incidentSummary.trim();
+    if (summary.length < 24) {
+      issues.push({
+        severity: 'major',
+        criterion: 'answer_correctness',
+        targetSection: 'solutionAnalysis',
+        description: 'incidentSummary is empty or too short to summarize what occurred and the confirmed investigation findings.',
+        suggestedFix:
+          'Write a concise incidentSummary describing what occurred and the confirmed findings rather than copying the initial unresolved briefing.',
+      });
+    } else if (params.briefing.trim().length >= 30) {
+      const normSummary = normalizeCompareText(summary);
+      const normBriefing = normalizeCompareText(params.briefing);
+      const jaccard = tokenJaccardOverlap(summary, params.briefing);
+      if (
+        normSummary === normBriefing ||
+        (jaccard >= 0.85 && normSummary.slice(0, 40) === normBriefing.slice(0, 40))
+      ) {
+        issues.push({
+          severity: 'major',
+          criterion: 'answer_correctness',
+          targetSection: 'solutionAnalysis',
+          description:
+            'incidentSummary duplicates the unresolved initial briefing instead of summarizing what occurred and the confirmed investigation findings.',
+          suggestedFix:
+            'Rewrite incidentSummary to concisely state what occurred, the affected component/scope, and the confirmed investigation findings.',
+        });
+      }
+    }
+  }
+
+  // 3. Supporting Evidence validation (human-readable names, valid IDs, finding + conclusion link, no raw ev-N exposure)
+  if (params.supportingEvidence !== undefined) {
+    if (params.supportingEvidence.length === 0) {
+      issues.push({
+        severity: 'major',
+        criterion: 'evidence_consistency',
+        targetSection: 'solutionAnalysis',
+        description: 'supportingEvidence is empty; at least one evidence artifact must support the conclusion.',
+        suggestedFix:
+          'Populate supportingEvidence with each relevant artifact using its human-readable artifactLabel, observed finding, and supportsConclusion explanation.',
+      });
+    } else {
+      for (const item of params.supportingEvidence) {
+        if (item.evidenceId && !evidenceIds.has(item.evidenceId)) {
+          issues.push({
+            severity: 'major',
+            criterion: 'evidence_consistency',
+            targetSection: 'solutionAnalysis',
+            evidenceId: item.evidenceId,
+            description: `supportingEvidence references unknown artifact ID "${item.evidenceId}".`,
+            suggestedFix: `Map supportingEvidence[*].evidenceId strictly to an existing artifact ID (${Array.from(evidenceIds).join(', ')}).`,
+          });
+        }
+        if (
+          !item.artifactLabel.trim() ||
+          RAW_INTERNAL_EVIDENCE_ID_PREFIX_REGEX.test(item.artifactLabel) ||
+          RAW_INTERNAL_EVIDENCE_ID_STANDALONE_REGEX.test(item.artifactLabel)
+        ) {
+          issues.push({
+            severity: 'major',
+            criterion: 'evidence_consistency',
+            targetSection: 'solutionAnalysis',
+            evidenceId: item.evidenceId,
+            description: `supportingEvidence uses raw internal identifier "${item.artifactLabel}" instead of a human-readable artifact name.`,
+            suggestedFix:
+              'Use the human-readable evidence label in artifactLabel and keep the internal ID exclusively in evidenceId.',
+          });
+        }
+        if (
+          RAW_INTERNAL_EVIDENCE_ID_PREFIX_REGEX.test(item.finding) ||
+          RAW_INTERNAL_EVIDENCE_ID_PREFIX_REGEX.test(item.supportsConclusion)
+        ) {
+          issues.push({
+            severity: 'major',
+            criterion: 'evidence_consistency',
+            targetSection: 'solutionAnalysis',
+            evidenceId: item.evidenceId,
+            description:
+              'supportingEvidence prose exposes raw internal evidence IDs (e.g., "ev-1:") instead of referring to artifacts by their human-readable names.',
+            suggestedFix:
+              'Remove raw "ev-N" prefixes from finding and supportsConclusion text and reference artifacts by their human-readable labels.',
+          });
+        }
+        if (item.finding.trim().length < 12 || item.supportsConclusion.trim().length < 12) {
+          issues.push({
+            severity: 'major',
+            criterion: 'logical_reasoning',
+            targetSection: 'solutionAnalysis',
+            evidenceId: item.evidenceId,
+            description: `supportingEvidence entry "${item.artifactLabel}" lacks a substantive finding or explanation of how it supports the conclusion.`,
+            suggestedFix:
+              'State both the concrete observation from the artifact (finding) and how it proves or narrows the root cause (supportsConclusion).',
+          });
+        }
+      }
+    }
+  } else if (
+    hasStructuredFields &&
+    Array.isArray(params.keyEvidenceSupportingSolution) &&
+    params.keyEvidenceSupportingSolution.some((line) => RAW_INTERNAL_EVIDENCE_ID_PREFIX_REGEX.test(line))
+  ) {
+    issues.push({
+      severity: 'major',
+      criterion: 'evidence_consistency',
+      targetSection: 'solutionAnalysis',
+      description:
+        'keyEvidenceSupportingSolution exposes raw internal evidence IDs (e.g., "ev-1:") as user-facing text.',
+      suggestedFix:
+        'Replace raw "ev-N" prefixes with human-readable artifact labels and provide structured supportingEvidence items.',
+    });
+  }
+
+  // 4. Cross-section miscategorization & duplication checks
+  const steps = (params.stepByStepExplanation ?? []).map((s) => s.trim()).filter(Boolean);
+  const remediation = (params.remediationSteps ?? []).map((s) => s.trim()).filter(Boolean);
+  const containment = (params.containmentSteps ?? []).map((s) => s.trim()).filter(Boolean);
+
+  if (steps.length > 0 && (remediation.length > 0 || containment.length > 0)) {
+    const actionPool = [...remediation, ...containment].map(normalizeCompareText);
+    const duplicatedSteps = steps.filter((step) => {
+      const normStep = normalizeCompareText(step);
+      return actionPool.some(
+        (act) => act === normStep || tokenJaccardOverlap(step, act) >= 0.8
+      );
+    });
+    if (duplicatedSteps.length >= Math.ceil(steps.length * 0.5)) {
+      issues.push({
+        severity: 'major',
+        criterion: 'logical_reasoning',
+        targetSection: 'solutionAnalysis',
+        description:
+          'stepByStepExplanation largely duplicates containment/remediation actions instead of explaining the logical investigation workflow leading to the conclusion.',
+        suggestedFix:
+          'Rewrite stepByStepExplanation as the investigative reasoning sequence (artifact triage -> correlation -> hypothesis elimination -> confirmed root cause), keeping fix actions in containmentSteps and remediationSteps.',
+      });
+    }
+  }
+
+  // 5. Key Takeaways quality check (transferable lessons, not 1-2 word topic tags)
+  if (params.keyTakeaways !== undefined && params.keyTakeaways.length > 0) {
+    const cleanTakeaways = params.keyTakeaways.map((t) => t.trim()).filter(Boolean);
+    const avgLen =
+      cleanTakeaways.reduce((sum, item) => sum + item.length, 0) / Math.max(1, cleanTakeaways.length);
+    const shortTagCount = cleanTakeaways.filter((t) => t.split(/\s+/).length <= 3 && t.length < 28).length;
+    if (avgLen < 28 || shortTagCount === cleanTakeaways.length) {
+      issues.push({
+        severity: 'major',
+        criterion: 'answer_correctness',
+        targetSection: 'solutionAnalysis',
+        description:
+          'keyTakeaways contains terse topic tags instead of actionable, transferable cybersecurity lessons.',
+        suggestedFix:
+          'Rewrite keyTakeaways as complete, transferable operational security lessons that apply beyond this single incident.',
+      });
+    }
+  }
+
+  return issues;
 }
 
 /**
@@ -1321,7 +1869,15 @@ export function mergeTargetedCorrectionPatch<
     evaluationCriteria: string[];
     rubric?: ScenarioRubricCategory[];
     explanation: string;
+    incidentSummary?: string;
+    rootCause?: string;
+    supportingEvidence?: SupportingEvidenceFinding[];
     stepByStepExplanation?: string[];
+    containmentSteps?: string[];
+    remediationSteps?: string[];
+    recoverySteps?: string[];
+    verificationSteps?: string[];
+    keyTakeaways?: string[];
     keyEvidenceSupportingSolution?: string[];
     defensiveRecommendations?: string[];
   },
@@ -1331,12 +1887,25 @@ export function mergeTargetedCorrectionPatch<
     for (const evPatch of patch.evidencePatches) {
       if (!evPatch.id || !evPatch.content.trim()) continue;
       const existingIdx = updatedEvidence.findIndex((e) => e.id === evPatch.id);
+      const targetFormatHint =
+        evPatch.formatHint ??
+        (existingIdx >= 0 ? updatedEvidence[existingIdx].formatHint : undefined);
+      const targetCategory =
+        evPatch.category ??
+        (existingIdx >= 0 ? updatedEvidence[existingIdx].category : 'Telemetry');
+      let normalizedPatchContent = evPatch.content;
+      if (targetFormatHint === 'json' || /\bjson\b/i.test(targetCategory)) {
+        const jsonRes = normalizeJsonEvidenceContent(evPatch.content);
+        if (jsonRes.valid) {
+          normalizedPatchContent = jsonRes.normalizedContent;
+        }
+      }
       if (existingIdx >= 0) {
         updatedEvidence[existingIdx] = {
           ...updatedEvidence[existingIdx],
           ...(evPatch.label ? { label: evPatch.label } : {}),
           ...(evPatch.category ? { category: evPatch.category } : {}),
-          content: evPatch.content,
+          content: normalizedPatchContent,
           ...(evPatch.formatHint ? { formatHint: evPatch.formatHint } : {}),
           ...(evPatch.sourceDevice ? { sourceDevice: evPatch.sourceDevice } : {}),
           ...(evPatch.timezone ? { timezone: evPatch.timezone } : {}),
@@ -1346,7 +1915,7 @@ export function mergeTargetedCorrectionPatch<
           id: evPatch.id,
           label: evPatch.label || `Supporting Artifact ${evPatch.id}`,
           category: evPatch.category || 'Telemetry',
-          content: evPatch.content,
+          content: normalizedPatchContent,
           ...(evPatch.formatHint ? { formatHint: evPatch.formatHint } : {}),
           ...(evPatch.sourceDevice ? { sourceDevice: evPatch.sourceDevice } : {}),
           ...(evPatch.timezone ? { timezone: evPatch.timezone } : {}),
@@ -1371,8 +1940,28 @@ export function mergeTargetedCorrectionPatch<
       : {}),
     ...(patch.rubric && patch.rubric.length >= 2 ? { rubric: patch.rubric } : {}),
     ...(patch.explanation ? { explanation: patch.explanation } : {}),
+    ...(patch.incidentSummary ? { incidentSummary: patch.incidentSummary } : {}),
+    ...(patch.rootCause ? { rootCause: patch.rootCause } : {}),
+    ...(patch.supportingEvidence && patch.supportingEvidence.length > 0
+      ? { supportingEvidence: patch.supportingEvidence }
+      : {}),
     ...(patch.stepByStepExplanation && patch.stepByStepExplanation.length > 0
       ? { stepByStepExplanation: patch.stepByStepExplanation }
+      : {}),
+    ...(patch.containmentSteps && patch.containmentSteps.length > 0
+      ? { containmentSteps: patch.containmentSteps }
+      : {}),
+    ...(patch.remediationSteps && patch.remediationSteps.length > 0
+      ? { remediationSteps: patch.remediationSteps }
+      : {}),
+    ...(patch.recoverySteps !== undefined
+      ? { recoverySteps: patch.recoverySteps }
+      : {}),
+    ...(patch.verificationSteps && patch.verificationSteps.length > 0
+      ? { verificationSteps: patch.verificationSteps }
+      : {}),
+    ...(patch.keyTakeaways && patch.keyTakeaways.length > 0
+      ? { keyTakeaways: patch.keyTakeaways }
       : {}),
     ...(patch.keyEvidenceSupportingSolution && patch.keyEvidenceSupportingSolution.length > 0
       ? { keyEvidenceSupportingSolution: patch.keyEvidenceSupportingSolution }
@@ -1641,11 +2230,186 @@ export const TARGETED_CORRECTION_RESPONSE_SCHEMA = {
       },
     },
     explanation: { type: Type.STRING },
+    incidentSummary: { type: Type.STRING },
+    rootCause: { type: Type.STRING },
+    supportingEvidence: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          evidenceId: { type: Type.STRING },
+          artifactLabel: { type: Type.STRING },
+          finding: { type: Type.STRING },
+          supportsConclusion: { type: Type.STRING },
+        },
+        required: ['artifactLabel', 'finding', 'supportsConclusion'],
+      },
+    },
     stepByStepExplanation: { type: Type.ARRAY, items: { type: Type.STRING } },
+    containmentSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+    remediationSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+    recoverySteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+    verificationSteps: { type: Type.ARRAY, items: { type: Type.STRING } },
+    keyTakeaways: { type: Type.ARRAY, items: { type: Type.STRING } },
     keyEvidenceSupportingSolution: { type: Type.ARRAY, items: { type: Type.STRING } },
     defensiveRecommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
   },
 };
+
+export function buildCompactCanonicalDigest(canonical: CanonicalScenario): Record<string, unknown> {
+  return {
+    incidentId: canonical.incidentId,
+    domain: canonical.domain,
+    difficulty: canonical.difficulty,
+    severity: canonical.severity,
+    title: canonical.title,
+    vendorPlatforms: canonical.technicalEnvironment.vendorPlatforms,
+    segments: canonical.technicalEnvironment.networkSegments.map(
+      (s) => `${s.name}: ${s.cidr} (${s.zone})`
+    ),
+    devices: canonical.actualDeviceState.map((d) => ({
+      device: d.deviceName,
+      platform: d.platform,
+      interfaces: d.interfacesOrEndpoints,
+      deviation: d.deviationFromPolicy,
+    })),
+    timeline: canonical.incidentTimeline.map(
+      (t) => `${t.timestamp} | ${t.actorOrDevice} | ${t.event}${t.evidenceId ? ` [${t.evidenceId}]` : ''}`
+    ),
+    rootCause: canonical.rootCause,
+    evidencePlan: canonical.evidenceRelationships.map((e) => ({
+      id: e.evidenceId,
+      type: e.artifactType,
+      device: e.sourceDevice,
+      proves: e.provesWhat,
+      ...(e.isDistractor ? { distractor: true } : {}),
+    })),
+    requiredFindings: canonical.expectedAnswers.requiredFindings,
+    remediation: canonical.remediationSteps.map((s) => ({
+      step: s.stepOrder,
+      target: s.targetDeviceOrControl,
+      action: s.action,
+      commands: s.vendorCommandsOrControls,
+    })),
+  };
+}
+
+export interface CorrectionImpactAssessment {
+  requiresFullBlindSolve: boolean;
+  affectedEvidenceIds: string[];
+  reason: string;
+}
+
+const SOLVABILITY_IMPACT_CRITERIA = new Set<QualityGateCriterion>([
+  'technical_accuracy',
+  'evidence_consistency',
+  'logical_reasoning',
+  'question_clarity',
+  'answer_correctness',
+  'challenge_solvability',
+  'remediation_effectiveness',
+]);
+
+const SOLVABILITY_IMPACT_SECTIONS = new Set<QualityIssueTargetSection>([
+  'canonical',
+  'briefing',
+  'objective',
+  'evidence',
+  'topology',
+  'expectedAnswer',
+  'rubric',
+  'remediation',
+]);
+
+/**
+ * Determines whether a targeted correction patch could affect solvability, root cause,
+ * evidence interpretation, or grading accuracy — requiring a full independent blind solve —
+ * vs. pure secondary polish (e.g., hints or walkthrough phrasing only).
+ */
+export function classifyCorrectionImpact(
+  blockingIssues: QualityIssue[],
+  patch: TargetedCorrectionPatch
+): CorrectionImpactAssessment {
+  const affectedEvidenceIds = Array.from(
+    new Set([
+      ...(patch.evidencePatches?.map((p) => p.id).filter(Boolean) ?? []),
+      ...blockingIssues.map((i) => i.evidenceId).filter((id): id is string => Boolean(id)),
+    ])
+  );
+
+  if (
+    (patch.evidencePatches && patch.evidencePatches.length > 0) ||
+    patch.briefing ||
+    patch.objective ||
+    patch.topology !== undefined ||
+    patch.expectedAnswer ||
+    patch.rubric ||
+    patch.evaluationCriteria ||
+    patch.acceptableAlternativeAnswers
+  ) {
+    return {
+      requiresFullBlindSolve: true,
+      affectedEvidenceIds,
+      reason: 'Patch modified evidence, prompt, topology, expected answer, or grading rubric.',
+    };
+  }
+
+  const hasCoreIssue = blockingIssues.some(
+    (issue) =>
+      SOLVABILITY_IMPACT_SECTIONS.has(issue.targetSection) ||
+      SOLVABILITY_IMPACT_CRITERIA.has(issue.criterion)
+  );
+  if (hasCoreIssue) {
+    return {
+      requiresFullBlindSolve: true,
+      affectedEvidenceIds,
+      reason: 'Blocking issues involved technical accuracy, evidence, solvability, or grading.',
+    };
+  }
+
+  return {
+    requiresFullBlindSolve: false,
+    affectedEvidenceIds,
+    reason: 'Patch touched only non-solvability metadata (hints/explanation polish).',
+  };
+}
+
+export function computeBlockingIssueScore(issues: QualityIssue[]): number {
+  let score = 0;
+  for (const issue of issues) {
+    if (issue.severity === 'critical') score += 10;
+    else if (issue.severity === 'major') score += 3;
+  }
+  return score;
+}
+
+export function computeBlockingIssueSignature(issues: QualityIssue[]): string {
+  return issues
+    .filter((i) => i.severity === 'critical' || i.severity === 'major')
+    .map(
+      (i) =>
+        `${i.severity}|${i.criterion}|${i.targetSection}|${i.evidenceId ?? ''}|${i.description
+          .toLowerCase()
+          .replace(/\s+/g, ' ')
+          .slice(0, 72)}`
+    )
+    .sort()
+    .join(';;');
+}
+
+export function isCorrectionStagnated(
+  previousIssues: QualityIssue[],
+  currentIssues: QualityIssue[]
+): boolean {
+  if (previousIssues.length === 0 || currentIssues.length === 0) return false;
+  const prevSig = computeBlockingIssueSignature(previousIssues);
+  const currSig = computeBlockingIssueSignature(currentIssues);
+  if (prevSig === currSig) return true;
+  const prevScore = computeBlockingIssueScore(previousIssues);
+  const currScore = computeBlockingIssueScore(currentIssues);
+  // If blocking severity score stayed the same or got worse, further identical targeted patches rarely converge
+  return currScore >= prevScore;
+}
 
 export function buildStage1DesignPrompt(params: {
   difficulty: ChallengeDifficulty;
@@ -1658,7 +2422,7 @@ export function buildStage1DesignPrompt(params: {
   const spec = DIFFICULTY_STANDARDS[params.difficulty] ?? DIFFICULTY_STANDARDS.Medium;
   return [
     `STAGE 1 — CANONICAL SCENARIO DESIGN (Internal Source of Truth).`,
-    `Design a brand-new, technically rigorous fictional cybersecurity incident blueprint.`,
+    `Design a concise, technically rigorous fictional cybersecurity incident blueprint.`,
     `Seed: ${params.scenarioSeed} | Incident ID: ${params.incidentId} | Difficulty: ${params.difficulty}.`,
     params.domainDirective,
     params.avoidTitlesClause,
@@ -1666,18 +2430,16 @@ export function buildStage1DesignPrompt(params: {
       ? `FIXES REQUIRED FROM PREVIOUS REJECTED DESIGN:\n- ${params.priorDesignFeedback.join('\n- ')}`
       : '',
     `Architectural Standards (${params.difficulty}):`,
-    `- Plan EXACTLY ${spec.minArtifacts} to ${spec.maxArtifactsPrompt} (max ${spec.maxArtifacts}) evidence artifacts with stable IDs (ev-1, ev-2, ...) in evidenceRelationships.`,
+    `- Plan ${spec.minArtifacts} to ${spec.maxArtifactsPrompt} (max ${spec.maxArtifacts}) evidence artifacts with stable IDs (ev-1, ev-2, ...) in evidenceRelationships.`,
     `- Reasoning depth: ${spec.reasoningGuidance}`,
-    `- Distractors: ${spec.distractorGuidance} (every distractor MUST have a logical distractorJustification).`,
+    `- Distractors: ${spec.distractorGuidance} (include brief distractorJustification on distractors).`,
     `- Operational realism: ${spec.operationalGuidance}`,
-    `Mandatory Technical Integrity Rules:`,
-    `- Specify exact vendor platforms and software versions (e.g., Cisco IOS-XE 17.9, Cisco ASA 9.18, Juniper Junos 22.4, Linux nftables / Ubuntu 24.04, Palo Alto PAN-OS 11.1, Kubernetes 1.30, AWS IAM/VPC).`,
-    `- Use ONLY RFC 5737 documentation public IPs (192.0.2.0/24, 198.51.100.0/24, 203.0.113.0/24), RFC 1918 private IPs (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), RFC 6598 (100.64.0.0/10), or link-local 169.254.0.0/16, and fictional domains (.internal, .corp, .example).`,
-    `- Every incidentTimeline timestamp MUST be valid ISO-8601 UTC in strict chronological order.`,
-    `- Actual device state MUST unambiguously produce the observed incident symptoms and violate intendedSecurityRequirements.`,
-    `- Remediation steps MUST use valid, version-appropriate vendor commands/controls that fix the true root cause without causing unnecessary outages.`,
-    `- List valid acceptableAlternativeAnswers (equivalent vendor controls or valid alternative remediations).`,
-    `- Keep topology node labels strictly neutral (never label nodes "Compromised", "Attacker", or "Malicious").`,
+    `Mandatory Technical Integrity & Conciseness Rules:`,
+    `- Specify exact vendor platforms/versions (e.g., Cisco IOS-XE 17.9, Cisco ASA 9.18, Juniper Junos 22.4, Linux nftables/Ubuntu 24.04, PAN-OS 11.1, Kubernetes 1.30, AWS IAM/VPC).`,
+    `- Use ONLY RFC 5737 public IPs (192.0.2.x, 198.51.100.x, 203.0.113.x), RFC 1918 private IPs, RFC 6598 (100.64.0.0/10), or 169.254.0.0/16, and fictional domains (.internal, .corp, .example).`,
+    `- Every incidentTimeline timestamp MUST be valid ISO-8601 UTC in strict chronological order (3-6 events).`,
+    `- Keep every field crisp (1-2 sentences max, 2-4 devices, 2-4 remediation steps). Neutral topology labels only (no "Compromised"/"Attacker"/"Malicious").`,
+    `- Actual device state MUST unambiguously cause the observed symptoms; remediation MUST use valid, safe vendor commands.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -1691,21 +2453,30 @@ export function buildStage2ContentPrompt(params: {
   const spec = DIFFICULTY_STANDARDS[params.difficulty] ?? DIFFICULTY_STANDARDS.Medium;
   return [
     `STAGE 2 — CHALLENGE CONTENT GENERATION FROM CANONICAL SCENARIO.`,
-    `Generate the complete player-facing artifacts, investigation prompt, progressive hints, and private grading solution STRICTLY from the Canonical Scenario below.`,
-    `DO NOT contradict ANY IP address, CIDR, hostname, interface, VLAN, ASN, vendor command, timestamp, security zone, root cause, or remediation defined in the Canonical Scenario.`,
-    `CANONICAL SCENARIO (AUTHORITATIVE SOURCE OF TRUTH):`,
+    `Generate the player-facing artifacts, investigation prompt, progressive hints, and grading solution STRICTLY from the Canonical Scenario below.`,
+    `DO NOT contradict ANY IP, CIDR, hostname, interface, VLAN, ASN, vendor command, timestamp, zone, root cause, or remediation.`,
+    `CANONICAL SCENARIO:`,
     JSON.stringify(params.canonical),
     params.correctiveFeedback && params.correctiveFeedback.length > 0
       ? `CRITICAL ISSUES TO FIX:\n- ${params.correctiveFeedback.join('\n- ')}`
       : '',
-    `Strict Generation Rules:`,
-    `- Emit EVERY planned evidenceId from evidenceRelationships (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) with realistic, pure, multiline technical content (at least 4 distinct lines per artifact separated by standard JSON \\n line breaks — one log event, config line, or table row per line; NEVER flatten multiple log entries or config commands onto a single line, and NEVER include prose commentary inside raw logs/configs/JSON).`,
-    `- Match exact vendor CLI syntax for the canonical platform (e.g., Cisco IOS extended ACLs use wildcard masks; Cisco ASA ACLs use subnet masks; JSON/YAML must parse cleanly).`,
-    `- Every major symptom mentioned in the briefing MUST be corroborated by concrete evidence artifacts.`,
-    `- Write a clear, unambiguous objective that asks the analyst to investigate WITHOUT revealing the root cause or answer.`,
-    `- Write 3 progressive hints: Hint 1 = subtle direction (no root cause/fix leak), Hint 2 = cross-artifact correlation clue, Hint 3 = specific technical nudge without dumping expectedAnswer.`,
-    `- Populate expectedAnswer, acceptableAlternativeAnswers, evaluationCriteria (3-5), structured rubric (2-6 categories totaling EXACTLY 100% weight with valid evidenceRefs and acceptedAlternatives), explanation, stepByStepExplanation, keyEvidenceSupportingSolution, cybersecurityConcepts, and defensiveRecommendations.`,
-    `- Keep topology neutral and linked to valid evidenceIds. (${spec.minArtifacts}-${spec.maxArtifacts} evidence artifacts total.)`,
+    `Strict Generation & Conciseness Rules:`,
+    `- Emit EVERY planned evidenceId (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) as pure, realistic multiline technical artifacts: EXACTLY 5 to 12 distinct lines per artifact separated by \\n (never 1 line, never >15 lines, zero prose commentary inside artifacts).`,
+    `- Match exact vendor syntax (Cisco IOS ACLs = wildcard masks; Cisco ASA ACLs = subnet masks; JSON/NDJSON must parse cleanly with JSON.parse).`,
+    `- Every IPv4 address, CIDR, hostname, or indicator mentioned in briefing or expectedAnswer MUST appear verbatim in at least one evidence artifact.`,
+    `- Keep text tight and high-signal: briefing 3-5 sentences, objective 2-3 neutral sentences (no spoilers), 3 progressive hints (1-2 sentences each; Hint 1/2 must NOT reveal root cause or fix), concise expectedAnswer & explanation.`,
+    `- Populate acceptableAlternativeAnswers, 3-5 evaluationCriteria, rubric (2-5 categories with positive integer weights summing to EXACTLY 100 and valid evidenceRefs), and all 9 semantically distinct Solution & Analysis fields:`,
+    `  1. incidentSummary: concise post-investigation summary of what occurred and confirmed findings (DO NOT copy the raw unresolved briefing).`,
+    `  2. rootCause: evidence-supported causal explanation of WHY the incident occurred (the underlying technical failure, vulnerability, or misconfiguration). NEVER put remediation instructions or commands in rootCause.`,
+    `  3. supportingEvidence: array of { evidenceId, artifactLabel, finding, supportsConclusion } using the exact human-readable label from evidence[] (NEVER write raw "ev-1"/"ev-2" inside artifactLabel, finding, or supportsConclusion).`,
+    `  4. stepByStepExplanation: the logical investigation workflow leading to the conclusion (triage -> correlation -> elimination -> finding). Do NOT prefix items with "1." or "Step 1:" and do NOT dump fix steps here.`,
+    `  5. containmentSteps: immediate actions to limit ongoing damage or exposure (no leading numbers).`,
+    `  6. remediationSteps: permanent changes correcting the underlying security control failures (no leading numbers; also mirror concisely in defensiveRecommendations).`,
+    `  7. recoverySteps: safe steps to restore affected systems/services when applicable, or an empty array [] if no restoration is needed.`,
+    `  8. verificationSteps: concrete post-change checks confirming the remediation is effective (no leading numbers).`,
+    `  9. keyTakeaways: 2-4 complete, transferable cybersecurity lessons (full actionable sentences, NOT 1-3 word topic tags).`,
+    `- Also populate explanation (concise root-cause + fix synthesis), keyEvidenceSupportingSolution (human-readable artifact names, zero raw ev-N prefixes), cybersecurityConcepts, and defensiveRecommendations for compatibility.`,
+    `- Neutral topology linked to valid evidenceIds. (${spec.minArtifacts}-${spec.maxArtifacts} artifacts total.)`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -1723,27 +2494,19 @@ export function buildStage3ABlindSolvePrompt(params: {
 }): string {
   return [
     `STAGE 3A — INDEPENDENT BLIND TECHNICAL SOLVE.`,
-    `Act as an experienced principal network security engineer solving this incident COLD using ONLY the player-visible information below.`,
-    `Do NOT invent facts not present in the artifacts. If critical information is missing or multiple competing root causes remain equally plausible, explicitly report them.`,
-    `Difficulty: ${params.difficulty} | Domain: ${params.domain}${params.environment ? ` | Environment: ${params.environment}` : ''}`,
+    `Solve this incident COLD as a principal network security engineer using ONLY the player-visible data below. Do NOT invent undisclosed facts; flag missing evidence or competing hypotheses.`,
+    `Difficulty: ${params.difficulty} | Domain: ${params.domain}${params.environment ? ` | Env: ${params.environment}` : ''}`,
     `Title: ${params.title}`,
-    `Incident Briefing:\n${params.briefing}`,
-    `Investigation Objective / Questions:\n${params.objective}`,
-    params.topology
-      ? `Network Topology:\n${JSON.stringify(params.topology)}`
-      : 'Network Topology: None provided.',
-    `Player-Visible Evidence Artifacts:\n${params.evidence
+    `Briefing:\n${params.briefing}`,
+    `Objective:\n${params.objective}`,
+    params.topology ? `Topology:\n${JSON.stringify(params.topology)}` : 'Topology: None.',
+    `Evidence:\n${params.evidence
       .map(
         (e) =>
           `[${e.id}] ${e.label} (${e.category}${e.sourceDevice ? `, device=${e.sourceDevice}` : ''}):\n${e.content}`
       )
       .join('\n\n')}`,
-    `Task:`,
-    `1. Independently derive the exact root cause strictly from these artifacts.`,
-    `2. Cite the exact evidence IDs and lines proving your conclusion.`,
-    `3. Propose safe, technically valid remediation commands/controls.`,
-    `4. Identify any competing hypotheses, alternative interpretations, or missing evidence gaps that would make the challenge ambiguous or unsolvable.`,
-    `5. Set solvableFromEvidenceAlone=true ONLY if an experienced engineer can reach a defensible conclusion without undisclosed assumptions.`,
+    `Return concise JSON: (1) exact derivedRootCause strictly from evidence, (2) supportingEvidenceCitations (IDs + key lines), (3) safe proposedRemediation, (4) competingHypotheses & missingInformationGaps, (5) solvableFromEvidenceAlone=true ONLY if conclusively solvable without undisclosed assumptions.`,
   ].join('\n');
 }
 
@@ -1764,18 +2527,27 @@ export function buildStage3BTechnicalReviewPrompt(params: {
     evaluationCriteria: string[];
     rubric?: ScenarioRubricCategory[];
     explanation: string;
+    incidentSummary?: string;
+    rootCause?: string;
+    supportingEvidence?: SupportingEvidenceFinding[];
+    stepByStepExplanation?: string[];
+    containmentSteps?: string[];
+    remediationSteps?: string[];
+    recoverySteps?: string[];
+    verificationSteps?: string[];
+    keyTakeaways?: string[];
     defensiveRecommendations?: string[];
   };
   blindSolve: BlindSolveResult;
 }): string {
   return [
     `STAGE 3B — INDEPENDENT TECHNICAL ACCURACY, CROSS-EVIDENCE CONSISTENCY & QUALITY GATE AUDIT.`,
-    `Act as a skeptical principal network security engineer and CCIE/CISSP-level technical auditor reviewing this entire challenge holistically.`,
-    `Difficulty: ${params.difficulty} | Domain: ${params.candidate.domain}${params.candidate.environment ? ` | Environment: ${params.candidate.environment}` : ''}`,
+    `Act as a skeptical principal network security engineer auditing this challenge holistically.`,
+    `Difficulty: ${params.difficulty} | Domain: ${params.candidate.domain}${params.candidate.environment ? ` | Env: ${params.candidate.environment}` : ''}`,
     params.canonical
-      ? `CANONICAL SCENARIO (Source of Truth):\n${JSON.stringify(params.canonical)}`
+      ? `CANONICAL CONSTRAINTS (Source of Truth Digest):\n${JSON.stringify(buildCompactCanonicalDigest(params.canonical))}`
       : '',
-    `BLIND ENGINEER'S INDEPENDENT SOLVE (computed without seeing expectedAnswer or canonical scenario):\n${JSON.stringify({
+    `INDEPENDENT BLIND SOLVE (computed without seeing answer/canonical):\n${JSON.stringify({
       derivedRootCause: params.blindSolve.derivedRootCause,
       supportingEvidenceCitations: params.blindSolve.supportingEvidenceCitations,
       proposedRemediation: params.blindSolve.proposedRemediation,
@@ -1784,37 +2556,45 @@ export function buildStage3BTechnicalReviewPrompt(params: {
       solvableFromEvidenceAlone: params.blindSolve.solvableFromEvidenceAlone,
       confidence: params.blindSolve.confidence,
     })}`,
-    `GENERATED CHALLENGE UNDER AUDIT:`,
+    `CHALLENGE UNDER AUDIT:`,
     `Title: ${params.candidate.title}`,
     `Briefing: ${params.candidate.briefing}`,
     `Objective: ${params.candidate.objective}`,
-    `Evidence Artifacts:\n${params.candidate.evidence
+    `Evidence:\n${params.candidate.evidence
       .map((e) => `[${e.id}] ${e.label} (${e.category}):\n${e.content}`)
       .join('\n\n')}`,
     params.candidate.topology ? `Topology: ${JSON.stringify(params.candidate.topology)}` : 'Topology: None',
-    `Hints:\n1. ${params.candidate.hints[0]}\n2. ${params.candidate.hints[1]}\n3. ${params.candidate.hints[2]}`,
+    `Hints: ${JSON.stringify(params.candidate.hints)}`,
     `Expected Answer: ${params.candidate.expectedAnswer}`,
     params.candidate.acceptableAlternativeAnswers?.length
-      ? `Acceptable Alternatives: ${params.candidate.acceptableAlternativeAnswers.join(' | ')}`
+      ? `Alternatives: ${params.candidate.acceptableAlternativeAnswers.join(' | ')}`
       : '',
-    `Evaluation Criteria: ${params.candidate.evaluationCriteria.join(' | ')}`,
+    `Criteria: ${params.candidate.evaluationCriteria.join(' | ')}`,
     params.candidate.rubric ? `Rubric: ${JSON.stringify(params.candidate.rubric)}` : '',
     `Explanation: ${params.candidate.explanation}`,
-    params.candidate.defensiveRecommendations?.length
-      ? `Remediation / Defensive Recommendations: ${params.candidate.defensiveRecommendations.join(' | ')}`
-      : '',
-    `AUDIT CHECKLIST — Evaluate ALL 9 Mandatory Criteria:`,
-    `1. technical_accuracy: Vendor/OS/version command syntax (IOS vs ASA wildcard/subnet masks, Junos, Linux, Cloud/K8s), protocols, ports, IPs, routing, ACLs, AAA/IAM, device behavior matching config, no fabricated commands or uncertain facts.`,
-    `2. evidence_consistency: Collective cross-artifact consistency of IPs, hostnames, interfaces, timestamps, protocols, zones; logs match device configs; briefing symptoms corroborated; distractors logically justified; zero contradiction with canonical scenario.`,
-    `3. logical_reasoning: Root cause genuinely explains symptoms; causal chain has no logical leaps.`,
-    `4. question_clarity: Objective is clear, unambiguous, does NOT reveal its own answer; hints guide progressively without premature spoilers.`,
-    `5. answer_correctness: Expected answer, rubric, and explanation are complete, accurate, and aligned with the blind solve; record any valid alternative solutions in discoveredValidAlternatives.`,
-    `6. challenge_solvability: Derivable strictly from provided evidence without undisclosed assumptions or unresolved competing hypotheses.`,
-    `7. operational_realism: Authentic SOC/network engineering telemetry and realistic environment.`,
-    `8. difficulty_alignment: Complexity and artifact depth match ${params.difficulty}.`,
-    `9. remediation_effectiveness: Remediation commands/controls are valid, operationally safe (no reckless outages), and actually fix the root cause.`,
-    `Classify EVERY issue accurately as "critical" (incorrect technical fact, unsolvable, contradictory evidence, broken vendor syntax, invalid/harmful remediation, wrong answer), "major" (ambiguity, missing corroboration, self-revealing prompt/hint, difficulty mismatch), or "minor" (cosmetic polish).`,
-    `Set approved=true ONLY if there are ZERO critical or major issues and confidenceLevel is "high" or "medium".`,
+    `Solution & Analysis Sections: ${JSON.stringify({
+      incidentSummary: params.candidate.incidentSummary,
+      rootCause: params.candidate.rootCause,
+      supportingEvidence: params.candidate.supportingEvidence,
+      stepByStepExplanation: params.candidate.stepByStepExplanation,
+      containmentSteps: params.candidate.containmentSteps,
+      remediationSteps: params.candidate.remediationSteps ?? params.candidate.defensiveRecommendations,
+      recoverySteps: params.candidate.recoverySteps,
+      verificationSteps: params.candidate.verificationSteps,
+      keyTakeaways: params.candidate.keyTakeaways,
+    })}`,
+    `AUDIT ALL 9 MANDATORY CRITERIA (keep rationales concise, <=1 sentence each):`,
+    `1. technical_accuracy (vendor/OS syntax, IOS wildcard vs ASA subnet mask, protocols, ports, IPs, routing, ACLs, AAA/IAM, behavior matches config).`,
+    `2. evidence_consistency (IPs/hostnames/interfaces/timestamps/zones consistent across artifacts, briefing corroborated, canonical aligned).`,
+    `3. logical_reasoning (rootCause genuinely explains WHY the incident occurred based on evidence—NEVER remediation instructions—and supportingEvidence links concrete observations to the conclusion without exposing raw ev-N IDs).`,
+    `4. question_clarity (unambiguous objective, no self-revealing prompt or premature hint spoilers).`,
+    `5. answer_correctness (expectedAnswer, rubric, incidentSummary, rootCause, stepByStepExplanation, containmentSteps, remediationSteps, recoverySteps, verificationSteps, and keyTakeaways are semantically distinct, accurate, non-redundant, and aligned with blind solve; record valid alternatives in discoveredValidAlternatives).`,
+    `6. challenge_solvability (conclusively derivable from evidence alone).`,
+    `7. operational_realism (authentic telemetry & environment).`,
+    `8. difficulty_alignment (depth matches ${params.difficulty}).`,
+    `9. remediation_effectiveness (valid, safe containment/remediation/recovery/verification commands fixing true root cause without reckless outages).`,
+    `Severity: "critical" (wrong technical fact, unsolvable, contradictory evidence, broken syntax, harmful remediation, wrong answer, unsupported rootCause, or remediation placed in rootCause), "major" (ambiguity, missing corroboration, spoiler, difficulty mismatch, miscategorized Solution & Analysis sections, or raw ev-N IDs in user-facing labels/prose), "minor" (cosmetic). Use targetSection="solutionAnalysis" for Solution & Analysis semantic defects.`,
+    `Set approved=true ONLY if ZERO critical/major issues and confidenceLevel is "high" or "medium".`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -1835,32 +2615,74 @@ export function buildStage4TargetedCorrectionPrompt(params: {
     evaluationCriteria: string[];
     rubric?: ScenarioRubricCategory[];
     explanation: string;
+    incidentSummary?: string;
+    rootCause?: string;
+    supportingEvidence?: SupportingEvidenceFinding[];
     stepByStepExplanation?: string[];
+    containmentSteps?: string[];
+    remediationSteps?: string[];
+    recoverySteps?: string[];
+    verificationSteps?: string[];
+    keyTakeaways?: string[];
     keyEvidenceSupportingSolution?: string[];
     defensiveRecommendations?: string[];
   };
   blockingIssues: QualityIssue[];
   discoveredValidAlternatives?: string[];
 }): string {
+  const targetedEvidenceIds = new Set(
+    params.blockingIssues.map((i) => i.evidenceId).filter((id): id is string => Boolean(id))
+  );
+  const needsFullEvidenceContext =
+    targetedEvidenceIds.size === 0 ||
+    params.blockingIssues.some(
+      (i) =>
+        i.criterion === 'evidence_consistency' ||
+        i.criterion === 'challenge_solvability' ||
+        i.targetSection === 'briefing' ||
+        i.targetSection === 'expectedAnswer' ||
+        i.targetSection === 'rubric' ||
+        i.targetSection === 'solutionAnalysis'
+    );
+
+  const evidenceBlock = params.candidate.evidence
+    .map((e) => {
+      if (needsFullEvidenceContext || targetedEvidenceIds.has(e.id)) {
+        return `[${e.id}] ${e.label} (${e.category}):\n${e.content}`;
+      }
+      const lineCount = e.content.split('\n').filter((l) => l.trim()).length;
+      return `[${e.id}] ${e.label} (${e.category}) — UNAFFECTED (${lineCount} lines; do not patch)`;
+    })
+    .join('\n\n');
+
   return [
     `STAGE 4 — TARGETED CORRECTION (Surgical Patch Only).`,
-    `Fix EVERY critical and major quality issue below while preserving unaffected evidence artifacts and maintaining 100% alignment with the Canonical Scenario.`,
-    `Only include fields in your JSON response that need to be updated (e.g., if only ev-2 and expectedAnswer have issues, patch ev-2 in evidencePatches and expectedAnswer; do not rewrite sound artifacts unnecessarily).`,
-    params.canonical ? `CANONICAL SCENARIO:\n${JSON.stringify(params.canonical)}` : '',
-    `CURRENT CHALLENGE:`,
-    `Title: ${params.candidate.title} | Difficulty: ${params.difficulty} | Domain: ${params.candidate.domain}`,
+    `Fix EVERY critical and major issue below while preserving unaffected artifacts and 100% alignment with the Canonical Scenario.`,
+    `Return ONLY fields that need updating in JSON.`,
+    params.canonical
+      ? `CANONICAL CONSTRAINTS:\n${JSON.stringify(buildCompactCanonicalDigest(params.canonical))}`
+      : '',
+    `CURRENT CHALLENGE (${params.difficulty} | ${params.candidate.domain}): ${params.candidate.title}`,
     `Briefing: ${params.candidate.briefing}`,
     `Objective: ${params.candidate.objective}`,
-    `Evidence:\n${params.candidate.evidence.map((e) => `[${e.id}] ${e.label} (${e.category}):\n${e.content}`).join('\n\n')}`,
+    `Evidence:\n${evidenceBlock}`,
     `Hints: ${JSON.stringify(params.candidate.hints)}`,
     `Expected Answer: ${params.candidate.expectedAnswer}`,
-    `Evaluation Criteria: ${JSON.stringify(params.candidate.evaluationCriteria)}`,
+    `Criteria: ${JSON.stringify(params.candidate.evaluationCriteria)}`,
     params.candidate.rubric ? `Rubric: ${JSON.stringify(params.candidate.rubric)}` : '',
     `Explanation: ${params.candidate.explanation}`,
-    params.candidate.defensiveRecommendations
-      ? `Defensive Recommendations: ${JSON.stringify(params.candidate.defensiveRecommendations)}`
-      : '',
-    `BLOCKING ISSUES THAT MUST BE COMPLETELY RESOLVED:`,
+    `Solution & Analysis: ${JSON.stringify({
+      incidentSummary: params.candidate.incidentSummary,
+      rootCause: params.candidate.rootCause,
+      supportingEvidence: params.candidate.supportingEvidence,
+      stepByStepExplanation: params.candidate.stepByStepExplanation,
+      containmentSteps: params.candidate.containmentSteps,
+      remediationSteps: params.candidate.remediationSteps ?? params.candidate.defensiveRecommendations,
+      recoverySteps: params.candidate.recoverySteps,
+      verificationSteps: params.candidate.verificationSteps,
+      keyTakeaways: params.candidate.keyTakeaways,
+    })}`,
+    `BLOCKING ISSUES TO RESOLVE:`,
     ...params.blockingIssues.map(
       (issue, idx) =>
         `${idx + 1}. [${issue.severity.toUpperCase()} | ${issue.criterion} | target=${issue.targetSection}${
@@ -1868,10 +2690,11 @@ export function buildStage4TargetedCorrectionPrompt(params: {
         }]: ${issue.description} -> FIX: ${issue.suggestedFix}`
     ),
     params.discoveredValidAlternatives && params.discoveredValidAlternatives.length > 0
-      ? `VALID ALTERNATIVE ANSWERS TO INCORPORATE INTO acceptableAlternativeAnswers / rubric:\n- ${params.discoveredValidAlternatives.join('\n- ')}`
+      ? `VALID ALTERNATIVE ANSWERS TO INCORPORATE:\n- ${params.discoveredValidAlternatives.join('\n- ')}`
       : '',
-    `Remember: if you update rubric, weights must be positive integers summing to EXACTLY 100 with valid evidenceRefs. Format evidencePatches[*].content as multiline text (at least 4 lines separated by standard JSON \\n line breaks, one log/config entry per line). Never delete an IP address, CIDR, or indicator from the briefing or topology if expectedAnswer, rubric, or the Canonical Scenario depends on it — add or align corroborating evidence instead.`,
+    `Rules: if updating rubric, positive integer weights must sum to EXACTLY 100 with valid evidenceRefs. Format evidencePatches[*].content as 5-12 concise lines separated by \\n (or valid JSON / single-line NDJSON for JSON artifacts). When patching an evidence artifact, preserve ALL existing IP addresses, CIDRs, hostnames, ports, timestamps, and indicators referenced by briefing, expectedAnswer, or rootCause. Never delete an IP/CIDR/indicator from briefing/topology/evidence if expectedAnswer, rootCause, or rubric depends on it — corroborate it in evidence instead. Keep rootCause strictly causal (never remediation commands), use human-readable artifact labels in supportingEvidence (never raw ev-N IDs), and keep each Solution & Analysis section semantically distinct without leading step numbers.`,
   ]
     .filter(Boolean)
     .join('\n');
 }
+

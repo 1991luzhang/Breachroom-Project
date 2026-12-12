@@ -7,11 +7,16 @@
 }
 
 @layer base {
-  html {
+  html, body {
     font-family: var(--font-sans);
     background-color: #0b1120;
     color: #f1f5f9;
     scroll-behavior: smooth;
+    overflow-x: clip;
+  }
+
+  summary::-webkit-details-marker {
+    display: none;
   }
 
   h1, h2, h3, .font-display {

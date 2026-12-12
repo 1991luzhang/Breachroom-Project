@@ -16,9 +16,11 @@ import type {
   RubricCategoryAssessment,
   ScenarioRubricCategory,
 } from './scenarioQuality';
-import type {
-  CanonicalScenario,
-  ScenarioQualityAssuranceAudit,
+import {
+  isRemediationDisguisedAsRootCause,
+  type CanonicalScenario,
+  type ScenarioQualityAssuranceAudit,
+  type SupportingEvidenceFinding,
 } from './scenarioPipeline';
 import {
   normalizeScenarioKey,
@@ -53,7 +55,17 @@ export type EvaluationResultStatus = 'correct' | 'partially_correct' | 'incorrec
 
 export interface DynamicSolutionBreakdown {
   correctSolution: string;
+  incidentSummary?: string;
+  rootCause?: string | null;
+  supportingEvidence?: SupportingEvidenceFinding[];
   stepByStepExplanation: string[];
+  containmentSteps?: string[];
+  remediationSteps?: string[];
+  recoverySteps?: string[];
+  verificationSteps?: string[];
+  keyTakeaways?: string[];
+  legacyReferenceSolution?: string | null;
+  legacyDataNotice?: string | null;
   keyEvidence: string[];
   cybersecurityConcepts: string[];
   defensiveRecommendations: string[];
@@ -139,7 +151,15 @@ export interface SavedScenarioRecord {
   evaluationCriteria: string[];
   rubric?: ScenarioRubricCategory[];
   explanation: string;
+  incidentSummary?: string;
+  rootCause?: string;
+  supportingEvidence?: SupportingEvidenceFinding[];
   stepByStepExplanation?: string[];
+  containmentSteps?: string[];
+  remediationSteps?: string[];
+  recoverySteps?: string[];
+  verificationSteps?: string[];
+  keyTakeaways?: string[];
   keyEvidenceSupportingSolution?: string[];
   cybersecurityConcepts?: string[];
   defensiveRecommendations?: string[];
@@ -287,7 +307,15 @@ export interface DynamicChallengeSession {
   evaluationCriteria: string[];
   rubric?: ScenarioRubricCategory[];
   explanation: string;
+  incidentSummary?: string;
+  rootCause?: string;
+  supportingEvidence?: SupportingEvidenceFinding[];
   stepByStepExplanation?: string[];
+  containmentSteps?: string[];
+  remediationSteps?: string[];
+  recoverySteps?: string[];
+  verificationSteps?: string[];
+  keyTakeaways?: string[];
   keyEvidenceSupportingSolution?: string[];
   cybersecurityConcepts?: string[];
   defensiveRecommendations?: string[];
@@ -302,6 +330,7 @@ export interface DynamicChallengeSession {
   statsSolvedRecorded?: boolean;
   gaveUp?: boolean;
   servedFromFallbackPool?: boolean;
+  servedFromValidatedPool?: boolean;
   status: DynamicSessionStatus;
   gradingStartedAt: number | null;
   gradingLockExpiresAt: number | null;
@@ -581,6 +610,12 @@ export interface PersistenceStore {
     difficulty: ChallengeDifficulty,
     title: string
   ): Promise<void>;
+  getEncounteredScenarioKeys(subjectKey: string): Promise<string[]>;
+  markScenarioEncountered(
+    subjectKey: string,
+    difficulty: ChallengeDifficulty,
+    title: string
+  ): Promise<void>;
   revealDynamicHint(sessionId: string, ownerType: 'user' | 'guest', ownerId: string): Promise<RevealHintResult>;
   beginSessionGrading(
     sessionId: string,
@@ -700,46 +735,341 @@ function computeQuotaExpiryMs(nowMs: number, retentionDays: number): number {
   return nowMs + retentionDays * 86_400_000;
 }
 
+function stripDuplicateLeadingNumbering(text: string): string {
+  return text
+    .replace(/^(?:\s*(?:\d+[.)]\s+|step\s+\d+\s*[:.\-–—]\s+|[-•*]\s+))+/i, '')
+    .trim();
+}
+
+function replaceInlineEvidenceIdsWithLabels(
+  text: string,
+  evidenceById: Map<string, DynamicEvidenceItem>
+): string {
+  if (!text) return '';
+  let result = text.replace(/\(\s*(ev-\d+)\s*\)/gi, (_m, id: string) => {
+    const ev = evidenceById.get(id.toLowerCase());
+    return ev ? `(${ev.label})` : '';
+  });
+  result = result.replace(/\b(ev-\d+)\b/gi, (match, id: string) => {
+    const ev = evidenceById.get(id.toLowerCase());
+    return ev ? ev.label : match;
+  });
+  return result.replace(/\s{2,}/g, ' ').trim();
+}
+
+function normalizeCleanStepList(
+  items: string[] | undefined,
+  evidenceById: Map<string, DynamicEvidenceItem>
+): string[] {
+  if (!Array.isArray(items)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of items) {
+    if (typeof raw !== 'string') continue;
+    const cleaned = replaceInlineEvidenceIdsWithLabels(
+      stripDuplicateLeadingNumbering(raw),
+      evidenceById
+    );
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+  }
+  return out;
+}
+
+function resolveSupportingEvidenceFromSession(
+  session: Pick<
+    DynamicChallengeSession,
+    | 'evidence'
+    | 'supportingEvidence'
+    | 'keyEvidenceSupportingSolution'
+    | 'canonicalScenario'
+  >,
+  evidenceById: Map<string, DynamicEvidenceItem>
+): SupportingEvidenceFinding[] {
+  const evidenceByLabel = new Map(
+    session.evidence.map((ev) => [ev.label.trim().toLowerCase(), ev])
+  );
+
+  // 1. Prefer explicit structured supportingEvidence
+  if (Array.isArray(session.supportingEvidence) && session.supportingEvidence.length > 0) {
+    const normalized: SupportingEvidenceFinding[] = [];
+    for (const item of session.supportingEvidence) {
+      const matched =
+        (item.evidenceId ? evidenceById.get(item.evidenceId.toLowerCase()) : undefined) ??
+        (item.artifactLabel ? evidenceByLabel.get(item.artifactLabel.trim().toLowerCase()) : undefined);
+      const artifactLabel =
+        matched?.label ||
+        replaceInlineEvidenceIdsWithLabels(item.artifactLabel || '', evidenceById);
+      const finding = replaceInlineEvidenceIdsWithLabels(
+        (item.finding || '').replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, ''),
+        evidenceById
+      );
+      const supportsConclusion = replaceInlineEvidenceIdsWithLabels(
+        (item.supportsConclusion || '').replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, ''),
+        evidenceById
+      );
+      if (!artifactLabel || (!finding && !supportsConclusion)) continue;
+      normalized.push({
+        ...(matched?.id ? { evidenceId: matched.id } : item.evidenceId ? { evidenceId: item.evidenceId } : {}),
+        artifactLabel,
+        finding: finding || supportsConclusion,
+        supportsConclusion,
+      });
+    }
+    if (normalized.length > 0) return normalized;
+  }
+
+  // 2. Derive accurately from canonicalScenario.evidenceRelationships when stored
+  if (session.canonicalScenario?.evidenceRelationships?.length) {
+    const canonicalItems: SupportingEvidenceFinding[] = [];
+    for (const rel of session.canonicalScenario.evidenceRelationships) {
+      if (rel.isDistractor) continue;
+      const matched = evidenceById.get(rel.evidenceId.toLowerCase());
+      const artifactLabel = matched?.label || `${rel.sourceDevice} ${rel.artifactType}`.trim();
+      const finding = replaceInlineEvidenceIdsWithLabels(rel.provesWhat, evidenceById);
+      if (!artifactLabel || !finding) continue;
+      canonicalItems.push({
+        ...(matched?.id ? { evidenceId: matched.id } : {}),
+        artifactLabel,
+        finding,
+        supportsConclusion:
+          session.canonicalScenario.rootCause.summary
+            ? `Corroborates the confirmed root cause on ${session.canonicalScenario.rootCause.primaryDeviceOrComponent}.`
+            : '',
+      });
+    }
+    if (canonicalItems.length > 0) return canonicalItems;
+  }
+
+  // 3. Upgrade legacy keyEvidenceSupportingSolution lines (stripping raw "ev-1:" prefixes and resolving clickable IDs)
+  if (
+    Array.isArray(session.keyEvidenceSupportingSolution) &&
+    session.keyEvidenceSupportingSolution.length > 0
+  ) {
+    const upgraded: SupportingEvidenceFinding[] = [];
+    for (const rawLine of session.keyEvidenceSupportingSolution) {
+      const trimmed = rawLine.trim();
+      if (!trimmed) continue;
+      const prefixMatch = trimmed.match(/^\s*(ev-\d+)\s*[:\-–—]\s*(.+)$/i);
+      if (prefixMatch) {
+        const matched = evidenceById.get(prefixMatch[1].toLowerCase());
+        const body = replaceInlineEvidenceIdsWithLabels(prefixMatch[2].trim(), evidenceById);
+        upgraded.push({
+          ...(matched?.id ? { evidenceId: matched.id } : {}),
+          artifactLabel: matched?.label || 'Evidence Artifact',
+          finding: body,
+          supportsConclusion: '',
+        });
+        continue;
+      }
+      // Try matching an existing evidence label at the start of the string or inside it
+      let matchedEv: DynamicEvidenceItem | undefined;
+      for (const ev of session.evidence) {
+        if (trimmed.toLowerCase().includes(ev.label.toLowerCase())) {
+          matchedEv = ev;
+          break;
+        }
+      }
+      const cleaned = replaceInlineEvidenceIdsWithLabels(trimmed, evidenceById);
+      if (matchedEv) {
+        const strippedBody = cleaned
+          .replace(new RegExp(`^${matchedEv.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*[:\\-–—]?\\s*`, 'i'), '')
+          .trim();
+        upgraded.push({
+          evidenceId: matchedEv.id,
+          artifactLabel: matchedEv.label,
+          finding: strippedBody || cleaned,
+          supportsConclusion: '',
+        });
+      } else {
+        upgraded.push({
+          artifactLabel: 'Investigation Evidence',
+          finding: cleaned,
+          supportsConclusion: '',
+        });
+      }
+    }
+    if (upgraded.length > 0) return upgraded;
+  }
+
+  return session.evidence.slice(0, 4).map((ev) => ({
+    evidenceId: ev.id,
+    artifactLabel: ev.label,
+    finding: `${ev.category} artifact reviewed during the investigation.`,
+    supportsConclusion: '',
+  }));
+}
+
 export function buildSessionSolutionBreakdown(
   session: Pick<
     DynamicChallengeSession,
     | 'domain'
     | 'difficulty'
+    | 'title'
     | 'expectedAnswer'
     | 'explanation'
     | 'evaluationCriteria'
     | 'evidence'
+    | 'incidentSummary'
+    | 'rootCause'
+    | 'supportingEvidence'
     | 'stepByStepExplanation'
+    | 'containmentSteps'
+    | 'remediationSteps'
+    | 'recoverySteps'
+    | 'verificationSteps'
+    | 'keyTakeaways'
     | 'keyEvidenceSupportingSolution'
     | 'cybersecurityConcepts'
     | 'defensiveRecommendations'
+    | 'canonicalScenario'
   >
 ): DynamicSolutionBreakdown {
-  const stepByStepExplanation =
+  const evidenceById = new Map<string, DynamicEvidenceItem>(
+    session.evidence.map((ev) => [ev.id.toLowerCase(), ev])
+  );
+
+  const supportingEvidence = resolveSupportingEvidenceFromSession(session, evidenceById);
+  const keyEvidence =
+    Array.isArray(session.supportingEvidence) && session.supportingEvidence.length > 0
+      ? supportingEvidence.map((item) =>
+          item.supportsConclusion
+            ? `${item.artifactLabel}: ${item.finding} ${item.supportsConclusion}`
+            : `${item.artifactLabel}: ${item.finding}`
+        )
+      : Array.isArray(session.keyEvidenceSupportingSolution) &&
+          session.keyEvidenceSupportingSolution.length > 0
+        ? session.keyEvidenceSupportingSolution
+            .map((line) => replaceInlineEvidenceIdsWithLabels(line.trim(), evidenceById))
+            .filter(Boolean)
+        : supportingEvidence.map((item) =>
+            item.supportsConclusion
+              ? `${item.artifactLabel}: ${item.finding} ${item.supportsConclusion}`
+              : `${item.artifactLabel}: ${item.finding}`
+          );
+
+  // Determine Root Cause without silently inventing missing root cause on legacy records
+  const explicitRootCause =
+    typeof session.rootCause === 'string' &&
+    session.rootCause.trim().length > 0 &&
+    !isRemediationDisguisedAsRootCause(session.rootCause)
+      ? replaceInlineEvidenceIdsWithLabels(session.rootCause.trim(), evidenceById)
+      : null;
+
+  const canonicalRootCause =
+    !explicitRootCause && session.canonicalScenario?.rootCause?.summary
+      ? replaceInlineEvidenceIdsWithLabels(
+          [
+            session.canonicalScenario.rootCause.summary.trim(),
+            session.canonicalScenario.rootCause.mechanism?.trim(),
+          ]
+            .filter(Boolean)
+            .join(' '),
+          evidenceById
+        )
+      : null;
+
+  const resolvedRootCause = explicitRootCause ?? canonicalRootCause;
+  const isLegacyWithoutRootCause = !resolvedRootCause;
+
+  // Incident Summary: prefer explicit summary, else derive from canonicalScenario, else use explanation if distinct (never copy raw briefing)
+  const incidentSummary =
+    typeof session.incidentSummary === 'string' && session.incidentSummary.trim().length > 0
+      ? replaceInlineEvidenceIdsWithLabels(session.incidentSummary.trim(), evidenceById)
+      : session.canonicalScenario?.rootCause?.summary
+        ? replaceInlineEvidenceIdsWithLabels(
+            `Investigation of ${session.canonicalScenario.title} confirmed a ${session.canonicalScenario.domain} security failure on ${session.canonicalScenario.rootCause.primaryDeviceOrComponent}: ${session.canonicalScenario.rootCause.summary}`,
+            evidenceById
+          )
+        : session.explanation?.trim()
+          ? replaceInlineEvidenceIdsWithLabels(session.explanation.trim(), evidenceById)
+          : undefined;
+
+  const stepByStepExplanation = normalizeCleanStepList(
     session.stepByStepExplanation && session.stepByStepExplanation.length > 0
       ? session.stepByStepExplanation
-      : [
-          session.explanation || `Authoritative finding: ${session.expectedAnswer}.`,
-          ...session.evaluationCriteria.slice(0, 3),
-        ];
-  const keyEvidence =
-    session.keyEvidenceSupportingSolution && session.keyEvidenceSupportingSolution.length > 0
-      ? session.keyEvidenceSupportingSolution
-      : session.evidence.slice(0, 4).map((ev) => `${ev.label} (${ev.category})`);
+      : session.canonicalScenario?.incidentTimeline?.length
+        ? session.canonicalScenario.incidentTimeline.map(
+            (ev) => `${ev.actorOrDevice}: ${ev.event}`
+          )
+        : session.explanation?.trim()
+          ? [session.explanation.trim()]
+          : [],
+    evidenceById
+  );
+
+  const containmentSteps = normalizeCleanStepList(session.containmentSteps, evidenceById);
+
+  const remediationSteps = normalizeCleanStepList(
+    session.remediationSteps && session.remediationSteps.length > 0
+      ? session.remediationSteps
+      : session.canonicalScenario?.remediationSteps?.length
+        ? session.canonicalScenario.remediationSteps
+            .slice()
+            .sort((a, b) => a.stepOrder - b.stepOrder)
+            .map((s) => `${s.targetDeviceOrControl}: ${s.action}`)
+        : session.defensiveRecommendations && session.defensiveRecommendations.length > 0
+          ? session.defensiveRecommendations
+          : [],
+    evidenceById
+  );
+
+  const recoverySteps = normalizeCleanStepList(session.recoverySteps, evidenceById);
+
+  const verificationSteps = normalizeCleanStepList(
+    session.verificationSteps && session.verificationSteps.length > 0
+      ? session.verificationSteps
+      : session.canonicalScenario?.expectedPostRemediationBehavior ?? [],
+    evidenceById
+  );
+
+  const keyTakeaways = normalizeCleanStepList(
+    session.keyTakeaways && session.keyTakeaways.length > 0
+      ? session.keyTakeaways
+      : session.cybersecurityConcepts && session.cybersecurityConcepts.length > 0
+        ? session.cybersecurityConcepts
+        : [],
+    evidenceById
+  );
+
   const cybersecurityConcepts =
     session.cybersecurityConcepts && session.cybersecurityConcepts.length > 0
       ? session.cybersecurityConcepts
       : [session.domain, `${session.difficulty} Incident Analysis`];
+
   const defensiveRecommendations =
-    session.defensiveRecommendations && session.defensiveRecommendations.length > 0
-      ? session.defensiveRecommendations
-      : session.evaluationCriteria.length > 0
-      ? session.evaluationCriteria
-      : [`Enforce defense-in-depth controls for ${session.domain}.`];
+    remediationSteps.length > 0
+      ? remediationSteps
+      : session.defensiveRecommendations && session.defensiveRecommendations.length > 0
+        ? normalizeCleanStepList(session.defensiveRecommendations, evidenceById)
+        : session.evaluationCriteria && session.evaluationCriteria.length > 0
+          ? normalizeCleanStepList(session.evaluationCriteria, evidenceById)
+          : [];
 
   return {
     correctSolution: session.expectedAnswer,
+    ...(incidentSummary ? { incidentSummary } : {}),
+    rootCause: resolvedRootCause,
+    supportingEvidence,
     stepByStepExplanation,
+    ...(containmentSteps.length > 0 ? { containmentSteps } : {}),
+    ...(remediationSteps.length > 0 ? { remediationSteps } : {}),
+    ...(recoverySteps.length > 0 ? { recoverySteps } : {}),
+    ...(verificationSteps.length > 0 ? { verificationSteps } : {}),
+    ...(keyTakeaways.length > 0 ? { keyTakeaways } : {}),
+    ...(isLegacyWithoutRootCause
+      ? {
+          legacyReferenceSolution: replaceInlineEvidenceIdsWithLabels(
+            session.expectedAnswer,
+            evidenceById
+          ),
+          legacyDataNotice:
+            'This previously saved challenge predates structured root-cause analysis. The original reference solution is shown without fabricating missing causal fields.',
+        }
+      : {}),
     keyEvidence,
     cybersecurityConcepts,
     defensiveRecommendations,
@@ -1014,6 +1344,7 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly recentTitles: string[] = [];
   private readonly validatedPool = new Map<string, ValidatedPoolScenario>();
   private readonly completedScenarios = new Map<string, string[]>();
+  private readonly encounteredScenarios = new Map<string, string[]>();
   private readonly savedScenarios = new Map<string, SavedScenarioRecord>();
   private readonly userSavedChallenges = new Map<string, UserSavedChallengeEntry>();
   private readonly challengeAttempts = new Map<string, SavedChallengeAttemptRecord[]>();
@@ -1028,6 +1359,7 @@ export class LocalAtomicStore implements PersistenceStore {
     leaderboard: string;
     validatedPool: string;
     completedScenarios: string;
+    encounteredScenarios: string;
     savedScenarios: string;
     userSavedChallenges: string;
     challengeAttempts: string;
@@ -1044,6 +1376,7 @@ export class LocalAtomicStore implements PersistenceStore {
       leaderboard: path.join(config.dataDir, 'verified-leaderboard.json'),
       validatedPool: path.join(config.dataDir, 'validated-fallback-pool.json'),
       completedScenarios: path.join(config.dataDir, 'completed-scenarios.json'),
+      encounteredScenarios: path.join(config.dataDir, 'encountered-scenarios.json'),
       savedScenarios: path.join(config.dataDir, 'saved-scenarios.json'),
       userSavedChallenges: path.join(config.dataDir, 'user-saved-challenges.json'),
       challengeAttempts: path.join(config.dataDir, 'dynamic-attempts.json'),
@@ -1164,6 +1497,21 @@ export class LocalAtomicStore implements PersistenceStore {
       }
     }
 
+    const rawEncountered = this.readJsonFile<Record<string, string[]>>(
+      this.files.encounteredScenarios,
+      {}
+    );
+    if (rawEncountered && typeof rawEncountered === 'object') {
+      for (const [subjectKey, keys] of Object.entries(rawEncountered)) {
+        if (Array.isArray(keys)) {
+          this.encounteredScenarios.set(
+            subjectKey,
+            keys.filter((k): k is string => typeof k === 'string').slice(-300)
+          );
+        }
+      }
+    }
+
     const rawSavedScenarios = this.readJsonFile<SavedScenarioRecord[]>(
       this.files.savedScenarios,
       []
@@ -1239,6 +1587,13 @@ export class LocalAtomicStore implements PersistenceStore {
     this.writeJsonAtomic(
       this.files.completedScenarios,
       Object.fromEntries(this.completedScenarios.entries())
+    );
+  }
+
+  private persistEncounteredScenarios(): void {
+    this.writeJsonAtomic(
+      this.files.encounteredScenarios,
+      Object.fromEntries(this.encounteredScenarios.entries())
     );
   }
 
@@ -1891,6 +2246,25 @@ export class LocalAtomicStore implements PersistenceStore {
   ): Promise<void> {
     await this.runWithLock(`completed:${subjectKey}`, () => {
       this.recordCompletedScenarioSync(subjectKey, difficulty, title);
+    });
+  }
+
+  async getEncounteredScenarioKeys(subjectKey: string): Promise<string[]> {
+    return [...(this.encounteredScenarios.get(subjectKey) ?? [])];
+  }
+
+  async markScenarioEncountered(
+    subjectKey: string,
+    difficulty: ChallengeDifficulty,
+    title: string
+  ): Promise<void> {
+    await this.runWithLock(`encountered:${subjectKey}`, () => {
+      const key = normalizeScenarioKey(difficulty, title);
+      const existing = this.encounteredScenarios.get(subjectKey) ?? [];
+      if (existing.includes(key)) return;
+      const next = [...existing, key].slice(-300);
+      this.encounteredScenarios.set(subjectKey, next);
+      this.persistEncounteredScenarios();
     });
   }
 
@@ -3568,6 +3942,39 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           if (existing.includes(key)) return;
           tx.set(ref, {
             keys: [...existing, key].slice(-200),
+            updatedAt: new Date().toISOString(),
+          });
+        });
+      } catch {
+        // Non-fatal
+      }
+    },
+    async getEncounteredScenarioKeys(subjectKey) {
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      try {
+        const snap = await db.collection('encounteredDynamicScenarios').doc(docId).get();
+        if (!snap.exists) return [];
+        const data = snap.data() as { keys?: unknown };
+        return Array.isArray(data.keys)
+          ? data.keys.filter((k): k is string => typeof k === 'string')
+          : [];
+      } catch {
+        return [];
+      }
+    },
+    async markScenarioEncountered(subjectKey, difficulty, title) {
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const key = normalizeScenarioKey(difficulty, title);
+      const ref = db.collection('encounteredDynamicScenarios').doc(docId);
+      try {
+        await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const existing = snap.exists && Array.isArray(snap.data()?.keys)
+            ? (snap.data()?.keys as string[])
+            : [];
+          if (existing.includes(key)) return;
+          tx.set(ref, {
+            keys: [...existing, key].slice(-300),
             updatedAt: new Date().toISOString(),
           });
         });

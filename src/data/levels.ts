@@ -132,6 +132,51 @@ export const ROOMS: RoomDefinition[] = [
       defenseTakeaway:
         'Enforce phishing-resistant FIDO2/WebAuthn credentials bound to genuine origin domains, publish DMARC p=reject on corporate domains, and flag lookalike domain registrations.',
     },
+    solutionAnalysis: {
+      incidentSummary:
+        'Triage of four executive inbox messages confirmed three credential-harvesting and invoice-fraud lures delivered alongside an anomalous OAuth consent spike, while Message 02 (Q4 Direct Deposit Statement) was legitimate corporate mail.',
+      rootCause:
+        'External actors spoofed executive and SaaS workflows from unauthorized sending relays and leveraged the visually deceptive lookalike domain rnicrosoft-sso.com ("rn" replacing "m") because corporate mail lacked DMARC p=reject enforcement and authentication was not bound to origin domains.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'Message 01 — SSO Password Expiry Alert',
+          finding: 'Fails SPF with no DKIM alignment and redirects credentials to lookalike domain rnicrosoft-sso.com.',
+          supportsConclusion: 'Confirms a homoglyph credential-harvesting lure targeting executive SSO logins.',
+        },
+        {
+          artifactLabel: 'Messages 03 & 04 — Wire Transfer & Shared Document Notices',
+          finding: 'Exhibit mismatched Return-Path and Reply-To headers routed through unrelated external domains.',
+          supportsConclusion: 'Proves both messages are spoofed external fraud lures rather than internal corporate correspondence.',
+        },
+        {
+          artifactLabel: 'Message 02 — Q4 Direct Deposit Statement',
+          finding: 'Passes SPF, DKIM, and DMARC alignment cleanly from legitimate corporate domain acme-corp.com.',
+          supportsConclusion: 'Establishes Message 02 as genuine payroll mail that should not be quarantined.',
+        },
+      ],
+      stepByStepSolution: [
+        'Inspect SPF, DKIM, and DMARC authentication results across all four messages to separate aligned corporate senders from unauthorized relays.',
+        'Cross-check Return-Path, Reply-To, and embedded destination URLs to flag Messages 01, 03, and 04 as phishing while confirming Message 02 is authentic.',
+        'Examine Message 01’s login URI character-by-character to uncover the "rn" for "m" visual substitution and extract the exact IOC rnicrosoft-sso.com.',
+      ],
+      containment: [
+        'Quarantine Messages 01, 03, and 04 across all enterprise mailboxes and block rnicrosoft-sso.com on email gateways, DNS resolvers, and web proxies.',
+        'Revoke any anomalous OAuth app consents and active sessions for executives who clicked Message 01.',
+      ],
+      remediation: [
+        'Publish DMARC p=reject with strict SPF and DKIM alignment across all corporate mail domains.',
+        'Enforce phishing-resistant FIDO2/WebAuthn MFA cryptographically bound to genuine identity-provider origin domains.',
+        'Deploy automated lookalike-domain monitoring and restrict user OAuth consent to admin-approved applications.',
+      ],
+      verification: [
+        'Confirm mail gateway logs reject unaligned spoofed mail under DMARC p=reject while legitimate acme-corp.com payroll mail still delivers.',
+        'Verify DNS/proxy queries for rnicrosoft-sso.com return sinkhole or block responses and confirm IdP logs show zero residual unauthorized OAuth grants.',
+      ],
+      keyTakeaways: [
+        'SPF and DKIM can pass on an attacker-owned lookalike domain—always evaluate both authentication alignment and exact domain authenticity.',
+        'Character-substitution domains ("rn" vs. "m") are defeated reliably by origin-bound FIDO2/WebAuthn authentication rather than user vigilance alone.',
+      ],
+    },
   },
   {
     id: 2,
@@ -170,6 +215,47 @@ export const ROOMS: RoomDefinition[] = [
       ],
       defenseTakeaway:
         'Prefer Argon2id (memory-hard: tunes memory MiB, iterations, and parallelism independently to resist GPUs/ASICs) or bcrypt (CPU-bound logarithmic cost factor >= 12, noting its 72-byte input limit). Always use unique per-user salts.',
+    },
+    solutionAnalysis: {
+      incidentSummary:
+        'Forensic review of the leaked legacy user table confirmed unsalted MD5 password storage and exposed two staff accounts sharing an identical digest corresponding to the weak password "password".',
+      rootCause:
+        'The legacy authentication store hashed passwords with unsalted MD5—a fast general-purpose cryptographic digest lacking unique per-user CSPRNG salts and an adaptive work factor—enabling instant collision detection and high-speed GPU/rainbow-table cracking.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'Leaked Legacy User Table',
+          finding: 'Two distinct staff rows store the exact same 32-hex MD5 digest 5f4dcc3b5aa765d61d8327deb882cf99 with no salt column or KDF parameter string.',
+          supportsConclusion: 'Proves passwords are stored unsalted and reveals credential reuse across accounts.',
+        },
+        {
+          artifactLabel: 'MD5 Hash Lookup Analysis',
+          finding: 'Digest 5f4dcc3b5aa765d61d8327deb882cf99 resolves immediately to the common plaintext string "password".',
+          supportsConclusion: 'Demonstrates that unsalted fast hashes make offline cracking of leaked tables trivial.',
+        },
+      ],
+      stepByStepSolution: [
+        'Scan the leaked user table for identical hash strings across different user IDs to confirm the absence of per-user salting.',
+        'Match the duplicated 32-hex MD5 digest 5f4dcc3b5aa765d61d8327deb882cf99 against known weak-password hashes to recover plaintext "password".',
+        'Evaluate replacement password KDF parameters to identify a safe memory-hard (Argon2id) or adaptive CPU-bound (bcrypt) configuration with unique per-user salts.',
+      ],
+      containment: [
+        'Invalidate active sessions for all accounts present in the leaked table and lock out compromised accounts sharing weak digests until credentials are reset.',
+      ],
+      remediation: [
+        'Migrate password storage to Argon2id (memory >= 19 MiB, iterations >= 2, parallelism >= 1) or bcrypt (cost factor >= 12, mindful of its 72-byte input limit) with unique CSPRNG per-user salts.',
+        'Enforce breached-password screening and minimum entropy requirements on all password creation and reset flows.',
+      ],
+      recovery: [
+        'Force password resets for all affected staff accounts and transparently re-hash surviving legacy credentials upon verified next login or out-of-band reset.',
+      ],
+      verification: [
+        'Hash an identical test password for two distinct test users and confirm the resulting stored hashes differ due to unique per-user salts.',
+        'Benchmark verification latency on production authentication nodes to ensure the tuned KDF work factor resists offline cracking without degrading login throughput.',
+      ],
+      keyTakeaways: [
+        'Password hashing is one-way key derivation, not encryption; fast digests like MD5, SHA-1, and raw SHA-256 are fundamentally unsafe for password storage.',
+        'Unique per-user salts defeat precomputed tables and cross-account reuse detection, while memory-hard KDFs like Argon2id raise the hardware cost of GPU/ASIC cracking.',
+      ],
     },
   },
   {
@@ -210,6 +296,44 @@ export const ROOMS: RoomDefinition[] = [
       defenseTakeaway:
         'Order rules from most-specific to least-specific, validate source/destination CIDRs and transport protocols explicitly, rely on default/implicit deny at the bottom, and verify remediation does not interrupt legitimate production flows.',
     },
+    solutionAnalysis: {
+      incidentSummary:
+        'Inspection of the perimeter firewall policy confirmed that administrative ports (TCP 22, 23, and 3389) were exposed to 0.0.0.0/0 and lateral SMB (TCP/445) lacked deny enforcement, while production Web-DMZ HTTPS and VPN-sourced Bastion SSH had to remain reachable.',
+      rootCause:
+        'An overly broad Legacy Troubleshoot rule placed near the top of a first-match ACL permitted 0.0.0.0/0 to administrative TCP ports (22, 23, 3389), shadowing narrower downstream deny rules before they could be evaluated.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'Perimeter Firewall ACL Table — Legacy Troubleshoot Entry',
+          finding: 'Top-of-table rule matches source 0.0.0.0/0 on TCP ports 22, 23, and 3389 with an ALLOW action.',
+          supportsConclusion: 'Demonstrates top-down first-match rule shadowing exposing administrative services to the public internet.',
+        },
+        {
+          artifactLabel: 'Perimeter Firewall ACL Table — Lateral SMB & Service Entries',
+          finding: 'Lateral SMB (TCP/445) lacks explicit DENY enforcement, while Web-DMZ HTTPS requires strict TCP/443 matching so UDP/443 probes fall through to implicit deny.',
+          supportsConclusion: 'Identifies the remaining policy gaps that must be closed without breaking legitimate TCP/443 and Admin VPN 10.8.0.0/24 -> 10.20.30.10/32 TCP/22 flows.',
+        },
+      ],
+      stepByStepSolution: [
+        'Trace the ACL table top-to-bottom under first-match semantics to identify which entry matches inbound probes on TCP 22, 23, 3389, 445, and UDP/443.',
+        'Map required production traffic flows (Public Web HTTPS TCP/443 to Web-DMZ and Admin VPN 10.8.0.0/24 to Bastion 10.20.30.10/32 TCP/22) so remediation preserves availability.',
+        'Determine the minimal most-specific-to-least-specific rule order and protocol constraints needed so unauthorized probes hit explicit or implicit DENY rules.',
+      ],
+      containment: [
+        'Switch the Legacy Troubleshoot (0.0.0.0/0 TCP 22, 23, 3389) and Lateral SMB (TCP/445) entries to DENY immediately and clear any unauthorized inbound sessions.',
+      ],
+      remediation: [
+        'Order the perimeter ACL from most-specific to least-specific: place narrow TCP-only ALLOW rules for Public Web HTTPS (TCP/443) and Admin VPN SSH (10.8.0.0/24 -> 10.20.30.10/32 TCP/22) above broader DENY rules and the tail implicit DENY ANY ANY.',
+        'Eliminate temporary troubleshooting exceptions after change windows and enforce automated shadow-rule linting in firewall change control.',
+      ],
+      verification: [
+        'Confirm legitimate HTTPS (TCP/443) to Web-DMZ and SSH (TCP/22) from 10.8.0.0/24 to 10.20.30.10/32 succeed cleanly.',
+        'Probe external SSH, adjacent-subnet SSH, Telnet (23), SMB (445), RDP (3389), and UDP/443 and verify every probe hits a DENY rule.',
+      ],
+      keyTakeaways: [
+        'First-match ACL evaluation stops on the first matching entry—a broad permit near the top silently shadows narrower rules underneath.',
+        'Always validate source/destination CIDRs and exact transport protocols (TCP vs. UDP), and remember that stateful firewalls track return sessions while stateless ACLs evaluate every packet independently.',
+      ],
+    },
   },
   {
     id: 4,
@@ -248,6 +372,50 @@ export const ROOMS: RoomDefinition[] = [
       ],
       defenseTakeaway:
         'Enable Dynamic ARP Inspection (DAI) with DHCP Snooping on access switches, enforce TLS/HTTPS (with HSTS/mTLS) for internal APIs, and eliminate static cleartext override keys.',
+    },
+    solutionAnalysis: {
+      incidentSummary:
+        'SPAN-port packet forensics from VLAN-Finance (10.10.1.0/24) confirmed an on-path ARP cache poisoning attack that redirected workstation traffic to a rogue MAC address and intercepted an unencrypted HTTP POST containing an override key.',
+      rootCause:
+        'Access switch ports on VLAN-Finance lacked Layer 2 ARP validation (Dynamic ARP Inspection with DHCP Snooping), enabling a rogue host to spoof default gateway 10.10.1.1, while the internal application transmitted secrets over cleartext HTTP (TCP/80).',
+      supportingEvidence: [
+        {
+          artifactLabel: 'Packet Capture — Frame #2 (Baseline ARP)',
+          finding: 'Maps default gateway IP 10.10.1.1 to legitimate hardware MAC 00:1a:2b:3c:4d:01.',
+          supportsConclusion: 'Establishes the ground-truth gateway MAC binding against which later frames are compared.',
+        },
+        {
+          artifactLabel: 'Packet Capture — Frame #5 (Gratuitous ARP Reply)',
+          finding: 'Advertises gateway IP 10.10.1.1 with conflicting MAC address 02:42:ac:11:99:02.',
+          supportsConclusion: 'Proves active ARP cache poisoning attempting to impersonate the default gateway on VLAN-Finance.',
+        },
+        {
+          artifactLabel: 'Packet Capture — Frame #6 (Cleartext HTTP POST)',
+          finding: 'Sends an unencrypted TCP/80 HTTP POST containing override_key (GATE-XXXX) to Ethernet destination MAC 02:42:ac:11:99:02.',
+          supportsConclusion: 'Confirms the workstation accepted the poisoned ARP mapping and leaked the override secret to the on-path interceptor.',
+        },
+      ],
+      stepByStepSolution: [
+        'Record the baseline Layer 2 MAC-to-IP binding for gateway 10.10.1.1 (00:1a:2b:3c:4d:01) from Frame #2.',
+        'Correlate Ethernet and ARP headers across subsequent frames to pinpoint Frame #5 advertising a conflicting MAC (02:42:ac:11:99:02) for 10.10.1.1.',
+        'Follow the workstation’s immediate next egress packet in Frame #6, observing that its destination MAC shifted to 02:42:ac:11:99:02 while transmitting cleartext HTTP, and extract the exposed override_key from the Layer 7 payload.',
+      ],
+      containment: [
+        'Locate and shut down the switch port sourcing MAC 02:42:ac:11:99:02, flush poisoned ARP caches on VLAN-Finance hosts, and immediately revoke the leaked override_key.',
+      ],
+      remediation: [
+        'Enable Dynamic ARP Inspection (DAI) paired with DHCP Snooping and Port Security on all VLAN-Finance access switches.',
+        'Enforce TLS/HTTPS (with HSTS or mTLS) on internal APIs and disable cleartext HTTP TCP/80 credential endpoints.',
+        'Replace static override keys with short-lived, auditable tokens.',
+      ],
+      verification: [
+        'Confirm switch DAI drop counters and DHCP snooping tables enforce legitimate gateway binding 10.10.1.1 -> 00:1a:2b:3c:4d:01.',
+        'Verify internal API traffic negotiates TLS over TCP/443 and that cleartext HTTP credential submissions are rejected.',
+      ],
+      keyTakeaways: [
+        'Raw packet forensics relies on correlating Layer 2 MAC bindings with Layer 3/4/7 payloads across time rather than waiting for IDS alert labels.',
+        'Encrypting east-west internal traffic with TLS ensures that even a Layer 2 on-path compromise cannot harvest cleartext credentials.',
+      ],
     },
   },
   {
@@ -288,6 +456,44 @@ export const ROOMS: RoomDefinition[] = [
       defenseTakeaway:
         'Primary control: always use parameterized queries (positional placeholders, named parameters, or ORM bindings). Defense-in-depth: apply strict input validation and least-privilege DB accounts.',
     },
+    solutionAnalysis: {
+      incidentSummary:
+        'Testing of the staging login microservice confirmed a critical SQL injection vulnerability (CWE-89) permitting complete authentication bypass without valid credentials.',
+      rootCause:
+        'The authentication handler interpolated untrusted username input directly into a raw SQL command string inside single quotes, allowing metacharacters (quotes, boolean operators, or comment markers) to modify the parsed SQL abstract syntax tree.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'Staging Login Query Parser',
+          finding: 'Concatenates user input verbatim into a single-quoted SQL WHERE clause without parameter binding.',
+          supportsConclusion: 'Reveals the direct data-to-code injection sink responsible for CWE-89.',
+        },
+        {
+          artifactLabel: 'Stage 1 Authentication Bypass Reproduction',
+          finding: 'Payloads such as \' OR \'1\'=\'1, \' OR 1=1 --, or admin\' -- alter query logic to evaluate true or comment out password verification.',
+          supportsConclusion: 'Demonstrates deterministic authentication bypass caused by raw SQL string interpolation.',
+        },
+      ],
+      stepByStepSolution: [
+        'Inspect how the staging login query constructs its WHERE clause around single-quoted username and password literals.',
+        'Validate exploitability by supplying syntax-altering input (tautology, comment truncation, or UNION payload) that breaks out of the string literal and bypasses password verification.',
+        'Compare candidate fixes to distinguish parser-level parameterization (positional ? or named :username bindings) from incomplete blocklist filtering.',
+      ],
+      containment: [
+        'Keep the vulnerable login microservice isolated from production traffic and enable temporary WAF SQLi detection rules while the code fix is deployed.',
+      ],
+      remediation: [
+        'Replace raw string interpolation with parameterized queries (positional placeholders ?, named bound parameters :username, or safe ORM query bindings) across all database queries.',
+        'Apply strict username allowlist validation and least-privilege database credentials as defense-in-depth.',
+      ],
+      verification: [
+        'Replay the Stage 1 SQL injection payloads against the parameterized endpoint and confirm every payload is bound strictly as a literal string and rejected.',
+        'Run SAST and code review checks across the repository to confirm zero string-interpolated SQL statements remain.',
+      ],
+      keyTakeaways: [
+        'Parameterized queries are the primary defense against SQL injection because they bind untrusted data outside the SQL grammar at the parser level.',
+        'Input validation and WAF filters provide useful defense-in-depth but never substitute for proper query parameterization.',
+      ],
+    },
   },
   {
     id: 6,
@@ -326,6 +532,53 @@ export const ROOMS: RoomDefinition[] = [
       ],
       defenseTakeaway:
         'Enforce full TLS chain, SAN, and expiry verification; secure internal recursive resolvers against unauthorized forwarding; use SPKI pinning (with backup pins) selectively where rotation is controlled.',
+    },
+    solutionAnalysis: {
+      incidentSummary:
+        'Correlation of three gateway telemetry captures for internal-only endpoint vault.corp.internal uncovered both a rogue self-signed certificate on the expected internal IP (Capture A) and a poisoned split-horizon DNS response redirecting traffic externally (Capture B), while Capture C validated cleanly against Corporate Internal Root CA.',
+      rootCause:
+        'An unauthorized recursive DNS forwarder overwrote an internal-only split-horizon zone with an external IP (198.51.100.44), while a separate rogue endpoint served an expired self-signed certificate with a mismatched SAN (*.evil-proxy.net) without strict client TLS trust enforcement.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'Gateway Telemetry — Capture A',
+          finding: 'Resolves to expected RFC 1918 space but presents an expired self-signed certificate with mismatched SAN (*.evil-proxy.net).',
+          supportsConclusion: 'Confirms TLS impersonation on the internal IP despite a plausible DNS answer, requiring certificate rejection.',
+        },
+        {
+          artifactLabel: 'Gateway Telemetry — Capture B',
+          finding: 'Returns external documentation IP 198.51.100.44 from an unauthorized forwarder for internal-only zone vault.corp.internal paired with an invalid public-CA cert.',
+          supportsConclusion: 'Proves split-horizon DNS cache poisoning redirecting internal requests off-network.',
+        },
+        {
+          artifactLabel: 'Gateway Telemetry — Capture C',
+          finding: 'Resolves to internal IP 10.20.4.15 and chains cleanly to Corporate Internal Root CA with matching SAN, valid dates, and SHA-256 fingerprint prefix 7c4a8d09.',
+          supportsConclusion: 'Identifies the sole legitimate endpoint and authoritative certificate fingerprint.',
+        },
+      ],
+      stepByStepSolution: [
+        'Check each capture’s resolved IP and forwarder against the split-horizon policy for internal-only zone vault.corp.internal (10.20.4.15).',
+        'Inspect each TLS certificate’s issuer trust chain, Subject Alternative Name (SAN), and validity dates to separate Capture A (rogue expired self-signed cert) from Capture B (poisoned external DNS) and Capture C (valid Corporate Internal Root CA chain).',
+        'Extract the verified SHA-256 certificate fingerprint (prefix 7c4a8d09 or full 64-hex digest) from Capture C.',
+      ],
+      containment: [
+        'Quarantine the poisoned DNS resolver/forwarder identified in Capture B and reject/block the rogue certificate endpoint seen in Capture A.',
+      ],
+      remediation: [
+        'Enforce strict client-side TLS trust-chain validation, exact SAN/hostname matching, and expiry/revocation checks so invalid certificates fail closed.',
+        'Lock down internal recursive DNS resolvers against unauthorized forwarders and isolate split-horizon internal zones.',
+        'Where tightly controlled clients need extra assurance, use SPKI pinning with backup pins rather than brittle leaf certificate pins.',
+      ],
+      recovery: [
+        'Flush poisoned recursive resolver caches, restore authoritative internal zone forwarding for vault.corp.internal -> 10.20.4.15, and reconnect affected clients to the verified Capture C endpoint.',
+      ],
+      verification: [
+        'Query vault.corp.internal across all internal resolvers to confirm consistent resolution to 10.20.4.15 with authoritative TTLs.',
+        'Verify clients establish TLS with fingerprint 7c4a8d09 and fail closed when tested with expired, untrusted, or SAN-mismatched certificates.',
+      ],
+      keyTakeaways: [
+        'DNS anomalies and TLS certificate validation must be correlated together—an expected IP can still serve a rogue cert, and a poisoned resolver can divert traffic off-network.',
+        'Strict certificate chain, SAN, and validity verification form the core of TLS trust; pinning is an optional secondary control that requires disciplined rotation planning.',
+      ],
     },
   },
   {
@@ -366,6 +619,52 @@ export const ROOMS: RoomDefinition[] = [
       defenseTakeaway:
         'Enforce explicit server-side algorithm allowlists plus full claim validation, deploy phishing-resistant FIDO2/WebAuthn MFA, and revoke refresh tokens alongside credential resets on compromised accounts.',
     },
+    solutionAnalysis: {
+      incidentSummary:
+        'Audit of active SSO sessions across distributed microservices identified two compromised sessions—an unsigned forged super_admin JWT (sess-2) and a push-fatigue takeover from a residential proxy (sess-3)—while sess-1 was verified legitimate.',
+      rootCause:
+        'The backend JWT verifier trusted the client-supplied "alg" header without enforcing a server-side algorithm allowlist or claim validation (permitting unsigned "alg": "none" tokens), and push-notification MFA allowed prompt-bombing fatigue compromise.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'SSO Session Telemetry — sess-2 (Decoded JWT)',
+          finding: 'JWT header specifies "alg": "none" with an empty signature segment and forged super_admin role claims.',
+          supportsConclusion: 'Proves signature verification bypass via untrusted JWT header algorithm acceptance.',
+        },
+        {
+          artifactLabel: 'SSO Session Telemetry — sess-3 (MFA & Origin Log)',
+          finding: 'Authenticated from an external residential proxy immediately following 14 consecutive denied MFA push notifications.',
+          supportsConclusion: 'Confirms an MFA push-bombing (fatigue) account takeover.',
+        },
+        {
+          artifactLabel: 'SSO Session Telemetry — sess-1 (Baseline Session)',
+          finding: 'Carries a valid cryptographic signature, expected iss/aud/exp claims, corporate VPN IP, and FIDO2 hardware key verification.',
+          supportsConclusion: 'Distinguishes legitimate administrative activity that must remain uninterrupted during containment.',
+        },
+      ],
+      stepByStepSolution: [
+        'Decode the JWT headers, payloads, and signature segments for all active SSO sessions to isolate sess-2’s unsigned "alg": "none" forgery.',
+        'Correlate MFA challenge history and source network context to identify sess-3’s residential-proxy takeover after 14 denied push prompts.',
+        'Verify sess-1’s cryptographic signature, iss/aud/exp claims, corporate VPN origin, and FIDO2 factor so only compromised sessions are targeted.',
+      ],
+      containment: [
+        'Revoke compromised sessions sess-2 and sess-3 immediately and invalidate associated refresh tokens while preserving legitimate session sess-1.',
+      ],
+      remediation: [
+        'Enforce an explicit server-side JWT algorithm allowlist (RS256/ES256 JWKS for distributed microservices or strict HS256 for single-service symmetric trust) plus mandatory iss, aud, exp, nbf, and jti claim validation.',
+        'Migrate workforce and privileged identities from push-notification MFA to phishing-resistant, origin-bound FIDO2/WebAuthn MFA.',
+      ],
+      recovery: [
+        'Rotate credentials for hijacked accounts, rotate JWT signing keys if exposure is suspected, and re-authenticate affected users via FIDO2/WebAuthn.',
+      ],
+      verification: [
+        'Submit test JWTs with "alg": "none", wrong audience, and expired timestamps to confirm strict HTTP 401 rejection.',
+        'Verify revoked refresh tokens from sess-2 and sess-3 fail renewal while legitimate FIDO2 sessions remain active.',
+      ],
+      keyTakeaways: [
+        'Never let a JWT header dictate verification logic; explicit server-side algorithm allowlists eliminate alg:none and algorithm-confusion vulnerabilities.',
+        'Number-matching push reduces accidental fatigue approvals, but only cryptographically origin-bound FIDO2/WebAuthn resists real-time AiTM phishing proxies.',
+      ],
+    },
   },
   {
     id: 8,
@@ -404,6 +703,55 @@ export const ROOMS: RoomDefinition[] = [
       ],
       defenseTakeaway:
         'Correlate process lineage and network peers before isolating hosts, preserve volatile memory/evidence prior to remediation, plan safe DC containment/krbtgt rotation, and validate immutable backups before restoring services.',
+    },
+    solutionAnalysis: {
+      incidentSummary:
+        'EDR process-tree correlation across six hosts reconstructed an active ransomware lateral-movement chain across Workstation-04, JumpHost-02, FileShare-01, and DC-Primary, while confirming Web-DMZ and Backup-NAS remained uncompromised.',
+      rootCause:
+        'An email attachment spawned mshta.exe and encoded PowerShell on Workstation-04, enabling credential theft and unrestricted administrative lateral movement via PsExec and remote WMI across JumpHost-02, FileShare-01, and DC-Primary.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'EDR Process Trees — Workstation-04 & JumpHost-02',
+          finding: 'Workstation-04 launched mshta.exe and encoded PowerShell at 08:14, followed by PsExec and remote WMI pivoting from JumpHost-02 at 08:19.',
+          supportsConclusion: 'Establishes initial execution and the administrative pivot point into core infrastructure.',
+        },
+        {
+          artifactLabel: 'EDR Process Trees — FileShare-01 & DC-Primary',
+          finding: 'FileShare-01 executed vssadmin.exe delete shadows /all /quiet at 08:22, and DC-Primary logged ntdsutil IFM extraction attempts at 08:24.',
+          supportsConclusion: 'Confirms imminent ransomware recovery inhibition and Active Directory credential database targeting.',
+        },
+        {
+          artifactLabel: 'EDR Process Trees — Web-DMZ & Backup-NAS',
+          finding: 'Web-DMZ ran routine nginx/logrotate maintenance and Backup-NAS performed read-only pull snapshots with zero peer connections from JumpHost-02.',
+          supportsConclusion: 'Rules out both hosts as benign operational noise that must stay online to preserve business services and recovery snapshots.',
+        },
+      ],
+      stepByStepSolution: [
+        'Reconstruct the attack timeline across all six hosts by tracing parent-child process lineage and peer IP connections from 08:14 to 08:24.',
+        'Identify the four hosts linked by malicious execution and lateral pivoting (Workstation-04 -> JumpHost-02 -> FileShare-01 & DC-Primary).',
+        'Examine Web-DMZ and Backup-NAS process trees to rule them out as benign maintenance and read-only snapshot activity.',
+        'Inspect FileShare-01’s process arguments to pinpoint vssadmin.exe as the shadow-copy deletion binary.',
+      ],
+      containment: [
+        'Isolate Workstation-04, JumpHost-02, FileShare-01, and DC-Primary (coordinating secondary-DC failover to minimize Kerberos/LDAP outage) while keeping Web-DMZ and Backup-NAS online.',
+        'Capture volatile memory and preserve EDR/event logs from isolated hosts prior to any destructive cleanup.',
+      ],
+      remediation: [
+        'Implement Active Directory tiering, block unnecessary PsExec/WMI lateral administration from user segments, and harden script execution policies against mshta.exe and encoded PowerShell.',
+        'Maintain offline/immutable pull-based backups isolated from domain administrative credentials.',
+      ],
+      recovery: [
+        'Execute a double krbtgt password rotation after evicting the adversary from Active Directory and resetting privileged accounts.',
+        'Validate immutable Backup-NAS snapshots in a clean staging environment, rebuild compromised hosts from trusted images, and restore verified data.',
+      ],
+      verification: [
+        'Confirm isolated hosts have zero active east-west sessions while Web-DMZ and secondary authentication services operate normally.',
+        'Verify clean staging restore integrity from Backup-NAS and confirm zero persistence or unauthorized domain admin accounts remain post-recovery.',
+      ],
+      keyTakeaways: [
+        'Accurate incident containment requires correlating raw process lineage and network peer timelines rather than guessing from generic host alerts.',
+        'Isolating a Domain Controller carries major operational risk and must be paired with secondary-DC failover, forensic memory preservation, double krbtgt rotation, and verified immutable backup recovery.',
+      ],
     },
   },
   {
@@ -444,6 +792,54 @@ export const ROOMS: RoomDefinition[] = [
       defenseTakeaway:
         'Enforce IMDSv2, implement destination allowlists + redirect/DNS-rebinding IP checks for SSRF, immediately revoke compromised STS role sessions via aws:TokenIssueTime policies, audit CloudTrail, and enforce least-privilege IAM.',
     },
+    solutionAnalysis: {
+      incidentSummary:
+        'A URL preview microservice suffered a Server-Side Request Forgery (SSRF) exploit targeting http://169.254.169.254/latest/meta-data/, exfiltrating live temporary IAM role credentials (ASIA...LEAKED) with wildcard S3 permissions that were subsequently used externally.',
+      rootCause:
+        'Three layered control failures enabled the breach: the URL preview worker fetched user-supplied URLs without destination allowlisting or post-DNS IP validation, EC2 instances permitted headerless IMDSv1 requests, and the instance IAM role granted overly broad wildcard S3 privileges.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'Web Worker Egress Logs',
+          finding: 'Record outbound HTTP GET requests to link-local EC2 metadata address 169.254.169.254/latest/meta-data/.',
+          supportsConclusion: 'Confirms SSRF exploitation reaching the instance metadata endpoint.',
+        },
+        {
+          artifactLabel: 'CloudTrail STS Audit Telemetry',
+          finding: 'Shows already-issued temporary key ASIA...LEAKED authenticating from external IP addresses.',
+          supportsConclusion: 'Proves credentials were exfiltrated and are actively abused outside the VPC, requiring immediate session revocation.',
+        },
+        {
+          artifactLabel: 'Instance IAM Role Policy',
+          finding: 'Contains wildcard Action "*" or Resource "*" grants far exceeding read access to corp-public-assets/*.',
+          supportsConclusion: 'Explains the high blast radius once the temporary role token was stolen.',
+        },
+      ],
+      stepByStepSolution: [
+        'Trace the preview worker’s outbound requests to confirm SSRF reachability to 169.254.169.254/latest/meta-data/.',
+        'Correlate CloudTrail events for ASIA...LEAKED to confirm stolen STS credentials are already active externally, demonstrating why IMDSv2 alone cannot contain the ongoing breach.',
+        'Audit the attached IAM role policy against actual microservice requirements (s3:GetObject on corp-public-assets/* only) to identify the over-privileged wildcard grants.',
+      ],
+      containment: [
+        'Immediately revoke active stolen STS sessions issued prior to containment by attaching an inline aws:TokenIssueTime deny policy to the role.',
+        'Block egress from the preview worker to 169.254.0.0/16 and private CIDRs while auditing CloudTrail for all actions taken by ASIA...LEAKED.',
+      ],
+      remediation: [
+        'Implement strict SSRF egress controls using destination allowlists, redirect handling, and post-DNS-resolution IP validation blocking 169.254.0.0/16 and RFC 1918 private ranges.',
+        'Enforce IMDSv2 (HttpTokens: required) account-wide with hop limit 1 (or 2 only where containerized workloads explicitly require it).',
+        'Scope the IAM role policy strictly to s3:GetObject on arn:aws:s3:::corp-public-assets/* and enable CloudTrail alerting on external STS token replay.',
+      ],
+      recovery: [
+        'Audit CloudTrail logs to determine whether any S3 objects were modified or exfiltrated by ASIA...LEAKED, redeploy the hardened preview worker, and restore normal corp-public-assets/* preview traffic.',
+      ],
+      verification: [
+        'Attempt SSRF fetches toward 169.254.169.254, private CIDRs, and 302-redirect targets to confirm immediate egress rejection.',
+        'Verify previously stolen ASIA...LEAKED credentials receive AccessDenied in CloudTrail while legitimate corp-public-assets/* reads succeed.',
+      ],
+      keyTakeaways: [
+        'IMDSv2 mitigates unauthenticated GET SSRF against EC2 metadata, but does not block general SSRF to internal services and does not revoke credentials already stolen.',
+        'Cloud credential compromises require simultaneous active session revocation (aws:TokenIssueTime) and preventative hardening (post-DNS SSRF controls, IMDSv2, and least-privilege IAM).',
+      ],
+    },
   },
   {
     id: 10,
@@ -482,6 +878,54 @@ export const ROOMS: RoomDefinition[] = [
       ],
       defenseTakeaway:
         'Verify cryptographic lockfiles and SLSA/Sigstore provenance in CI, disable untrusted lifecycle scripts, quarantine tampered packages, rotate all exposed CI/CD and runtime credentials, rebuild affected workloads from trusted source, and sinkhole C2 egress.',
+    },
+    solutionAnalysis: {
+      incidentSummary:
+        'Correlation of SBOM checksums, CI runner provenance, and runtime DNS telemetry confirmed that tampered package auth-helper-2.4.1.tgz entered the build pipeline from an unauthorized runner, deployed to auth-api-prod and billing-worker-prod, and beaconed via Base64-encoded DNS TXT queries to exfil-vault.badc2.net.',
+      rootCause:
+        'The CI/CD pipeline installed a published package version without enforcing 64-hex SHA-256 lockfile verification or SLSA provenance attestations, allowing an unauthorized external runner to publish auth-helper-2.4.1.tgz containing a malicious postinstall hook that executed in build and runtime environments.',
+      supportingEvidence: [
+        {
+          artifactLabel: 'SBOM Lockfile & Package Checksums',
+          finding: 'auth-helper-2.4.1.tgz carries tampered SHA-256 digest prefix 9f8e7d that mismatches the signed SBOM lockfile.',
+          supportsConclusion: 'Pinpoints the exact trojanized dependency entering the build pipeline.',
+        },
+        {
+          artifactLabel: 'Build Runner Provenance Log',
+          finding: 'Shows an unauthorized external runner published auth-helper-2.4.1.tgz without SLSA attestation and introduced a new postinstall hook.',
+          supportsConclusion: 'Confirms supply-chain tampering at publish time and explains how malicious code executed during builds.',
+        },
+        {
+          artifactLabel: 'Runtime & DNS Telemetry',
+          finding: 'auth-api-prod and billing-worker-prod issue Base64 TXT subdomain queries (ZXhmaWwtdmF1bHQuYmFkYzIubmV0) decoding to exfil-vault.badc2.net.',
+          supportsConclusion: 'Proves the trojanized package reached production workloads and reveals the active DNS C2 exfiltration channel.',
+        },
+      ],
+      stepByStepSolution: [
+        'Compare full 64-hex SHA-256 digests in the SBOM tab against published artifacts to isolate tampered package auth-helper-2.4.1.tgz (prefix 9f8e7d).',
+        'Cross-reference Build Runner Provenance logs to verify the unauthorized publishing runner, missing SLSA attestation, and injected postinstall script.',
+        'Inspect Runtime & DNS Telemetry from auth-api-prod and billing-worker-prod and decode Base64 TXT subdomain ZXhmaWwtdmF1bHQuYmFkYzIubmV0 to uncover C2 domain exfil-vault.badc2.net.',
+      ],
+      containment: [
+        'Activate the DNS sinkhole for exfil-vault.badc2.net and quarantine auth-helper-2.4.1.tgz in the artifact registry so no further builds pull it.',
+        'Immediately rotate all CI/CD pipeline secrets and production runtime credentials accessible to auth-api-prod and billing-worker-prod.',
+      ],
+      remediation: [
+        'Enforce cryptographic lockfile SHA-256 verification and SLSA/Sigstore provenance attestations as blocking CI admission gates.',
+        'Disable untrusted package lifecycle scripts (postinstall) in CI builds and restrict package publishing to authorized OIDC-authenticated runners.',
+        'Restrict production container egress DNS and alert on high-entropy TXT subdomain tunneling.',
+      ],
+      recovery: [
+        'Pin the verified clean version of auth-helper, rebuild auth-api-prod and billing-worker-prod from verified source and clean build runners, and redeploy with freshly rotated secrets.',
+      ],
+      verification: [
+        'Confirm auth-helper-2.4.1.tgz is quarantined and newly rebuilt production images pass 64-hex SHA-256 and SLSA provenance verification.',
+        'Verify internal DNS resolvers sinkhole exfil-vault.badc2.net, old CI/runtime tokens are rejected, and production pods emit zero anomalous TXT queries.',
+      ],
+      keyTakeaways: [
+        'Sinkholing a single C2 domain never contains a supply-chain compromise because backdoored binaries remain running and stolen CI/runtime credentials remain valid.',
+        'Resilient software supply-chain defense requires provenance admission gates at build time plus full artifact quarantine, credential rotation, and clean rebuilds during response.',
+      ],
     },
   },
 ];

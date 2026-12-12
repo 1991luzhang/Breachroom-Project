@@ -34,7 +34,7 @@ async function main() {
     }
   };
 
-  const { app } = await createApp({
+  const { app, poolManager } = await createApp({
     config,
     store,
     logger,
@@ -63,6 +63,7 @@ async function main() {
     if (shuttingDown) return;
     shuttingDown = true;
     clearInterval(cleanupTimer);
+    poolManager.stop();
     logger.info('server_shutdown_initiated', { signal });
 
     const forceExitTimer = setTimeout(() => {

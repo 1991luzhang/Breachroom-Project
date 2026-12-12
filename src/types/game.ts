@@ -26,6 +26,29 @@ export interface ThreatIntelBrief {
   defenseTakeaway: string;
 }
 
+export interface SupportingEvidenceItem {
+  artifactId?: string;
+  artifactLabel: string;
+  finding: string;
+  supportsConclusion?: string;
+}
+
+export interface UnifiedSolutionAnalysis {
+  mitreId?: string;
+  actorPattern?: string;
+  incidentSummary: string;
+  rootCause: string | null;
+  supportingEvidence: SupportingEvidenceItem[];
+  stepByStepSolution: string[];
+  containment: string[];
+  remediation: string[];
+  recovery?: string[];
+  verification: string[];
+  keyTakeaways: string[];
+  legacyReferenceSolution?: string | null;
+  legacyDataNotice?: string | null;
+}
+
 export interface RoomDefinition {
   id: number;
   slug: string;
@@ -40,6 +63,7 @@ export interface RoomDefinition {
   hints: [string, string, string];
   image?: string;
   threatIntel: ThreatIntelBrief;
+  solutionAnalysis: UnifiedSolutionAnalysis;
 }
 
 export interface RoomCompletionRecord {
@@ -174,7 +198,22 @@ export type EvaluationResultStatus = 'correct' | 'partially_correct' | 'incorrec
 
 export interface DynamicSolutionBreakdown {
   correctSolution: string;
+  incidentSummary?: string;
+  rootCause?: string | null;
+  supportingEvidence?: Array<{
+    evidenceId?: string;
+    artifactLabel: string;
+    finding: string;
+    supportsConclusion?: string;
+  }>;
   stepByStepExplanation: string[];
+  containmentSteps?: string[];
+  remediationSteps?: string[];
+  recoverySteps?: string[];
+  verificationSteps?: string[];
+  keyTakeaways?: string[];
+  legacyReferenceSolution?: string | null;
+  legacyDataNotice?: string | null;
   keyEvidence: string[];
   cybersecurityConcepts: string[];
   defensiveRecommendations: string[];
@@ -206,6 +245,7 @@ export interface DynamicChallengePublic {
   quotaRemainingDaily?: number | null;
   unlimitedQuota?: boolean;
   servedFromFallbackPool?: boolean;
+  servedFromValidatedPool?: boolean;
   isOfflinePractice?: boolean;
   isReplay?: boolean;
   unrankedPractice?: boolean;
@@ -405,10 +445,48 @@ export interface DynamicSessionDraft {
   attemptHistory?: SavedChallengeAttemptRecord[];
 }
 
+export type GenerationProgressStage =
+  | 'checking_pool'
+  | 'designing_incident'
+  | 'generating_evidence'
+  | 'validating_deterministically'
+  | 'solving_independently'
+  | 'reviewing_accuracy'
+  | 'correcting_inconsistencies'
+  | 'revalidating_corrections'
+  | 'redesigning_incident'
+  | 'saving_challenge';
+
+export interface GenerationProgressEvent {
+  stage: GenerationProgressStage;
+  label: string;
+  detail: string;
+  elapsedMs: number;
+  attempt?: number;
+  correctionRound?: number;
+}
+
+export interface PoolAvailabilityResponse {
+  hasUnseenMatch: boolean;
+  unseenCount: number;
+  totalMatchingCount: number;
+  instantServeEnabled: boolean;
+  byDifficulty: Record<
+    Difficulty,
+    {
+      total: number;
+      unseen: number;
+      domains: Record<string, { total: number; unseen: number }>;
+    }
+  >;
+}
+
 export interface GenerateDynamicChallengeRequest {
   difficulty: Difficulty;
   domain?: string;
   useFallbackPool?: boolean;
+  preferValidatedPool?: boolean;
+  forceFresh?: boolean;
 }
 
 export interface SubmitDynamicChallengeRequest {

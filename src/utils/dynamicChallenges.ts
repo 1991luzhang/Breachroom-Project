@@ -1,5 +1,6 @@
 import type {
   AccountEntitlement,
+  Difficulty,
   DynamicChallengeEvaluation,
   DynamicChallengePublic,
   DynamicChallengeStats,
@@ -7,6 +8,8 @@ import type {
   DynamicSolutionBreakdown,
   EvaluationResultStatus,
   GenerateDynamicChallengeRequest,
+  GenerationProgressEvent,
+  PoolAvailabilityResponse,
   ReplayChallengeResponse,
   ResumeChallengeResponse,
   ReviewChallengeResponse,
@@ -27,15 +30,75 @@ function buildHeaders(idToken?: string | null): Record<string, string> {
   return headers;
 }
 
+function normalizeStringArray(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const cleaned = raw
+    .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+    .map((item) => item.trim());
+  return cleaned.length > 0 ? cleaned : undefined;
+}
+
 function normalizeSolutionBreakdown(raw: unknown): DynamicSolutionBreakdown | null {
   if (!raw || typeof raw !== 'object') return null;
   const obj = raw as Partial<DynamicSolutionBreakdown>;
   if (typeof obj.correctSolution !== 'string' || !obj.correctSolution.trim()) {
     return null;
   }
+
+  const supportingEvidence = Array.isArray(obj.supportingEvidence)
+    ? obj.supportingEvidence
+        .filter(
+          (item): item is NonNullable<DynamicSolutionBreakdown['supportingEvidence']>[number] =>
+            Boolean(
+              item &&
+                typeof item === 'object' &&
+                typeof item.artifactLabel === 'string' &&
+                item.artifactLabel.trim().length > 0 &&
+                typeof item.finding === 'string' &&
+                item.finding.trim().length > 0
+            )
+        )
+        .map((item) => ({
+          ...(typeof item.evidenceId === 'string' && item.evidenceId.trim()
+            ? { evidenceId: item.evidenceId.trim() }
+            : {}),
+          artifactLabel: item.artifactLabel.trim(),
+          finding: item.finding.trim(),
+          ...(typeof item.supportsConclusion === 'string' && item.supportsConclusion.trim()
+            ? { supportsConclusion: item.supportsConclusion.trim() }
+            : {}),
+        }))
+    : undefined;
+
+  const containmentSteps = normalizeStringArray(obj.containmentSteps);
+  const remediationSteps = normalizeStringArray(obj.remediationSteps);
+  const recoverySteps = normalizeStringArray(obj.recoverySteps);
+  const verificationSteps = normalizeStringArray(obj.verificationSteps);
+  const keyTakeaways = normalizeStringArray(obj.keyTakeaways);
+
   return {
     correctSolution: obj.correctSolution,
+    ...(typeof obj.incidentSummary === 'string' && obj.incidentSummary.trim()
+      ? { incidentSummary: obj.incidentSummary.trim() }
+      : {}),
+    ...(obj.rootCause === null
+      ? { rootCause: null }
+      : typeof obj.rootCause === 'string' && obj.rootCause.trim()
+        ? { rootCause: obj.rootCause.trim() }
+        : {}),
+    ...(supportingEvidence && supportingEvidence.length > 0 ? { supportingEvidence } : {}),
     stepByStepExplanation: Array.isArray(obj.stepByStepExplanation) ? obj.stepByStepExplanation : [],
+    ...(containmentSteps ? { containmentSteps } : {}),
+    ...(remediationSteps ? { remediationSteps } : {}),
+    ...(recoverySteps ? { recoverySteps } : {}),
+    ...(verificationSteps ? { verificationSteps } : {}),
+    ...(keyTakeaways ? { keyTakeaways } : {}),
+    ...(typeof obj.legacyReferenceSolution === 'string' && obj.legacyReferenceSolution.trim()
+      ? { legacyReferenceSolution: obj.legacyReferenceSolution.trim() }
+      : {}),
+    ...(typeof obj.legacyDataNotice === 'string' && obj.legacyDataNotice.trim()
+      ? { legacyDataNotice: obj.legacyDataNotice.trim() }
+      : {}),
     keyEvidence: Array.isArray(obj.keyEvidence) ? obj.keyEvidence : [],
     cybersecurityConcepts: Array.isArray(obj.cybersecurityConcepts) ? obj.cybersecurityConcepts : [],
     defensiveRecommendations: Array.isArray(obj.defensiveRecommendations)
@@ -389,8 +452,169 @@ export async function generateDynamicChallenge(
         ? data.attemptsRemaining
         : Math.max(0, maxAttempts - attemptsUsed),
     servedFromFallbackPool: Boolean(data.servedFromFallbackPool),
+    servedFromValidatedPool: Boolean(data.servedFromValidatedPool),
     isOfflinePractice: Boolean(data.isOfflinePractice ?? data.servedFromFallbackPool),
   };
+}
+
+export async function fetchPoolAvailability(
+  params: { difficulty?: Difficulty; domain?: string },
+  idToken?: string | null
+): Promise<PoolAvailabilityResponse | null> {
+  try {
+    const qs = new URLSearchParams();
+    if (params.difficulty) qs.set('difficulty', params.difficulty);
+    if (params.domain && params.domain !== 'Any Domain') qs.set('domain', params.domain);
+    const query = qs.toString();
+    const response = await fetch(
+      `/api/dynamic-challenges/pool-availability${query ? `?${query}` : ''}`,
+      {
+        headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+      }
+    );
+    if (!response.ok) return null;
+    const data = (await response.json().catch(() => null)) as PoolAvailabilityResponse | null;
+    if (!data || typeof data.hasUnseenMatch !== 'boolean') return null;
+    return data;
+  } catch {
+    return null;
+  }
+}
+
+export async function generateDynamicChallengeStream(
+  payload: GenerateDynamicChallengeRequest,
+  idToken?: string | null,
+  options?: {
+    onProgress?: (event: GenerationProgressEvent) => void;
+    signal?: AbortSignal;
+  }
+): Promise<DynamicChallengePublic> {
+  const response = await fetch('/api/dynamic-challenges/generate-stream', {
+    method: 'POST',
+    headers: {
+      ...buildHeaders(idToken),
+      Accept: 'text/event-stream, application/json',
+    },
+    body: JSON.stringify(payload),
+    signal: options?.signal,
+  });
+
+  const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
+
+  if (!response.ok) {
+    const data = (await response.json().catch(() => ({}))) as {
+      error?: string;
+      errorCode?: string;
+      retryable?: boolean;
+      fallbackAvailable?: boolean;
+    };
+    throw new GenerateChallengeError(data.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE, {
+      status: response.status,
+      errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
+      retryable: Boolean(data.retryable),
+      fallbackAvailable: Boolean(data.fallbackAvailable),
+    });
+  }
+
+  // Seamless JSON fallback (for environments or unit tests returning JSON directly)
+  if (!contentType.includes('text/event-stream') || !response.body) {
+    const data = (await response.json().catch(() => ({}))) as DynamicChallengePublic;
+    return normalizeChallengePublic(data);
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  let completedPayload: DynamicChallengePublic | null = null;
+  let streamError: GenerateChallengeError | null = null;
+
+  const processFrame = (rawFrame: string) => {
+    const trimmed = rawFrame.trim();
+    if (!trimmed) return;
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    const rawData = dataLines.join('\n');
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(rawData);
+    } catch {
+      return;
+    }
+
+    if (eventName === 'progress' && parsed && typeof parsed === 'object') {
+      const ev = parsed as GenerationProgressEvent;
+      if (typeof ev.stage === 'string' && typeof ev.label === 'string') {
+        options?.onProgress?.(ev);
+      }
+      return;
+    }
+
+    if (eventName === 'complete' && parsed && typeof parsed === 'object') {
+      completedPayload = normalizeChallengePublic(parsed as DynamicChallengePublic);
+      return;
+    }
+
+    if (eventName === 'error' && parsed && typeof parsed === 'object') {
+      const errObj = parsed as {
+        status?: number;
+        error?: string;
+        errorCode?: string;
+        retryable?: boolean;
+        fallbackAvailable?: boolean;
+      };
+      streamError = new GenerateChallengeError(
+        errObj.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+        {
+          status: typeof errObj.status === 'number' ? errObj.status : 503,
+          errorCode: typeof errObj.errorCode === 'string' ? errObj.errorCode : undefined,
+          retryable: Boolean(errObj.retryable),
+          fallbackAvailable: Boolean(errObj.fallbackAvailable),
+        }
+      );
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? '';
+      for (const frame of frames) {
+        processFrame(frame);
+      }
+      if (streamError) {
+        throw streamError;
+      }
+    }
+    if (buffer.trim()) {
+      processFrame(buffer);
+    }
+  } finally {
+    reader.releaseLock?.();
+  }
+
+  if (streamError) {
+    throw streamError;
+  }
+  if (!completedPayload) {
+    throw new GenerateChallengeError(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE, {
+      status: 503,
+      errorCode: 'service_outage',
+      retryable: true,
+      fallbackAvailable: true,
+    });
+  }
+  return completedPayload;
 }
 
 export async function revealDynamicChallengeHint(
@@ -514,6 +738,7 @@ function normalizeChallengePublic(data: DynamicChallengePublic): DynamicChalleng
         ? data.attemptsRemaining
         : Math.max(0, maxAttempts - attemptsUsed),
     servedFromFallbackPool: Boolean(data.servedFromFallbackPool),
+    servedFromValidatedPool: Boolean(data.servedFromValidatedPool),
     isOfflinePractice: Boolean(data.isOfflinePractice ?? data.servedFromFallbackPool),
     isReplay: Boolean(data.isReplay),
     unrankedPractice: Boolean(data.unrankedPractice ?? data.isReplay),

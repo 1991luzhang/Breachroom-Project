@@ -288,6 +288,48 @@ describe('Dynamic Challenge AI Technical Accuracy & Multi-Stage Quality Assuranc
       expect(check.issues.some((i) => i.criterion === 'operational_realism' && /8\.8\.4\.4/.test(i.description))).toBe(true);
     });
 
+    it('auto-normalizes pretty-printed multi-object JSON Kubernetes Audit Logs to valid NDJSON and corroborates pod CIDR in rootCause', () => {
+      const k8sCandidate = cloneCandidate(DETERMINISTIC_REFERENCE_SCENARIOS.Easy);
+      k8sCandidate.evidence[1] = {
+        id: 'ev-2',
+        label: 'Kubernetes Audit Log',
+        category: 'Audit JSON',
+        formatHint: 'json',
+        content: [
+          '```json',
+          '{',
+          '  "kind": "Event",',
+          '  "auditID": "a1b2c3",',
+          '  "stageTimestamp": "2026-12-10T10:15:00Z",',
+          '  "sourceIPs": ["10.244.2.15"],',
+          '  "verb": "get",',
+          '}',
+          '{',
+          '  "kind": "Event",',
+          '  "auditID": "d4e5f6",',
+          '  "stageTimestamp": "2026-12-10T10:15:05Z",',
+          '  "sourceIPs": ["10.244.2.15"],',
+          '  "verb": "list"',
+          '}',
+          '```',
+        ].join('\n'),
+      };
+
+      const check = runDeterministicQualityChecks({
+        ...k8sCandidate,
+        rootCause:
+          'A misconfigured ClusterRoleBinding allowed pods in 10.244.0.0/16 to list cluster-wide secrets without namespace isolation.',
+      });
+
+      expect(check.issues.some((i) => /JSON/i.test(i.description))).toBe(false);
+      expect(check.issues.some((i) => /10\.244\.0\.0\/16/.test(i.description))).toBe(false);
+      // Normalized into valid single-line NDJSON
+      const normalizedLines = k8sCandidate.evidence[1].content.split('\n');
+      expect(normalizedLines).toHaveLength(2);
+      expect(() => JSON.parse(normalizedLines[0])).not.toThrow();
+      expect(() => JSON.parse(normalizedLines[1])).not.toThrow();
+    });
+
     it('detects missing canonical evidence, uncorroborated briefing IPs, and chronological timeline defects', () => {
       const canonical = makeBaselineCanonical();
       canonical.incidentTimeline = [

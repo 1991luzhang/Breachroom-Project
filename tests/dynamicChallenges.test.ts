@@ -316,7 +316,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     expect(a2.body.completed).toBe(true);
     expect(a2.body.solutionBreakdown).toMatchObject({
       correctSolution: 'PRIVATE_SOLUTION_DNS_TXT_EXFIL_BLOCK_EGRESS',
-      stepByStepExplanation: ['Step 1: Inspect UDP/53 flow', 'Step 2: Correlate TXT queries'],
+      stepByStepExplanation: ['Inspect UDP/53 flow', 'Correlate TXT queries'],
       keyEvidence: ['Netflow shows 48KB UDP/53 transfer', 'DNS Log shows TXT chunk1.c2.example'],
       cybersecurityConcepts: ['DNS Tunneling', 'Egress Filtering'],
       defensiveRecommendations: ['Force internal recursive resolver', 'Inspect DNS TXT volume anomalies'],

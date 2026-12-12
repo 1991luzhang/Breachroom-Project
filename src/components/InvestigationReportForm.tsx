@@ -96,6 +96,7 @@ interface InvestigationReportFormProps {
   onCancelConfirmViewSolution: () => void;
   onConfirmViewSolution: () => void;
   submitError: string | null;
+  hideSubmitButton?: boolean;
   onSubmit: (e: React.FormEvent) => void;
   onRetrySubmit: () => void;
 }
@@ -122,6 +123,7 @@ export function InvestigationReportForm({
   onCancelConfirmViewSolution,
   onConfirmViewSolution,
   submitError,
+  hideSubmitButton = false,
   onSubmit,
   onRetrySubmit,
 }: InvestigationReportFormProps) {
@@ -135,7 +137,7 @@ export function InvestigationReportForm({
     <div className="space-y-4">
       <form
         onSubmit={onSubmit}
-        className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4"
+        className="bg-slate-900/70 border border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-4"
       >
         {/* Mode Switch & Counter */}
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
@@ -302,60 +304,64 @@ export function InvestigationReportForm({
           </div>
         )}
 
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-          <p className="text-xs text-slate-400">
-            {isCompleted
-              ? 'Challenge review complete. Generate a new challenge whenever you are ready to continue practicing.'
-              : 'Evaluated on the server against the original scenario rubric; valid vendor-equivalent approaches receive full credit.'}
-          </p>
+        {(!hideSubmitButton || !isCompleted) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+            <p className="text-xs text-slate-400">
+              {isCompleted
+                ? 'Challenge review complete.'
+                : 'Graded against the scenario rubric; vendor-equivalent solutions earn full credit.'}
+            </p>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {!isCompleted && (
-              <button
-                type="button"
-                onClick={onOpenConfirmViewSolution}
-                disabled={submitting || viewingSolution || confirmViewSolution}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-50 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {viewingSolution ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    Loading Solution...
-                  </>
-                ) : (
-                  <>
-                    <BookOpen className="w-3.5 h-3.5 text-amber-400" />
-                    View Solution
-                  </>
-                )}
-              </button>
-            )}
-
-            <button
-              type="submit"
-              disabled={
-                submitting ||
-                viewingSolution ||
-                isCompleted ||
-                composedText.trim().length === 0 ||
-                effectiveLength > maxChars
-              }
-              className="inline-flex items-center gap-2 px-5 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {submitting ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Evaluating Answer...
-                </>
-              ) : (
-                <>
-                  <Send className="w-4 h-4" />
-                  {canRetry ? 'Revise & Resubmit' : 'Submit Answer'}
-                </>
+            <div className="flex flex-wrap items-center gap-2">
+              {!isCompleted && (
+                <button
+                  type="button"
+                  onClick={onOpenConfirmViewSolution}
+                  disabled={submitting || viewingSolution || confirmViewSolution}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-700/80 text-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {viewingSolution ? (
+                    <>
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      Loading Solution...
+                    </>
+                  ) : (
+                    <>
+                      <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+                      View Solution
+                    </>
+                  )}
+                </button>
               )}
-            </button>
+
+              {!hideSubmitButton && (
+                <button
+                  type="submit"
+                  disabled={
+                    submitting ||
+                    viewingSolution ||
+                    isCompleted ||
+                    composedText.trim().length === 0 ||
+                    effectiveLength > maxChars
+                  }
+                  className="inline-flex items-center gap-2 px-5 py-2 min-h-[42px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {submitting ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Evaluating Answer...
+                    </>
+                  ) : (
+                    <>
+                      <Send className="w-4 h-4" />
+                      {canRetry ? 'Revise & Resubmit' : 'Submit Answer'}
+                    </>
+                  )}
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
       </form>
 
       {showNotebookInline && (

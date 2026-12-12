@@ -55,6 +55,8 @@ export interface AskGeminiPanelProps {
   onQuotaUpdate?: (quota: TutorQuotaSummary) => void;
   onRequestSignIn?: () => void;
   onClose?: () => void;
+  open?: boolean;
+  presentation?: 'inline' | 'drawer';
   className?: string;
 }
 
@@ -81,11 +83,17 @@ export function AskGeminiPanel({
   onQuotaUpdate,
   onRequestSignIn,
   onClose,
+  open = true,
+  presentation = 'inline',
   className = '',
 }: AskGeminiPanelProps) {
-  const { user, getFreshToken } = useAuth();
+  const { authReady = true, user, getFreshToken } = useAuth();
   const scopeUid = user?.uid ?? null;
   const isVerifiedAccount = Boolean(user && user.emailVerified);
+  const isDrawer = presentation === 'drawer';
+
+  const [shouldRender, setShouldRender] = useState<boolean>(() => (isDrawer ? open : true));
+  const [isEntered, setIsEntered] = useState<boolean>(() => (isDrawer ? false : true));
 
   const [messages, setMessages] = useState<TutorMessageRecord[]>(() =>
     loadLocalTutorThread(threadKey, scopeUid)
@@ -109,14 +117,60 @@ export function AskGeminiPanel({
   const getFreshTokenRef = useRef(getFreshToken);
   getFreshTokenRef.current = getFreshToken;
 
+  // Manage smooth enter/exit transitions for drawer presentation
+  useEffect(() => {
+    if (!isDrawer) {
+      setShouldRender(true);
+      setIsEntered(true);
+      return;
+    }
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      typeof window.matchMedia === 'function' &&
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    if (open) {
+      setShouldRender(true);
+      if (prefersReducedMotion || typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+        setIsEntered(true);
+        return;
+      }
+      let raf2 = 0;
+      const raf1 = window.requestAnimationFrame(() => {
+        raf2 = window.requestAnimationFrame(() => {
+          setIsEntered(true);
+        });
+      });
+      return () => {
+        window.cancelAnimationFrame(raf1);
+        if (raf2) window.cancelAnimationFrame(raf2);
+      };
+    }
+
+    setIsEntered(false);
+    if (prefersReducedMotion || typeof window === 'undefined') {
+      setShouldRender(false);
+      setIsFullscreen(false);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setShouldRender(false);
+      setIsFullscreen(false);
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [isDrawer, open]);
+
   useEffect(() => {
     if (quota !== undefined) {
       setLocalQuota(quota);
     }
   }, [quota]);
 
-  // Load persisted thread when challenge or user changes
+  // Load persisted thread when challenge, user, or open state changes
   useEffect(() => {
+    if (isDrawer && !open) return;
+
     activeAbortRef.current?.abort();
     activeAbortRef.current = null;
     setStreaming(false);
@@ -130,7 +184,7 @@ export function AskGeminiPanel({
     const localInitial = loadLocalTutorThread(threadKey, scopeUid);
     setMessages(localInitial);
 
-    if (!user || !user.emailVerified) return;
+    if (!authReady || !user || !user.emailVerified) return;
 
     let cancelled = false;
     void loadTutorThreadFromFirestore(user, threadKey)
@@ -148,7 +202,7 @@ export function AskGeminiPanel({
     return () => {
       cancelled = true;
     };
-  }, [threadKey, scopeUid, isVerifiedAccount]);
+  }, [authReady, isDrawer, open, threadKey, scopeUid, isVerifiedAccount]);
 
   // Clean up any in-flight stream on unmount
   useEffect(() => {
@@ -157,17 +211,22 @@ export function AskGeminiPanel({
     };
   }, []);
 
-  // Escape key exits fullscreen modal
+  // Escape key exits fullscreen modal or closes drawer
   useEffect(() => {
-    if (!isFullscreen) return;
+    if (isDrawer && !open) return;
+    if (!isFullscreen && !isDrawer) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsFullscreen(false);
+        if (isFullscreen) {
+          setIsFullscreen(false);
+        } else if (isDrawer && onClose) {
+          onClose();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isFullscreen]);
+  }, [isFullscreen, isDrawer, open, onClose]);
 
   // Focus composer when user attaches a new evidence artifact/line
   const selectedEvidenceKey = selectedEvidence
@@ -446,21 +505,35 @@ export function AskGeminiPanel({
     return null;
   })();
 
+  if (isDrawer && !shouldRender) {
+    return null;
+  }
+
+  const drawerMotionClass = isEntered
+    ? 'translate-y-0 lg:translate-x-0 opacity-100'
+    : 'translate-y-4 lg:translate-y-0 lg:translate-x-full opacity-0 pointer-events-none';
+
   const shellClass = isFullscreen
-    ? 'fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-hidden p-4 sm:p-6'
-    : `bg-slate-900/95 border border-slate-800 rounded-xl flex flex-col overflow-hidden ${className}`;
+    ? `fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-hidden p-4 sm:p-6 transition-opacity duration-200 ease-out ${
+        isEntered ? 'opacity-100' : 'opacity-0 pointer-events-none'
+      }`
+    : isDrawer
+      ? `fixed inset-0 lg:inset-y-0 lg:left-auto lg:right-0 lg:w-[440px] xl:w-[480px] z-50 bg-slate-950 lg:border-l lg:border-slate-800 shadow-2xl flex flex-col overflow-hidden transition-[transform,opacity] duration-200 ease-out will-change-transform ${drawerMotionClass} ${className}`
+      : `bg-slate-900/95 border border-slate-800 rounded-xl flex flex-col overflow-hidden ${className}`;
 
-  const bodyHeightClass = isFullscreen ? 'flex-1 min-h-0' : 'h-[420px] sm:h-[460px]';
+  const bodyHeightClass =
+    isFullscreen || isDrawer ? 'flex-1 min-h-0' : 'h-[420px] sm:h-[460px]';
 
-  return (
+  const panelContent = (
     <section
       aria-label="Ask Gemini Cybersecurity Tutor"
-      role={isFullscreen ? 'dialog' : 'region'}
-      aria-modal={isFullscreen ? true : undefined}
+      role={isFullscreen || isDrawer ? 'dialog' : 'region'}
+      aria-modal={isFullscreen || isDrawer ? true : undefined}
+      data-drawer-state={isDrawer ? (open && isEntered ? 'open' : open ? 'opening' : 'closing') : 'inline'}
       className={shellClass}
     >
       {/* Header */}
-      <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/90 flex items-center justify-between gap-2 shrink-0">
+      <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/95 flex items-center justify-between gap-2 shrink-0">
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-sky-400 shrink-0" aria-hidden="true" />
@@ -489,7 +562,7 @@ export function AskGeminiPanel({
               }}
               aria-label="Clear Ask Gemini conversation"
               title="Clear conversation"
-              className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-300 transition-colors"
+              className="p-2 min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-rose-300 transition-colors"
             >
               <Trash2 className="w-3.5 h-3.5" />
             </button>
@@ -503,7 +576,7 @@ export function AskGeminiPanel({
             }}
             aria-label={isFullscreen ? 'Exit Ask Gemini fullscreen' : 'Open Ask Gemini fullscreen'}
             title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-            className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors"
+            className={`${isDrawer ? 'hidden lg:flex' : 'flex'} p-2 min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white transition-colors`}
           >
             {isFullscreen ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
           </button>
@@ -516,9 +589,10 @@ export function AskGeminiPanel({
                 onClose();
               }}
               aria-label="Close Ask Gemini"
-              className="p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors"
+              title="Close (Esc)"
+              className="p-2 min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-400 hover:text-white transition-colors"
             >
-              <X className="w-3.5 h-3.5" />
+              <X className="w-4 h-4" />
             </button>
           )}
         </div>
@@ -746,7 +820,7 @@ export function AskGeminiPanel({
               e.preventDefault();
               void submitQuestion(input);
             }}
-            className="p-3 bg-slate-950/90 border-t border-slate-800 space-y-2 shrink-0"
+            className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-slate-950/95 border-t border-slate-800 space-y-2 shrink-0"
           >
             <div className="flex items-end gap-2">
               <label htmlFor={`ask-gemini-input-${threadKey}`} className="sr-only">
@@ -796,4 +870,21 @@ export function AskGeminiPanel({
           </form>
     </section>
   );
+
+  if (isDrawer && !isFullscreen) {
+    return (
+      <>
+        <div
+          aria-hidden="true"
+          onClick={() => onClose?.()}
+          className={`fixed inset-0 z-40 bg-slate-950/60 backdrop-blur-[2px] transition-opacity duration-200 ease-out ${
+            isEntered ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        />
+        {panelContent}
+      </>
+    );
+  }
+
+  return panelContent;
 }
