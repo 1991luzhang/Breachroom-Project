@@ -233,7 +233,8 @@ export const EMPTY_DYNAMIC_STATS: DynamicChallengeStats = {
   evaluatedSessionsCount: 0,
 };
 
-const DYNAMIC_LEDGER_STORAGE_KEY = 'breachroom_dynamic_ledger_v1';
+const LEGACY_DYNAMIC_LEDGER_KEY = 'breachroom_dynamic_ledger_v1';
+const DYNAMIC_LEDGER_PREFIX = 'breachroom_dynamic_ledger_v2:';
 
 interface LocalSessionLedgerEntry {
   attempted: boolean;
@@ -243,10 +244,25 @@ interface LocalSessionLedgerEntry {
   bestScore: number;
 }
 
-function readDynamicLedger(): Record<string, LocalSessionLedgerEntry> {
+function getDynamicLedgerStorageKey(uid?: string | null): string {
+  const clean = typeof uid === 'string' ? uid.trim() : '';
+  return `${DYNAMIC_LEDGER_PREFIX}${clean ? `user:${clean}` : 'guest'}`;
+}
+
+function readDynamicLedger(uid?: string | null): Record<string, LocalSessionLedgerEntry> {
   if (typeof window === 'undefined') return {};
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  const scopedKey = getDynamicLedgerStorageKey(cleanUid);
   try {
-    const raw = window.localStorage.getItem(DYNAMIC_LEDGER_STORAGE_KEY);
+    let raw = window.localStorage.getItem(scopedKey);
+    if (!raw && !cleanUid) {
+      const legacyRaw = window.localStorage.getItem(LEGACY_DYNAMIC_LEDGER_KEY);
+      if (legacyRaw) {
+        window.localStorage.setItem(scopedKey, legacyRaw);
+        window.localStorage.removeItem(LEGACY_DYNAMIC_LEDGER_KEY);
+        raw = legacyRaw;
+      }
+    }
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
@@ -285,14 +301,15 @@ function summarizeDynamicLedger(ledger: Record<string, LocalSessionLedgerEntry>)
   };
 }
 
-export function loadLocalDynamicStats(): DynamicChallengeStats {
-  return summarizeDynamicLedger(readDynamicLedger());
+export function loadLocalDynamicStats(uid?: string | null): DynamicChallengeStats {
+  return summarizeDynamicLedger(readDynamicLedger(uid));
 }
 
 export function recordLocalDynamicStats(
-  evaluation: DynamicChallengeEvaluation
+  evaluation: DynamicChallengeEvaluation,
+  uid?: string | null
 ): DynamicChallengeStats {
-  const ledger = readDynamicLedger();
+  const ledger = readDynamicLedger(uid);
   if (evaluation.isReplay || evaluation.unrankedPractice) {
     return summarizeDynamicLedger(ledger);
   }
@@ -316,7 +333,7 @@ export function recordLocalDynamicStats(
   ledger[evaluation.sessionId] = next;
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(DYNAMIC_LEDGER_STORAGE_KEY, JSON.stringify(ledger));
+      window.localStorage.setItem(getDynamicLedgerStorageKey(uid), JSON.stringify(ledger));
     } catch {
       // Ignore storage quota issues cleanly
     }
@@ -325,10 +342,12 @@ export function recordLocalDynamicStats(
 }
 
 export async function fetchDynamicStats(
-  idToken?: string | null
+  idToken?: string | null,
+  signal?: AbortSignal
 ): Promise<DynamicChallengeStats> {
   const response = await fetch('/api/dynamic-challenges/stats', {
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+    signal,
   });
   const data = (await response.json().catch(() => ({}))) as Partial<DynamicChallengeStats> & {
     error?: string;
@@ -340,10 +359,12 @@ export async function fetchDynamicStats(
 }
 
 export async function fetchAccountEntitlements(
-  idToken?: string | null
+  idToken?: string | null,
+  signal?: AbortSignal
 ): Promise<AccountEntitlement> {
   const response = await fetch('/api/account/entitlements', {
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+    signal,
   });
   const data = (await response.json().catch(() => ({}))) as AccountEntitlement & {
     error?: string;
@@ -459,7 +480,8 @@ export async function generateDynamicChallenge(
 
 export async function fetchPoolAvailability(
   params: { difficulty?: Difficulty; domain?: string },
-  idToken?: string | null
+  idToken?: string | null,
+  signal?: AbortSignal
 ): Promise<PoolAvailabilityResponse | null> {
   try {
     const qs = new URLSearchParams();
@@ -470,6 +492,7 @@ export async function fetchPoolAvailability(
       `/api/dynamic-challenges/pool-availability${query ? `?${query}` : ''}`,
       {
         headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
+        signal,
       }
     );
     if (!response.ok) return null;
@@ -747,7 +770,8 @@ function normalizeChallengePublic(data: DynamicChallengePublic): DynamicChalleng
 
 export async function fetchChallengeLibrary(
   query: SavedChallengeLibraryQuery,
-  idToken: string
+  idToken: string,
+  signal?: AbortSignal
 ): Promise<SavedChallengeLibraryResponse> {
   const params = new URLSearchParams();
   if (query.q && query.q.trim()) params.set('q', query.q.trim());
@@ -766,6 +790,7 @@ export async function fetchChallengeLibrary(
   const qs = params.toString();
   const response = await fetch(`/api/dynamic-challenges/library${qs ? `?${qs}` : ''}`, {
     headers: { Authorization: `Bearer ${idToken}` },
+    signal,
   });
   const data = (await response.json().catch(() => ({}))) as SavedChallengeLibraryResponse & {
     error?: string;

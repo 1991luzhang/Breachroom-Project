@@ -107,6 +107,14 @@ FIREBASE_DATABASE_ID=ai-studio-breachroom-219be072-a512-48c7-95f2-0d6f9aad3920 #
 ALLOWED_ORIGINS=https://your-custom-domain.example
 ```
 
+### Feedback Email Server Configuration (Bug Reports & Feature Requests)
+Breachroom supports direct server-side delivery to `breachroom2026@gmail.com` via any one of these providers (if omitted, the UI falls back cleanly to a pre-filled `mailto:` draft):
+- **Gmail SMTP (App Password)**: Set `GMAIL_APP_PASSWORD` (and optionally `GMAIL_USER`, defaulting to `breachroom2026@gmail.com`). Uses `smtp.gmail.com:465` over TLS.
+- **Custom SMTP Server**: Set `SMTP_HOST`, `SMTP_PORT` (`465` TLS or `587` STARTTLS), `SMTP_USER`, `SMTP_PASS`, and optional `FEEDBACK_FROM_EMAIL`.
+- **Resend / SendGrid APIs**: Set `RESEND_API_KEY` or `SENDGRID_API_KEY` (plus optional verified `FEEDBACK_FROM_EMAIL`).
+
+Keep all email credentials in **AI Studio Settings -> Secrets** (dev) or **Google Secret Manager** (Cloud Run); never expose them to client `VITE_*` variables.
+
 ---
 
 ## 4. Cloud Armor Edge Rate Limiting & Abuse Protection

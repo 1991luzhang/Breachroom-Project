@@ -1,4 +1,12 @@
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   createUserWithEmailAndPassword,
   GoogleAuthProvider,
@@ -55,29 +63,31 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [idToken, setIdToken] = useState<string | null>(null);
+  const authEpochRef = useRef(0);
 
   useEffect(() => {
     let active = true;
-    let seq = 0;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      const currentSeq = ++seq;
+      const currentEpoch = ++authEpochRef.current;
       if (nextUser) {
         try {
           const token = await nextUser.getIdToken();
-          if (!active || currentSeq !== seq) return;
+          if (!active || authEpochRef.current !== currentEpoch) return;
           setUser(nextUser);
           setIdToken(token);
         } catch {
-          if (!active || currentSeq !== seq) return;
+          if (!active || authEpochRef.current !== currentEpoch) return;
           setUser(null);
           setIdToken(null);
         }
       } else {
-        if (!active || currentSeq !== seq) return;
+        if (!active || authEpochRef.current !== currentEpoch) return;
         setUser(null);
         setIdToken(null);
       }
-      setAuthReady(true);
+      if (active && authEpochRef.current === currentEpoch) {
+        setAuthReady(true);
+      }
     });
     return () => {
       active = false;
@@ -89,8 +99,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const provider = new GoogleAuthProvider();
       const cred = await signInWithPopup(auth, provider);
+      const currentEpoch = ++authEpochRef.current;
       const token = await cred.user.getIdToken();
-      setIdToken(token);
+      if (authEpochRef.current === currentEpoch && auth.currentUser?.uid === cred.user.uid) {
+        setUser(cred.user);
+        setIdToken(token);
+        setAuthReady(true);
+      }
     } catch (err) {
       throw mapFirebaseAuthError(err);
     }
@@ -99,8 +114,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signInWithEmail = useCallback(async (email: string, password: string) => {
     try {
       const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      const currentEpoch = ++authEpochRef.current;
       const token = await cred.user.getIdToken();
-      setIdToken(token);
+      if (authEpochRef.current === currentEpoch && auth.currentUser?.uid === cred.user.uid) {
+        setUser(cred.user);
+        setIdToken(token);
+        setAuthReady(true);
+      }
     } catch (err) {
       throw mapFirebaseAuthError(err);
     }
@@ -110,23 +130,35 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     try {
       const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
       await sendEmailVerification(cred.user).catch(() => {});
+      const currentEpoch = ++authEpochRef.current;
       const token = await cred.user.getIdToken();
-      setIdToken(token);
+      if (authEpochRef.current === currentEpoch && auth.currentUser?.uid === cred.user.uid) {
+        setUser(cred.user);
+        setIdToken(token);
+        setAuthReady(true);
+      }
     } catch (err) {
       throw mapFirebaseAuthError(err);
     }
   }, []);
 
   const signOutUser = useCallback(async () => {
+    authEpochRef.current += 1;
     setUser(null);
     setIdToken(null);
     await signOut(auth);
   }, []);
 
   const getFreshToken = useCallback(async (): Promise<string | null> => {
-    if (!auth.currentUser) return null;
+    const activeUser = auth.currentUser;
+    if (!activeUser) return null;
+    const targetUid = activeUser.uid;
+    const epochAtStart = authEpochRef.current;
     try {
-      const token = await auth.currentUser.getIdToken();
+      const token = await activeUser.getIdToken();
+      if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+        return null;
+      }
       setIdToken(token);
       return token;
     } catch {

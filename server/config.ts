@@ -132,6 +132,19 @@ export interface ServerConfig {
   rateLimitLibraryPerMin: number;
   rateLimitLeaderboardPerMin: number;
   rateLimitTutorPerMin: number;
+  rateLimitFeedbackPerMin: number;
+  feedbackMinDwellMs: number;
+  resendApiKey: string;
+  sendgridApiKey: string;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPass: string;
+  smtpAllowInsecure: boolean;
+  gmailUser: string;
+  gmailAppPassword: string;
+  feedbackFromEmail: string;
   quotaGuestDaily: number;
   quotaFreeDaily: number;
   quotaFreeMonthly: number;
@@ -397,6 +410,29 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     rateLimitLibraryPerMin: parsePositiveInt(process.env.RATE_LIMIT_LIBRARY_PER_MIN, 60, 1, 600),
     rateLimitLeaderboardPerMin: parsePositiveInt(process.env.RATE_LIMIT_LEADERBOARD_PER_MIN, 20, 1, 300),
     rateLimitTutorPerMin: parsePositiveInt(process.env.RATE_LIMIT_TUTOR_PER_MIN, 20, 1, 300),
+    rateLimitFeedbackPerMin: parsePositiveInt(process.env.RATE_LIMIT_FEEDBACK_PER_MIN, 5, 1, 60),
+    feedbackMinDwellMs: parsePositiveInt(process.env.FEEDBACK_MIN_DWELL_MS, 800, 0, 30_000),
+    resendApiKey: process.env.RESEND_API_KEY?.trim() || '',
+    sendgridApiKey: process.env.SENDGRID_API_KEY?.trim() || '',
+    smtpHost: process.env.SMTP_HOST?.trim() || '',
+    smtpPort: (() => {
+      const explicitSecure = process.env.SMTP_SECURE?.trim().toLowerCase();
+      const defaultPort = explicitSecure === 'false' ? 587 : 465;
+      return parsePositiveInt(process.env.SMTP_PORT, defaultPort, 1, 65535);
+    })(),
+    smtpSecure: (() => {
+      const raw = process.env.SMTP_SECURE?.trim().toLowerCase();
+      if (raw === 'true') return true;
+      if (raw === 'false') return false;
+      const port = parsePositiveInt(process.env.SMTP_PORT, 465, 1, 65535);
+      return port === 465;
+    })(),
+    smtpUser: process.env.SMTP_USER?.trim() || '',
+    smtpPass: process.env.SMTP_PASS?.trim() || '',
+    smtpAllowInsecure: process.env.SMTP_ALLOW_INSECURE === 'true',
+    gmailUser: process.env.GMAIL_USER?.trim() || '',
+    gmailAppPassword: process.env.GMAIL_APP_PASSWORD?.replace(/\s+/g, '').trim() || '',
+    feedbackFromEmail: process.env.FEEDBACK_FROM_EMAIL?.trim() || '',
     quotaGuestDaily: parsePositiveInt(process.env.QUOTA_GUEST_DAILY, 2, 0, 1000),
     quotaFreeDaily: parsePositiveInt(process.env.QUOTA_FREE_DAILY, 5, 1, 1000),
     quotaFreeMonthly: parsePositiveInt(process.env.QUOTA_FREE_MONTHLY, 40, 1, 10000),

@@ -8,8 +8,11 @@ import type {
 } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from './achievements';
 
-const STORAGE_KEY = 'breachroom_progress_v1';
-const LOCAL_ACTIVE_CAMPAIGN_KEY = 'breachroom_active_campaign_rooms_v1';
+const LEGACY_STORAGE_KEY = 'breachroom_progress_v1';
+const LEGACY_ACTIVE_CAMPAIGN_KEY = 'breachroom_active_campaign_rooms_v1';
+const PROGRESS_STORAGE_PREFIX = 'breachroom_progress_v2:';
+const ACTIVE_CAMPAIGN_PREFIX = 'breachroom_active_campaign_rooms_v2:';
+const GUEST_MIGRATION_CLAIMS_KEY = 'breachroom_guest_migration_claims_v1';
 
 export interface LocalActiveCampaignRoomState {
   roomId: number;
@@ -18,65 +21,290 @@ export interface LocalActiveCampaignRoomState {
   updatedAt: string;
 }
 
+export interface GuestMigrationCandidate {
+  snapshotId: string;
+  progress: PlayerProgress;
+  roomCount: number;
+  intelCount: number;
+}
+
+interface GuestMigrationClaimsRecord {
+  snapshotId: string;
+  claimedByUid: string | null;
+  claimedAt: string | null;
+  dismissedByUids: string[];
+}
+
+export function getStorageScope(uid?: string | null): string {
+  const clean = typeof uid === 'string' ? uid.trim() : '';
+  return clean ? `user:${clean}` : 'guest';
+}
+
+function getProgressStorageKey(uid?: string | null): string {
+  return `${PROGRESS_STORAGE_PREFIX}${getStorageScope(uid)}`;
+}
+
+function getActiveCampaignStorageKey(uid?: string | null): string {
+  return `${ACTIVE_CAMPAIGN_PREFIX}${getStorageScope(uid)}`;
+}
+
 function generatePlayerId(): string {
   const randomPart = Math.random().toString(36).slice(2, 10);
   const timePart = Date.now().toString(36);
   return `op_${timePart}_${randomPart}`;
 }
 
-export function loadProgress(): PlayerProgress {
-  const fallback: PlayerProgress = {
-    playerId: generatePlayerId(),
+function generateSnapshotId(): string {
+  const randomPart = Math.random().toString(36).slice(2, 10);
+  const timePart = Date.now().toString(36);
+  return `gs_${timePart}_${randomPart}`;
+}
+
+export function createEmptyProgress(uid?: string | null): PlayerProgress {
+  const scope = typeof uid === 'string' && uid.trim() ? `uid_${uid.trim().slice(0, 12)}` : generatePlayerId();
+  return {
+    playerId: scope,
     callsign: '',
     completedRooms: {},
     unlockedAchievements: [],
     readIntelIds: [],
     muted: false,
   };
+}
 
-  if (typeof window === 'undefined') return fallback;
-
+function parseStoredProgress(raw: string | null, fallback: PlayerProgress): PlayerProgress | null {
+  if (!raw) return null;
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(fallback));
-      return fallback;
-    }
     const parsed = JSON.parse(raw) as Partial<PlayerProgress>;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const sanitizedRooms: Record<number, RoomCompletionRecord> = {};
+    if (parsed.completedRooms && typeof parsed.completedRooms === 'object' && !Array.isArray(parsed.completedRooms)) {
+      for (const [k, rec] of Object.entries(parsed.completedRooms as Record<string, RoomCompletionRecord>)) {
+        const roomId = Number(k);
+        if (!Number.isInteger(roomId) || roomId < 1 || roomId > 10 || !rec || typeof rec !== 'object') continue;
+        sanitizedRooms[roomId] = {
+          ...rec,
+          roomId,
+        };
+      }
+    }
     return {
       playerId:
         typeof parsed.playerId === 'string' && parsed.playerId.length >= 4
           ? parsed.playerId
           : fallback.playerId,
       callsign: typeof parsed.callsign === 'string' ? parsed.callsign : '',
-      completedRooms:
-        parsed.completedRooms && typeof parsed.completedRooms === 'object'
-          ? parsed.completedRooms
-          : {},
+      completedRooms: sanitizedRooms,
       unlockedAchievements: Array.isArray(parsed.unlockedAchievements)
-        ? parsed.unlockedAchievements
+        ? parsed.unlockedAchievements.filter((id): id is string => typeof id === 'string')
         : [],
-      readIntelIds: Array.isArray(parsed.readIntelIds) ? parsed.readIntelIds : [],
+      readIntelIds: Array.isArray(parsed.readIntelIds)
+        ? parsed.readIntelIds.filter((id): id is string => typeof id === 'string')
+        : [],
       muted: Boolean(parsed.muted),
     };
   } catch {
-    return fallback;
+    return null;
   }
 }
 
-export function saveProgress(progress: PlayerProgress): void {
+function readGuestClaims(): GuestMigrationClaimsRecord {
+  const fresh: GuestMigrationClaimsRecord = {
+    snapshotId: generateSnapshotId(),
+    claimedByUid: null,
+    claimedAt: null,
+    dismissedByUids: [],
+  };
+  if (typeof window === 'undefined') return fresh;
+  try {
+    const raw = window.localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY);
+    if (!raw) {
+      window.localStorage.setItem(GUEST_MIGRATION_CLAIMS_KEY, JSON.stringify(fresh));
+      return fresh;
+    }
+    const parsed = JSON.parse(raw) as Partial<GuestMigrationClaimsRecord>;
+    if (!parsed || typeof parsed !== 'object') return fresh;
+    return {
+      snapshotId:
+        typeof parsed.snapshotId === 'string' && /^[a-zA-Z0-9_-]{4,64}$/.test(parsed.snapshotId)
+          ? parsed.snapshotId
+          : fresh.snapshotId,
+      claimedByUid: typeof parsed.claimedByUid === 'string' && parsed.claimedByUid.trim() ? parsed.claimedByUid.trim() : null,
+      claimedAt: typeof parsed.claimedAt === 'string' ? parsed.claimedAt : null,
+      dismissedByUids: Array.isArray(parsed.dismissedByUids)
+        ? parsed.dismissedByUids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+        : [],
+    };
+  } catch {
+    return fresh;
+  }
+}
+
+function writeGuestClaims(claims: GuestMigrationClaimsRecord): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(progress));
+    window.localStorage.setItem(GUEST_MIGRATION_CLAIMS_KEY, JSON.stringify(claims));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function hasProgressRecords(progress: PlayerProgress): boolean {
+  return Object.keys(progress.completedRooms).length > 0 || progress.readIntelIds.length > 0;
+}
+
+export function loadProgress(uid?: string | null): PlayerProgress {
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  const fallback = createEmptyProgress(cleanUid);
+
+  if (typeof window === 'undefined') return fallback;
+
+  const scopedKey = getProgressStorageKey(cleanUid);
+  const parsedScoped = parseStoredProgress(window.localStorage.getItem(scopedKey), fallback);
+  if (parsedScoped) {
+    return parsedScoped;
+  }
+
+  // Authenticated accounts NEVER inherit legacy shared v1 or guest localStorage data automatically.
+  if (cleanUid) {
+    return fallback;
+  }
+
+  // Guest-only one-time bootstrap from legacy v1 key so guest browsers retain existing offline work.
+  const legacyParsed = parseStoredProgress(window.localStorage.getItem(LEGACY_STORAGE_KEY), fallback);
+  if (legacyParsed) {
+    try {
+      window.localStorage.setItem(scopedKey, JSON.stringify(legacyParsed));
+      window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+    return legacyParsed;
+  }
+
+  try {
+    window.localStorage.setItem(scopedKey, JSON.stringify(fallback));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+  return fallback;
+}
+
+export function saveProgress(progress: PlayerProgress, uid?: string | null): void {
+  if (typeof window === 'undefined') return;
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  const scopedKey = getProgressStorageKey(cleanUid);
+  try {
+    window.localStorage.setItem(scopedKey, JSON.stringify(progress));
+    // If a new genuine guest session saves progress after an earlier guest snapshot was claimed,
+    // rotate a fresh unclaimed guest snapshot ID for future explicit opt-in checks.
+    if (!cleanUid && hasProgressRecords(progress)) {
+      const claims = readGuestClaims();
+      if (claims.claimedByUid !== null) {
+        writeGuestClaims({
+          snapshotId: generateSnapshotId(),
+          claimedByUid: null,
+          claimedAt: null,
+          dismissedByUids: [],
+        });
+      }
+    }
   } catch {
     // Ignore storage quota errors cleanly
   }
 }
 
-function loadAllLocalActiveRoomStates(): Record<number, LocalActiveCampaignRoomState> {
-  if (typeof window === 'undefined') return {};
+export function clearUserProgressCache(uid: string): void {
+  if (typeof window === 'undefined' || !uid.trim()) return;
   try {
-    const raw = window.localStorage.getItem(LOCAL_ACTIVE_CAMPAIGN_KEY);
+    window.localStorage.removeItem(getProgressStorageKey(uid));
+    window.localStorage.removeItem(getActiveCampaignStorageKey(uid));
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
+
+export function getPendingGuestMigrationCandidate(
+  uid: string,
+  serverAlreadyMigrated: boolean
+): GuestMigrationCandidate | null {
+  if (typeof window === 'undefined' || !uid.trim() || serverAlreadyMigrated) {
+    return null;
+  }
+  const claims = readGuestClaims();
+  if (claims.claimedByUid !== null || claims.dismissedByUids.includes(uid)) {
+    return null;
+  }
+  const guestProgress = loadProgress(null);
+  const roomCount = Object.keys(guestProgress.completedRooms).length;
+  const intelCount = guestProgress.readIntelIds.length;
+  if (roomCount === 0 && intelCount === 0) {
+    return null;
+  }
+  return {
+    snapshotId: claims.snapshotId,
+    progress: guestProgress,
+    roomCount,
+    intelCount,
+  };
+}
+
+export function clearGuestCampaignProgress(): void {
+  if (typeof window === 'undefined') return;
+  const currentGuest = loadProgress(null);
+  const cleared: PlayerProgress = {
+    ...currentGuest,
+    completedRooms: {},
+    unlockedAchievements: [],
+    readIntelIds: [],
+  };
+  try {
+    window.localStorage.setItem(getProgressStorageKey(null), JSON.stringify(cleared));
+    window.localStorage.removeItem(LEGACY_STORAGE_KEY);
+    window.localStorage.removeItem(getActiveCampaignStorageKey(null));
+    window.localStorage.removeItem(LEGACY_ACTIVE_CAMPAIGN_KEY);
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
+
+export function markGuestSnapshotClaimed(snapshotId: string, uid: string): void {
+  if (typeof window === 'undefined' || !uid.trim()) return;
+  const current = readGuestClaims();
+  writeGuestClaims({
+    snapshotId: snapshotId || current.snapshotId,
+    claimedByUid: uid.trim(),
+    claimedAt: new Date().toISOString(),
+    dismissedByUids: Array.from(new Set([...current.dismissedByUids, uid.trim()])),
+  });
+  clearGuestCampaignProgress();
+}
+
+export function markGuestSnapshotDismissed(snapshotId: string, uid: string): void {
+  if (typeof window === 'undefined' || !uid.trim()) return;
+  const current = readGuestClaims();
+  writeGuestClaims({
+    ...current,
+    snapshotId: snapshotId || current.snapshotId,
+    dismissedByUids: Array.from(new Set([...current.dismissedByUids, uid.trim()])),
+  });
+}
+
+function loadAllLocalActiveRoomStates(uid?: string | null): Record<number, LocalActiveCampaignRoomState> {
+  if (typeof window === 'undefined') return {};
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  const scopedKey = getActiveCampaignStorageKey(cleanUid);
+  try {
+    let raw = window.localStorage.getItem(scopedKey);
+    if (!raw && !cleanUid) {
+      // Guest-only fallback promotion from legacy active campaign state
+      const legacyRaw = window.localStorage.getItem(LEGACY_ACTIVE_CAMPAIGN_KEY);
+      if (legacyRaw) {
+        window.localStorage.setItem(scopedKey, legacyRaw);
+        window.localStorage.removeItem(LEGACY_ACTIVE_CAMPAIGN_KEY);
+        raw = legacyRaw;
+      }
+    }
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, LocalActiveCampaignRoomState>;
     if (!parsed || typeof parsed !== 'object') return {};
@@ -97,8 +325,11 @@ function loadAllLocalActiveRoomStates(): Record<number, LocalActiveCampaignRoomS
   }
 }
 
-export function loadLocalActiveCampaignRoomState(roomId: number): LocalActiveCampaignRoomState {
-  const all = loadAllLocalActiveRoomStates();
+export function loadLocalActiveCampaignRoomState(
+  roomId: number,
+  uid?: string | null
+): LocalActiveCampaignRoomState {
+  const all = loadAllLocalActiveRoomStates(uid);
   return (
     all[roomId] ?? {
       roomId,
@@ -111,9 +342,10 @@ export function loadLocalActiveCampaignRoomState(roomId: number): LocalActiveCam
 
 export function saveLocalActiveCampaignRoomState(
   roomId: number,
-  patch: Partial<Pick<LocalActiveCampaignRoomState, 'hintsRevealed' | 'attemptsUsed'>>
+  patch: Partial<Pick<LocalActiveCampaignRoomState, 'hintsRevealed' | 'attemptsUsed'>>,
+  uid?: string | null
 ): LocalActiveCampaignRoomState {
-  const all = loadAllLocalActiveRoomStates();
+  const all = loadAllLocalActiveRoomStates(uid);
   const prev = all[roomId] ?? {
     roomId,
     hintsRevealed: 0,
@@ -135,7 +367,7 @@ export function saveLocalActiveCampaignRoomState(
   all[roomId] = next;
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(LOCAL_ACTIVE_CAMPAIGN_KEY, JSON.stringify(all));
+      window.localStorage.setItem(getActiveCampaignStorageKey(uid), JSON.stringify(all));
     } catch {
       // Ignore storage quota errors
     }
@@ -143,16 +375,25 @@ export function saveLocalActiveCampaignRoomState(
   return next;
 }
 
-export function clearLocalActiveCampaignRoomState(roomId: number): void {
-  const all = loadAllLocalActiveRoomStates();
+export function clearLocalActiveCampaignRoomState(roomId: number, uid?: string | null): void {
+  const all = loadAllLocalActiveRoomStates(uid);
   if (!(roomId in all)) return;
   delete all[roomId];
   if (typeof window !== 'undefined') {
     try {
-      window.localStorage.setItem(LOCAL_ACTIVE_CAMPAIGN_KEY, JSON.stringify(all));
+      window.localStorage.setItem(getActiveCampaignStorageKey(uid), JSON.stringify(all));
     } catch {
       // Ignore storage quota errors
     }
+  }
+}
+
+export function clearAllLocalActiveCampaignRoomStates(uid?: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem(getActiveCampaignStorageKey(uid));
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -208,7 +449,10 @@ export interface ServerProgressDTO {
   updatedAt: string;
 }
 
-export async function fetchAccountProgress(idToken: string): Promise<{
+export async function fetchAccountProgress(
+  idToken: string,
+  signal?: AbortSignal
+): Promise<{
   progress: ServerProgressDTO;
   entitlement: AccountEntitlement;
   leaderboardRank: number | null;
@@ -216,6 +460,7 @@ export async function fetchAccountProgress(idToken: string): Promise<{
 }> {
   const res = await fetch('/api/account/progress', {
     headers: { Authorization: `Bearer ${idToken}` },
+    signal,
   });
   const data = (await res.json().catch(() => ({}))) as {
     progress?: ServerProgressDTO;
@@ -237,7 +482,11 @@ export async function fetchAccountProgress(idToken: string): Promise<{
 
 export async function migrateLocalProgressToServer(
   localProgress: PlayerProgress,
-  idToken: string
+  idToken: string,
+  options?: {
+    guestSnapshotId?: string;
+    signal?: AbortSignal;
+  }
 ): Promise<{
   progress: ServerProgressDTO;
   importedRoomsCount: number;
@@ -250,10 +499,12 @@ export async function migrateLocalProgressToServer(
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
+    signal: options?.signal,
     body: JSON.stringify({
       callsign: localProgress.callsign.trim(),
       completedRooms: localProgress.completedRooms,
       readIntelIds: localProgress.readIntelIds,
+      ...(options?.guestSnapshotId ? { guestSnapshotId: options.guestSnapshotId } : {}),
     }),
   });
   const data = (await res.json().catch(() => ({}))) as {
@@ -262,9 +513,14 @@ export async function migrateLocalProgressToServer(
     skippedRoomsCount?: number;
     alreadyMigrated?: boolean;
     error?: string;
+    errorCode?: string;
   };
   if (!res.ok || !data.progress) {
-    throw new Error(data.error || 'Unable to migrate local progress.');
+    throw new CampaignApiError(
+      data.error || 'Unable to migrate local progress.',
+      res.status,
+      typeof data.errorCode === 'string' ? data.errorCode : undefined
+    );
   }
   return {
     progress: data.progress,
@@ -555,22 +811,30 @@ export async function markServerIntelRead(
   return data.progress;
 }
 
-export async function fetchLeaderboard(idToken?: string | null): Promise<LeaderboardEntry[]> {
+export async function fetchLeaderboard(
+  idToken?: string | null,
+  signal?: AbortSignal
+): Promise<LeaderboardEntry[]> {
   const res = await fetch('/api/leaderboard', {
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+    signal,
   });
   if (!res.ok) throw new Error('Unable to load leaderboard.');
   const data = (await res.json()) as { entries?: LeaderboardEntry[] };
   return Array.isArray(data.entries) ? data.entries : [];
 }
 
-export async function fetchLeaderboardOverview(idToken?: string | null): Promise<{
+export async function fetchLeaderboardOverview(
+  idToken?: string | null,
+  signal?: AbortSignal
+): Promise<{
   entries: LeaderboardEntry[];
   userRank: number | null;
   totalRankedPlayers: number;
 }> {
   const res = await fetch('/api/leaderboard', {
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+    signal,
   });
   if (!res.ok) throw new Error('Unable to load leaderboard.');
   const data = (await res.json()) as {

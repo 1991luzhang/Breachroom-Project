@@ -241,12 +241,21 @@ export function DynamicChallengeWorkspace({
   stats,
   onStatsChange,
 }: Props) {
-  const { user, getFreshToken } = useAuth();
+  const { authReady = true, user, getFreshToken } = useAuth();
+  const uidScope = user?.uid ?? null;
+  const uidScopeRef = useRef<string | null>(uidScope);
+  uidScopeRef.current = uidScope;
+  const authEpochRef = useRef(0);
+  const genAbortRef = useRef<AbortController | null>(null);
+  const metadataAbortRef = useRef<AbortController | null>(null);
+  const libraryAbortRef = useRef<AbortController | null>(null);
+  const poolAbortRef = useRef<AbortController | null>(null);
+
   const [uncontrolledDraft, setUncontrolledDraft] = useState<DynamicSessionDraft>(
     INITIAL_DYNAMIC_DRAFT
   );
   const [uncontrolledStats, setUncontrolledStats] = useState<DynamicChallengeStats>(() =>
-    loadLocalDynamicStats()
+    loadLocalDynamicStats(uidScope)
   );
 
   const activeDraft = draft ?? uncontrolledDraft;
@@ -452,20 +461,85 @@ export function DynamicChallengeWorkspace({
     return () => window.clearInterval(interval);
   }, [generating]);
 
+  // Immediately abort stale requests & clear account-specific workspace state on user switch / sign-out
+  useEffect(() => {
+    authEpochRef.current += 1;
+    genAbortRef.current?.abort();
+    genAbortRef.current = null;
+    metadataAbortRef.current?.abort();
+    metadataAbortRef.current = null;
+    libraryAbortRef.current?.abort();
+    libraryAbortRef.current = null;
+    poolAbortRef.current?.abort();
+    poolAbortRef.current = null;
+    generatingRef.current = false;
+
+    setGenerating(false);
+    setGenProgressCurrent(null);
+    setGenProgressHistory([]);
+    setGenError(null);
+    setGenErrorCode(null);
+    setGenErrorFallbackAvailable(false);
+    setHintError(null);
+    setSubmitError(null);
+    setConfirmViewSolution(false);
+    setViewingSolution(false);
+    setSubmitting(false);
+    setRevealingHint(false);
+    setLibraryData(null);
+    setLibraryError(null);
+    setLibraryLoading(false);
+    setEntitlement(null);
+    setPoolAvailability(null);
+    setDraftSyncState('idle');
+    setGuestSavedFlag(null);
+    setShowTutor(false);
+    setTutorSelectedEvidence(null);
+    setEvidenceFocusTarget(null);
+    setBusyChallengeId(null);
+    setBusyAction(null);
+    setActiveSection('generate');
+    setShowSetupView(false);
+
+    if (!onStatsChange) {
+      setUncontrolledStats(uidScope ? EMPTY_DYNAMIC_STATS : loadLocalDynamicStats(null));
+    }
+    if (!onDraftChange) {
+      setUncontrolledDraft(INITIAL_DYNAMIC_DRAFT);
+    }
+  }, [uidScope, onDraftChange, onStatsChange]);
+
   // Refresh validated pool availability when selection changes on setup view
   useEffect(() => {
-    if (challenge && !showSetupView) return;
-    let cancelled = false;
+    if (!authReady || (challenge && !showSetupView)) return;
+    poolAbortRef.current?.abort();
+    const controller = new AbortController();
+    poolAbortRef.current = controller;
+    const epoch = authEpochRef.current;
+    const scopeAtEffect = uidScope;
+
     const domainFilter =
       effectiveSelectedDomain === 'Any Domain' ? undefined : effectiveSelectedDomain;
     void (async () => {
       try {
-        const token = await getFreshToken();
+        const token = user ? await getFreshToken() : null;
+        if (
+          controller.signal.aborted ||
+          authEpochRef.current !== epoch ||
+          uidScopeRef.current !== scopeAtEffect
+        ) {
+          return;
+        }
         const avail = await fetchPoolAvailability(
           { difficulty, domain: domainFilter },
-          token
+          token,
+          controller.signal
         );
-        if (!cancelled) {
+        if (
+          !controller.signal.aborted &&
+          authEpochRef.current === epoch &&
+          uidScopeRef.current === scopeAtEffect
+        ) {
           setPoolAvailability(avail);
         }
       } catch {
@@ -473,65 +547,126 @@ export function DynamicChallengeWorkspace({
       }
     })();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [difficulty, effectiveSelectedDomain, challenge, showSetupView, user?.uid, getFreshToken]);
+  }, [authReady, difficulty, effectiveSelectedDomain, challenge, showSetupView, uidScope, user, getFreshToken]);
 
   const refreshLibrary = useCallback(
     async (queryOverride?: SavedChallengeLibraryQuery) => {
+      if (!authReady) return;
+      libraryAbortRef.current?.abort();
+      const controller = new AbortController();
+      libraryAbortRef.current = controller;
+      const epoch = authEpochRef.current;
+      const scopeAtStart = uidScopeRef.current;
+
       const effectiveQuery = queryOverride ?? libraryQuery;
       setLibraryError(null);
-      if (!user) {
+      if (!scopeAtStart) {
         setLibraryData(queryGuestChallengeLibrary(effectiveQuery));
         return;
       }
       setLibraryLoading(true);
       try {
         const token = await getFreshToken();
-        if (!token) {
-          setLibraryData(queryGuestChallengeLibrary(effectiveQuery));
+        if (
+          controller.signal.aborted ||
+          authEpochRef.current !== epoch ||
+          uidScopeRef.current !== scopeAtStart
+        ) {
           return;
         }
-        const data = await fetchChallengeLibrary(effectiveQuery, token);
+        if (!token) {
+          // Signed-in users must never fall back to shared guest library data
+          setLibraryData(null);
+          return;
+        }
+        const data = await fetchChallengeLibrary(effectiveQuery, token, controller.signal);
+        if (
+          controller.signal.aborted ||
+          authEpochRef.current !== epoch ||
+          uidScopeRef.current !== scopeAtStart
+        ) {
+          return;
+        }
         setLibraryData(data);
       } catch (err) {
+        if (
+          controller.signal.aborted ||
+          authEpochRef.current !== epoch ||
+          uidScopeRef.current !== scopeAtStart
+        ) {
+          return;
+        }
         setLibraryError(
           err instanceof Error ? err.message : 'Unable to load your saved challenges.'
         );
       } finally {
-        setLibraryLoading(false);
+        if (
+          !controller.signal.aborted &&
+          authEpochRef.current === epoch &&
+          uidScopeRef.current === scopeAtStart
+        ) {
+          setLibraryLoading(false);
+        }
       }
     },
-    [getFreshToken, libraryQuery, user]
+    [authReady, getFreshToken, libraryQuery]
   );
 
   const refreshDynamicMetadata = useCallback(async () => {
+    if (!authReady) return;
+    metadataAbortRef.current?.abort();
+    const controller = new AbortController();
+    metadataAbortRef.current = controller;
+    const epoch = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
+
     try {
-      const token = await getFreshToken();
+      const token = scopeAtStart ? await getFreshToken() : null;
+      if (
+        controller.signal.aborted ||
+        authEpochRef.current !== epoch ||
+        uidScopeRef.current !== scopeAtStart
+      ) {
+        return;
+      }
+      if (scopeAtStart && !token) {
+        return;
+      }
       const [entResult, statsResult] = await Promise.allSettled([
-        fetchAccountEntitlements(token),
-        fetchDynamicStats(token),
+        fetchAccountEntitlements(token, controller.signal),
+        fetchDynamicStats(token, controller.signal),
       ]);
+      if (
+        controller.signal.aborted ||
+        authEpochRef.current !== epoch ||
+        uidScopeRef.current !== scopeAtStart
+      ) {
+        return;
+      }
       if (entResult.status === 'fulfilled') {
         setEntitlement(entResult.value);
       }
       if (statsResult.status === 'fulfilled') {
         setDynamicStats(statsResult.value);
       } else {
-        setDynamicStats(loadLocalDynamicStats());
+        setDynamicStats(
+          scopeAtStart ? loadLocalDynamicStats(scopeAtStart) : loadLocalDynamicStats(null)
+        );
       }
     } catch {
       // Non-blocking quota & stats fetch
     }
-  }, [getFreshToken, setDynamicStats]);
+  }, [authReady, getFreshToken, setDynamicStats]);
 
   useEffect(() => {
     void refreshDynamicMetadata();
-  }, [refreshDynamicMetadata, user?.uid]);
+  }, [refreshDynamicMetadata, uidScope]);
 
   useEffect(() => {
     void refreshLibrary(libraryQuery);
-  }, [refreshLibrary, libraryQuery, user?.uid]);
+  }, [refreshLibrary, libraryQuery, uidScope]);
 
   // Debounced auto-save for investigation drafts (works even when Gemini quota is exhausted)
   const draftSignature = useMemo(() => {
@@ -557,8 +692,11 @@ export function DynamicChallengeWorkspace({
   ]);
 
   useEffect(() => {
-    if (!challenge || !draftSignature || isReviewMode || challenge.isReplay) return;
+    if (!authReady || !challenge || !draftSignature || isReviewMode || challenge.isReplay) return;
+    const scopeAtEffect = uidScope;
+    const epochAtEffect = authEpochRef.current;
     const timer = window.setTimeout(() => {
+      if (authEpochRef.current !== epochAtEffect || uidScopeRef.current !== scopeAtEffect) return;
       const payload = {
         answer,
         answerFormat,
@@ -567,21 +705,25 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds,
         markedLines,
       };
-      if (user && challenge.challengeId && challenge.savedToLibrary) {
+      if (scopeAtEffect && challenge.challengeId && challenge.savedToLibrary) {
         setDraftSyncState('saving');
         void getFreshToken()
           .then((token) =>
-            token
+            token && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect
               ? saveChallengeDraftToServer(challenge.challengeId!, payload, token)
               : null
           )
-          .then(() => {
-            setDraftSyncState('saved');
+          .then((res) => {
+            if (res && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
+              setDraftSyncState('saved');
+            }
           })
           .catch(() => {
-            setDraftSyncState('idle');
+            if (authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
+              setDraftSyncState('idle');
+            }
           });
-      } else if (!user) {
+      } else if (!scopeAtEffect) {
         const localId = challenge.challengeId || challenge.sessionId;
         updateGuestChallengeDraft(localId, payload);
         setDraftSyncState('saved');
@@ -589,10 +731,11 @@ export function DynamicChallengeWorkspace({
     }, 1000);
     return () => window.clearTimeout(timer);
   }, [
+    authReady,
     draftSignature,
     challenge,
     isReviewMode,
-    user,
+    uidScope,
     getFreshToken,
     answer,
     answerFormat,
@@ -679,6 +822,12 @@ export function DynamicChallengeWorkspace({
       return;
     }
     generatingRef.current = true;
+    genAbortRef.current?.abort();
+    const controller = new AbortController();
+    genAbortRef.current = controller;
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
+
     soundFX.click();
     const isFreshRequest = Boolean(options?.forceFresh);
     setGenerating(true);
@@ -693,7 +842,14 @@ export function DynamicChallengeWorkspace({
     setConfirmViewSolution(false);
 
     try {
-      const token = await getFreshToken();
+      const token = scopeAtStart ? await getFreshToken() : null;
+      if (
+        controller.signal.aborted ||
+        authEpochRef.current !== epochAtStart ||
+        uidScopeRef.current !== scopeAtStart
+      ) {
+        return;
+      }
       let domainToRequest =
         effectiveSelectedDomain === 'Any Domain' ? undefined : effectiveSelectedDomain;
       if (effectiveSelectedDomain === 'Any Domain' && selectedCategoryId !== 'all') {
@@ -713,7 +869,9 @@ export function DynamicChallengeWorkspace({
         },
         token,
         {
+          signal: controller.signal,
           onProgress: (ev) => {
+            if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
             setGenProgressCurrent(ev);
             setGenProgressHistory((prev) => {
               const last = prev[prev.length - 1];
@@ -730,7 +888,14 @@ export function DynamicChallengeWorkspace({
           },
         }
       );
-      if (!user) {
+      if (
+        controller.signal.aborted ||
+        authEpochRef.current !== epochAtStart ||
+        uidScopeRef.current !== scopeAtStart
+      ) {
+        return;
+      }
+      if (!scopeAtStart) {
         const guestSave = saveGuestChallengeToLocalLibrary(next);
         setGuestSavedFlag(guestSave.saved ? 'saved' : guestSave.libraryFull ? 'full' : null);
       } else {
@@ -762,6 +927,13 @@ export function DynamicChallengeWorkspace({
       void refreshDynamicMetadata();
       void refreshLibrary();
     } catch (err) {
+      if (
+        controller.signal.aborted ||
+        authEpochRef.current !== epochAtStart ||
+        uidScopeRef.current !== scopeAtStart
+      ) {
+        return;
+      }
       soundFX.error();
       if (err instanceof GenerateChallengeError && err.status === 409) {
         return;
@@ -771,8 +943,13 @@ export function DynamicChallengeWorkspace({
       setGenErrorCode(formatted.errorCode);
       setGenErrorFallbackAvailable(formatted.fallbackAvailable);
     } finally {
-      generatingRef.current = false;
-      setGenerating(false);
+      if (genAbortRef.current === controller) {
+        genAbortRef.current = null;
+      }
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        generatingRef.current = false;
+        setGenerating(false);
+      }
     }
   };
 
@@ -807,11 +984,14 @@ export function DynamicChallengeWorkspace({
     ) {
       return;
     }
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
     soundFX.click();
     setRevealingHint(true);
     setHintError(null);
     try {
-      const token = await getFreshToken();
+      const token = scopeAtStart ? await getFreshToken() : null;
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       let res;
       try {
         res = await revealDynamicChallengeHint(challenge.sessionId, token);
@@ -819,13 +999,15 @@ export function DynamicChallengeWorkspace({
         if (err instanceof DynamicChallengeApiError && err.status === 410) {
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
+          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
           res = await revealDynamicChallengeHint(freshSessionId, token);
         } else {
           throw err;
         }
       }
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.hint();
-      if (!user) {
+      if (!scopeAtStart) {
         updateGuestChallengeHints(
           challenge.challengeId || challenge.sessionId,
           res.hintsRevealed,
@@ -845,10 +1027,13 @@ export function DynamicChallengeWorkspace({
           : prev
       );
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
       setHintError(err instanceof Error ? err.message : 'Unable to reveal hint.');
     } finally {
-      setRevealingHint(false);
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        setRevealingHint(false);
+      }
     }
   };
 
@@ -866,13 +1051,16 @@ export function DynamicChallengeWorkspace({
       return;
     }
 
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
     soundFX.click();
     setSubmitting(true);
     setSubmitError(null);
     setConfirmViewSolution(false);
 
     try {
-      const token = await getFreshToken();
+      const token = scopeAtStart ? await getFreshToken() : null;
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       let result: DynamicChallengeEvaluation;
       try {
         result = await submitDynamicChallengeAnswer(
@@ -884,6 +1072,7 @@ export function DynamicChallengeWorkspace({
         if (err instanceof DynamicChallengeApiError && err.status === 410) {
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
+          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
           result = await submitDynamicChallengeAnswer(
             freshSessionId,
             { answer: trimmed },
@@ -893,6 +1082,7 @@ export function DynamicChallengeWorkspace({
           throw err;
         }
       }
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       setActiveDraft((prev) => ({
         ...prev,
         evaluation: result,
@@ -906,7 +1096,7 @@ export function DynamicChallengeWorkspace({
           : prev.challenge,
       }));
 
-      if (!user) {
+      if (!scopeAtStart) {
         recordGuestChallengeEvaluation(
           challenge.challengeId || challenge.sessionId,
           trimmed,
@@ -917,7 +1107,7 @@ export function DynamicChallengeWorkspace({
       if (result.dynamicStats) {
         setDynamicStats(result.dynamicStats);
       } else {
-        setDynamicStats(recordLocalDynamicStats(result));
+        setDynamicStats(recordLocalDynamicStats(result, scopeAtStart));
       }
 
       if (result.correct) {
@@ -928,6 +1118,7 @@ export function DynamicChallengeWorkspace({
       void refreshLibrary();
       scrollToEvaluation();
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
       const rawMessage = err instanceof Error ? err.message : '';
       const alreadyMentionsPreserved = /preserved|saved/i.test(rawMessage);
@@ -939,7 +1130,9 @@ export function DynamicChallengeWorkspace({
           : 'Unable to evaluate your answer right now. Your answer has been preserved so you can retry without losing an attempt.'
       );
     } finally {
-      setSubmitting(false);
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -950,13 +1143,16 @@ export function DynamicChallengeWorkspace({
 
   const handleConfirmViewSolution = async () => {
     if (!challenge || isCompleted || submitting || viewingSolution) return;
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
     soundFX.click();
     setConfirmViewSolution(false);
     setViewingSolution(true);
     setSubmitError(null);
 
     try {
-      const token = await getFreshToken();
+      const token = scopeAtStart ? await getFreshToken() : null;
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       let result: DynamicChallengeEvaluation;
       try {
         result = await giveUpDynamicChallenge(challenge.sessionId, token);
@@ -964,11 +1160,13 @@ export function DynamicChallengeWorkspace({
         if (err instanceof DynamicChallengeApiError && err.status === 410) {
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
+          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
           result = await giveUpDynamicChallenge(freshSessionId, token);
         } else {
           throw err;
         }
       }
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       setActiveDraft((prev) => ({
         ...prev,
         evaluation: result,
@@ -982,7 +1180,7 @@ export function DynamicChallengeWorkspace({
           : prev.challenge,
       }));
 
-      if (!user) {
+      if (!scopeAtStart) {
         recordGuestChallengeEvaluation(
           challenge.challengeId || challenge.sessionId,
           '',
@@ -993,13 +1191,14 @@ export function DynamicChallengeWorkspace({
       if (result.dynamicStats) {
         setDynamicStats(result.dynamicStats);
       } else {
-        setDynamicStats(recordLocalDynamicStats(result));
+        setDynamicStats(recordLocalDynamicStats(result, scopeAtStart));
       }
 
       soundFX.hint();
       void refreshLibrary();
       scrollToEvaluation();
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
       setSubmitError(
         err instanceof Error
@@ -1007,7 +1206,9 @@ export function DynamicChallengeWorkspace({
           : 'Unable to load the technical solution right now. Please try again.'
       );
     } finally {
-      setViewingSolution(false);
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        setViewingSolution(false);
+      }
     }
   };
 
@@ -1047,12 +1248,16 @@ export function DynamicChallengeWorkspace({
       return;
     }
 
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
     setBusyChallengeId(challengeId);
     setBusyAction('resume');
     try {
       const token = await getFreshToken();
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       if (!token) throw new Error('Sign in to resume saved challenges.');
       const data = await resumeSavedChallenge(challengeId, token);
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
@@ -1075,11 +1280,14 @@ export function DynamicChallengeWorkspace({
       setDraftSyncState('idle');
       setActiveSection('generate');
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
       setLibraryError(err instanceof Error ? err.message : 'Unable to resume saved challenge.');
     } finally {
-      setBusyChallengeId(null);
-      setBusyAction(null);
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        setBusyChallengeId(null);
+        setBusyAction(null);
+      }
     }
   };
 
@@ -1095,12 +1303,16 @@ export function DynamicChallengeWorkspace({
       return;
     }
 
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
     setBusyChallengeId(challengeId);
     setBusyAction('replay');
     try {
       const token = await getFreshToken();
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       if (!token) throw new Error('Sign in to replay saved challenges.');
       const data = await replaySavedChallenge(challengeId, token);
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
@@ -1124,11 +1336,14 @@ export function DynamicChallengeWorkspace({
       setActiveSection('generate');
       void refreshLibrary();
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
       setLibraryError(err instanceof Error ? err.message : 'Unable to replay saved challenge.');
     } finally {
-      setBusyChallengeId(null);
-      setBusyAction(null);
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        setBusyChallengeId(null);
+        setBusyAction(null);
+      }
     }
   };
 
@@ -1168,12 +1383,16 @@ export function DynamicChallengeWorkspace({
       return;
     }
 
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
     setBusyChallengeId(challengeId);
     setBusyAction('review');
     try {
       const token = await getFreshToken();
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       if (!token) throw new Error('Sign in to review saved challenges.');
       const data = await reviewSavedChallenge(challengeId, token);
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       const evaluationWithSolution: DynamicChallengeEvaluation | null = data.latestEvaluation
         ? {
             ...data.latestEvaluation,
@@ -1228,11 +1447,14 @@ export function DynamicChallengeWorkspace({
       setShowSetupView(false);
       setActiveSection('generate');
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
       setLibraryError(err instanceof Error ? err.message : 'Unable to open review.');
     } finally {
-      setBusyChallengeId(null);
-      setBusyAction(null);
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        setBusyChallengeId(null);
+        setBusyAction(null);
+      }
     }
   };
 
@@ -1243,12 +1465,17 @@ export function DynamicChallengeWorkspace({
       setLibraryData(queryGuestChallengeLibrary(libraryQuery));
       return;
     }
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
     try {
       const token = await getFreshToken();
-      if (!token) return;
+      if (!token || authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       await toggleSavedChallengeFavorite(challengeId, favorite, token);
-      void refreshLibrary();
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        void refreshLibrary();
+      }
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
       setLibraryError(err instanceof Error ? err.message : 'Unable to update favorite status.');
     }
@@ -1263,15 +1490,19 @@ export function DynamicChallengeWorkspace({
       setLibraryData(queryGuestChallengeLibrary(libraryQuery));
       return;
     }
+    const epochAtStart = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
+    const opUser = user;
     setBusyChallengeId(challengeId);
     setBusyAction('delete');
     try {
       const token = await getFreshToken();
-      if (!token) return;
+      if (!token || authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       await deleteSavedChallengeFromServer(challengeId, token);
-      clearLocalTutorThread(tutorKey, user.uid);
-      if (user.emailVerified) {
-        void deleteTutorThreadFromFirestore(user, tutorKey).catch(() => {});
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      clearLocalTutorThread(tutorKey, opUser.uid);
+      if (opUser.emailVerified) {
+        void deleteTutorThreadFromFirestore(opUser, tutorKey).catch(() => {});
       }
       if (challenge?.challengeId === challengeId) {
         setActiveDraft((prev) => ({
@@ -1283,11 +1514,14 @@ export function DynamicChallengeWorkspace({
       }
       void refreshLibrary();
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
       setLibraryError(err instanceof Error ? err.message : 'Unable to delete saved challenge.');
     } finally {
-      setBusyChallengeId(null);
-      setBusyAction(null);
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        setBusyChallengeId(null);
+        setBusyAction(null);
+      }
     }
   };
 
@@ -3160,6 +3394,7 @@ export function DynamicChallengeWorkspace({
 
             {/* Single Ask Gemini Slide-Over Drawer (Desktop) / Fullscreen Chat (Mobile) */}
             <AskGeminiPanel
+              key={`dynamic-tutor:${challenge.challengeId || challenge.sessionId}:${uidScope ?? 'guest'}`}
               open={showTutor}
               presentation="drawer"
               challengeType="dynamic"

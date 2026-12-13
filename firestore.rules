@@ -347,6 +347,10 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /claimedGuestSnapshots/{snapshotId} {
+      allow read, write: if false;
+    }
+
     match /systemHealth/{docId} {
       allow read, write: if false;
     }

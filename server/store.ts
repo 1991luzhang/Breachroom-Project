@@ -537,6 +537,58 @@ export interface CleanupResult {
   deletedUsageQuotas: number;
 }
 
+export interface ClaimedGuestSnapshotRecord {
+  snapshotId: string;
+  claimedByUid: string;
+  claimedAt: string;
+}
+
+export interface IsolationAuditAccountEntry {
+  uid: string;
+  callsign: string;
+  totalCompletedRooms: number;
+  verifiedRoomsCount: number;
+  unverifiedRoomsCount: number;
+  unverifiedRoomIds: number[];
+  verifiedRoomIds: number[];
+  migratedLocalAt: string | null;
+  hasLeaderboardEntry: boolean;
+  leaderboardVerified: boolean;
+  leaderboardRoomsCleared: number;
+  anomalyFlags: string[];
+}
+
+export interface IsolationAuditReport {
+  generatedAt: string;
+  mode: 'local-atomic' | 'firestore-admin';
+  totalAccounts: number;
+  contaminatedAccountsCount: number;
+  verifiedProtectedAccountsCount: number;
+  claimedGuestSnapshotsCount: number;
+  accounts: IsolationAuditAccountEntry[];
+}
+
+export interface IsolationRemediationAccountOutcome {
+  uid: string;
+  callsign: string;
+  strippedRoomIds: number[];
+  preservedVerifiedRoomIds: number[];
+  clearedMigratedLocalAt: boolean;
+  removedUnverifiedLeaderboardEntry: boolean;
+  preservedVerifiedLeaderboardEntry: boolean;
+}
+
+export interface IsolationRemediationResult {
+  dryRun: boolean;
+  executedAt: string;
+  mode: 'local-atomic' | 'firestore-admin';
+  accountsScanned: number;
+  accountsModified: number;
+  totalUnverifiedRoomsStripped: number;
+  totalVerifiedRoomsPreserved: number;
+  accounts: IsolationRemediationAccountOutcome[];
+}
+
 export interface PersistenceStore {
   readonly mode: 'local-atomic' | 'firestore-admin';
   healthCheck(): Promise<{ ok: boolean; mode: string }>;
@@ -717,6 +769,7 @@ export interface PersistenceStore {
   migrateLocalProgress(params: {
     uid: string;
     callsign?: string;
+    guestSnapshotId?: string;
     completedRooms: Record<
       string,
       {
@@ -737,7 +790,15 @@ export interface PersistenceStore {
     importedRoomsCount: number;
     skippedRoomsCount: number;
     alreadyMigrated: boolean;
+    alreadyClaimedByOtherAccount?: boolean;
+    claimedByUid?: string;
   }>;
+  auditCampaignIsolation(): Promise<IsolationAuditReport>;
+  remediateCampaignIsolation(options?: {
+    dryRun?: boolean;
+    targetUids?: string[];
+    stripUnverifiedMigrations?: boolean;
+  }): Promise<IsolationRemediationResult>;
   updateCallsignAndPublish(uid: string, callsign: string): Promise<{
     entries: VerifiedLeaderboardEntry[];
     rank: number | null;
@@ -820,6 +881,76 @@ function summarizeProgressForLeaderboard(
     updatedAt: new Date().toISOString(),
     verifiedRoomsCount: records.length,
   };
+}
+
+function buildIsolationAuditEntry(
+  profile: UserServerProgress,
+  lbEntry?: VerifiedLeaderboardEntry | null
+): IsolationAuditAccountEntry {
+  const verifiedRoomIds: number[] = [];
+  const unverifiedRoomIds: number[] = [];
+  for (const [rawId, rec] of Object.entries(profile.completedRooms ?? {})) {
+    const roomId = Number(rawId);
+    if (!Number.isInteger(roomId) || !rec || typeof rec !== 'object') continue;
+    if (rec.verified === true) {
+      verifiedRoomIds.push(roomId);
+    } else {
+      unverifiedRoomIds.push(roomId);
+    }
+  }
+  verifiedRoomIds.sort((a, b) => a - b);
+  unverifiedRoomIds.sort((a, b) => a - b);
+
+  const anomalyFlags: string[] = [];
+  if (unverifiedRoomIds.length > 0 && profile.migratedLocalAt) {
+    anomalyFlags.push('unverified_migrated_rooms');
+  } else if (unverifiedRoomIds.length > 0) {
+    anomalyFlags.push('unverified_rooms_without_migration_marker');
+  }
+  if (verifiedRoomIds.length > 0 && unverifiedRoomIds.length > 0) {
+    anomalyFlags.push('mixed_verified_and_unverified_rooms');
+  }
+  if (lbEntry && verifiedRoomIds.length === 0) {
+    anomalyFlags.push('unverified_leaderboard_entry');
+  }
+
+  return {
+    uid: profile.uid,
+    callsign: profile.callsign || '',
+    totalCompletedRooms: verifiedRoomIds.length + unverifiedRoomIds.length,
+    verifiedRoomsCount: verifiedRoomIds.length,
+    unverifiedRoomsCount: unverifiedRoomIds.length,
+    unverifiedRoomIds,
+    verifiedRoomIds,
+    migratedLocalAt: profile.migratedLocalAt ?? null,
+    hasLeaderboardEntry: Boolean(lbEntry),
+    leaderboardVerified: Boolean(lbEntry?.verified),
+    leaderboardRoomsCleared: lbEntry?.roomsCleared ?? 0,
+    anomalyFlags,
+  };
+}
+
+function recomputeSafeAchievementsFromVerifiedRooms(
+  verifiedRooms: Record<number, ServerRoomCompletionRecord>,
+  readIntelIds: string[],
+  previousAchievements: string[]
+): string[] {
+  const base = new Set(computeServerAchievements(verifiedRooms, readIntelIds));
+  if (previousAchievements.includes('speedrunner')) {
+    const qualifiesSpeedrunner = Object.values(verifiedRooms).some(
+      (r) => r && isSolvedRoomRecord(r) && (r.hintsUsed ?? 0) === 0 && isFirstAttemptSolveRecord(r)
+    );
+    if (qualifiesSpeedrunner) {
+      base.add('speedrunner');
+    }
+  }
+  if (previousAchievements.includes('containment_commander')) {
+    const room8 = verifiedRooms[8];
+    if (room8 && isSolvedRoomRecord(room8) && isFirstAttemptSolveRecord(room8)) {
+      base.add('containment_commander');
+    }
+  }
+  return Array.from(base);
 }
 
 function isRoomUnlockedForProgress(completed: Record<number, ServerRoomCompletionRecord>, roomId: number): boolean {
@@ -1437,6 +1568,7 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly entitlements = new Map<string, SubscriptionEntitlementRecord>();
   private readonly users = new Map<string, UserServerProgress>();
   private readonly leaderboard = new Map<string, VerifiedLeaderboardEntry>();
+  private readonly claimedGuestSnapshots = new Map<string, ClaimedGuestSnapshotRecord>();
   private readonly recentTitles: string[] = [];
   private readonly validatedPool = new Map<string, ValidatedPoolScenario>();
   private readonly completedScenarios = new Map<string, string[]>();
@@ -1453,6 +1585,7 @@ export class LocalAtomicStore implements PersistenceStore {
     entitlements: string;
     users: string;
     leaderboard: string;
+    claimedGuestSnapshots: string;
     validatedPool: string;
     completedScenarios: string;
     encounteredScenarios: string;
@@ -1470,6 +1603,7 @@ export class LocalAtomicStore implements PersistenceStore {
       entitlements: path.join(config.dataDir, 'entitlements.json'),
       users: path.join(config.dataDir, 'users-progress.json'),
       leaderboard: path.join(config.dataDir, 'verified-leaderboard.json'),
+      claimedGuestSnapshots: path.join(config.dataDir, 'claimed-guest-snapshots.json'),
       validatedPool: path.join(config.dataDir, 'validated-fallback-pool.json'),
       completedScenarios: path.join(config.dataDir, 'completed-scenarios.json'),
       encounteredScenarios: path.join(config.dataDir, 'encountered-scenarios.json'),
@@ -1567,6 +1701,20 @@ export class LocalAtomicStore implements PersistenceStore {
     for (const entry of rawLb) {
       if (entry && typeof entry.uid === 'string' && entry.verified === true && entry.roomsCleared > 0) {
         this.leaderboard.set(entry.uid, entry);
+      }
+    }
+
+    const rawClaimedSnapshots = this.readJsonFile<ClaimedGuestSnapshotRecord[]>(
+      this.files.claimedGuestSnapshots,
+      []
+    );
+    for (const claim of rawClaimedSnapshots) {
+      if (
+        claim &&
+        typeof claim.snapshotId === 'string' &&
+        typeof claim.claimedByUid === 'string'
+      ) {
+        this.claimedGuestSnapshots.set(claim.snapshotId, claim);
       }
     }
 
@@ -1669,6 +1817,13 @@ export class LocalAtomicStore implements PersistenceStore {
     this.writeJsonAtomic(
       this.files.leaderboard,
       sortLeaderboard(Array.from(this.leaderboard.values())).slice(0, 200)
+    );
+  }
+
+  private persistClaimedGuestSnapshots(): void {
+    this.writeJsonAtomic(
+      this.files.claimedGuestSnapshots,
+      Array.from(this.claimedGuestSnapshots.values())
     );
   }
 
@@ -3631,6 +3786,7 @@ export class LocalAtomicStore implements PersistenceStore {
   async migrateLocalProgress(params: {
     uid: string;
     callsign?: string;
+    guestSnapshotId?: string;
     completedRooms: Record<
       string,
       {
@@ -3647,110 +3803,279 @@ export class LocalAtomicStore implements PersistenceStore {
     >;
     readIntelIds: string[];
   }) {
-    return this.runWithLock(`user:${params.uid}`, () => {
-      const profile = this.getOrCreateUser(params.uid);
-      if (profile.migratedLocalAt) {
+    const runMigration = () =>
+      this.runWithLock(`user:${params.uid}`, () => {
+        const snapshotId = params.guestSnapshotId?.trim() || undefined;
+        if (snapshotId) {
+          const existingClaim = this.claimedGuestSnapshots.get(snapshotId);
+          if (existingClaim && existingClaim.claimedByUid !== params.uid) {
+            const currentProfile = this.getOrCreateUser(params.uid);
+            return {
+              progress: normalizeHistoricalServerProgress({ ...currentProfile }),
+              importedRoomsCount: 0,
+              skippedRoomsCount: Object.keys(params.completedRooms).length,
+              alreadyMigrated: false,
+              alreadyClaimedByOtherAccount: true,
+              claimedByUid: existingClaim.claimedByUid,
+            };
+          }
+        }
+
+        const profile = this.getOrCreateUser(params.uid);
+        if (profile.migratedLocalAt) {
+          return {
+            progress: normalizeHistoricalServerProgress({ ...profile }),
+            importedRoomsCount: 0,
+            skippedRoomsCount: Object.keys(params.completedRooms).length,
+            alreadyMigrated: true,
+          };
+        }
+
+        if (!profile.callsign && params.callsign && isValidCallsign(params.callsign)) {
+          profile.callsign = params.callsign.trim();
+        }
+
+        let importedRoomsCount = 0;
+        let skippedRoomsCount = 0;
+
+        for (const [rawId, item] of Object.entries(params.completedRooms)) {
+          const roomId = Number(rawId);
+          if (!CAMPAIGN_ROOM_SPECS[roomId] || !item || typeof item !== 'object') {
+            skippedRoomsCount += 1;
+            continue;
+          }
+          if (profile.completedRooms[roomId]) {
+            skippedRoomsCount += 1;
+            continue;
+          }
+
+          const rawElapsed = item.elapsedSeconds !== undefined ? Number(item.elapsedSeconds) : 1;
+          const safeElapsed =
+            Number.isFinite(rawElapsed) && rawElapsed >= 0 && rawElapsed <= 86_400
+              ? Math.round(rawElapsed)
+              : 1;
+          const hints = Number(item.hintsUsed ?? 0);
+          const mistakes = Number(item.mistakes ?? 0);
+
+          const safeHints = Number.isFinite(hints) ? Math.min(3, Math.max(0, Math.round(hints))) : 0;
+          const safeMistakes = Number.isFinite(mistakes) ? Math.min(50, Math.max(0, Math.round(mistakes))) : 0;
+          const isUnsuccessful =
+            item.outcome === 'unsuccessful' ||
+            item.forfeited === true ||
+            (typeof item.bestScore === 'number' && item.bestScore <= 0);
+          const serverScore = isUnsuccessful
+            ? 0
+            : calculateCampaignRoomScore({
+                roomId,
+                hintsUsed: safeHints,
+                mistakes: safeMistakes,
+              });
+          const parsedEvaluated =
+            typeof item.evaluatedAttempts === 'number' && Number.isFinite(item.evaluatedAttempts)
+              ? Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, Math.max(0, Math.round(item.evaluatedAttempts)))
+              : isUnsuccessful
+              ? item.forfeited
+                ? safeMistakes
+                : MAX_CAMPAIGN_ROOM_ATTEMPTS
+              : Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, safeMistakes + 1);
+          const validCompletedAt =
+            typeof item.completedAt === 'string' && !Number.isNaN(Date.parse(item.completedAt))
+              ? new Date(item.completedAt).toISOString()
+              : new Date().toISOString();
+
+          // Migrated local rooms remain unverified so local storage edits never forge competitive leaderboard standing
+          profile.completedRooms[roomId] = {
+            roomId,
+            bestScore: serverScore,
+            bestTimeSeconds: safeElapsed,
+            hintsUsed: safeHints,
+            attempts: 1,
+            evaluatedAttempts: parsedEvaluated,
+            outcome: isUnsuccessful ? 'unsuccessful' : 'solved',
+            firstAttemptSuccess: !isUnsuccessful && parsedEvaluated === 1,
+            forfeited: item.forfeited === true,
+            completedAt: validCompletedAt,
+            verified: false,
+          };
+          importedRoomsCount += 1;
+        }
+
+        for (const intelId of params.readIntelIds) {
+          if (VALID_INTEL_IDS.has(intelId) && !profile.readIntelIds.includes(intelId)) {
+            profile.readIntelIds.push(intelId);
+          }
+        }
+
+        profile.unlockedAchievements = Array.from(
+          new Set([
+            ...profile.unlockedAchievements,
+            ...computeServerAchievements(profile.completedRooms, profile.readIntelIds),
+          ])
+        );
+        profile.migratedLocalAt = new Date().toISOString();
+        profile.updatedAt = new Date().toISOString();
+        this.persistUsers();
+
+        if (snapshotId && !this.claimedGuestSnapshots.has(snapshotId)) {
+          this.claimedGuestSnapshots.set(snapshotId, {
+            snapshotId,
+            claimedByUid: params.uid,
+            claimedAt: new Date().toISOString(),
+          });
+          this.persistClaimedGuestSnapshots();
+        }
+
+        // Only publish to leaderboard if verified server-validated rooms exist
+        this.publishUserToLeaderboardIfEligible(profile);
+
         return {
           progress: normalizeHistoricalServerProgress({ ...profile }),
-          importedRoomsCount: 0,
-          skippedRoomsCount: Object.keys(params.completedRooms).length,
-          alreadyMigrated: true,
+          importedRoomsCount,
+          skippedRoomsCount,
+          alreadyMigrated: false,
         };
+      });
+
+    return params.guestSnapshotId
+      ? this.runWithLock('guest-migration', runMigration)
+      : runMigration();
+  }
+
+  async auditCampaignIsolation(): Promise<IsolationAuditReport> {
+    const accounts: IsolationAuditAccountEntry[] = [];
+    let contaminatedAccountsCount = 0;
+    let verifiedProtectedAccountsCount = 0;
+
+    for (const profile of this.users.values()) {
+      const lbEntry = this.leaderboard.get(profile.uid) ?? null;
+      const entry = buildIsolationAuditEntry(profile, lbEntry);
+      if (entry.anomalyFlags.length > 0) {
+        contaminatedAccountsCount += 1;
+      }
+      if (entry.verifiedRoomsCount > 0) {
+        verifiedProtectedAccountsCount += 1;
+      }
+      accounts.push(entry);
+    }
+
+    accounts.sort((a, b) => a.uid.localeCompare(b.uid));
+    return {
+      generatedAt: new Date().toISOString(),
+      mode: this.mode,
+      totalAccounts: accounts.length,
+      contaminatedAccountsCount,
+      verifiedProtectedAccountsCount,
+      claimedGuestSnapshotsCount: this.claimedGuestSnapshots.size,
+      accounts,
+    };
+  }
+
+  async remediateCampaignIsolation(
+    options: {
+      dryRun?: boolean;
+      targetUids?: string[];
+      stripUnverifiedMigrations?: boolean;
+    } = {}
+  ): Promise<IsolationRemediationResult> {
+    const dryRun = options.dryRun !== false;
+    const stripUnverified = options.stripUnverifiedMigrations !== false;
+    const targetFilter =
+      Array.isArray(options.targetUids) && options.targetUids.length > 0
+        ? new Set(options.targetUids.map((u) => u.trim()).filter(Boolean))
+        : null;
+
+    return this.runWithLock('isolation-remediation', async () => {
+      const outcomes: IsolationRemediationAccountOutcome[] = [];
+      let accountsScanned = 0;
+      let accountsModified = 0;
+      let totalUnverifiedRoomsStripped = 0;
+      let totalVerifiedRoomsPreserved = 0;
+      let usersChanged = false;
+      let lbChanged = false;
+
+      const candidateUids = Array.from(this.users.keys()).sort();
+      for (const uid of candidateUids) {
+        if (targetFilter && !targetFilter.has(uid)) continue;
+        accountsScanned += 1;
+
+        await this.runWithLock(`user:${uid}`, () => {
+          const profile = this.users.get(uid);
+          if (!profile) return;
+
+          const verifiedRooms: Record<number, ServerRoomCompletionRecord> = {};
+          const verifiedRoomIds: number[] = [];
+          const unverifiedRoomIds: number[] = [];
+
+          for (const [rawId, rec] of Object.entries(profile.completedRooms ?? {})) {
+            const roomId = Number(rawId);
+            if (!Number.isInteger(roomId) || !rec || typeof rec !== 'object') continue;
+            if (rec.verified === true) {
+              verifiedRooms[roomId] = rec;
+              verifiedRoomIds.push(roomId);
+            } else {
+              unverifiedRoomIds.push(roomId);
+            }
+          }
+          verifiedRoomIds.sort((a, b) => a - b);
+          unverifiedRoomIds.sort((a, b) => a - b);
+          totalVerifiedRoomsPreserved += verifiedRoomIds.length;
+
+          const lbEntry = this.leaderboard.get(uid) ?? null;
+          const willStripRooms = stripUnverified && unverifiedRoomIds.length > 0;
+          const willClearMigratedAt = willStripRooms && profile.migratedLocalAt !== null;
+          const willRemoveSpuriousLb = Boolean(lbEntry) && verifiedRoomIds.length === 0;
+
+          if (!willStripRooms && !willRemoveSpuriousLb) {
+            return;
+          }
+
+          accountsModified += 1;
+          totalUnverifiedRoomsStripped += willStripRooms ? unverifiedRoomIds.length : 0;
+
+          outcomes.push({
+            uid,
+            callsign: profile.callsign || '',
+            strippedRoomIds: willStripRooms ? unverifiedRoomIds : [],
+            preservedVerifiedRoomIds: verifiedRoomIds,
+            clearedMigratedLocalAt: willClearMigratedAt,
+            removedUnverifiedLeaderboardEntry: willRemoveSpuriousLb,
+            preservedVerifiedLeaderboardEntry: Boolean(lbEntry) && verifiedRoomIds.length > 0,
+          });
+
+          if (!dryRun) {
+            if (willStripRooms) {
+              profile.completedRooms = verifiedRooms;
+              profile.unlockedAchievements = recomputeSafeAchievementsFromVerifiedRooms(
+                verifiedRooms,
+                profile.readIntelIds,
+                profile.unlockedAchievements
+              );
+              profile.migratedLocalAt = null;
+              profile.updatedAt = new Date().toISOString();
+              usersChanged = true;
+            }
+            if (willRemoveSpuriousLb) {
+              this.leaderboard.delete(uid);
+              lbChanged = true;
+            }
+          }
+        });
       }
 
-      if (!profile.callsign && params.callsign && isValidCallsign(params.callsign)) {
-        profile.callsign = params.callsign.trim();
+      if (!dryRun) {
+        if (usersChanged) this.persistUsers();
+        if (lbChanged) this.persistLeaderboard();
       }
-
-      let importedRoomsCount = 0;
-      let skippedRoomsCount = 0;
-
-      for (const [rawId, item] of Object.entries(params.completedRooms)) {
-        const roomId = Number(rawId);
-        if (!CAMPAIGN_ROOM_SPECS[roomId] || !item || typeof item !== 'object') {
-          skippedRoomsCount += 1;
-          continue;
-        }
-        if (profile.completedRooms[roomId]) {
-          skippedRoomsCount += 1;
-          continue;
-        }
-
-        const rawElapsed = item.elapsedSeconds !== undefined ? Number(item.elapsedSeconds) : 1;
-        const safeElapsed =
-          Number.isFinite(rawElapsed) && rawElapsed >= 0 && rawElapsed <= 86_400
-            ? Math.round(rawElapsed)
-            : 1;
-        const hints = Number(item.hintsUsed ?? 0);
-        const mistakes = Number(item.mistakes ?? 0);
-
-        const safeHints = Number.isFinite(hints) ? Math.min(3, Math.max(0, Math.round(hints))) : 0;
-        const safeMistakes = Number.isFinite(mistakes) ? Math.min(50, Math.max(0, Math.round(mistakes))) : 0;
-        const isUnsuccessful =
-          item.outcome === 'unsuccessful' ||
-          item.forfeited === true ||
-          (typeof item.bestScore === 'number' && item.bestScore <= 0);
-        const serverScore = isUnsuccessful
-          ? 0
-          : calculateCampaignRoomScore({
-              roomId,
-              hintsUsed: safeHints,
-              mistakes: safeMistakes,
-            });
-        const parsedEvaluated =
-          typeof item.evaluatedAttempts === 'number' && Number.isFinite(item.evaluatedAttempts)
-            ? Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, Math.max(0, Math.round(item.evaluatedAttempts)))
-            : isUnsuccessful
-            ? item.forfeited
-              ? safeMistakes
-              : MAX_CAMPAIGN_ROOM_ATTEMPTS
-            : Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, safeMistakes + 1);
-        const validCompletedAt =
-          typeof item.completedAt === 'string' && !Number.isNaN(Date.parse(item.completedAt))
-            ? new Date(item.completedAt).toISOString()
-            : new Date().toISOString();
-
-        // Migrated local rooms remain unverified so local storage edits never forge competitive leaderboard standing
-        profile.completedRooms[roomId] = {
-          roomId,
-          bestScore: serverScore,
-          bestTimeSeconds: safeElapsed,
-          hintsUsed: safeHints,
-          attempts: 1,
-          evaluatedAttempts: parsedEvaluated,
-          outcome: isUnsuccessful ? 'unsuccessful' : 'solved',
-          firstAttemptSuccess: !isUnsuccessful && parsedEvaluated === 1,
-          forfeited: item.forfeited === true,
-          completedAt: validCompletedAt,
-          verified: false,
-        };
-        importedRoomsCount += 1;
-      }
-
-      for (const intelId of params.readIntelIds) {
-        if (VALID_INTEL_IDS.has(intelId) && !profile.readIntelIds.includes(intelId)) {
-          profile.readIntelIds.push(intelId);
-        }
-      }
-
-      profile.unlockedAchievements = Array.from(
-        new Set([
-          ...profile.unlockedAchievements,
-          ...computeServerAchievements(profile.completedRooms, profile.readIntelIds),
-        ])
-      );
-      profile.migratedLocalAt = new Date().toISOString();
-      profile.updatedAt = new Date().toISOString();
-      this.persistUsers();
-
-      // Only publish to leaderboard if verified server-validated rooms exist
-      this.publishUserToLeaderboardIfEligible(profile);
 
       return {
-        progress: normalizeHistoricalServerProgress({ ...profile }),
-        importedRoomsCount,
-        skippedRoomsCount,
-        alreadyMigrated: false,
+        dryRun,
+        executedAt: new Date().toISOString(),
+        mode: this.mode,
+        accountsScanned,
+        accountsModified,
+        totalUnverifiedRoomsStripped,
+        totalVerifiedRoomsPreserved,
+        accounts: outcomes,
       };
     });
   }
@@ -3871,6 +4196,7 @@ export class LocalAtomicStore implements PersistenceStore {
     this.persistDynamicStats();
     this.persistUsers();
     this.persistLeaderboard();
+    this.persistClaimedGuestSnapshots();
     this.persistValidatedPool();
     this.persistCompletedScenarios();
     this.persistSavedScenarios();
@@ -5726,8 +6052,40 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     async migrateLocalProgress(params) {
       const userRef = db.collection('userCampaignProgress').doc(params.uid);
       const lbRef = db.collection('leaderboard').doc(params.uid);
+      const snapshotId = params.guestSnapshotId?.trim() || undefined;
+      const claimRef = snapshotId ? db.collection('claimedGuestSnapshots').doc(snapshotId) : null;
+
       return db.runTransaction(async (tx) => {
-        const snap = await tx.get(userRef);
+        const [snap, claimSnap] = await Promise.all([
+          tx.get(userRef),
+          claimRef ? tx.get(claimRef) : Promise.resolve(null),
+        ]);
+
+        if (claimSnap && claimSnap.exists) {
+          const claimData = claimSnap.data() as ClaimedGuestSnapshotRecord;
+          if (claimData.claimedByUid !== params.uid) {
+            const currentProfile: UserServerProgress = snap.exists
+              ? (snap.data() as UserServerProgress)
+              : {
+                  uid: params.uid,
+                  callsign: '',
+                  completedRooms: {},
+                  unlockedAchievements: [],
+                  readIntelIds: [],
+                  migratedLocalAt: null,
+                  updatedAt: new Date().toISOString(),
+                };
+            return {
+              progress: normalizeHistoricalServerProgress(currentProfile),
+              importedRoomsCount: 0,
+              skippedRoomsCount: Object.keys(params.completedRooms).length,
+              alreadyMigrated: false,
+              alreadyClaimedByOtherAccount: true,
+              claimedByUid: claimData.claimedByUid,
+            };
+          }
+        }
+
         const profile: UserServerProgress = snap.exists
           ? (snap.data() as UserServerProgress)
           : {
@@ -5818,6 +6176,13 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         profile.migratedLocalAt = new Date().toISOString();
         profile.updatedAt = new Date().toISOString();
         tx.set(userRef, profile);
+        if (claimRef && snapshotId && (!claimSnap || !claimSnap.exists)) {
+          tx.set(claimRef, {
+            snapshotId,
+            claimedByUid: params.uid,
+            claimedAt: new Date().toISOString(),
+          });
+        }
         if (isValidCallsign(profile.callsign)) {
           const summary = summarizeProgressForLeaderboard(profile);
           if (summary.verifiedRoomsCount > 0) {
@@ -5832,6 +6197,155 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           alreadyMigrated: false,
         };
       });
+    },
+    async auditCampaignIsolation() {
+      const [usersSnap, lbSnap, claimsSnap] = await Promise.all([
+        db.collection('userCampaignProgress').get(),
+        db.collection('leaderboard').get(),
+        db.collection('claimedGuestSnapshots').get(),
+      ]);
+      const lbMap = new Map<string, VerifiedLeaderboardEntry>();
+      for (const doc of lbSnap.docs) {
+        lbMap.set(doc.id, doc.data() as VerifiedLeaderboardEntry);
+      }
+
+      const accounts: IsolationAuditAccountEntry[] = [];
+      let contaminatedAccountsCount = 0;
+      let verifiedProtectedAccountsCount = 0;
+
+      for (const doc of usersSnap.docs) {
+        const profile = doc.data() as UserServerProgress;
+        const entry = buildIsolationAuditEntry(profile, lbMap.get(profile.uid) ?? null);
+        if (entry.anomalyFlags.length > 0) contaminatedAccountsCount += 1;
+        if (entry.verifiedRoomsCount > 0) verifiedProtectedAccountsCount += 1;
+        accounts.push(entry);
+      }
+
+      accounts.sort((a, b) => a.uid.localeCompare(b.uid));
+      return {
+        generatedAt: new Date().toISOString(),
+        mode: 'firestore-admin',
+        totalAccounts: accounts.length,
+        contaminatedAccountsCount,
+        verifiedProtectedAccountsCount,
+        claimedGuestSnapshotsCount: claimsSnap.size,
+        accounts,
+      };
+    },
+    async remediateCampaignIsolation(options = {}) {
+      const dryRun = options.dryRun !== false;
+      const stripUnverified = options.stripUnverifiedMigrations !== false;
+      const targetFilter =
+        Array.isArray(options.targetUids) && options.targetUids.length > 0
+          ? new Set(options.targetUids.map((u) => u.trim()).filter(Boolean))
+          : null;
+
+      const usersSnap = await db.collection('userCampaignProgress').get();
+      const outcomes: IsolationRemediationAccountOutcome[] = [];
+      let accountsScanned = 0;
+      let accountsModified = 0;
+      let totalUnverifiedRoomsStripped = 0;
+      let totalVerifiedRoomsPreserved = 0;
+
+      const candidateDocs = [...usersSnap.docs].sort((a, b) => a.id.localeCompare(b.id));
+      for (const docSnap of candidateDocs) {
+        const uid = docSnap.id;
+        if (targetFilter && !targetFilter.has(uid)) continue;
+        accountsScanned += 1;
+
+        const userRef = db.collection('userCampaignProgress').doc(uid);
+        const lbRef = db.collection('leaderboard').doc(uid);
+
+        const txOutcome = await db.runTransaction(async (tx) => {
+          const [freshUserSnap, freshLbSnap] = await Promise.all([
+            tx.get(userRef),
+            tx.get(lbRef),
+          ]);
+          if (!freshUserSnap.exists) return null;
+          const profile = freshUserSnap.data() as UserServerProgress;
+          const lbEntry = freshLbSnap.exists
+            ? (freshLbSnap.data() as VerifiedLeaderboardEntry)
+            : null;
+
+          const verifiedRooms: Record<number, ServerRoomCompletionRecord> = {};
+          const verifiedRoomIds: number[] = [];
+          const unverifiedRoomIds: number[] = [];
+
+          for (const [rawId, rec] of Object.entries(profile.completedRooms ?? {})) {
+            const roomId = Number(rawId);
+            if (!Number.isInteger(roomId) || !rec || typeof rec !== 'object') continue;
+            if (rec.verified === true) {
+              verifiedRooms[roomId] = rec;
+              verifiedRoomIds.push(roomId);
+            } else {
+              unverifiedRoomIds.push(roomId);
+            }
+          }
+          verifiedRoomIds.sort((a, b) => a - b);
+          unverifiedRoomIds.sort((a, b) => a - b);
+
+          const willStripRooms = stripUnverified && unverifiedRoomIds.length > 0;
+          const willClearMigratedAt = willStripRooms && profile.migratedLocalAt !== null;
+          const willRemoveSpuriousLb = Boolean(lbEntry) && verifiedRoomIds.length === 0;
+
+          if (!dryRun) {
+            if (willStripRooms) {
+              tx.set(userRef, {
+                ...profile,
+                completedRooms: verifiedRooms,
+                unlockedAchievements: recomputeSafeAchievementsFromVerifiedRooms(
+                  verifiedRooms,
+                  profile.readIntelIds ?? [],
+                  profile.unlockedAchievements ?? []
+                ),
+                migratedLocalAt: null,
+                updatedAt: new Date().toISOString(),
+              });
+            }
+            if (willRemoveSpuriousLb) {
+              tx.delete(lbRef);
+            }
+          }
+
+          return {
+            verifiedCount: verifiedRoomIds.length,
+            unverifiedStrippedCount: willStripRooms ? unverifiedRoomIds.length : 0,
+            modified: willStripRooms || willRemoveSpuriousLb,
+            outcome:
+              willStripRooms || willRemoveSpuriousLb
+                ? {
+                    uid,
+                    callsign: profile.callsign || '',
+                    strippedRoomIds: willStripRooms ? unverifiedRoomIds : [],
+                    preservedVerifiedRoomIds: verifiedRoomIds,
+                    clearedMigratedLocalAt: willClearMigratedAt,
+                    removedUnverifiedLeaderboardEntry: willRemoveSpuriousLb,
+                    preservedVerifiedLeaderboardEntry: Boolean(lbEntry) && verifiedRoomIds.length > 0,
+                  }
+                : null,
+          };
+        });
+
+        if (txOutcome) {
+          totalVerifiedRoomsPreserved += txOutcome.verifiedCount;
+          if (txOutcome.modified && txOutcome.outcome) {
+            accountsModified += 1;
+            totalUnverifiedRoomsStripped += txOutcome.unverifiedStrippedCount;
+            outcomes.push(txOutcome.outcome);
+          }
+        }
+      }
+
+      return {
+        dryRun,
+        executedAt: new Date().toISOString(),
+        mode: 'firestore-admin',
+        accountsScanned,
+        accountsModified,
+        totalUnverifiedRoomsStripped,
+        totalVerifiedRoomsPreserved,
+        accounts: outcomes,
+      };
     },
     async updateCallsignAndPublish(uid, callsign) {
       const userRef = db.collection('userCampaignProgress').doc(uid);

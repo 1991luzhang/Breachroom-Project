@@ -384,6 +384,30 @@
         }
       },
       "required": ["uid", "threadId", "role", "text", "mode", "createdAt"]
+    },
+    "ClaimedGuestSnapshot": {
+      "title": "ClaimedGuestSnapshot",
+      "description": "Server-only record binding an imported browser guest snapshot ID to the first authenticated UID that claimed it.",
+      "type": "object",
+      "properties": {
+        "snapshotId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "claimedByUid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "claimedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["snapshotId", "claimedByUid", "claimedAt"]
     }
   },
   "firestore": {
@@ -450,6 +474,10 @@
     "/entitlements/{userId}": {
       "schema": { "$ref": "#/entities/SubscriptionEntitlement" },
       "description": "Owner-readable, server-only writable subscription entitlement records."
+    },
+    "/claimedGuestSnapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/ClaimedGuestSnapshot" },
+      "description": "Server-only guest progress snapshot claim ledger preventing duplicate imports across multiple accounts."
     }
   }
 }

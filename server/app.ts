@@ -46,6 +46,15 @@ import {
   summarizePoolByDifficultyAndDomain,
   ValidatedPoolManager,
 } from './fallbackPool';
+import {
+  createFeedbackMailer,
+  FEEDBACK_RECIPIENT_EMAIL,
+  FeedbackDuplicateGuard,
+  type FeedbackMailer,
+  FeedbackValidationError,
+  redactSensitiveTokens,
+  validateAndSanitizeFeedbackPayload,
+} from './feedback';
 import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logger';
 import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
 import {
@@ -312,6 +321,7 @@ export interface AppDependencies {
   tokenVerifier?: TokenVerifier;
   logger?: StructuredLogger;
   metrics?: MetricsRegistry;
+  feedbackMailer?: FeedbackMailer;
   enableFrontendMiddleware?: boolean;
 }
 
@@ -320,6 +330,8 @@ export async function createApp(deps: AppDependencies = {}) {
   const logger = deps.logger ?? new StructuredLogger();
   const metrics = deps.metrics ?? new MetricsRegistry();
   const store = deps.store ?? new LocalAtomicStore(config);
+  const feedbackMailer = deps.feedbackMailer ?? createFeedbackMailer(config);
+  const feedbackDuplicateGuard = new FeedbackDuplicateGuard();
   const budgetGuard: GlobalBudgetGuard = {
     reserveAttempt: (reserveTokens) =>
       store.reserveGlobalGeminiAttemptBudget(
@@ -411,6 +423,114 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
+  // Public feedback capability status (exposes zero credentials or provider internals)
+  app.get('/api/feedback/status', (_req, res) => {
+    res.json({
+      directDeliveryEnabled: feedbackMailer.isConfigured(),
+      contactEmail: FEEDBACK_RECIPIENT_EMAIL,
+    });
+  });
+
+  // Global Bug Report & Feature Request delivery endpoint (available to guests & signed-in users, never uses Gemini quotas)
+  app.post(
+    '/api/feedback',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(
+        `feedback:${actor.subjectKey}`,
+        config.rateLimitFeedbackPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({
+          delivered: false,
+          error: 'Too many feedback submissions. Please wait a minute before trying again.',
+          retryAfterSeconds: rl.retryAfterSeconds,
+        });
+        return;
+      }
+
+      let validated: ReturnType<typeof validateAndSanitizeFeedbackPayload>;
+      try {
+        validated = validateAndSanitizeFeedbackPayload(req.body, {
+          minDwellMs: config.feedbackMinDwellMs,
+        });
+      } catch (err) {
+        if (err instanceof FeedbackValidationError) {
+          logger.warn('feedback_validation_rejected', {
+            actorType: actor.ownerType,
+            reason: err.message,
+          });
+          res.status(err.status).json({
+            delivered: false,
+            error: err.message,
+          });
+          return;
+        }
+        throw err;
+      }
+
+      if (feedbackDuplicateGuard.isDuplicate(actor.subjectKey, validated.fingerprint)) {
+        res.status(429).json({
+          delivered: false,
+          error: 'An identical feedback submission was already received recently.',
+          retryAfterSeconds: 60,
+        });
+        return;
+      }
+
+      if (!feedbackMailer.isConfigured()) {
+        res.status(503).json({
+          delivered: false,
+          fallbackMode: 'mailto',
+          error:
+            'Direct email delivery is not configured on this server. Use the pre-filled email option below to send your feedback.',
+        });
+        return;
+      }
+
+      try {
+        const delivery = await feedbackMailer.send({
+          to: FEEDBACK_RECIPIENT_EMAIL,
+          subject: validated.subject,
+          text: validated.text,
+          ...(validated.replyTo ? { replyTo: validated.replyTo } : {}),
+        });
+        feedbackDuplicateGuard.record(actor.subjectKey, validated.fingerprint);
+        logger.info('feedback_delivered', {
+          kind: validated.payload.kind,
+          actorType: actor.ownerType,
+          provider: delivery.provider,
+          messageId: delivery.messageId,
+        });
+        res.json({
+          ok: true,
+          delivered: true,
+          messageId: delivery.messageId,
+          subject: validated.subject,
+        });
+      } catch (err) {
+        logger.error('feedback_delivery_failed', {
+          kind: validated.payload.kind,
+          actorType: actor.ownerType,
+          error:
+            err instanceof Error
+              ? redactSensitiveTokens(err.message)
+              : 'Email provider rejected request',
+        });
+        res.status(502).json({
+          delivered: false,
+          fallbackMode: 'mailto',
+          error:
+            'Unable to deliver your feedback directly right now. You can retry or send it with your email app below.',
+        });
+      }
+    })
+  );
+
   const authorizeOperator = async (req: Request, res: Response): Promise<boolean> => {
     const bearerHeader = req.header('authorization');
     const bearerToken = bearerHeader?.match(/^Bearer\s+(\S+)$/i)?.[1]?.trim() || '';
@@ -461,6 +581,11 @@ export async function createApp(deps: AppDependencies = {}) {
         metrics: metrics.snapshot(),
         modelHealth: gemini.getModelHealthSnapshot?.() ?? {},
         poolManager: poolManager.getStatus(),
+        feedbackDelivery: {
+          configured: feedbackMailer.isConfigured(),
+          provider:
+            feedbackMailer.providerName ?? (feedbackMailer.isConfigured() ? 'custom' : 'none'),
+        },
         globalGeminiUsage,
       });
     })
@@ -516,6 +641,60 @@ export async function createApp(deps: AppDependencies = {}) {
         result,
         status: poolManager.getStatus(),
       });
+    })
+  );
+
+  // Operator-only campaign account isolation audit (non-destructive)
+  app.get(
+    '/api/admin/isolation/audit',
+    asyncHandler(async (req, res) => {
+      if (!(await authorizeOperator(req, res))) return;
+      const report = await store.auditCampaignIsolation();
+      res.json(report);
+    })
+  );
+
+  // Operator-only remediation of contaminated unverified guest migrations (preserves all verified rooms and leaderboard entries)
+  app.post(
+    '/api/admin/isolation/remediate',
+    asyncHandler(async (req, res) => {
+      if (!(await authorizeOperator(req, res))) return;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+
+      if (body.dryRun !== undefined && typeof body.dryRun !== 'boolean') {
+        res.status(400).json({ error: 'dryRun must be a boolean.' });
+        return;
+      }
+      if (
+        body.stripUnverifiedMigrations !== undefined &&
+        typeof body.stripUnverifiedMigrations !== 'boolean'
+      ) {
+        res.status(400).json({ error: 'stripUnverifiedMigrations must be a boolean.' });
+        return;
+      }
+      let targetUids: string[] | undefined;
+      if (body.targetUids !== undefined) {
+        if (!Array.isArray(body.targetUids) || body.targetUids.length > 500) {
+          res.status(400).json({ error: 'targetUids must be an array of at most 500 user IDs.' });
+          return;
+        }
+        targetUids = [];
+        for (const item of body.targetUids) {
+          if (typeof item !== 'string' || !/^[a-zA-Z0-9_-]{4,128}$/.test(item.trim())) {
+            res.status(400).json({ error: 'targetUids contains an invalid Firebase UID.' });
+            return;
+          }
+          targetUids.push(item.trim());
+        }
+      }
+
+      const result = await store.remediateCampaignIsolation({
+        dryRun: body.dryRun !== undefined ? body.dryRun : true,
+        targetUids,
+        stripUnverifiedMigrations:
+          body.stripUnverifiedMigrations !== undefined ? body.stripUnverifiedMigrations : true,
+      });
+      res.json(result);
     })
   );
 
@@ -682,6 +861,15 @@ export async function createApp(deps: AppDependencies = {}) {
       .filter((id): id is string => typeof id === 'string' && VALID_INTEL_IDS.has(id))
       .slice(0, 20);
 
+    let guestSnapshotId: string | undefined;
+    if (body.guestSnapshotId !== undefined && body.guestSnapshotId !== null && body.guestSnapshotId !== '') {
+      if (typeof body.guestSnapshotId !== 'string' || !/^[a-zA-Z0-9_-]{4,64}$/.test(body.guestSnapshotId.trim())) {
+        res.status(400).json({ error: 'Invalid guestSnapshotId format.' });
+        return;
+      }
+      guestSnapshotId = body.guestSnapshotId.trim();
+    }
+
     const callsign = typeof body.callsign === 'string' && isValidCallsign(body.callsign)
       ? body.callsign.trim()
       : undefined;
@@ -689,9 +877,18 @@ export async function createApp(deps: AppDependencies = {}) {
     const result = await store.migrateLocalProgress({
       uid,
       callsign,
+      guestSnapshotId,
       completedRooms: sanitizedRooms,
       readIntelIds,
     });
+
+    if (result.alreadyClaimedByOtherAccount) {
+      res.status(409).json({
+        error: 'This guest progress snapshot has already been imported into another account.',
+        errorCode: 'guest_snapshot_already_claimed',
+      });
+      return;
+    }
 
     res.json(result);
     })

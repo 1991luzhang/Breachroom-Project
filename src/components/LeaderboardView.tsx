@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, LogIn, RefreshCw, ShieldCheck, Trophy, Upload } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { LeaderboardEntry, PlayerProgress } from '../types/game';
@@ -27,9 +27,12 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [callsignInput, setCallsignInput] = useState(progress.callsign);
 
+  const authEpochRef = useRef(0);
+  const fetchAbortRef = useRef<AbortController | null>(null);
+
   useEffect(() => {
     setCallsignInput(progress.callsign);
-  }, [progress.callsign]);
+  }, [progress.callsign, user?.uid]);
 
   const verifiedRooms: PlayerProgress['completedRooms'] = {};
   let unrankedRoomsCount = 0;
@@ -45,24 +48,43 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
     completedRooms: verifiedRooms,
   });
 
-  const loadEntries = async () => {
+  const loadEntries = useCallback(async () => {
+    fetchAbortRef.current?.abort();
+    const controller = new AbortController();
+    fetchAbortRef.current = controller;
+    const epoch = authEpochRef.current;
+
     setLoading(true);
     setError(null);
     try {
       const token = user ? await getFreshToken() : null;
-      const overview = await fetchLeaderboardOverview(token);
+      if (controller.signal.aborted || authEpochRef.current !== epoch) return;
+      const overview = await fetchLeaderboardOverview(token, controller.signal);
+      if (controller.signal.aborted || authEpochRef.current !== epoch) return;
       setEntries(overview.entries);
       setUserRank(overview.userRank);
     } catch (err) {
+      if (controller.signal.aborted || authEpochRef.current !== epoch) return;
       setError(err instanceof Error ? err.message : 'Unable to fetch leaderboard.');
     } finally {
-      setLoading(false);
+      if (!controller.signal.aborted && authEpochRef.current === epoch) {
+        setLoading(false);
+      }
     }
-  };
+  }, [getFreshToken, user]);
 
   useEffect(() => {
+    authEpochRef.current += 1;
+    fetchAbortRef.current?.abort();
+    setUserRank(null);
+    setStatusMessage(null);
+    setError(null);
+    setSubmitting(false);
     void loadEntries();
-  }, [user?.uid]);
+    return () => {
+      fetchAbortRef.current?.abort();
+    };
+  }, [user?.uid, loadEntries]);
 
   const handleSubmitRun = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -78,6 +100,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
       return;
     }
 
+    const epochAtSubmit = authEpochRef.current;
     soundFX.click();
     onUpdateCallsign(trimmed);
     setSubmitting(true);
@@ -86,10 +109,12 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
 
     try {
       const token = await getFreshToken();
+      if (authEpochRef.current !== epochAtSubmit) return;
       if (!token) {
         throw new Error('Sign in session expired. Please sign in again.');
       }
       const result = await publishCallsignToLeaderboard(trimmed, token);
+      if (authEpochRef.current !== epochAtSubmit) return;
       setEntries(result.entries);
       setUserRank(result.rank);
       setStatusMessage(
@@ -99,10 +124,13 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
       );
       soundFX.achievement();
     } catch (err) {
+      if (authEpochRef.current !== epochAtSubmit) return;
       soundFX.error();
       setError(err instanceof Error ? err.message : 'Failed to publish verified callsign.');
     } finally {
-      setSubmitting(false);
+      if (authEpochRef.current === epochAtSubmit) {
+        setSubmitting(false);
+      }
     }
   };
 

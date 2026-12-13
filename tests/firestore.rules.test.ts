@@ -32,10 +32,12 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('match /dynamicChallengeAttempts/{attemptId}');
     expect(rulesContent).toContain('match /tutorThreads/{threadId}');
     expect(rulesContent).toContain('match /messages/{messageId}');
+    expect(rulesContent).toContain('match /claimedGuestSnapshots/{snapshotId}');
     expect(collectionPaths).toEqual(
       expect.arrayContaining([
         '/users/{userId}/tutorThreads/{threadId}',
         '/users/{userId}/tutorThreads/{threadId}/messages/{messageId}',
+        '/claimedGuestSnapshots/{snapshotId}',
       ])
     );
   });
@@ -50,6 +52,7 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toMatch(/match \/savedScenarios\/\{challengeId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/userSavedChallenges\/\{entryId\}\s*\{\s*allow read, write: if false;\s*\}/);
     expect(rulesContent).toMatch(/match \/dynamicChallengeAttempts\/\{attemptId\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toMatch(/match \/claimedGuestSnapshots\/\{snapshotId\}\s*\{\s*allow read, write: if false;\s*\}/);
   });
 
   it('blocks client writes to leaderboard and entitlements, and keeps room completions and tutor messages immutable', () => {

@@ -116,6 +116,9 @@ export function AskGeminiPanel({
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const getFreshTokenRef = useRef(getFreshToken);
   getFreshTokenRef.current = getFreshToken;
+  const activeScopeKey = `${scopeUid ?? 'guest'}::${threadKey}`;
+  const activeScopeKeyRef = useRef(activeScopeKey);
+  activeScopeKeyRef.current = activeScopeKey;
 
   // Manage smooth enter/exit transitions for drawer presentation
   useEffect(() => {
@@ -289,6 +292,10 @@ export function AskGeminiPanel({
     setStreaming(true);
     setStreamingText('');
 
+    const scopeAtStart = activeScopeKey;
+    const opScopeUid = scopeUid;
+    const opThreadKey = threadKey;
+    const opUser = user;
     const controller = new AbortController();
     activeAbortRef.current = controller;
 
@@ -303,6 +310,7 @@ export function AskGeminiPanel({
 
     try {
       const token = await getFreshTokenRef.current();
+      if (controller.signal.aborted || activeScopeKeyRef.current !== scopeAtStart) return;
       const result = await streamTutorQuestion(
         {
           challengeType,
@@ -324,12 +332,14 @@ export function AskGeminiPanel({
           signal: controller.signal,
           callbacks: {
             onMeta: (meta) => {
+              if (activeScopeKeyRef.current !== scopeAtStart) return;
               if (meta.quota) {
                 setLocalQuota(meta.quota);
                 onQuotaUpdate?.(meta.quota);
               }
             },
             onDelta: (delta) => {
+              if (activeScopeKeyRef.current !== scopeAtStart) return;
               receivedAnyDelta = true;
               accumulated += delta;
               setStreamingText(accumulated);
@@ -337,6 +347,8 @@ export function AskGeminiPanel({
           },
         }
       );
+
+      if (activeScopeKeyRef.current !== scopeAtStart) return;
 
       if (result.quota) {
         setLocalQuota(result.quota);
@@ -364,15 +376,15 @@ export function AskGeminiPanel({
 
       const nextMessages = [...messages, userMsg, assistantMsg];
       setMessages(nextMessages);
-      saveLocalTutorThread(threadKey, nextMessages, scopeUid);
+      saveLocalTutorThread(opThreadKey, nextMessages, opScopeUid);
 
       if (evidenceSnapshot) {
         onClearSelectedEvidence?.();
       }
 
-      if (user && user.emailVerified) {
-        void saveTutorTurnToFirestore(user, {
-          threadKey,
+      if (opUser && opUser.emailVerified) {
+        void saveTutorTurnToFirestore(opUser, {
+          threadKey: opThreadKey,
           challengeType,
           challengeTitle,
           domain,
@@ -382,6 +394,7 @@ export function AskGeminiPanel({
         }).catch(() => {});
       }
     } catch (err) {
+      if (activeScopeKeyRef.current !== scopeAtStart) return;
       const isAbort =
         controller.signal.aborted ||
         (err instanceof DOMException && err.name === 'AbortError') ||
@@ -408,7 +421,7 @@ export function AskGeminiPanel({
           };
           const nextMessages = [...messages, userMsg, partialAssistant];
           setMessages(nextMessages);
-          saveLocalTutorThread(threadKey, nextMessages, scopeUid);
+          saveLocalTutorThread(opThreadKey, nextMessages, opScopeUid);
         } else {
           // Stopped before any token arrived: restore question draft cleanly
           setInput(trimmed);
@@ -435,7 +448,7 @@ export function AskGeminiPanel({
           };
           const nextMessages = [...messages, userMsg, partialAssistant];
           setMessages(nextMessages);
-          saveLocalTutorThread(threadKey, nextMessages, scopeUid);
+          saveLocalTutorThread(opThreadKey, nextMessages, opScopeUid);
         } else {
           // Pre-stream failure: restore draft input so the user never loses their prompt
           setInput(trimmed);
@@ -458,8 +471,10 @@ export function AskGeminiPanel({
       if (activeAbortRef.current === controller) {
         activeAbortRef.current = null;
       }
-      setStreaming(false);
-      setStreamingText('');
+      if (activeScopeKeyRef.current === scopeAtStart) {
+        setStreaming(false);
+        setStreamingText('');
+      }
     }
   };
 
@@ -470,22 +485,28 @@ export function AskGeminiPanel({
 
   const handleConfirmClear = async () => {
     if (streaming || clearing) return;
+    const scopeAtStart = activeScopeKey;
+    const opScopeUid = scopeUid;
+    const opThreadKey = threadKey;
+    const opUser = user;
     soundFX.click();
     setClearing(true);
     setConfirmClear(false);
     setMessages([]);
     setError(null);
     setLastSubmittedQuestion(null);
-    saveLocalTutorThread(threadKey, [], scopeUid);
+    saveLocalTutorThread(opThreadKey, [], opScopeUid);
 
-    if (user && user.emailVerified) {
+    if (opUser && opUser.emailVerified) {
       try {
-        await clearTutorThreadInFirestore(user, threadKey);
+        await clearTutorThreadInFirestore(opUser, opThreadKey);
       } catch {
         // Ignore remote clear errors cleanly
       }
     }
-    setClearing(false);
+    if (activeScopeKeyRef.current === scopeAtStart) {
+      setClearing(false);
+    }
   };
 
   const handleCopyMessage = async (msgId: string, text: string) => {

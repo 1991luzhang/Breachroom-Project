@@ -1,25 +1,31 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
+  Loader2,
   LogIn,
   LogOut,
   Shield,
   Sparkles,
+  Upload,
   UserCheck,
 } from 'lucide-react';
+import type { FeedbackKind } from '../shared/feedback';
 import { AuthModal } from './components/AuthModal';
 import { CampaignModeView, type CampaignSubView } from './components/CampaignModeView';
 import {
   DynamicChallengeWorkspace,
   INITIAL_DYNAMIC_DRAFT,
 } from './components/DynamicChallengeWorkspace';
+import { FeedbackModal } from './components/FeedbackModal';
+import { GlobalFooter } from './components/GlobalFooter';
 import {
   type RoomCompletionCallbackPayload,
   RoomWorkspace,
 } from './components/RoomWorkspace';
 import { useAuth } from './contexts/AuthContext';
+import type { FeedbackContextInfo } from './utils/feedback';
 import { ROOMS } from './data/levels';
 import type {
   Difficulty,
@@ -30,35 +36,68 @@ import type {
 } from './types/game';
 import {
   achievementIdsToTitles,
-  mergeCompletedRoomsMap,
   reconcilePlayerAchievements,
 } from './utils/achievements';
 import {
+  EMPTY_DYNAMIC_STATS,
   fetchDynamicStats,
   loadLocalDynamicStats,
 } from './utils/dynamicChallenges';
 import {
-  loadUserProgressFromFirestore,
   syncCampaignSummaryToFirestore,
   syncRoomCompletionToFirestore,
   syncUserProfileToFirestore,
 } from './utils/firestoreSync';
 import { soundFX } from './utils/sound';
 import {
+  CampaignApiError,
+  createEmptyProgress,
   fetchAccountProgress,
+  getPendingGuestMigrationCandidate,
+  getStorageScope,
+  type GuestMigrationCandidate,
   loadProgress,
+  markGuestSnapshotClaimed,
+  markGuestSnapshotDismissed,
   markServerIntelRead,
   migrateLocalProgressToServer,
   saveProgress,
+  type ServerProgressDTO,
 } from './utils/storage';
 
 type AppView = 'home' | 'campaign' | 'dynamic';
 
+interface ScopedProgressState {
+  scope: string;
+  data: PlayerProgress;
+}
+
+function buildAuthoritativeProgress(
+  serverProgress: ServerProgressDTO,
+  preservedMuted: boolean
+): PlayerProgress {
+  return reconcilePlayerAchievements({
+    playerId: createEmptyProgress(serverProgress.uid).playerId,
+    callsign: serverProgress.callsign || '',
+    completedRooms: { ...serverProgress.completedRooms },
+    unlockedAchievements: [...serverProgress.unlockedAchievements],
+    readIntelIds: [...serverProgress.readIntelIds],
+    muted: preservedMuted,
+  }).updated;
+}
+
 export default function App() {
   const { authReady, user, getFreshToken, signOutUser } = useAuth();
-  const [progress, setProgress] = useState<PlayerProgress>(
-    () => reconcilePlayerAchievements(loadProgress()).updated
-  );
+  const activeScope = getStorageScope(user?.uid ?? null);
+  const activeScopeRef = useRef(activeScope);
+  activeScopeRef.current = activeScope;
+
+  const [progressState, setProgressState] = useState<ScopedProgressState>(() => ({
+    scope: 'guest',
+    data: reconcilePlayerAchievements(loadProgress(null)).updated,
+  }));
+  const progress = progressState.data;
+
   const [activeView, setActiveView] = useState<AppView>('home');
   const [campaignSubView, setCampaignSubView] = useState<CampaignSubView>('rooms');
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
@@ -67,174 +106,271 @@ export default function App() {
   const [totalRankedPlayers, setTotalRankedPlayers] = useState<number>(0);
   const [dynamicDraft, setDynamicDraft] = useState<DynamicSessionDraft>(INITIAL_DYNAMIC_DRAFT);
   const [dynamicStats, setDynamicStats] = useState<DynamicChallengeStats>(() =>
-    loadLocalDynamicStats()
+    loadLocalDynamicStats(null)
   );
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
+  const [initializingAccount, setInitializingAccount] = useState(false);
   const [migrationError, setMigrationError] = useState<string | null>(null);
   const [migrationNotice, setMigrationNotice] = useState<string | null>(null);
+  const [pendingGuestMigration, setPendingGuestMigration] =
+    useState<GuestMigrationCandidate | null>(null);
+  const [migratingGuest, setMigratingGuest] = useState(false);
+
+  const authEpochRef = useRef(0);
+  const lastScopeRef = useRef<string>('guest');
+  const syncAbortRef = useRef<AbortController | null>(null);
+  const getFreshTokenRef = useRef(getFreshToken);
+  getFreshTokenRef.current = getFreshToken;
+
+  const updateScopedProgress = (
+    targetScope: string,
+    updater: (prev: PlayerProgress) => PlayerProgress
+  ) => {
+    setProgressState((prev) => {
+      if (prev.scope !== targetScope || activeScopeRef.current !== targetScope) {
+        return prev;
+      }
+      return {
+        scope: targetScope,
+        data: updater(prev.data),
+      };
+    });
+  };
 
   useEffect(() => {
     soundFX.setMuted(progress.muted);
-    saveProgress(progress);
-  }, [progress]);
+    if (!authReady) return;
+    // CRITICAL: only persist when the in-memory progressState matches the current account scope
+    if (progressState.scope !== activeScope) return;
+    if (user && initializingAccount) return;
+    saveProgress(progressState.data, user?.uid ?? null);
+  }, [authReady, activeScope, progressState, user, initializingAccount]);
 
+  // Synchronize account transitions cleanly: abort pending calls, clear previous user state,
+  // load strictly the newly active account's server data, and never auto-merge guest progress.
   useEffect(() => {
     if (!authReady) return;
-    let cancelled = false;
-    const loadDynStats = async () => {
-      try {
-        const token = user ? await getFreshToken() : null;
-        const serverStats = await fetchDynamicStats(token);
-        if (!cancelled) {
-          setDynamicStats(serverStats);
-        }
-      } catch {
-        if (!cancelled) {
-          setDynamicStats(loadLocalDynamicStats());
-        }
-      }
-    };
-    void loadDynStats();
-    return () => {
-      cancelled = true;
-    };
-  }, [authReady, user?.uid, getFreshToken]);
 
-  // Synchronize signed-in account progress & safely migrate local/Firestore progress once
-  useEffect(() => {
-    if (!authReady || !user) {
+    syncAbortRef.current?.abort();
+    const controller = new AbortController();
+    syncAbortRef.current = controller;
+    const epoch = ++authEpochRef.current;
+    const targetUid = user?.uid ?? null;
+    const targetScope = getStorageScope(targetUid);
+    const scopeChanged = lastScopeRef.current !== targetScope;
+    lastScopeRef.current = targetScope;
+
+    if (scopeChanged) {
+      // Immediately clear previous account's UI & transient workspace state
+      setActiveRoomId(null);
+      setDynamicDraft(INITIAL_DYNAMIC_DRAFT);
       setGlobalRank(null);
-      return;
+      setTotalRankedPlayers(0);
+      setMigrationError(null);
+      setMigrationNotice(null);
+      setPendingGuestMigration(null);
+      setMigratingGuest(false);
     }
 
-    let cancelled = false;
+    if (!user || !targetUid) {
+      setInitializingAccount(false);
+      if (scopeChanged) {
+        setProgressState({
+          scope: 'guest',
+          data: reconcilePlayerAchievements(loadProgress(null)).updated,
+        });
+        setDynamicStats(loadLocalDynamicStats(null));
+      }
+
+      void fetchDynamicStats(null, controller.signal)
+        .then((guestServerStats) => {
+          if (!controller.signal.aborted && authEpochRef.current === epoch) {
+            setDynamicStats(guestServerStats);
+          }
+        })
+        .catch(() => {
+          if (!controller.signal.aborted && authEpochRef.current === epoch && scopeChanged) {
+            setDynamicStats(loadLocalDynamicStats(null));
+          }
+        });
+
+      return () => {
+        controller.abort();
+      };
+    }
+
+    const cachedOwn = loadProgress(targetUid);
+    setInitializingAccount(true);
+    setProgressState({
+      scope: targetScope,
+      data: {
+        ...createEmptyProgress(targetUid),
+        muted: cachedOwn.muted,
+      },
+    });
+    setDynamicStats(EMPTY_DYNAMIC_STATS);
+
     const syncAccount = async () => {
       try {
-        setMigrationError(null);
-        const token = await getFreshToken();
-        if (!token || cancelled) return;
+        const token = await getFreshTokenRef.current();
+        if (controller.signal.aborted || authEpochRef.current !== epoch) return;
+        if (!token) {
+          throw new Error('Authentication session unavailable.');
+        }
 
-        const [accountSnapshot, firestoreSnapshot] = await Promise.all([
-          fetchAccountProgress(token),
-          loadUserProgressFromFirestore(user).catch(() => null),
+        const [accountResult, dynStatsResult] = await Promise.allSettled([
+          fetchAccountProgress(token, controller.signal),
+          fetchDynamicStats(token, controller.signal),
         ]);
-        if (cancelled) return;
+        if (controller.signal.aborted || authEpochRef.current !== epoch) return;
 
+        if (dynStatsResult.status === 'fulfilled') {
+          setDynamicStats(dynStatsResult.value);
+        } else {
+          setDynamicStats(loadLocalDynamicStats(targetUid));
+        }
+
+        if (accountResult.status !== 'fulfilled') {
+          throw accountResult.reason;
+        }
+
+        const accountSnapshot = accountResult.value;
         const { progress: serverProgress } = accountSnapshot;
+        if (serverProgress.uid !== targetUid) {
+          throw new Error('Account identity mismatch.');
+        }
+
         setGlobalRank(accountSnapshot.leaderboardRank);
         setTotalRankedPlayers(accountSnapshot.totalRankedPlayers);
 
-        const localSnapshot = loadProgress();
-        const combinedRooms = mergeCompletedRoomsMap(
-          localSnapshot.completedRooms,
-          firestoreSnapshot?.completedRooms,
-          serverProgress.completedRooms
-        );
-        const combinedIntel = Array.from(
-          new Set([
-            ...localSnapshot.readIntelIds,
-            ...(firestoreSnapshot?.readIntelIds ?? []),
-            ...serverProgress.readIntelIds,
-          ])
-        );
-        const combinedCallsign =
-          serverProgress.callsign || firestoreSnapshot?.callsign || localSnapshot.callsign;
+        const authoritative = buildAuthoritativeProgress(serverProgress, cachedOwn.muted);
+        setProgressState({
+          scope: targetScope,
+          data: authoritative,
+        });
+        saveProgress(authoritative, targetUid);
 
-        let authoritative = serverProgress;
-        const hasMigrationCandidates =
-          Object.keys(combinedRooms).length > 0 || combinedIntel.length > 0;
-        if (hasMigrationCandidates && !serverProgress.migratedLocalAt) {
-          const migrated = await migrateLocalProgressToServer(
-            {
-              ...localSnapshot,
-              callsign: combinedCallsign,
-              completedRooms: combinedRooms,
-              readIntelIds: combinedIntel,
-            },
-            token
-          );
-          if (cancelled) return;
-          authoritative = migrated.progress;
-          if (migrated.importedRoomsCount > 0) {
-            setMigrationNotice(
-              `Synced ${migrated.importedRoomsCount} local room record${
-                migrated.importedRoomsCount > 1 ? 's' : ''
-              } to your account.`
+        const candidate = getPendingGuestMigrationCandidate(
+          targetUid,
+          Boolean(serverProgress.migratedLocalAt)
+        );
+        if (candidate) {
+          setPendingGuestMigration(candidate);
+        }
+
+        // Mirror verified server progress downward to Firestore client documents
+        if (user.emailVerified) {
+          await syncUserProfileToFirestore(user, authoritative.callsign).catch(() => {});
+          if (controller.signal.aborted || authEpochRef.current !== epoch) return;
+          await syncCampaignSummaryToFirestore(user, {
+            readIntelIds: authoritative.readIntelIds,
+            unlockedAchievements: authoritative.unlockedAchievements,
+            muted: authoritative.muted,
+          }).catch(() => {});
+          for (const rec of Object.values(authoritative.completedRooms)) {
+            if (controller.signal.aborted || authEpochRef.current !== epoch) return;
+            if (rec.verified === true) {
+              await syncRoomCompletionToFirestore(user, rec).catch(() => {});
+            }
+          }
+        }
+      } catch (err) {
+        if (!controller.signal.aborted && authEpochRef.current === epoch) {
+          const isAbort =
+            (err instanceof DOMException && err.name === 'AbortError') ||
+            (err instanceof Error && err.name === 'AbortError');
+          if (!isAbort) {
+            setMigrationError(
+              'Unable to load your account progress from the server right now. Check your connection and try again.'
             );
           }
         }
-
-        const reconciled = reconcilePlayerAchievements({
-          playerId: localSnapshot.playerId,
-          callsign: authoritative.callsign || combinedCallsign,
-          completedRooms: mergeCompletedRoomsMap(
-            localSnapshot.completedRooms,
-            firestoreSnapshot?.completedRooms,
-            authoritative.completedRooms
-          ),
-          unlockedAchievements: Array.from(
-            new Set([
-              ...localSnapshot.unlockedAchievements,
-              ...(firestoreSnapshot?.unlockedAchievements ?? []),
-              ...authoritative.unlockedAchievements,
-            ])
-          ),
-          readIntelIds: Array.from(
-            new Set([...combinedIntel, ...authoritative.readIntelIds])
-          ),
-          muted: firestoreSnapshot?.muted ?? localSnapshot.muted,
-        }).updated;
-
-        if (cancelled) return;
-        await syncUserProfileToFirestore(user, reconciled.callsign).catch(() => {});
-        if (cancelled) return;
-        await syncCampaignSummaryToFirestore(user, {
-          readIntelIds: reconciled.readIntelIds,
-          unlockedAchievements: reconciled.unlockedAchievements,
-          muted: reconciled.muted,
-        }).catch(() => {});
-
-        for (const rec of Object.values(reconciled.completedRooms)) {
-          if (cancelled) return;
-          if (rec.verified === true) {
-            await syncRoomCompletionToFirestore(user, rec).catch(() => {});
-          }
-        }
-
-        if (!cancelled) {
-          setProgress((prev) => ({
-            ...prev,
-            callsign: reconciled.callsign || prev.callsign,
-            completedRooms: mergeCompletedRoomsMap(prev.completedRooms, reconciled.completedRooms),
-            unlockedAchievements: Array.from(
-              new Set([
-                ...reconciled.unlockedAchievements,
-                ...reconcilePlayerAchievements({
-                  ...prev,
-                  completedRooms: mergeCompletedRoomsMap(prev.completedRooms, reconciled.completedRooms),
-                  readIntelIds: Array.from(new Set([...prev.readIntelIds, ...reconciled.readIntelIds])),
-                }).updated.unlockedAchievements,
-              ])
-            ),
-            readIntelIds: Array.from(
-              new Set([...prev.readIntelIds, ...reconciled.readIntelIds])
-            ),
-          }));
-        }
-      } catch {
-        if (!cancelled) {
-          setMigrationError(
-            'Unable to sync your local progress to the server right now. Your local progress remains safely stored in this browser.'
-          );
+      } finally {
+        if (!controller.signal.aborted && authEpochRef.current === epoch) {
+          setInitializingAccount(false);
         }
       }
     };
 
     void syncAccount();
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [authReady, user?.uid, getFreshToken]);
+  }, [authReady, user?.uid]);
+
+  const handleApproveGuestMigration = async () => {
+    if (!user || !pendingGuestMigration || migratingGuest) return;
+    const candidate = pendingGuestMigration;
+    const targetUid = user.uid;
+    const targetScope = getStorageScope(targetUid);
+    const epoch = authEpochRef.current;
+
+    setMigratingGuest(true);
+    setMigrationError(null);
+    setMigrationNotice(null);
+
+    try {
+      const token = await getFreshTokenRef.current();
+      if (authEpochRef.current !== epoch || !token) return;
+
+      const migrated = await migrateLocalProgressToServer(candidate.progress, token, {
+        guestSnapshotId: candidate.snapshotId,
+      });
+      if (authEpochRef.current !== epoch) return;
+
+      const authoritative = buildAuthoritativeProgress(migrated.progress, progress.muted);
+      setProgressState({
+        scope: targetScope,
+        data: authoritative,
+      });
+      saveProgress(authoritative, targetUid);
+      markGuestSnapshotClaimed(candidate.snapshotId, targetUid);
+      setPendingGuestMigration(null);
+
+      setMigrationNotice(
+        migrated.importedRoomsCount > 0
+          ? `Imported ${migrated.importedRoomsCount} unranked guest room record${
+              migrated.importedRoomsCount > 1 ? 's' : ''
+            } into your account.`
+          : 'Imported guest intel progress into your account.'
+      );
+
+      if (user.emailVerified) {
+        void syncUserProfileToFirestore(user, authoritative.callsign).catch(() => {});
+        void syncCampaignSummaryToFirestore(user, {
+          readIntelIds: authoritative.readIntelIds,
+          unlockedAchievements: authoritative.unlockedAchievements,
+          muted: authoritative.muted,
+        }).catch(() => {});
+      }
+    } catch (err) {
+      if (authEpochRef.current !== epoch) return;
+      if (err instanceof CampaignApiError && err.status === 409) {
+        markGuestSnapshotClaimed(candidate.snapshotId, 'claimed_other_account');
+        setPendingGuestMigration(null);
+        setMigrationError(
+          'This guest progress snapshot has already been imported by another account and cannot be reused.'
+        );
+      } else {
+        setMigrationError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to import guest progress right now. Please try again.'
+        );
+      }
+    } finally {
+      if (authEpochRef.current === epoch) {
+        setMigratingGuest(false);
+      }
+    }
+  };
+
+  const handleDismissGuestMigration = () => {
+    if (!user || !pendingGuestMigration || migratingGuest) return;
+    markGuestSnapshotDismissed(pendingGuestMigration.snapshotId, user.uid);
+    setPendingGuestMigration(null);
+  };
 
   const highestUnlockedRoom = (() => {
     for (let i = 1; i <= ROOMS.length; i++) {
@@ -246,7 +382,11 @@ export default function App() {
   })();
 
   const handleMarkIntelRead = (intelId: string) => {
-    setProgress((prev) => {
+    const scopeAtCall = activeScope;
+    const epochAtCall = authEpochRef.current;
+    const opUser = user;
+
+    updateScopedProgress(scopeAtCall, (prev) => {
       if (prev.readIntelIds.includes(intelId)) return prev;
       const draft: PlayerProgress = {
         ...prev,
@@ -254,17 +394,20 @@ export default function App() {
       };
       const { updated } = reconcilePlayerAchievements(draft);
 
-      if (user) {
+      if (opUser) {
         void (async () => {
-          const token = await getFreshToken();
+          const token = await getFreshTokenRef.current();
+          if (authEpochRef.current !== epochAtCall || activeScopeRef.current !== scopeAtCall) return;
           if (token) {
             await markServerIntelRead(intelId, token).catch(() => {});
           }
-          await syncCampaignSummaryToFirestore(user, {
-            readIntelIds: updated.readIntelIds,
-            unlockedAchievements: updated.unlockedAchievements,
-            muted: updated.muted,
-          }).catch(() => {});
+          if (opUser.emailVerified && authEpochRef.current === epochAtCall) {
+            await syncCampaignSummaryToFirestore(opUser, {
+              readIntelIds: updated.readIntelIds,
+              unlockedAchievements: updated.unlockedAchievements,
+              muted: updated.muted,
+            }).catch(() => {});
+          }
         })();
       }
 
@@ -273,37 +416,35 @@ export default function App() {
   };
 
   const handleCompleteRoom = (result: RoomCompletionCallbackPayload): string[] => {
+    const scopeAtCall = activeScope;
+    const epochAtCall = authEpochRef.current;
+    const opUser = user;
+
     const serverProgress =
       result.serverVerified?.progress ?? result.serverProgressOverride;
     const rankUpdate =
       result.serverVerified?.leaderboardRank ?? result.leaderboardRank;
 
-    if (rankUpdate !== undefined && rankUpdate !== null) {
+    if (rankUpdate !== undefined && rankUpdate !== null && authEpochRef.current === epochAtCall) {
       setGlobalRank(rankUpdate);
     }
 
     if (serverProgress) {
+      if (opUser && serverProgress.uid !== opUser.uid) {
+        return [];
+      }
       const outcome =
         result.outcome ??
         serverProgress.completedRooms[result.roomId]?.outcome ??
         (result.score === 0 ? 'unsuccessful' : 'solved');
 
-      const mergedRooms = mergeCompletedRoomsMap(
-        progress.completedRooms,
-        serverProgress.completedRooms
-      );
-      const mergedIntel = Array.from(
-        new Set([...progress.readIntelIds, ...serverProgress.readIntelIds])
-      );
       const reconciled = reconcilePlayerAchievements(
         {
           ...progress,
           callsign: serverProgress.callsign || progress.callsign,
-          completedRooms: mergedRooms,
-          unlockedAchievements: Array.from(
-            new Set([...progress.unlockedAchievements, ...serverProgress.unlockedAchievements])
-          ),
-          readIntelIds: mergedIntel,
+          completedRooms: { ...serverProgress.completedRooms },
+          unlockedAchievements: [...serverProgress.unlockedAchievements],
+          readIntelIds: [...serverProgress.readIntelIds],
         },
         {
           roomId: result.roomId,
@@ -319,16 +460,16 @@ export default function App() {
         serverNewlyUnlocked.length > 0 ? serverNewlyUnlocked : reconciled.newlyUnlockedIds
       );
 
-      setProgress((prev) =>
+      updateScopedProgress(scopeAtCall, (prev) =>
         reconcilePlayerAchievements(
           {
             ...prev,
             callsign: serverProgress.callsign || prev.callsign,
-            completedRooms: mergeCompletedRoomsMap(prev.completedRooms, serverProgress.completedRooms),
+            completedRooms: { ...serverProgress.completedRooms },
             unlockedAchievements: Array.from(
-              new Set([...prev.unlockedAchievements, ...reconciled.updated.unlockedAchievements])
+              new Set([...serverProgress.unlockedAchievements, ...reconciled.updated.unlockedAchievements])
             ),
-            readIntelIds: Array.from(new Set([...prev.readIntelIds, ...mergedIntel])),
+            readIntelIds: [...serverProgress.readIntelIds],
           },
           {
             roomId: result.roomId,
@@ -341,9 +482,9 @@ export default function App() {
       );
 
       const nextRecord = serverProgress.completedRooms[result.roomId];
-      if (user && nextRecord && nextRecord.verified === true) {
-        void syncRoomCompletionToFirestore(user, nextRecord).catch(() => {});
-        void syncCampaignSummaryToFirestore(user, {
+      if (opUser && opUser.emailVerified && nextRecord && nextRecord.verified === true) {
+        void syncRoomCompletionToFirestore(opUser, nextRecord).catch(() => {});
+        void syncCampaignSummaryToFirestore(opUser, {
           readIntelIds: reconciled.updated.readIntelIds,
           unlockedAchievements: reconciled.updated.unlockedAchievements,
           muted: progress.muted,
@@ -393,7 +534,7 @@ export default function App() {
       outcome,
     });
 
-    setProgress((prev) => {
+    updateScopedProgress(scopeAtCall, (prev) => {
       const prevRec = prev.completedRooms[result.roomId];
       const immutableRec = prevRec ?? nextRecord;
       return reconcilePlayerAchievements(
@@ -433,6 +574,61 @@ export default function App() {
     activeView === 'campaign' && activeRoomId
       ? ROOMS.find((r) => r.id === activeRoomId) ?? null
       : null;
+
+  const feedbackContext: FeedbackContextInfo = useMemo(() => {
+    if (activeRoom) {
+      const paddedId = String(activeRoom.id).padStart(2, '0');
+      return {
+        currentPage: `Campaign Room ${paddedId} — ${activeRoom.title}`,
+        mode: 'Campaign Mode',
+        roomOrChallengeId: `room-${paddedId}`,
+      };
+    }
+    if (activeView === 'campaign') {
+      const currentPage =
+        campaignSubView === 'profile'
+          ? 'Campaign Performance Profile'
+          : campaignSubView === 'leaderboard'
+            ? 'Campaign Leaderboard'
+            : 'Campaign Rooms';
+      return {
+        currentPage,
+        mode: 'Campaign Mode',
+        roomOrChallengeId: 'None',
+      };
+    }
+    if (activeView === 'dynamic') {
+      if (dynamicDraft.challenge) {
+        const publicId =
+          dynamicDraft.challenge.incidentId ||
+          dynamicDraft.challenge.challengeId ||
+          'Active Dynamic Challenge';
+        return {
+          currentPage: `Dynamic Challenge — ${dynamicDraft.challenge.domain} (${dynamicDraft.challenge.difficulty})`,
+          mode: 'Dynamic Challenge Mode',
+          roomOrChallengeId: publicId,
+        };
+      }
+      return {
+        currentPage: 'Dynamic Challenge Setup',
+        mode: 'Dynamic Challenge Mode',
+        roomOrChallengeId: 'None',
+      };
+    }
+    return {
+      currentPage: 'Home',
+      mode: 'Home',
+      roomOrChallengeId: 'None',
+    };
+  }, [
+    activeRoom,
+    activeView,
+    campaignSubView,
+    dynamicDraft.challenge?.challengeId,
+    dynamicDraft.challenge?.difficulty,
+    dynamicDraft.challenge?.domain,
+    dynamicDraft.challenge?.incidentId,
+  ]);
 
   return (
     <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col">
@@ -612,13 +808,78 @@ export default function App() {
           </div>
         )}
 
-        {activeRoom ? (
+        {user && !initializingAccount && pendingGuestMigration && (
+          <div
+            role="region"
+            aria-label="Guest Progress Import Option"
+            className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border bg-sky-950/35 border-sky-700/60 text-slate-200 text-xs"
+          >
+            <div className="flex items-start gap-2.5 min-w-0">
+              <Upload className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5 min-w-0">
+                <p className="font-semibold text-slate-100">
+                  Unclaimed guest browser progress detected (
+                  {pendingGuestMigration.roomCount > 0
+                    ? `${pendingGuestMigration.roomCount} room${
+                        pendingGuestMigration.roomCount > 1 ? 's' : ''
+                      }`
+                    : `${pendingGuestMigration.intelCount} intel brief${
+                        pendingGuestMigration.intelCount > 1 ? 's' : ''
+                      }`}
+                  )
+                </p>
+                <p className="text-slate-300 leading-relaxed">
+                  Import this guest practice history into your account as unranked records (official leaderboard standing still requires verified rooms completed while signed in), or start fresh with zero progress.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={migratingGuest}
+                onClick={() => void handleApproveGuestMigration()}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              >
+                {migratingGuest ? 'Importing...' : 'Import Guest Progress'}
+              </button>
+              <button
+                type="button"
+                disabled={migratingGuest}
+                onClick={handleDismissGuestMigration}
+                className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 rounded-lg transition-colors whitespace-nowrap"
+              >
+                Start Fresh
+              </button>
+            </div>
+          </div>
+        )}
+
+        {user && initializingAccount ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="max-w-lg mx-auto my-12 bg-slate-900/70 border border-slate-800 rounded-xl p-8 text-center space-y-3"
+          >
+            <Loader2 className="w-6 h-6 text-sky-400 animate-spin mx-auto" />
+            <p className="text-sm font-semibold text-slate-100">
+              Initializing account workspace...
+            </p>
+            <p className="text-xs text-slate-400">
+              Loading isolated campaign records and practice statistics for{' '}
+              {user.email || 'your account'}.
+            </p>
+          </div>
+        ) : activeRoom ? (
           <RoomWorkspace
+            key={`room-${activeRoom.id}:${user?.uid ?? 'guest'}`}
             room={activeRoom}
             callsign={progress.callsign}
             muted={progress.muted}
             onToggleMute={() =>
-              setProgress((prev) => ({ ...prev, muted: !prev.muted }))
+              updateScopedProgress(activeScope, (prev) => ({
+                ...prev,
+                muted: !prev.muted,
+              }))
             }
             onBack={() => setActiveRoomId(null)}
             onReadIntel={handleMarkIntelRead}
@@ -634,6 +895,7 @@ export default function App() {
           />
         ) : activeView === 'campaign' ? (
           <CampaignModeView
+            key={`campaign:${user?.uid ?? 'guest'}`}
             progress={progress}
             subView={campaignSubView}
             onChangeSubView={setCampaignSubView}
@@ -644,7 +906,7 @@ export default function App() {
             totalRankedPlayers={totalRankedPlayers}
             onLaunchRoom={handleLaunchRoom}
             onUpdateCallsign={(callsign) =>
-              setProgress((prev) => ({ ...prev, callsign }))
+              updateScopedProgress(activeScope, (prev) => ({ ...prev, callsign }))
             }
             onBackHome={() => setActiveView('home')}
             onSwitchToDynamic={() => {
@@ -655,9 +917,13 @@ export default function App() {
           />
         ) : activeView === 'dynamic' ? (
           <DynamicChallengeWorkspace
+            key={`dynamic:${user?.uid ?? 'guest'}`}
             muted={progress.muted}
             onToggleMute={() =>
-              setProgress((prev) => ({ ...prev, muted: !prev.muted }))
+              updateScopedProgress(activeScope, (prev) => ({
+                ...prev,
+                muted: !prev.muted,
+              }))
             }
             onBackHome={() => setActiveView('home')}
             onSwitchToCampaign={() => {
@@ -788,14 +1054,25 @@ export default function App() {
         )}
       </main>
 
-      <footer className="border-t border-slate-800/70 py-4 mt-8">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs text-slate-500">
-          <span>Breachroom · Interactive Cybersecurity &amp; Network Defense Platform</span>
-          <span>Dynamic Challenge: Train your skills · Campaign: Prove your skills</span>
-        </div>
-      </footer>
+      <GlobalFooter
+        onReportBug={() => {
+          soundFX.click();
+          setFeedbackModalKind('bug');
+        }}
+        onRequestFeature={() => {
+          soundFX.click();
+          setFeedbackModalKind('feature');
+        }}
+        hasMobileBottomBar={Boolean(activeRoom || (activeView === 'dynamic' && dynamicDraft.challenge))}
+      />
 
       <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+      <FeedbackModal
+        open={feedbackModalKind !== null}
+        kind={feedbackModalKind ?? 'bug'}
+        context={feedbackContext}
+        onClose={() => setFeedbackModalKind(null)}
+      />
     </div>
   );
 }

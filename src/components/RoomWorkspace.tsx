@@ -118,6 +118,10 @@ export function RoomWorkspace({
   onRequestSignIn,
 }: Props) {
   const { user, getFreshToken } = useAuth();
+  const uidScope = user?.uid ?? null;
+  const uidScopeRef = useRef<string | null>(uidScope);
+  uidScopeRef.current = uidScope;
+  const authEpochRef = useRef(0);
   const getFreshTokenRef = useRef(getFreshToken);
   getFreshTokenRef.current = getFreshToken;
 
@@ -126,10 +130,10 @@ export function RoomWorkspace({
     : Boolean(existingCompletion || isRoomCompletedPreviously);
 
   const [hintsRevealed, setHintsRevealed] = useState<number>(() =>
-    hasPriorCompletion ? 0 : loadLocalActiveCampaignRoomState(room.id).hintsRevealed
+    hasPriorCompletion ? 0 : loadLocalActiveCampaignRoomState(room.id, uidScope).hintsRevealed
   );
   const [attemptsUsed, setAttemptsUsed] = useState<number>(() =>
-    hasPriorCompletion ? 0 : loadLocalActiveCampaignRoomState(room.id).attemptsUsed
+    hasPriorCompletion ? 0 : loadLocalActiveCampaignRoomState(room.id, uidScope).attemptsUsed
   );
   const [isReplaySession, setIsReplaySession] = useState<boolean>(hasPriorCompletion);
   const [showForfeitConfirm, setShowForfeitConfirm] = useState(false);
@@ -170,8 +174,10 @@ export function RoomWorkspace({
 
   const [finalizedSummary, setFinalizedSummary] = useState<FinalizedRoomSummary | null>(null);
 
-  // Reset per-room state when switching rooms or starting an educational replay
+  // Reset per-room state when switching rooms, accounts, or starting an educational replay
   useEffect(() => {
+    const epoch = ++authEpochRef.current;
+    const scopeAtEffect = uidScope;
     const prior =
       Boolean(completedInCurrentMountRef.current[room.id]) ||
       (user
@@ -179,7 +185,7 @@ export function RoomWorkspace({
         : Boolean(existingCompletion || isRoomCompletedPreviously));
     const localActive = prior
       ? { hintsRevealed: 0, attemptsUsed: 0 }
-      : loadLocalActiveCampaignRoomState(room.id);
+      : loadLocalActiveCampaignRoomState(room.id, scopeAtEffect);
 
     setHintsRevealed(localActive.hintsRevealed);
     setAttemptsUsed(localActive.attemptsUsed);
@@ -192,6 +198,7 @@ export function RoomWorkspace({
     setVerifiedSolution(null);
     setCampaignSessionId(null);
     setRoomLockedOnServer(false);
+    setShowTutor(false);
     verifiedResultRef.current = null;
     finalizedGuardRef.current = false;
 
@@ -200,9 +207,9 @@ export function RoomWorkspace({
     const initSession = async () => {
       try {
         const token = await getFreshTokenRef.current();
-        if (!token || cancelled) return;
+        if (!token || cancelled || authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtEffect) return;
         const started = await startServerCampaignSession(room.id, token);
-        if (cancelled) return;
+        if (cancelled || authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtEffect) return;
         if (started.locked) {
           setRoomLockedOnServer(true);
           return;
@@ -214,16 +221,20 @@ export function RoomWorkspace({
           setIsReplaySession(true);
           setHintsRevealed(0);
           setAttemptsUsed(0);
-          clearLocalActiveCampaignRoomState(room.id);
+          clearLocalActiveCampaignRoomState(room.id, scopeAtEffect);
         } else {
           const syncedHints = Math.max(localActive.hintsRevealed, started.hintsRevealed ?? 0);
           const syncedAttempts = Math.max(localActive.attemptsUsed, started.attemptsUsed ?? 0);
           setHintsRevealed(syncedHints);
           setAttemptsUsed(syncedAttempts);
-          saveLocalActiveCampaignRoomState(room.id, {
-            hintsRevealed: syncedHints,
-            attemptsUsed: syncedAttempts,
-          });
+          saveLocalActiveCampaignRoomState(
+            room.id,
+            {
+              hintsRevealed: syncedHints,
+              attemptsUsed: syncedAttempts,
+            },
+            scopeAtEffect
+          );
         }
       } catch {
         // Keep play uninterrupted if transient network error occurs on init
@@ -233,22 +244,26 @@ export function RoomWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [room.id, resetSeed, user?.uid]);
+  }, [room.id, resetSeed, uidScope]);
 
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
+    const epoch = authEpochRef.current;
+    setTutorQuota(null);
     void getFreshTokenRef.current()
-      .then((token) => fetchAccountEntitlements(token))
+      .then((token) => (cancelled ? null : fetchAccountEntitlements(token, controller.signal)))
       .then((ent) => {
-        if (!cancelled && ent.tutorQuota) {
+        if (!cancelled && authEpochRef.current === epoch && ent?.tutorQuota) {
           setTutorQuota(ent.tutorQuota);
         }
       })
       .catch(() => {});
     return () => {
       cancelled = true;
+      controller.abort();
     };
-  }, [user?.uid]);
+  }, [uidScope]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -324,7 +339,7 @@ export function RoomWorkspace({
     if (finalizedGuardRef.current) return;
     finalizedGuardRef.current = true;
     completedInCurrentMountRef.current[room.id] = true;
-    clearLocalActiveCampaignRoomState(room.id);
+    clearLocalActiveCampaignRoomState(room.id, uidScopeRef.current);
     onReadIntel(room.threatIntel.id);
 
     const newlyUnlocked = onCompleteRoom({
@@ -373,16 +388,19 @@ export function RoomWorkspace({
 
   const handleRevealHint = () => {
     if (hintsRevealed >= 3) return;
+    const scopeAtStart = uidScopeRef.current;
+    const epochAtStart = authEpochRef.current;
     soundFX.hint();
     const nextHints = hintsRevealed + 1;
     setHintsRevealed(nextHints);
     if (!isReplaySession && !hasPriorCompletion) {
-      saveLocalActiveCampaignRoomState(room.id, { hintsRevealed: nextHints });
+      saveLocalActiveCampaignRoomState(room.id, { hintsRevealed: nextHints }, scopeAtStart);
     }
 
     if (user && campaignSessionId) {
       void getFreshToken()
         .then((token) => {
+          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
           if (token) {
             return revealServerCampaignHint(campaignSessionId, token);
           }
@@ -393,6 +411,8 @@ export function RoomWorkspace({
 
   const handlePuzzleMistake = () => {
     if (finalizedGuardRef.current) return;
+    const scopeAtStart = uidScopeRef.current;
+    const epochAtStart = authEpochRef.current;
     const nextLocalAttempts = attemptsUsedRef.current + 1;
     attemptsUsedRef.current = nextLocalAttempts;
     setAttemptsUsed(nextLocalAttempts);
@@ -400,18 +420,23 @@ export function RoomWorkspace({
     if (isReplaySession || hasPriorCompletion) {
       if (user && campaignSessionId) {
         void getFreshToken()
-          .then((token) => (token ? recordServerCampaignMistake(campaignSessionId, token) : null))
+          .then((token) =>
+            token && authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart
+              ? recordServerCampaignMistake(campaignSessionId, token)
+              : null
+          )
           .catch(() => {});
       }
       return;
     }
 
-    saveLocalActiveCampaignRoomState(room.id, { attemptsUsed: nextLocalAttempts });
+    saveLocalActiveCampaignRoomState(room.id, { attemptsUsed: nextLocalAttempts }, scopeAtStart);
 
     if (user && campaignSessionId) {
       void (async () => {
         try {
           const token = await getFreshTokenRef.current();
+          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
           if (!token) {
             if (nextLocalAttempts >= MAX_ROOM_ATTEMPTS) {
               finalizeUnsuccessfulCompetitiveRun({
@@ -424,12 +449,13 @@ export function RoomWorkspace({
             return;
           }
           const serverRes = await recordServerCampaignMistake(campaignSessionId, token);
+          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
           if (serverRes) {
             attemptsUsedRef.current = serverRes.attemptsUsed;
             setAttemptsUsed(serverRes.attemptsUsed);
             if (serverRes.isReplay) {
               setIsReplaySession(true);
-              clearLocalActiveCampaignRoomState(room.id);
+              clearLocalActiveCampaignRoomState(room.id, scopeAtStart);
               return;
             }
             if (serverRes.finalized || serverRes.attemptsUsed >= MAX_ROOM_ATTEMPTS) {
@@ -444,7 +470,11 @@ export function RoomWorkspace({
               });
               return;
             }
-            saveLocalActiveCampaignRoomState(room.id, { attemptsUsed: serverRes.attemptsUsed });
+            saveLocalActiveCampaignRoomState(
+              room.id,
+              { attemptsUsed: serverRes.attemptsUsed },
+              scopeAtStart
+            );
           } else if (nextLocalAttempts >= MAX_ROOM_ATTEMPTS) {
             finalizeUnsuccessfulCompetitiveRun({
               evaluatedAttempts: MAX_ROOM_ATTEMPTS,
@@ -454,6 +484,7 @@ export function RoomWorkspace({
             });
           }
         } catch {
+          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
           if (nextLocalAttempts >= MAX_ROOM_ATTEMPTS) {
             finalizeUnsuccessfulCompetitiveRun({
               evaluatedAttempts: MAX_ROOM_ATTEMPTS,
@@ -479,6 +510,8 @@ export function RoomWorkspace({
 
   const handleConfirmViewSolution = async () => {
     if (forfeiting || finalizedGuardRef.current) return;
+    const scopeAtStart = uidScopeRef.current;
+    const epochAtStart = authEpochRef.current;
     soundFX.click();
     setForfeitError(null);
 
@@ -492,6 +525,7 @@ export function RoomWorkspace({
       setForfeiting(true);
       try {
         const token = await getFreshTokenRef.current();
+        if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
         if (!token) {
           setForfeitError('Authentication session expired. Please sign in again to finalize this official room.');
           setForfeiting(false);
@@ -505,6 +539,7 @@ export function RoomWorkspace({
           },
           token
         );
+        if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
         finalizeUnsuccessfulCompetitiveRun({
           evaluatedAttempts: res.evaluatedAttempts,
           hintsUsed: res.hintsUsed,
@@ -514,11 +549,14 @@ export function RoomWorkspace({
           leaderboardRank: res.leaderboardRank,
         });
       } catch (err) {
+        if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
         setForfeitError(
           err instanceof Error ? err.message : 'Unable to finalize solution reveal right now.'
         );
       } finally {
-        setForfeiting(false);
+        if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+          setForfeiting(false);
+        }
       }
       return;
     }
@@ -539,8 +577,13 @@ export function RoomWorkspace({
       setVerifiedSolution(solution);
       return { ok: true };
     }
+    const scopeAtStart = uidScopeRef.current;
+    const epochAtStart = authEpochRef.current;
     try {
       const token = await getFreshTokenRef.current();
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+        return { ok: false, error: 'Account session changed. Please retry.' };
+      }
       if (!token) {
         return {
           ok: false,
@@ -566,6 +609,9 @@ export function RoomWorkspace({
         if (err instanceof CampaignApiError && err.status === 410) {
           // Transparently refresh expired session; server activeRoomStates preserves attempts & hints
           const refreshed = await startServerCampaignSession(room.id, token);
+          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+            return { ok: false, error: 'Account session changed. Please retry.' };
+          }
           if (refreshed.locked || !refreshed.sessionId) {
             return {
               ok: false,
@@ -586,10 +632,16 @@ export function RoomWorkspace({
         }
       }
 
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+        return { ok: false, error: 'Account session changed. Please retry.' };
+      }
       verifiedResultRef.current = { roomId: room.id, data: res };
       setVerifiedSolution(solution);
       return { ok: true };
     } catch (err) {
+      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+        return { ok: false, error: 'Account session changed. Please retry.' };
+      }
       if (err instanceof CampaignApiError && err.finalized && err.progress) {
         finalizeUnsuccessfulCompetitiveRun({
           evaluatedAttempts: MAX_ROOM_ATTEMPTS,
@@ -612,7 +664,7 @@ export function RoomWorkspace({
     if (finalizedGuardRef.current) return;
     finalizedGuardRef.current = true;
     completedInCurrentMountRef.current[room.id] = true;
-    clearLocalActiveCampaignRoomState(room.id);
+    clearLocalActiveCampaignRoomState(room.id, uidScopeRef.current);
     onReadIntel(room.threatIntel.id);
 
     const serverVerified =
@@ -1258,6 +1310,7 @@ export function RoomWorkspace({
       </div>
 
       <AskGeminiPanel
+        key={`campaign-tutor:room-${room.id}:${uidScope ?? 'guest'}`}
         open={showTutor}
         presentation="drawer"
         challengeType="campaign"
