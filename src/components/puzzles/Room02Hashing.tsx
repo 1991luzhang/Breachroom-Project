@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, KeyRound, Search } from 'lucide-react';
+import { normalizeCampaignPassword } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -61,6 +62,8 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
 
   const handleRainbowLookup = (record: HashRecord) => {
     soundFX.click();
@@ -79,22 +82,80 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
   };
 
   const handleSubmitPolicy = async () => {
-    if (submitting) return;
-    const cleanInput = duplicatePasswordInput.trim().toLowerCase();
-    if (cleanInput !== 'password') {
+    if (submittingRef.current || submitting) return;
+    const cleanInput = normalizeCampaignPassword(duplicatePasswordInput);
+
+    const solutionData =
+      selectedAlgo === 'argon2id'
+        ? {
+            duplicatePassword: cleanInput,
+            algorithm: selectedAlgo,
+            perUserSalt,
+            argon2MemoryMiB,
+            argon2Iterations,
+            argon2Parallelism,
+          }
+        : {
+            duplicatePassword: cleanInput,
+            algorithm: selectedAlgo,
+            perUserSalt,
+            bcryptCost,
+          };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solutionData, { mistakes: mistakesRef.current });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
+          return;
+        }
+        onCaptureSolution?.(solutionData);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (!cleanInput) {
       soundFX.error();
-      setMistakes((m) => m + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'Enter the exact shared plaintext password cracked from j.miller and s.patel via the Rainbow Table.',
+        text: 'Enter the cracked shared password found in the leaked unsalted MD5 hashes before rotating credentials.',
+      });
+      return;
+    }
+
+    if (cleanInput !== 'password') {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setFeedback({
+        type: 'error',
+        text: 'Compromised shared password is incorrect. Enter the exact shared plaintext cracked from j.miller and s.patel via the Rainbow Table.',
       });
       return;
     }
 
     if (selectedAlgo !== 'argon2id' && selectedAlgo !== 'bcrypt') {
       soundFX.error();
-      setMistakes((m) => m + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setFeedback({
         type: 'error',
@@ -105,7 +166,8 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
 
     if (!perUserSalt) {
       soundFX.error();
-      setMistakes((m) => m + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setFeedback({
         type: 'error',
@@ -116,7 +178,8 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
 
     if (selectedAlgo === 'bcrypt' && bcryptCost < 12) {
       soundFX.error();
-      setMistakes((m) => m + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setFeedback({
         type: 'error',
@@ -131,7 +194,8 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
         (argon2MemoryMiB >= 46 && argon2Iterations >= 1);
       if (!meetsBaseline || argon2Parallelism < 1) {
         soundFX.error();
-        setMistakes((m) => m + 1);
+        mistakesRef.current += 1;
+        setMistakes(mistakesRef.current);
         onMistake?.();
         setFeedback({
           type: 'error',
@@ -141,42 +205,9 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
       }
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solutionData =
-      selectedAlgo === 'argon2id'
-        ? {
-            duplicatePassword: duplicatePasswordInput,
-            algorithm: selectedAlgo,
-            perUserSalt,
-            argon2MemoryMiB,
-            argon2Iterations,
-            argon2Parallelism,
-          }
-        : {
-            duplicatePassword: duplicatePasswordInput,
-            algorithm: selectedAlgo,
-            perUserSalt,
-            bcryptCost,
-          };
-
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solutionData, payload);
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((m) => m + 1);
-          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
     onCaptureSolution?.(solutionData);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

@@ -15,10 +15,10 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
     learningObjectives: [
       'Identify Dynamic Trunking Protocol (DTP) misconfigurations on user access ports',
       'Detect unauthorized 802.1Q trunk formation reaching restricted Finance VLANs',
-      'Enforce static access ports with `switchport mode access` and `switchport nonegotiate`',
+      'Enforce static access-port configuration and disable dynamic trunk negotiation',
     ],
     briefing:
-      'Finance server 10.20.1.15 (VLAN 20) recorded port scans originating from an IP inside VLAN 20, yet switch MAC tables tie that attacker MAC directly to a User Workstation cubicle jack on Gi1/0/8 (supposedly VLAN 10).',
+      'Finance server 10.20.1.15 (VLAN 20) recorded port scans originating from an IP inside VLAN 20, yet switch MAC tables tie that attacker MAC directly to a User Workstation cubicle jack on a shared network interface (supposedly VLAN 10).',
     objective:
       'Examine the access port configuration and DTP interface status to identify how the workstation entered VLAN 20 and provide the IOS-XE commands to lock down the port.',
     evidence: [
@@ -33,7 +33,6 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
           ' description Cubicle Jack 4B (User VLAN 10)',
           ' switchport access vlan 10',
           ' switchport mode dynamic desirable',
-          '! No switchport nonegotiate configured',
         ].join('\n'),
       },
       {
@@ -67,25 +66,25 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'device_interface',
         weight: 25,
         required: true,
-        placeholder: 'e.g., Gi1/0/8',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'dtp_mode_flaw',
         label: 'Misconfigured Switchport Administrative Mode',
-        prompt: 'Which administrative mode on Gi1/0/8 allowed DTP trunk negotiation?',
+        prompt: 'Explain why the affected switch port negotiated an unauthorized 802.1Q trunk.',
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., dynamic desirable',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'fix_access_cmd',
         label: 'IOS-XE Command to Force Static Access Mode',
-        prompt: 'Provide the interface command to hardcode Gi1/0/8 as a non-trunk access port.',
+        prompt: 'Provide the IOS-XE interface command to force the affected switch port into static access mode.',
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., switchport mode access',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'hardening_steps',
@@ -97,7 +96,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         options: [
           { id: 'disable_dtp', label: 'Add `switchport nonegotiate` on access and legitimate trunk ports' },
           { id: 'restrict_trunk_vlans', label: 'Explicitly prune `switchport trunk allowed vlan` on actual uplink trunks instead of leaving 1-4094' },
-          { id: 'set_dynamic_auto', label: 'Change Gi1/0/8 to `switchport mode dynamic auto` instead' },
+          { id: 'set_dynamic_auto', label: 'Change the affected interface to `switchport mode dynamic auto` instead' },
         ],
       },
     ],
@@ -119,7 +118,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         canonicalAnswer: 'switchport mode access',
         acceptedPatterns: ['switchport\\s+mode\\s+access'],
         forbiddenPatterns: ['dynamic', 'trunk'],
-        missedGuidance: 'Configure `switchport mode access` under Gi1/0/8.',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'hardening_steps',
@@ -196,7 +195,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       'Remediate by moving trunk native VLAN to a dedicated unused VLAN and enabling native VLAN tagging',
     ],
     briefing:
-      'Finance server 10.20.1.50 (VLAN 20) received one-way crafted UDP control payloads matching no internal VLAN 20 hosts. Edge switch ports on sw-acc-01 enforce `switchport mode access` and `nonegotiate`, yet packets crossed from VLAN 1 into VLAN 20.',
+      'Finance an investigated host (VLAN 20) received one-way crafted UDP control payloads matching no internal VLAN 20 hosts. Edge switch ports on sw-acc-01 enforce `switchport mode access` and `nonegotiate`, yet packets crossed from VLAN 1 into VLAN 20.',
     objective:
       'Inspect the access-to-distribution trunk configuration and packet capture to explain why double-tagged frames crossed the trunk and specify the remediation.',
     evidence: [
@@ -249,7 +248,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., VLAN 1',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'target_finance_ip',
@@ -258,7 +257,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.20.1.50',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'attack_condition',
@@ -270,7 +269,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         options: [
           {
             id: 'native_matches_access_vlan',
-            label: 'sw-acc-01 stripped the outer VLAN 1 tag on Te1/1/1 because Native VLAN 1 matched the attacker’s access VLAN',
+            label: 'sw-acc-01 stripped the outer the identified resource/setting tag on Te1/1/1 because Native the identified resource/setting matched the attacker’s access VLAN',
           },
           {
             id: 'dtp_trunk_opened',
@@ -282,7 +281,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
           },
           {
             id: 'vrf_leak',
-            label: 'A VRF route-target imported VLAN 20 into VLAN 1',
+            label: 'A VRF route-target imported VLAN 20 into the identified resource/setting',
           },
         ],
       },
@@ -295,9 +294,9 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         required: true,
         options: [
           { id: 'dedicated_unused_native', label: 'Move trunk native VLAN to a dedicated unused VLAN (e.g., 999) not assigned to any access port' },
-          { id: 'move_users_off_vlan1', label: 'Migrate workstation access ports off default VLAN 1 into dedicated access VLANs (e.g., 10)' },
+          { id: 'move_users_off_vlan1', label: 'Migrate workstation access ports off default the identified resource/setting into dedicated access VLANs (e.g., 10)' },
           { id: 'tag_native_global', label: 'Enable `vlan dot1q tag native` globally across trunks' },
-          { id: 'keep_users_on_vlan1', label: 'Keep users on VLAN 1 and remove `switchport nonegotiate`' },
+          { id: 'keep_users_on_vlan1', label: 'Keep users on the identified resource/setting and remove `switchport nonegotiate`' },
         ],
       },
     ],
@@ -400,7 +399,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       'Configure DHCP snooping globally and per-VLAN to drop rogue DHCPOFFER frames',
     ],
     briefing:
-      'Workstations in Sales VLAN 30 (10.30.10.0/24) suddenly report slow web browsing and TLS certificate warnings. Helpdesk noticed client workstations are receiving default gateway `10.30.10.250` instead of the authorized gateway `10.30.10.1`.',
+      'Workstations in Sales VLAN 30 (10.30.10.0/24) suddenly report slow web browsing and TLS certificate warnings. Helpdesk noticed client workstations are receiving default gateway the flagged host instead of the authorized gateway `10.30.10.1`.',
     objective:
       'Analyze the switch configuration, client lease details, and DHCP packet capture to pinpoint the rogue DHCP server IP/port and apply safe DHCP Snooping controls.',
     evidence: [
@@ -462,7 +461,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.30.10.250',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'rogue_port',
@@ -471,7 +470,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'device_interface',
         weight: 25,
         required: true,
-        placeholder: 'e.g., Gi2/0/14',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'trusted_uplink',
@@ -480,7 +479,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'device_interface',
         weight: 25,
         required: true,
-        placeholder: 'e.g., Gi2/0/1',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'snooping_fixes',
@@ -491,9 +490,9 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         required: true,
         options: [
           { id: 'enable_global_and_vlan', label: 'Enable `ip dhcp snooping` and `ip dhcp snooping vlan 30` globally' },
-          { id: 'trust_uplink_only', label: 'Configure `ip dhcp snooping trust` ONLY on uplink `Gi2/0/1` (leaving access ports untrusted)' },
-          { id: 'rate_limit_access', label: 'Apply `ip dhcp snooping limit rate` on untrusted access ports and disconnect Gi2/0/14 device' },
-          { id: 'trust_all_ports', label: 'Configure `ip dhcp snooping trust` on `Gi2/0/14` as well' },
+          { id: 'trust_uplink_only', label: 'Configure `ip dhcp snooping trust` ONLY on uplink the affected interface (leaving access ports untrusted)' },
+          { id: 'rate_limit_access', label: 'Apply `ip dhcp snooping limit rate` on untrusted access ports and disconnect the affected interface device' },
+          { id: 'trust_all_ports', label: 'Configure `ip dhcp snooping trust` on the affected interface as well' },
         ],
       },
     ],
@@ -610,7 +609,6 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         content: [
           'ip dhcp snooping',
           'ip dhcp snooping vlan 40',
-          '! Notice: `ip arp inspection vlan 40` is NOT configured!',
           'interface TenGigabitEthernet1/0/1',
           ' description Uplink to Core Router (GW 10.40.2.1 MAC 001c.7f00.0001)',
           ' ip dhcp snooping trust',
@@ -660,7 +658,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       },
     ],
     topology: {
-      summary: 'Host 10.40.2.88 on Gi1/0/18 sends spoofed gratuitous ARP replies claiming to own gateway IP 10.40.2.1.',
+      summary: 'Access switch sw-fin-02 connects VLAN 40 workstations to default gateway rtr-gw-01.',
       nodes: [
         { id: 'ws1', label: 'ws-eng-44', type: 'endpoint', ipOrCidr: '10.40.2.44', zone: 'VLAN 40', evidenceIds: ['ev-2', 'ev-3'] },
         { id: 'spoof', label: 'Workstation 10.40.2.88', type: 'endpoint', ipOrCidr: '10.40.2.88', zone: 'VLAN 40', evidenceIds: ['ev-2', 'ev-3', 'ev-4'] },
@@ -669,7 +667,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       ],
       links: [
         { from: 'ws1', to: 'sw', label: 'Gi1/0/12', protocol: 'ARP/Ethernet' },
-        { from: 'spoof', to: 'sw', label: 'Gi1/0/18 (Spoofed ARP)', protocol: 'ARP Reply' },
+        { from: 'spoof', to: 'sw', label: 'Gi1/0/18 Access Port', protocol: 'ARP Reply' },
         { from: 'sw', to: 'gw', label: 'Te1/0/1 Uplink', protocol: 'VLAN 40 Trunk' },
       ],
     },
@@ -686,7 +684,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.40.2.88',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'spoofing_port',
@@ -695,7 +693,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'device_interface',
         weight: 20,
         required: true,
-        placeholder: 'e.g., Gi1/0/18',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'dai_enable_cmd',
@@ -704,7 +702,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., ip arp inspection vlan 40',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'safe_rollout_steps',
@@ -717,7 +715,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
           { id: 'trust_uplink_dai', label: 'Configure `ip arp inspection trust` on uplink TenGigabitEthernet1/0/1' },
           { id: 'static_arp_acl_printer', label: 'Create a static `arp access-list` for printer 10.40.2.250 (`001b.78aa.2210`) and bind via `ip arp inspection filter ... vlan 40`' },
           { id: 'enable_dai_validation', label: 'Enable `ip arp inspection validate src-mac dst-mac ip` and rate-limit untrusted ports' },
-          { id: 'trust_all_access_dai', label: 'Configure `ip arp inspection trust` on Gi1/0/18 too' },
+          { id: 'trust_all_access_dai', label: 'Configure `ip arp inspection trust` on the affected interface too' },
         ],
       },
     ],
@@ -738,7 +736,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         fieldId: 'dai_enable_cmd',
         canonicalAnswer: 'ip arp inspection vlan 40',
         acceptedPatterns: ['ip\\s+arp\\s+inspection\\s+vlan\\s+40'],
-        missedGuidance: 'Use `ip arp inspection vlan 40`.',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'safe_rollout_steps',
@@ -836,7 +834,6 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
           ' switchport access vlan 15',
           ' switchport mode access',
           ' spanning-tree portfast',
-          '! Notice: spanning-tree bpduguard enable is NOT configured globally or on Gi1/0/19!',
         ].join('\n'),
       },
       {
@@ -879,7 +876,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       },
     ],
     topology: {
-      summary: 'Endpoint 10.15.4.66 on Gi1/0/19 transmits Priority-0 BPDUs, taking over STP Root Bridge for VLAN 15 from sw-core-01.',
+      summary: 'Access switch sw-acc-15 links VLAN 15 endpoints to core distribution switch sw-core-01.',
       nodes: [
         { id: 'host', label: 'Lab Endpoint 10.15.4.66', type: 'endpoint', ipOrCidr: '10.15.4.66', zone: 'VLAN 15', evidenceIds: ['ev-2', 'ev-3', 'ev-4'] },
         { id: 'acc', label: 'sw-acc-03', type: 'switch', ipOrCidr: '10.15.0.3', zone: 'Access', evidenceIds: ['ev-1', 'ev-2'] },
@@ -903,16 +900,16 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'device_interface',
         weight: 25,
         required: true,
-        placeholder: 'e.g., Gi1/0/19',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'rogue_host_ip',
         label: 'Endpoint IP Linked to Hijacking Port',
-        prompt: 'Identify the IP address associated with the host on Gi1/0/19.',
+        prompt: 'Identify the IP address of the endpoint attached to the rogue BPDU port.',
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.15.4.66',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'bpduguard_cmd',
@@ -921,7 +918,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., spanning-tree portfast bpduguard default',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'stp_hardening',
@@ -931,7 +928,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 30,
         required: true,
         options: [
-          { id: 'enable_bpdu_guard', label: 'Enable BPDU Guard (`spanning-tree portfast bpduguard default`) so PortFast ports err-disable on any BPDU' },
+          { id: 'enable_bpdu_guard', label: 'Enable BPDU Guard so PortFast ports err-disable on any BPDU' },
           { id: 'enable_root_guard', label: 'Configure `spanning-tree guard root` on core/distribution downlinks facing access switches' },
           { id: 'set_core_priority_zero', label: 'Leave BPDU Guard disabled and merely match Priority 4096 on sw-core-01' },
           { id: 'disable_rstp', label: 'Run `no spanning-tree vlan 15` across the entire network' },
@@ -956,7 +953,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         canonicalAnswer: 'spanning-tree portfast bpduguard default',
         acceptedAlternatives: ['spanning-tree bpduguard enable'],
         acceptedPatterns: ['spanning-tree\\s+(?:portfast\\s+bpduguard\\s+default|bpduguard\\s+enable)'],
-        missedGuidance: 'Use `spanning-tree portfast bpduguard default` (or per-port `spanning-tree bpduguard enable`).',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'stp_hardening',
@@ -1035,7 +1032,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
     learningObjectives: [
       'Recognize CAM / MAC-address-table exhaustion attacks (`macof`) in switch telemetry',
       'Explain why full CAM tables force unknown-unicast flooding across every port in the VLAN',
-      'Configure Port Security (`switchport port-security`, `maximum`, `violation restrict/shutdown`) safely',
+      'Configure Port Security safely',
     ],
     briefing:
       'Packet-capture sensors on VLAN 25 (10.25.8.0/24) detected workstations unexpectedly receiving unicast frames destined for other hosts, alongside sluggish switch forwarding. MAC table utilization spiked from ~40 entries to 100% capacity in 3 seconds.',
@@ -1054,7 +1051,6 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
           ' switchport access vlan 25',
           ' switchport mode access',
           ' switchport nonegotiate',
-          '! Notice: switchport port-security is NOT enabled!',
         ].join('\n'),
       },
       {
@@ -1102,7 +1098,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       },
     ],
     topology: {
-      summary: 'Port Gi1/0/11 flooded 8,148 forged source MACs, filling sw-idf-05 CAM table and causing unicast flooding to Gi1/0/4.',
+      summary: 'IDF access switch sw-idf-05 serves multiple user ports on the same access VLAN.',
       nodes: [
         { id: 'flooder', label: 'Host 10.25.8.71', type: 'endpoint', ipOrCidr: '10.25.8.71', zone: 'VLAN 25', evidenceIds: ['ev-2'] },
         { id: 'sw', label: 'sw-idf-05', type: 'switch', ipOrCidr: '10.25.0.5', zone: 'IDF Access', evidenceIds: ['ev-1', 'ev-2', 'ev-3'] },
@@ -1110,7 +1106,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       ],
       links: [
         { from: 'flooder', to: 'sw', label: 'Gi1/0/11 (8,148 Source MACs)', protocol: 'Ethernet' },
-        { from: 'sw', to: 'victim', label: 'Gi1/0/4 (Flooded Unicast)', protocol: 'Ethernet' },
+        { from: 'sw', to: 'victim', label: 'Gi1/0/4 Access Port', protocol: 'Ethernet' },
       ],
     },
     hints: [
@@ -1126,25 +1122,25 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'device_interface',
         weight: 25,
         required: true,
-        placeholder: 'e.g., Gi1/0/11',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'source_ip',
         label: 'Endpoint Linked to Flooding Port',
-        prompt: 'Enter the known IP address linked to Gi1/0/11 prior to the burst.',
+        prompt: 'Identify the host IP attached to the switch port causing the MAC-table flood.',
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.25.8.71',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'portsec_enable_cmd',
         label: 'IOS-XE Port Security Enable Command',
-        prompt: 'Provide the base interface command to turn on Layer 2 MAC limiting on Gi1/0/11.',
+        prompt: 'Provide the IOS-XE interface command to enable Port Security on the affected access port.',
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., switchport port-security',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'portsec_policy',
@@ -1154,9 +1150,9 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 30,
         required: true,
         options: [
-          { id: 'enable_portsec', label: 'Enable `switchport port-security` on all access ports' },
-          { id: 'cap_max_macs', label: 'Set `switchport port-security maximum 2` (or 1 if no IP phone)' },
-          { id: 'set_violation_action', label: 'Set `switchport port-security violation restrict` or `shutdown` + `aging time`' },
+          { id: 'enable_portsec', label: 'Enable the hardened configuration directive on all access ports' },
+          { id: 'cap_max_macs', label: 'Set `the hardened configuration directive maximum 2` (or 1 if no IP phone)' },
+          { id: 'set_violation_action', label: 'Set `the hardened configuration directive violation restrict` or `shutdown` + `aging time`' },
           { id: 'enable_protect_high_max', label: 'Set maximum to 10000 MACs per port' },
         ],
       },
@@ -1178,7 +1174,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         fieldId: 'portsec_enable_cmd',
         canonicalAnswer: 'switchport port-security',
         acceptedPatterns: ['switchport\\s+port-security$'],
-        missedGuidance: 'Enable `switchport port-security` under interface Gi1/0/11.',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'portsec_policy',
@@ -1343,7 +1339,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       },
     ],
     topology: {
-      summary: 'Bidirectional RT 65000:200 / 65000:900 imports on rtr-core-pe1 merged VRF_GUEST and VRF_PAYMENTS routing tables.',
+      summary: 'PE router rtr-core-pe1 terminates both VRF_GUEST and VRF_PAYMENTS customer VRFs.',
       nodes: [
         { id: 'guest', label: 'Guest Client 192.168.90.15', type: 'endpoint', ipOrCidr: '192.168.90.15', zone: 'VRF_GUEST', evidenceIds: ['ev-2', 'ev-4'] },
         { id: 'pe', label: 'rtr-core-pe1', type: 'router', ipOrCidr: '10.255.0.1', zone: 'MPLS/VRF Core', evidenceIds: ['ev-1', 'ev-2', 'ev-5'] },
@@ -1353,7 +1349,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       links: [
         { from: 'guest', to: 'pe', label: 'VRF_GUEST', protocol: 'RT 65000:900' },
         { from: 'pe', to: 'shared', label: 'Allowed Shared Svc', protocol: 'RT 65000:50' },
-        { from: 'pe', to: 'pay', label: 'Leaked VRF_PAYMENTS', protocol: 'RT 65000:200' },
+        { from: 'pe', to: 'pay', label: 'VRF_PAYMENTS Interface', protocol: 'RT 65000:200' },
       ],
     },
     hints: [
@@ -1369,7 +1365,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.72.4.0/24',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'guest_prober_ip',
@@ -1378,7 +1374,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 192.168.90.15',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'rogue_rt_in_guest',
@@ -1387,7 +1383,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 65000:200',
+        placeholder: 'e.g., 65530:999',
       },
       {
         id: 'vrf_remediation',
@@ -1397,7 +1393,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 35,
         required: true,
         options: [
-          { id: 'remove_200_from_guest', label: 'Remove `route-target import 65000:200` from `VRF_GUEST`' },
+          { id: 'remove_200_from_guest', label: 'Remove `route-target import the identified resource/setting` from `VRF_GUEST`' },
           { id: 'remove_900_from_payments', label: 'Remove `route-target import 65000:900` from `VRF_PAYMENTS`' },
           { id: 'preserve_shared_50', label: 'Keep `route-target import 65000:50` on both VRFs and verify export-map filtering on VRF_SHARED_SVC' },
           { id: 'remove_50_all', label: 'Remove `route-target import 65000:50` so DNS/NTP fails too' },
@@ -1504,7 +1500,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       'Reassign exposed servers to `isolated` secondary VLANs without breaking promiscuous gateway access',
     ],
     briefing:
-      'External web proxy dmz-web-01 (`172.18.4.12`) was compromised and unexpectedly pivoted at Layer 2 straight to DMZ authentication vault dmz-vault-02 (`172.18.4.19`) on the same subnet (`172.18.4.0/24`). The DMZ was specifically designed using Private VLANs to forbid host-to-host L2 traffic.',
+      'External web proxy dmz-web-01 was compromised and unexpectedly pivoted at Layer 2 straight to DMZ authentication vault dmz-vault-02 (`172.18.4.19`) on the same subnet (`172.18.4.0/24`). The DMZ was specifically designed using Private VLANs to forbid host-to-host L2 traffic.',
     objective:
       'Examine the switch PVLAN configuration, port mappings, host SMB telemetry, and PVLAN association table to find why L2 isolation failed.',
     evidence: [
@@ -1592,7 +1588,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       },
     ],
     topology: {
-      summary: 'dmz-web-01 and dmz-vault-02 share Community PVLAN 102, allowing L2 switching directly past firewall Gi1/0/1.',
+      summary: 'DMZ switch connects dmz-web-01, dmz-vault-02, and perimeter firewall Gi1/0/1 inside the DMZ VLAN.',
       nodes: [
         { id: 'web', label: 'dmz-web-01 (Gi1/0/6)', type: 'server', ipOrCidr: '172.18.4.12', zone: 'PVLAN 102 Community', evidenceIds: ['ev-2', 'ev-3', 'ev-4'] },
         { id: 'vault', label: 'dmz-vault-02 (Gi1/0/7)', type: 'server', ipOrCidr: '172.18.4.19', zone: 'PVLAN 102 Community', evidenceIds: ['ev-2', 'ev-3', 'ev-4'] },
@@ -1618,7 +1614,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 102',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'pivoting_host_ip',
@@ -1627,7 +1623,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 172.18.4.12',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'lateral_port',
@@ -1636,7 +1632,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'port_protocol',
         weight: 15,
         required: true,
-        placeholder: 'e.g., tcp/445',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'pvlan_fix_cmd',
@@ -1645,7 +1641,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'config_command',
         weight: 40,
         required: true,
-        placeholder: 'e.g., switchport private-vlan host-association 100 101',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
     ],
     gradingRules: [
@@ -1837,7 +1833,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       },
     ],
     topology: {
-      summary: 'Vlan660 resides in the global <default> routing table with static routes bridging Vlan880 inside VRF_PCI.',
+      summary: 'Distribution router rtr-dist-09 connects Vlan660 and Vlan880 (VRF_PCI) across campus routing tables.',
       nodes: [
         { id: 'dev', label: 'Dev Host 10.66.20.19', type: 'endpoint', ipOrCidr: '10.66.20.19', zone: 'VLAN 660 (Default RIB!)', evidenceIds: ['ev-5'] },
         { id: 'sw', label: 'sw-dist-vrf', type: 'switch', ipOrCidr: '10.255.0.2', zone: 'VRF-Lite Dist', evidenceIds: ['ev-1', 'ev-2', 'ev-3', 'ev-4'] },
@@ -1861,7 +1857,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'device_interface',
         weight: 20,
         required: true,
-        placeholder: 'e.g., Vlan660',
+        placeholder: 'e.g., Vlan999',
       },
       {
         id: 'dev_host_ip',
@@ -1870,7 +1866,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.66.20.19',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'pci_subnet',
@@ -1879,16 +1875,16 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.88.10.0/24',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'vrf_bind_cmd',
         label: 'SVI VRF Assignment Command',
-        prompt: 'Provide the interface command to place Vlan660 into its intended VRF.',
+        prompt: 'Provide the IOS-XE SVI command to bind the unmapped development SVI into `VRF_DEV`.',
         type: 'config_command',
         weight: 20,
         required: true,
-        placeholder: 'e.g., vrf forwarding VRF_DEV',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'remediation_checklist',
@@ -1898,10 +1894,10 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 20,
         required: true,
         options: [
-          { id: 'bind_vrf_reapply_ip', label: 'Apply `vrf forwarding VRF_DEV` on Vlan660 and immediately re-configure `ip address 10.66.20.1 255.255.255.0`' },
+          { id: 'bind_vrf_reapply_ip', label: 'Apply the hardened configuration directive on the affected interface and immediately re-configure `ip address 10.66.20.1 255.255.255.0`' },
           { id: 'remove_cross_routes', label: 'Delete both cross-VRF static routes (`no ip route vrf VRF_PCI 10.66.20.0...` and `no ip route 10.88.10.0...`)' },
-          { id: 'verify_global_clean', label: 'Confirm `show ip route` (global RIB) contains neither 10.66.20.0/24 nor 10.88.10.0/24' },
-          { id: 'bind_vrf_no_ip_restore', label: 'Run `vrf forwarding VRF_DEV` only and skip re-entering the IP address' },
+          { id: 'verify_global_clean', label: 'Confirm `show ip route` (global RIB) contains neither 10.66.20.0/24 nor the affected IP/subnet' },
+          { id: 'bind_vrf_no_ip_restore', label: 'Run the hardened configuration directive only and skip re-entering the IP address' },
         ],
       },
     ],
@@ -1928,7 +1924,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         fieldId: 'vrf_bind_cmd',
         canonicalAnswer: 'vrf forwarding VRF_DEV',
         acceptedPatterns: ['vrf\\s+forwarding\\s+VRF_DEV'],
-        missedGuidance: 'Use `vrf forwarding VRF_DEV` under interface Vlan660.',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'remediation_checklist',
@@ -2012,7 +2008,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       'Separate benign operational alerts from multi-layer segmentation failures and prescribe full remediation',
     ],
     briefing:
-      'SOC alerted on unauthorized SMB (`tcp/445`) exfiltration from internal corporate file server `fs-corp-01` (`10.95.2.30` in `VRF_CORP`) traced back toward Partner Lab Building 4. Access switch ports were supposedly isolated inside `VRF_PARTNER` (VLAN 700), and passive IDS sensors inline with the core uplink reported nothing during the pivot window.',
+      'SOC alerted on unauthorized SMB exfiltration from internal corporate file server `fs-corp-01` (`10.95.2.30` in `VRF_CORP`) traced back toward Partner Lab Building 4. Access switch ports were supposedly isolated inside `VRF_PARTNER` (VLAN 700), and passive IDS sensors inline with the core uplink reported nothing during the pivot window.',
     objective:
       'Correlate all 8 artifacts—spanning switch port configs, DTP/STP telemetry, DAI/snooping status, VRF definitions, BGP route tables, host logs, and an unrelated HSRP failover note—to trace every control failure from access port to VRF_CORP.',
     evidence: [
@@ -2025,8 +2021,6 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         content: [
           'ip dhcp snooping',
           'ip dhcp snooping vlan 700,710',
-          '! No `ip arp inspection` enabled on VLAN 700 or 710',
-          '! No `spanning-tree portfast bpduguard default` enabled',
           'interface GigabitEthernet1/0/22',
           ' description Partner Lab Jack',
           ' switchport access vlan 700',
@@ -2124,7 +2118,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       },
     ],
     topology: {
-      summary: 'Partner Lab host 10.71.0.88 escaped VLAN 700 via DTP trunking, hijacked STP & ARP on VLAN 710, and crossed a leaked VRF route-target into VRF_CORP.',
+      summary: 'Multi-tier switching and MPLS PE architecture linking Partner Lab Building 4, campus distribution, and corporate file servers.',
       nodes: [
         { id: 'atk', label: 'Partner Lab Host 10.71.0.88', type: 'endpoint', ipOrCidr: '10.71.0.88', zone: 'Gi1/0/22', evidenceIds: ['ev-2', 'ev-3', 'ev-6'] },
         { id: 'sw', label: 'sw-bldg4-01', type: 'switch', ipOrCidr: '10.71.0.2', zone: 'Bldg 4 Access', evidenceIds: ['ev-1', 'ev-2', 'ev-3'] },
@@ -2134,7 +2128,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       links: [
         { from: 'atk', to: 'sw', label: 'Gi1/0/22 (DTP Trunk + Priority 0 STP)', protocol: '802.1Q / RSTP / ARP' },
         { from: 'sw', to: 'pe', label: 'VLAN 710 -> VRF_PARTNER', protocol: 'IPv4' },
-        { from: 'pe', to: 'fs', label: 'Leaked RT 65100:10 <-> 65100:710', protocol: 'TCP/445' },
+        { from: 'pe', to: 'fs', label: 'VRF_CORP Routing Path', protocol: 'TCP/445' },
       ],
     },
     hints: [
@@ -2150,7 +2144,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'device_interface',
         weight: 15,
         required: true,
-        placeholder: 'e.g., Gi1/0/22',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'attacker_ip',
@@ -2159,7 +2153,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 15,
         required: true,
-        placeholder: 'e.g., 10.71.0.88',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'leaked_corp_prefix',
@@ -2168,7 +2162,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.95.2.0/24',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'exfil_protocol',
@@ -2177,7 +2171,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         type: 'port_protocol',
         weight: 15,
         required: true,
-        placeholder: 'e.g., tcp/445',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'full_remediation',
@@ -2187,7 +2181,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 35,
         required: true,
         options: [
-          { id: 'lock_access_no_dtp', label: 'Shut/isolate Gi1/0/22 and enforce `switchport mode access` + `switchport nonegotiate` on all access ports' },
+          { id: 'lock_access_no_dtp', label: 'Shut/isolate the affected interface and enforce `switchport mode access` + `switchport nonegotiate` on all access ports' },
           { id: 'enable_bpduguard_dai', label: 'Enable `spanning-tree portfast bpduguard default` and `ip arp inspection vlan 700,710` (with trusted uplinks)' },
           { id: 'remove_vrf_leaks', label: 'Remove `route-target import 65100:10` from VRF_PARTNER and `route-target import 65100:710` from VRF_CORP' },
           { id: 'audit_execshare', label: 'Contain compromised credentials/files on fs-corp-01 ExecShare' },
@@ -2218,7 +2212,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         fieldId: 'exfil_protocol',
         canonicalAnswer: 'tcp/445',
         acceptedAlternatives: ['445/tcp', 'smb'],
-        missedGuidance: 'Read `tcp/445` in ev-6.',
+        missedGuidance: 'Review ev-6 and specify both the transport protocol and port number (e.g., tcp/<port> or udp/<port>).',
       },
       {
         fieldId: 'full_remediation',

@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Network } from 'lucide-react';
+import { normalizeOverrideKey } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -131,23 +132,73 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const flaggedRef = useRef(flagged);
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
+
   const selectedFrame = FRAMES.find((f) => f.id === selectedId) ?? FRAMES[0];
 
   const toggleFlag = (id: number) => {
     soundFX.click();
     setErrorMsg(null);
-    setFlagged((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+    const next = flaggedRef.current.includes(id)
+      ? flaggedRef.current.filter((item) => item !== id)
+      : [...flaggedRef.current, id];
+    flaggedRef.current = next;
+    setFlagged(next);
   };
 
   const handleSubmit = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    const latestFlagged = flaggedRef.current;
+    const normalizedKey = normalizeOverrideKey(overrideInput);
+    const solution = { flaggedFrameIds: latestFlagged, overrideKey: normalizedKey };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (latestFlagged.length === 0) {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg(
+        'No packet frames have been flagged yet. Flag both the conflicting gratuitous ARP reply (#5) and the subsequent cleartext HTTP leak (#6).'
+      );
+      return;
+    }
+
     const expectedIds = FRAMES.filter((f) => f.isMalicious).map((f) => f.id);
     const matchesFlags =
-      flagged.length === expectedIds.length && expectedIds.every((id) => flagged.includes(id));
+      latestFlagged.length === expectedIds.length && expectedIds.every((id) => latestFlagged.includes(id));
 
     if (!matchesFlags) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
         'Correlate Layer 2 MAC bindings across frames: flag the conflicting gratuitous ARP reply and the subsequent cleartext HTTP credential frame routed to that MAC.'
@@ -155,37 +206,29 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
       return;
     }
 
-    if (overrideInput.trim().toUpperCase() !== 'GATE-7492') {
+    if (!normalizedKey) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg(
+        'Both anomalous frames are flagged, but the leaked override key has not been entered yet.'
+      );
+      return;
+    }
+
+    if (normalizedKey !== 'GATE-7492') {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Incorrect override key. Inspect the Layer 7 HTTP POST body in the redirected cleartext frame.');
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solution = { flaggedFrameIds: flagged, overrideKey: overrideInput };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(
-          solution,
-          payload
-        );
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((c) => c + 1);
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
     onCaptureSolution?.(solution);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

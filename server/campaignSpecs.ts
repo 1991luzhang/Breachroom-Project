@@ -1,3 +1,33 @@
+import {
+  ipInCidr,
+  ipv4ToUint32,
+  isValidSimulatedSqlBypass,
+  matchesFirewallRule,
+  normalizeCampaignDomain,
+  normalizeCampaignPassword,
+  normalizeHexFingerprint,
+  normalizeOverrideKey,
+  ROOM3_PROBES,
+  ROOM3_RULE_DEFS,
+  type Room3Probe,
+  type Room3RuleDef,
+} from '../shared/campaignNormalization';
+
+export {
+  ipInCidr,
+  ipv4ToUint32,
+  isValidSimulatedSqlBypass,
+  matchesFirewallRule,
+  normalizeCampaignDomain,
+  normalizeCampaignPassword,
+  normalizeHexFingerprint,
+  normalizeOverrideKey,
+  ROOM3_PROBES,
+  ROOM3_RULE_DEFS,
+  type Room3Probe,
+  type Room3RuleDef,
+};
+
 export interface CampaignRoomSpec {
   id: number;
   basePoints: number;
@@ -143,130 +173,7 @@ export function computeServerAchievements(
   return Array.from(unlocked);
 }
 
-// --- Real IPv4 CIDR Utilities for Room 03 ---
-export function ipv4ToUint32(ip: string): number | null {
-  const parts = ip.trim().split('.');
-  if (parts.length !== 4) return null;
-  let value = 0;
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const octet = Number(part);
-    if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
-    value = ((value << 8) | octet) >>> 0;
-  }
-  return value;
-}
-
-export function ipInCidr(ip: string, cidr: string): boolean {
-  const [networkStr, prefixStr] = cidr.trim().split('/');
-  const ipNum = ipv4ToUint32(ip);
-  const netNum = ipv4ToUint32(networkStr ?? '');
-  if (ipNum === null || netNum === null) return false;
-  const prefix = prefixStr === undefined ? 32 : Number(prefixStr);
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
-  if (prefix === 0) return true;
-  const mask = (0xffffffff << (32 - prefix)) >>> 0;
-  return (ipNum & mask) === (netNum & mask);
-}
-
-// Authoritative Server-Side Room 03 Firewall ACL Definitions & Probes
-export interface Room3RuleDef {
-  srcCidr: string;
-  dstCidr: string;
-  protocol: 'TCP' | 'UDP' | 'ANY';
-  ports: number[] | null; // null => ANY
-}
-
-export interface Room3Probe {
-  id: string;
-  srcIp: string;
-  dstIp: string;
-  protocol: 'TCP' | 'UDP';
-  port: number;
-  expectedAction: 'ALLOW' | 'DENY';
-}
-
-export const ROOM3_RULE_DEFS: Record<string, Room3RuleDef> = {
-  'r-any': { srcCidr: '0.0.0.0/0', dstCidr: '0.0.0.0/0', protocol: 'TCP', ports: [22, 23, 3389] },
-  'r-https': { srcCidr: '0.0.0.0/0', dstCidr: '10.20.10.0/24', protocol: 'TCP', ports: [443] },
-  'r-ssh-vpn': { srcCidr: '10.8.0.0/24', dstCidr: '10.20.30.10/32', protocol: 'TCP', ports: [22] },
-  'r-smb': { srcCidr: '0.0.0.0/0', dstCidr: '10.20.40.0/24', protocol: 'TCP', ports: [445] },
-  'r-catchall': { srcCidr: '0.0.0.0/0', dstCidr: '0.0.0.0/0', protocol: 'ANY', ports: null },
-};
-
-export const ROOM3_PROBES: readonly Room3Probe[] = [
-  { id: 'p1', srcIp: '198.51.100.14', dstIp: '10.20.10.20', protocol: 'TCP', port: 443, expectedAction: 'ALLOW' },
-  { id: 'p2', srcIp: '10.8.0.42', dstIp: '10.20.30.10', protocol: 'TCP', port: 22, expectedAction: 'ALLOW' },
-  { id: 'p3', srcIp: '192.0.2.49', dstIp: '10.20.30.10', protocol: 'TCP', port: 22, expectedAction: 'DENY' },
-  { id: 'p4', srcIp: '10.8.1.42', dstIp: '10.20.30.10', protocol: 'TCP', port: 22, expectedAction: 'DENY' },
-  { id: 'p5', srcIp: '198.51.100.88', dstIp: '10.20.30.10', protocol: 'TCP', port: 23, expectedAction: 'DENY' },
-  { id: 'p6', srcIp: '203.0.113.55', dstIp: '10.20.40.15', protocol: 'TCP', port: 445, expectedAction: 'DENY' },
-  { id: 'p7', srcIp: '203.0.113.77', dstIp: '10.20.40.15', protocol: 'TCP', port: 3389, expectedAction: 'DENY' },
-  { id: 'p8', srcIp: '192.0.2.90', dstIp: '10.20.10.20', protocol: 'UDP', port: 443, expectedAction: 'DENY' },
-];
-
-export function matchesFirewallRule(def: Room3RuleDef, probe: Room3Probe): boolean {
-  const srcMatch = ipInCidr(probe.srcIp, def.srcCidr);
-  const dstMatch = ipInCidr(probe.dstIp, def.dstCidr);
-  const protoMatch = def.protocol === 'ANY' || def.protocol === probe.protocol;
-  const portMatch = def.ports === null || def.ports.includes(probe.port);
-  return srcMatch && dstMatch && protoMatch && portMatch;
-}
-
-// --- Simulated SQL Injection Parser for Room 05 ---
-// Evaluates common valid SQL injection authentication-bypass patterns against:
-// SELECT id, role FROM users WHERE username = '<input>' AND status = 'active'
-const ACTIVE_SANDBOX_USERS = new Set(['admin', 'j.miller', 's.patel', 'svc_audit']);
-
-export function isValidSimulatedSqlBypass(rawInput: string): boolean {
-  const input = rawInput.slice(0, 200).trim();
-  if (!input.includes("'")) return false;
-
-  const quoteIdx = input.indexOf("'");
-  const beforeQuote = input.slice(0, quoteIdx).trim().toLowerCase();
-  const afterQuote = input.slice(quoteIdx + 1).trim();
-  if (!afterQuote) return false;
-
-  // 1. Comment-based bypass targeting an active account (e.g. admin'-- , admin' -- , admin'# , admin'/*)
-  if (ACTIVE_SANDBOX_USERS.has(beforeQuote) && /^(--|#|\/\*)/.test(afterQuote)) {
-    return true;
-  }
-
-  // 2. Boolean OR tautology after closing quote:
-  // Examples: ' OR '1'='1, ' OR 1=1 --, ' OR TRUE --, ' OR 'a'='a, ' OR 2>1 --, ' OR 1 --, ' || 1=1 --
-  const orMatch = /^(?:or|\|\|)\s+(.+)$/i.exec(afterQuote);
-  if (orMatch) {
-    const expr = orMatch[1].replace(/(--|#|\/\*).*$/, '').trim();
-    if (/^true\b/i.test(expr)) return true;
-    if (/^1\b/.test(expr) && !/^1\s*=\s*0/i.test(expr)) return true;
-    if (/^not\s+false\b/i.test(expr)) return true;
-
-    // Equality tautology: 'x'='x' or '1'='1 (handles unclosed trailing quote absorbed by outer SQL string)
-    const strEq = /^'([^']*)'\s*=\s*'([^']*)'?/.exec(expr);
-    if (strEq && strEq[1] === strEq[2]) return true;
-
-    // Numeric comparison tautology: 1=1, 2=2, 2>1, 1<2, 1!=0, 1<>2
-    const numCmp = /^(-?\d+)\s*(=|!=|<>|>|<|>=|<=)\s*(-?\d+)/.exec(expr);
-    if (numCmp) {
-      const a = Number(numCmp[1]);
-      const op = numCmp[2];
-      const b = Number(numCmp[3]);
-      if (op === '=' && a === b) return true;
-      if ((op === '!=' || op === '<>') && a !== b) return true;
-      if (op === '>' && a > b) return true;
-      if (op === '<' && a < b) return true;
-      if (op === '>=' && a >= b) return true;
-      if (op === '<=' && a <= b) return true;
-    }
-  }
-
-  // 3. UNION SELECT injection after closing quote (e.g. ' UNION SELECT 1, 'admin' --)
-  if (/^union\s+(all\s+)?select\s+/i.test(afterQuote)) {
-    return true;
-  }
-
-  return false;
-}
+// Shared Room 03 CIDR/firewall helpers & Room 05 SQL bypass evaluator are imported from ../shared/campaignNormalization.
 
 // Authoritative full 64-hex SHA-256 digests for Room 06 and Room 10
 export const ROOM6_TRUSTED_SHA256 =
@@ -316,19 +223,34 @@ export function verifyCampaignRoomSolution(
         v['mail-3'] === 'phishing' &&
         v['mail-4'] === 'phishing';
       if (!validClassification) {
-        return { valid: false, reason: 'One or more email classifications are inaccurate.' };
+        return { valid: false, reason: 'One or more email classifications are inaccurate. Check SPF/DKIM/DMARC alignment, sending IP, and domain spelling.' };
       }
-      const domain = typeof sol.isolatedDomain === 'string' ? sol.isolatedDomain.trim().toLowerCase() : '';
+      const domain = normalizeCampaignDomain(sol.isolatedDomain);
+      if (!domain) {
+        return {
+          valid: false,
+          reason: 'All lures are flagged, but no domain IOC has been extracted yet. Open Message 01 and click "Extract Domain IOC" to capture the active SSO lookalike domain.',
+        };
+      }
       if (domain !== 'rnicrosoft-sso.com') {
-        return { valid: false, reason: 'Extracted SSO lookalike domain is incorrect.' };
+        return {
+          valid: false,
+          reason: `All lures are flagged, but the selected domain "${domain}" is not the active SSO lookalike domain from Email #1. Select or extract the domain from Message 01.`,
+        };
       }
       return { valid: true };
     }
 
     case 2: {
-      const pw = typeof sol.duplicatePassword === 'string' ? sol.duplicatePassword.trim().toLowerCase() : '';
+      const pw = normalizeCampaignPassword(sol.duplicatePassword);
+      if (!pw) {
+        return {
+          valid: false,
+          reason: 'Enter the cracked shared password found in the leaked unsalted MD5 hashes before rotating credentials.',
+        };
+      }
       if (pw !== 'password') {
-        return { valid: false, reason: 'Compromised shared password is incorrect.' };
+        return { valid: false, reason: 'Compromised shared password is incorrect. Identify the reused weak password behind the identical MD5 hashes.' };
       }
       if (sol.algorithm !== 'argon2id' && sol.algorithm !== 'bcrypt') {
         return { valid: false, reason: 'Selected password hashing algorithm does not meet policy (use Argon2id or bcrypt).' };
@@ -415,18 +337,34 @@ export function verifyCampaignRoomSolution(
     }
 
     case 4: {
+      const flaggedArr = Array.isArray(sol.flaggedFrameIds) ? sol.flaggedFrameIds : [];
+      if (flaggedArr.length === 0) {
+        return {
+          valid: false,
+          reason: 'No packet frames have been flagged yet. Flag both the conflicting ARP reply (#5) and the cleartext HTTP leak (#6).',
+        };
+      }
       if (!hasExactNumberSet(sol.flaggedFrameIds, [5, 6])) {
         return { valid: false, reason: 'Flagged packet frames do not match the conflicting ARP reply (#5) and cleartext HTTP frame (#6).' };
       }
-      const key = typeof sol.overrideKey === 'string' ? sol.overrideKey.trim().toUpperCase() : '';
+      const key = normalizeOverrideKey(sol.overrideKey);
+      if (!key) {
+        return {
+          valid: false,
+          reason: 'Both anomalous frames are flagged, but the leaked override key has not been entered yet.',
+        };
+      }
       if (key !== 'GATE-7492') {
-        return { valid: false, reason: 'Leaked override key is incorrect.' };
+        return { valid: false, reason: 'Leaked override key is incorrect. Inspect the decoded payload of Frame #6.' };
       }
       return { valid: true };
     }
 
     case 5: {
       const exploit = typeof sol.exploitPayload === 'string' ? sol.exploitPayload.slice(0, 200) : '';
+      if (!exploit.trim()) {
+        return { valid: false, reason: 'A SQL injection reproduction payload is required before deploying the patch.' };
+      }
       if (!isValidSimulatedSqlBypass(exploit)) {
         return { valid: false, reason: 'SQL injection reproduction payload did not bypass the simulated login query.' };
       }
@@ -448,9 +386,20 @@ export function verifyCampaignRoomSolution(
       if (a.A !== 'reject_cert' || a.B !== 'quarantine_dns' || a.C !== 'pin_trust') {
         return { valid: false, reason: 'One or more capture response actions are incorrect.' };
       }
-      const cleanPin = typeof sol.pinPrefix === 'string' ? sol.pinPrefix.trim().toLowerCase().replace(/:/g, '') : '';
+      const cleanPin = normalizeHexFingerprint(sol.pinPrefix);
+      if (!cleanPin) {
+        return {
+          valid: false,
+          reason: 'Capture actions are correct, but no SHA-256 certificate fingerprint prefix has been entered yet.',
+        };
+      }
+      if (cleanPin.length < 8) {
+        return {
+          valid: false,
+          reason: 'SHA-256 certificate fingerprint prefix is too short (enter at least 8 hex characters from Capture C).',
+        };
+      }
       if (
-        cleanPin.length < 8 ||
         cleanPin.length > 64 ||
         !/^[0-9a-f]+$/.test(cleanPin) ||
         !ROOM6_TRUSTED_SHA256.startsWith(cleanPin)
@@ -461,6 +410,10 @@ export function verifyCampaignRoomSolution(
     }
 
     case 7: {
+      const revokedArr = Array.isArray(sol.revokedIds) ? sol.revokedIds : [];
+      if (revokedArr.length === 0) {
+        return { valid: false, reason: 'No active sessions have been revoked yet. Revoke the two compromised sessions while keeping the legitimate session online.' };
+      }
       if (!hasExactStringSet(sol.revokedIds, ['sess-2', 'sess-3'])) {
         return { valid: false, reason: 'Revoked session selection does not match the two compromised sessions.' };
       }
@@ -490,11 +443,21 @@ export function verifyCampaignRoomSolution(
     }
 
     case 8: {
+      const isolatedArr = Array.isArray(sol.isolatedIds) ? sol.isolatedIds : [];
+      if (isolatedArr.length === 0) {
+        return {
+          valid: false,
+          reason: 'No hosts have been isolated yet. Isolate all 4 compromised hosts while keeping Web-DMZ and Backup-NAS online.',
+        };
+      }
       if (!hasExactStringSet(sol.isolatedIds, ['ws04', 'jump02', 'fs01', 'dc01'])) {
         return {
           valid: false,
           reason: 'Isolated host selection must include all 4 compromised hosts without taking Web-DMZ or Backup-NAS offline.',
         };
+      }
+      if (!sol.shadowCmd) {
+        return { valid: false, reason: 'Select the shadow-copy deletion binary observed in the telemetry before executing containment.' };
       }
       if (sol.shadowCmd !== 'vssadmin') {
         return { valid: false, reason: 'Selected shadow-copy deletion binary is incorrect.' };
@@ -527,21 +490,34 @@ export function verifyCampaignRoomSolution(
     }
 
     case 10: {
-      const hashPrefix = typeof sol.hashPrefix === 'string' ? sol.hashPrefix.trim().toLowerCase() : '';
-      const c2Domain = typeof sol.c2Domain === 'string' ? sol.c2Domain.trim().toLowerCase() : '';
+      const selectedArtifact = typeof sol.selectedArtifact === 'string' ? sol.selectedArtifact.trim() : '';
+      if (!selectedArtifact) {
+        return { valid: false, reason: 'No compromised build artifact has been selected yet. Select the tampered tarball from the SBOM.' };
+      }
+      if (selectedArtifact !== 'auth-helper-2.4.1.tgz') {
+        return { valid: false, reason: 'Selected build artifact is incorrect. Identify the tarball with the mismatched SHA-256 digest.' };
+      }
+      const hashPrefix = normalizeHexFingerprint(sol.hashPrefix);
+      if (!hashPrefix) {
+        return { valid: false, reason: 'Enter at least the first 6 hex characters of the tampered artifact SHA-256 digest.' };
+      }
       const hashMatches =
         hashPrefix.length >= 6 &&
         hashPrefix.length <= 64 &&
         /^[0-9a-f]+$/.test(hashPrefix) &&
         ROOM10_TAMPERED_SHA256.startsWith(hashPrefix);
-
-      if (
-        sol.selectedArtifact !== 'auth-helper-2.4.1.tgz' ||
-        !hashMatches ||
-        c2Domain !== 'exfil-vault.badc2.net' ||
-        sol.sinkholeEnabled !== true
-      ) {
-        return { valid: false, reason: 'Supply-chain artifact, SHA-256 prefix, C2 domain, or DNS sinkhole verification failed.' };
+      if (!hashMatches) {
+        return { valid: false, reason: 'Tampered artifact SHA-256 prefix is incorrect (provide 6–64 hex chars matching auth-helper-2.4.1.tgz).' };
+      }
+      const c2Domain = normalizeCampaignDomain(sol.c2Domain);
+      if (!c2Domain) {
+        return { valid: false, reason: 'Enter the decoded C2 exfiltration domain from the runtime telemetry.' };
+      }
+      if (c2Domain !== 'exfil-vault.badc2.net') {
+        return { valid: false, reason: `Entered C2 domain "${c2Domain}" is incorrect. Decode the Base64 beacon string in Runtime & DNS.` };
+      }
+      if (sol.sinkholeEnabled !== true) {
+        return { valid: false, reason: 'Enable the DNS sinkhole for the C2 exfiltration domain before sealing the vault.' };
       }
       if (sol.rotatePipelineSecrets !== true || sol.rebuildAffectedDeployments !== true) {
         return {

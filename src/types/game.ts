@@ -135,13 +135,22 @@ export interface PuzzleSolvePayload {
   firstTryBonus?: boolean;
 }
 
+export interface PuzzleVerifyResult {
+  ok: boolean;
+  error?: string;
+  penaltyApplied?: boolean;
+  isApplicationError?: boolean;
+  attemptsUsed?: number;
+  finalized?: boolean;
+}
+
 export interface PuzzleVerifyProps {
   onMistake?: () => void;
   onCaptureSolution?: (solution: Record<string, unknown>) => void;
   onVerifySolution?: (
     solution: Record<string, unknown>,
     payload: PuzzleSolvePayload
-  ) => Promise<{ ok: boolean; error?: string }>;
+  ) => Promise<PuzzleVerifyResult>;
 }
 
 export type PlayMode = 'learning' | 'timed';

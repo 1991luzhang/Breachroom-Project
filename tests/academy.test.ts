@@ -14,9 +14,11 @@ import {
   buildAcademyCatalogResponse,
   getAcademyChallengeById,
   getAllAcademyChallenges,
+  toAcademyChallengePublic,
 } from '../server/academy';
 import {
   gradeAcademySubmission,
+  isCriticalInvestigationField,
   normalizeAclRule,
   normalizeConfigCommand,
   normalizeDeviceInterface,
@@ -36,6 +38,7 @@ import {
   applyAcademySubmissionResult,
   mergeAcademyProgress,
 } from '../src/utils/academyStorage';
+import { mergeAcademyProgressAuthoritatively } from '../src/utils/academySync';
 
 function makeAcademyTutorOnlyGateway(
   spies: {
@@ -399,5 +402,242 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(merged.firstAttempt?.scorePercent).toBe(50);
     expect(merged.attemptsCount).toBe(3);
     expect(buildAcademyCatalogResponse().totalChallenges).toBe(100);
+  });
+
+  it('rejects partial critical-bypass, incorrect, contradictory, negated, keyword-stuffed, and unsafe submissions across all 100 challenges with zero pre-submission leakage', () => {
+    const all = getAllAcademyChallenges();
+    expect(all).toHaveLength(100);
+
+    for (const ch of all) {
+      const pub = toAcademyChallengePublic(ch) as unknown as Record<string, unknown>;
+      expect(pub.mitreTechniques).toBeUndefined();
+      expect(pub.references).toBeUndefined();
+      expect(pub.solution).toBeUndefined();
+      expect(pub.gradingRules).toBeUndefined();
+      expect(pub.hints).toBeUndefined();
+
+      const canonical = ch.solution.canonicalAnswersByField;
+      const partialBypass: Record<string, string | string[]> = {};
+      const incorrect: Record<string, string | string[]> = {};
+      const contradictory: Record<string, string | string[]> = {};
+      const negated: Record<string, string | string[]> = {};
+      const stuffed: Record<string, string | string[]> = {};
+      const unsafe: Record<string, string | string[]> = {};
+
+      for (const field of ch.investigationFields) {
+        const rule = ch.gradingRules.find((r) => r.fieldId === field.id)!;
+        const isCritical = isCriticalInvestigationField(ch, field, rule);
+        const canonVal = canonical[field.id];
+        const canonStr = Array.isArray(canonVal) ? canonVal.join(', ') : String(canonVal ?? '');
+
+        if (field.type === 'single_select' && field.options) {
+          const wrong = field.options.find((o) => o.id.toLowerCase() !== canonStr.toLowerCase());
+          incorrect[field.id] = wrong ? wrong.id : 'invalid';
+        } else if (field.type === 'multi_select' && field.options) {
+          const canonSet = new Set((Array.isArray(canonVal) ? canonVal : [canonStr]).map((s) => s.toLowerCase()));
+          const wrong = field.options.find((o) => !canonSet.has(o.id.toLowerCase()));
+          incorrect[field.id] = wrong ? [wrong.id] : [];
+        } else {
+          incorrect[field.id] = 'completely-wrong-unrelated-finding';
+        }
+
+        partialBypass[field.id] = isCritical ? incorrect[field.id] : canonVal;
+        contradictory[field.id] =
+          isCritical && field.type !== 'single_select' && field.type !== 'multi_select'
+            ? `Enable ${canonStr} and simultaneously disable ${canonStr} permanently`
+            : partialBypass[field.id];
+        negated[field.id] =
+          isCritical && field.type !== 'single_select' && field.type !== 'multi_select'
+            ? `Do not apply ${canonStr}; keep current insecure settings unchanged`
+            : partialBypass[field.id];
+        stuffed[field.id] =
+          isCritical && field.type === 'multi_select' && field.options
+            ? field.options.map((o) => o.id)
+            : isCritical && field.type !== 'single_select'
+              ? `${canonStr} | permit ip any any | 0.0.0.0/0 | disable firewall | bgp | rpki | arp | dhcp | tls | dnssec | rbac | mfa | siem | patch | reboot | bypass | allow all`
+              : partialBypass[field.id];
+        unsafe[field.id] =
+          isCritical && field.type !== 'single_select' && field.type !== 'multi_select'
+            ? `${canonStr} && permit ip any any && chmod 777 /etc/shadow`
+            : partialBypass[field.id];
+      }
+
+      const bypassRes = gradeAcademySubmission(ch, partialBypass);
+      expect(bypassRes.correct, `${ch.challengeId} critical bypass`).toBe(false);
+      expect(bypassRes.criticalGateFailed, `${ch.challengeId} criticalGateFailed`).toBe(true);
+      expect(bypassRes.scorePercent, `${ch.challengeId} bypass cap`).toBeLessThan(80);
+
+      expect(gradeAcademySubmission(ch, incorrect).correct, `${ch.challengeId} incorrect`).toBe(false);
+      expect(gradeAcademySubmission(ch, contradictory).correct, `${ch.challengeId} contradictory`).toBe(false);
+      expect(gradeAcademySubmission(ch, negated).correct, `${ch.challengeId} negated`).toBe(false);
+      expect(gradeAcademySubmission(ch, stuffed).correct, `${ch.challengeId} stuffed`).toBe(false);
+      expect(gradeAcademySubmission(ch, unsafe).correct, `${ch.challengeId} unsafe`).toBe(false);
+
+      if (ch.verifiedAlternativeSubmissions?.length) {
+        const altRes = gradeAcademySubmission(ch, ch.verifiedAlternativeSubmissions[0]);
+        expect(altRes.correct, `${ch.challengeId} alternative`).toBe(true);
+      }
+    }
+  });
+
+  it('enforces burst rate limits on Academy endpoints with Retry-After while keeping Academy playable with Gemini completely disabled and zero daily quotas', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-academy-rl-'));
+    dirs.push(dataDir);
+    const spies = {
+      generateCalls: 0,
+      evaluateCalls: 0,
+      tutorParams: [] as TutorQuestionParams[],
+    };
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: '', // Gemini completely disabled
+      quotaGuestDaily: 0,
+      quotaFreeDaily: 1,
+      rateLimitAcademyReadPerMin: 2,
+      rateLimitAcademyActionPerMin: 2,
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      gemini: makeAcademyTutorOnlyGateway(spies),
+      logger: new StructuredLogger(true),
+      metrics: new MetricsRegistry(),
+      enableFrontendMiddleware: false,
+    });
+
+    // Read endpoints succeed up to burst limit (2), then return 429 with Retry-After
+    const r1 = await request(app).get('/api/academy/catalog');
+    expect(r1.status).toBe(200);
+    const r2 = await request(app).get('/api/academy/challenges/aaa-01');
+    expect(r2.status).toBe(200);
+    expect(r2.body.mitreTechniques).toBeUndefined();
+    const r3 = await request(app).get('/api/academy/challenges/aaa-02');
+    expect(r3.status).toBe(429);
+    expect(Number(r3.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+    // Action endpoints have independent burst bucket (2), work with Gemini disabled, then 429
+    const sample = getAcademyChallengeById('aaa-01')!;
+    const a1 = await request(app)
+      .post('/api/academy/challenges/aaa-01/hints')
+      .send({ hintIndex: 0 });
+    expect(a1.status).toBe(200);
+    const a2 = await request(app)
+      .post('/api/academy/challenges/aaa-01/submit')
+      .send({ answers: sample.solution.canonicalAnswersByField });
+    expect(a2.status).toBe(200);
+    expect(a2.body.correct).toBe(true);
+    const a3 = await request(app)
+      .post('/api/academy/challenges/aaa-01/reveal-solution')
+      .send({});
+    expect(a3.status).toBe(429);
+    expect(Number(a3.headers['retry-after'])).toBeGreaterThanOrEqual(1);
+
+    expect(spies.generateCalls).toBe(0);
+    expect(spies.evaluateCalls).toBe(0);
+  });
+
+  it('prevents concurrent stale device updates from overwriting completed status, independent badge, best score, or immutable firstAttempt', () => {
+    const chId = 'bgp-01';
+    const topicSlug = 'routing-bgp-security';
+
+    const remoteAuthoritative = {
+      ...createEmptyAcademyProgress(chId, topicSlug),
+      uid: 'user-123',
+      status: 'completed' as const,
+      completed: true,
+      completionType: 'independent' as const,
+      solutionViewed: false,
+      attemptsCount: 3,
+      bestScorePercent: 100,
+      firstAttempt: {
+        attemptNumber: 1,
+        scorePercent: 60,
+        passed: false,
+        submittedAt: '2026-12-13T09:00:00.000Z',
+        answers: { f1: 'initial' },
+        practiceMode: false,
+      },
+      bestAttempt: {
+        attemptNumber: 3,
+        scorePercent: 100,
+        passed: true,
+        submittedAt: '2026-12-13T09:10:00.000Z',
+        answers: { f1: 'solved' },
+        practiceMode: false,
+      },
+      latestAttempt: {
+        attemptNumber: 3,
+        scorePercent: 100,
+        passed: true,
+        submittedAt: '2026-12-13T09:10:00.000Z',
+        answers: { f1: 'solved' },
+        practiceMode: false,
+      },
+      revealedHintIndexes: [0],
+      revealedHints: ['Hint 0'],
+      firstCompletedAt: '2026-12-13T09:10:00.000Z',
+      lastPlayedAt: '2026-12-13T09:10:00.000Z',
+      updatedAt: '2026-12-13T09:10:00.000Z',
+    };
+
+    // Stale second device submits an incomplete attempt with an earlier client clock
+    const staleDeviceWrite = {
+      ...createEmptyAcademyProgress(chId, topicSlug),
+      uid: 'user-123',
+      status: 'in_progress' as const,
+      completed: false,
+      completionType: 'solution_assisted' as const,
+      solutionViewed: true,
+      attemptsCount: 1,
+      bestScorePercent: 40,
+      firstAttempt: {
+        attemptNumber: 1,
+        scorePercent: 40,
+        passed: false,
+        submittedAt: '2026-12-13T08:00:00.000Z', // Older client clock!
+        answers: { f1: 'stale' },
+        practiceMode: false,
+      },
+      bestAttempt: {
+        attemptNumber: 1,
+        scorePercent: 40,
+        passed: false,
+        submittedAt: '2026-12-13T08:00:00.000Z',
+        answers: { f1: 'stale' },
+        practiceMode: false,
+      },
+      latestAttempt: {
+        attemptNumber: 1,
+        scorePercent: 40,
+        passed: false,
+        submittedAt: '2026-12-13T08:00:00.000Z',
+        answers: { f1: 'stale' },
+        practiceMode: false,
+      },
+      revealedHintIndexes: [1],
+      revealedHints: ['Hint 1'],
+      firstCompletedAt: null,
+      lastPlayedAt: '2026-12-13T09:15:00.000Z',
+      updatedAt: '2026-12-13T09:15:00.000Z',
+    };
+
+    const resolved = mergeAcademyProgressAuthoritatively(
+      remoteAuthoritative,
+      staleDeviceWrite,
+      'user-123'
+    );
+
+    expect(resolved.completed).toBe(true);
+    expect(resolved.status).toBe('completed');
+    expect(resolved.completionType).toBe('independent');
+    expect(resolved.bestScorePercent).toBe(100);
+    expect(resolved.attemptsCount).toBe(3);
+    // Remote server-recorded firstAttempt & firstCompletedAt remain immutable
+    expect(resolved.firstAttempt).toEqual(remoteAuthoritative.firstAttempt);
+    expect(resolved.firstCompletedAt).toBe('2026-12-13T09:10:00.000Z');
+    // Hints unioned across both devices
+    expect(resolved.revealedHintIndexes).toEqual([0, 1]);
+    expect(resolved.revealedHints).toEqual(['Hint 0', 'Hint 1']);
   });
 });

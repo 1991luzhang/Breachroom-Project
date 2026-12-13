@@ -1,6 +1,6 @@
 # Breachroom Training Academy — Challenge Inventory & QA Validation Report
 
-- Generated: 2026-12-13T17:57:38.710Z
+- Generated: 2026-12-13T19:14:09.773Z
 - Validation Status: PASSED
 - Total Challenges: 100
 - Difficulty Breakdown: Easy=30, Medium=30, Hard=30, Expert=10
@@ -32,8 +32,8 @@
 | `aaa-05` | AAA, TACACS+ and RADIUS | 5 | Medium | 4 | Unauthorized RADIUS CoA Dynamic-Author Endpoint Spoofing |
 | `aaa-06` | AAA, TACACS+ and RADIUS | 6 | Medium | 5 | TACACS+ Command Set Ordering Leak & Unmatched Global Wildcard |
 | `aaa-07` | AAA, TACACS+ and RADIUS | 7 | Hard | 5 | RADIUS vs TACACS+ Device Admin Gap & Overbroad AD Group Mapping |
-| `aaa-08` | AAA, TACACS+ and RADIUS | 8 | Hard | 6 | BlastRADIUS MITM: Missing Message-Authenticator on Legacy UDP RADIUS |
-| `aaa-09` | AAA, TACACS+ and RADIUS | 9 | Hard | 5 | TACACS+ "if-authenticated" Fail-Open Abuse Under Control-Plane Flood |
+| `aaa-08` | AAA, TACACS+ and RADIUS | 8 | Hard | 6 | Legacy UDP RADIUS Integrity Attack & Management-Segment MITM |
+| `aaa-09` | AAA, TACACS+ and RADIUS | 9 | Hard | 5 | TACACS+ Command Authorization Fail-Open Under Control-Plane Flood |
 | `aaa-10` | AAA, TACACS+ and RADIUS | 10 | Expert | 8 | Multi-Stage Enterprise AAA Compromise: RadSec Downgrade, CoA Hijack & Local Secret Leak |
 | `ndh-01` | Network Device Hardening | 1 | Easy | 2 | Cleartext Telnet Enabled on Unfiltered VTY Management Lines |
 | `ndh-02` | Network Device Hardening | 2 | Easy | 2 | Exposed Cisco IOS-XE HTTP Management Web UI on WAN Interface |
@@ -44,7 +44,7 @@
 | `ndh-07` | Network Device Hardening | 7 | Hard | 5 | Missing Control-Plane Policing (CoPP) Enabling BGP & SSH CPU Starvation |
 | `ndh-08` | Network Device Hardening | 8 | Hard | 5 | Unauthorized Boot Variable & EEM Persistence After Device Compromise |
 | `ndh-09` | Network Device Hardening | 9 | Hard | 5 | IP Directed Broadcast & Missing uRPF Enabling Campus Smurf Reflection |
-| `ndh-10` | Network Device Hardening | 10 | Expert | 8 | Multi-Plane Switch Compromise: Guestshell Tunnel, SNMPv3 Downgrade & EEM Backdoor |
+| `ndh-10` | Network Device Hardening | 10 | Expert | 8 | Multi-Plane Switch Compromise: Covert App-Hosting Tunnel, SNMPv3 Downgrade & EEM Persistence |
 | `fw-01` | Firewall and ACL Security | 1 | Easy | 2 | Shadowed ACL Entry Exposing Internal RDP |
 | `fw-02` | Firewall and ACL Security | 2 | Easy | 2 | Direct External DNS Egress Bypassing Internal Resolvers |
 | `fw-03` | Firewall and ACL Security | 3 | Easy | 3 | Cloud Security Group Exposing PostgreSQL to the Internet |
@@ -95,7 +95,7 @@
 | `vpm-08` | Vulnerability and Patch Management | 8 | Hard | 5 | EOL Edge SSL-VPN Appliance Exploited After Vendor Firmware Discontinuation |
 | `vpm-09` | Vulnerability and Patch Management | 9 | Hard | 5 | Mutable `:latest` Container Tag Drift Bypassing CI Image Vulnerability Gate |
 | `vpm-10` | Vulnerability and Patch Management | 10 | Expert | 6 | Multi-Stage Vulnerability Governance Failure Across DMZ Server dmz-app-04 |
-| `ir-01` | Syslog, SIEM and Incident Response | 1 | Easy | 2 | Unauthenticated UDP/514 Syslog Injection Spoofing Firewall Telemetry |
+| `ir-01` | Syslog, SIEM and Incident Response | 1 | Easy | 2 | Unauthenticated Legacy Syslog Injection Spoofing Firewall Telemetry |
 | `ir-02` | Syslog, SIEM and Incident Response | 2 | Easy | 2 | Multi-Timezone Log Skew Masking True Sequence of Initial Compromise |
 | `ir-03` | Syslog, SIEM and Incident Response | 3 | Easy | 2 | Broken SIEM Parser Schema Causing Silent Detection Blindness After Firmware Upgrade |
 | `ir-04` | Syslog, SIEM and Incident Response | 4 | Medium | 3 | Detecting Evasive Linux Shell Activity Despite HISTFILE Suppression & Tampered Rsyslog |
@@ -107,21 +107,21 @@
 | `ir-10` | Syslog, SIEM and Incident Response | 10 | Expert | 6 | Full Kill-Chain IR: Timezone Skew, Spray Evasion, Silenced Syslog & Staged Exfiltration |
 | `cld-01` | Cloud, IAM and Zero Trust | 1 | Easy | 2 | Public Cloud Storage Bucket Exposure via Wildcard Principal & Disabled BPA |
 | `cld-02` | Cloud, IAM and Zero Trust | 2 | Easy | 2 | SSRF Against EC2 IMDSv1 Exposing Instance Profile STS Credentials |
-| `cld-03` | Cloud, IAM and Zero Trust | 3 | Easy | 2 | Cross-Account IAM Confused Deputy Exposure Lacking `sts:ExternalId` |
-| `cld-04` | Cloud, IAM and Zero Trust | 4 | Medium | 3 | IAM Privilege Escalation via Wildcard `iam:PassRole` + `lambda:CreateFunction` |
+| `cld-03` | Cloud, IAM and Zero Trust | 3 | Easy | 2 | Cross-Account IAM Confused Deputy Trust Policy Exposure |
+| `cld-04` | Cloud, IAM and Zero Trust | 4 | Medium | 3 | Cloud IAM Indirect Privilege Escalation via Serverless Compute Deployment |
 | `cld-05` | Cloud, IAM and Zero Trust | 5 | Medium | 4 | Zero Trust Header Spoofing Bypassing Identity-Aware Proxy Directly Over VPC |
 | `cld-06` | Cloud, IAM and Zero Trust | 6 | Medium | 4 | Excessive KMS Key Policy Root Delegation Enabling Unintended PII Decryption |
-| `cld-07` | Cloud, IAM and Zero Trust | 7 | Hard | 5 | GitHub Actions OIDC Federation Trusting Wildcard `sub: repo:*` Claim |
+| `cld-07` | Cloud, IAM and Zero Trust | 7 | Hard | 5 | CI/CD OIDC Federation Trust Policy Misconfiguration |
 | `cld-08` | Cloud, IAM and Zero Trust | 8 | Hard | 5 | AWS Organization SCP Scope & Principal Exclusion Gap Allowing CloudTrail Tampering |
 | `cld-09` | Cloud, IAM and Zero Trust | 9 | Hard | 5 | Zero Trust Device Attestation Bypassed via Stolen Refresh Token on Unmanaged Host |
 | `cld-10` | Cloud, IAM and Zero Trust | 10 | Expert | 6 | Multi-Stage Cloud Kill Chain: IMDSv1 SSRF, PassRole Escalation, KMS Leak & Trail Stop |
 | `k8s-01` | Kubernetes and Container Security | 1 | Easy | 2 | Privileged Pod With Root `hostPath: /` Mount Enabling Worker Node Escape |
-| `k8s-02` | Kubernetes and Container Security | 2 | Easy | 2 | Over-Privileged RBAC `ClusterRoleBinding` Granting `cluster-admin` to Web Pod |
-| `k8s-03` | Kubernetes and Container Security | 3 | Easy | 2 | Exposed Kubelet API Port 10250 With Anonymous Auth & AlwaysAllow Mode |
+| `k8s-02` | Kubernetes and Container Security | 2 | Easy | 2 | Over-Privileged Kubernetes RBAC Binding on Public Web Workload |
+| `k8s-03` | Kubernetes and Container Security | 3 | Easy | 2 | Exposed Kubelet API Enabling Unauthenticated Container Execution |
 | `k8s-04` | Kubernetes and Container Security | 4 | Medium | 3 | Missing Kubernetes `NetworkPolicy` Allowing Web Pod Lateral Pivot to Redis & IMDS |
 | `k8s-05` | Kubernetes and Container Security | 5 | Medium | 4 | Automounted ServiceAccount Token & Broad Secret-List RBAC Allowing Credential Dump |
-| `k8s-06` | Kubernetes and Container Security | 6 | Medium | 4 | Dangerous Linux Capabilities (`CAP_SYS_ADMIN`, `NET_RAW`) & `hostNetwork` Sniffing |
+| `k8s-06` | Kubernetes and Container Security | 6 | Medium | 4 | Dangerous Linux Capabilities & Host Network Namespace Exposure |
 | `k8s-07` | Kubernetes and Container Security | 7 | Hard | 5 | RBAC Privilege Escalation via `pods/create` Mounting Privileged ServiceAccount & Secrets |
-| `k8s-08` | Kubernetes and Container Security | 8 | Hard | 5 | Ingress-NGINX Snippet Annotation Injection Exposing Controller ServiceAccount & TLS Keys |
+| `k8s-08` | Kubernetes and Container Security | 8 | Hard | 5 | Multi-Tenant Ingress Annotation Injection Exposing Controller Credentials |
 | `k8s-09` | Kubernetes and Container Security | 9 | Hard | 5 | Fail-Open Admission Webhook Allowing Unsigned Crypto-Miner Image Deployment |
 | `k8s-10` | Kubernetes and Container Security | 10 | Expert | 6 | End-to-End Kubernetes Cluster Breakout: Ingress Pivot, RBAC Pods/Exec, HostPath & Kubelet |

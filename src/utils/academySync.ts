@@ -5,10 +5,9 @@ import {
   getDocs,
   limit,
   query,
+  runTransaction,
   serverTimestamp,
-  setDoc,
   Timestamp,
-  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -19,6 +18,7 @@ import {
   type AcademyDraftState,
   type AcademyTopicSlug,
 } from '../../shared/academy';
+import { mergeAcademyProgress } from './academyStorage';
 import {
   auth,
   db,
@@ -80,7 +80,10 @@ function sanitizeAttemptSnapshot(raw: unknown): AcademyAttemptSnapshot | null {
     attemptNumber: Math.max(1, Math.min(5000, Math.round(attemptNumber))),
     scorePercent: Math.max(0, Math.min(100, Math.round(scorePercent))),
     passed: Boolean(r.passed),
-    submittedAt: typeof r.submittedAt === 'string' && r.submittedAt ? r.submittedAt.slice(0, 64) : new Date().toISOString(),
+    submittedAt:
+      typeof r.submittedAt === 'string' && r.submittedAt
+        ? r.submittedAt.slice(0, 64)
+        : new Date().toISOString(),
     answers: sanitizeAnswersMap(r.answers),
     practiceMode: Boolean(r.practiceMode),
   };
@@ -182,6 +185,79 @@ function docToAcademyProgress(
   };
 }
 
+/**
+ * Merges a local progress candidate against the authoritative remote Firestore document
+ * while strictly honoring Firestore immutability and monotonic security rules so concurrent
+ * multi-device updates never overwrite completed records, best scores, or first-attempt history.
+ */
+export function mergeAcademyProgressAuthoritatively(
+  remote: AcademyChallengeProgress | null,
+  local: AcademyChallengeProgress,
+  uid: string
+): AcademyChallengeProgress {
+  const merged = remote ? mergeAcademyProgress(remote, local) : { ...local };
+  const safeCompletionType: AcademyCompletionType =
+    remote?.completionType === 'independent' || merged.completionType === 'independent'
+      ? 'independent'
+      : remote?.completionType === 'solution_assisted' || merged.completionType === 'solution_assisted'
+        ? 'solution_assisted'
+        : 'none';
+  const safeCompleted = Boolean(remote?.completed || merged.completed || safeCompletionType !== 'none');
+  const safeStatus = safeCompleted
+    ? 'completed'
+    : merged.status === 'in_progress' || remote?.status === 'in_progress'
+      ? 'in_progress'
+      : 'not_started';
+
+  // Firestore rules lock `firstAttempt` and `firstCompletedAt` once written on the server.
+  const safeFirstAttempt = remote?.firstAttempt
+    ? sanitizeAttemptSnapshot(remote.firstAttempt)
+    : sanitizeAttemptSnapshot(merged.firstAttempt);
+  const safeFirstCompletedAt = remote?.firstCompletedAt
+    ? remote.firstCompletedAt.slice(0, 64)
+    : merged.firstCompletedAt
+      ? merged.firstCompletedAt.slice(0, 64)
+      : safeCompleted
+        ? new Date().toISOString()
+        : null;
+
+  const revealedHintIndexes = merged.revealedHintIndexes
+    .filter((i) => Number.isInteger(i) && i >= 0 && i <= 2)
+    .slice(0, 3);
+  const revealedHints = merged.revealedHints
+    .filter((h): h is string => typeof h === 'string')
+    .slice(0, 3)
+    .map((h) => h.slice(0, 1000));
+
+  return {
+    uid,
+    challengeId: remote?.challengeId ?? local.challengeId,
+    topicSlug: remote?.topicSlug ?? local.topicSlug,
+    status: safeStatus,
+    completed: safeCompleted,
+    completionType: safeCompletionType,
+    solutionViewed: Boolean(remote?.solutionViewed || merged.solutionViewed),
+    favorite: Boolean(merged.favorite),
+    attemptsCount: Math.max(
+      remote?.attemptsCount ?? 0,
+      Math.max(0, Math.min(5000, Math.round(merged.attemptsCount)))
+    ),
+    bestScorePercent: Math.max(
+      remote?.bestScorePercent ?? 0,
+      Math.max(0, Math.min(100, Math.round(merged.bestScorePercent)))
+    ),
+    firstAttempt: safeFirstAttempt,
+    bestAttempt: sanitizeAttemptSnapshot(merged.bestAttempt),
+    latestAttempt: sanitizeAttemptSnapshot(merged.latestAttempt),
+    revealedHintIndexes,
+    revealedHints,
+    draft: sanitizeDraftState(merged.draft),
+    lastPlayedAt: (merged.lastPlayedAt || new Date().toISOString()).slice(0, 64),
+    firstCompletedAt: safeFirstCompletedAt,
+    updatedAt: (merged.updatedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
 export async function loadAllAcademyProgressFromFirestore(
   user: User
 ): Promise<Record<string, AcademyChallengeProgress> | null> {
@@ -209,91 +285,71 @@ export async function loadAllAcademyProgressFromFirestore(
   }
 }
 
+/**
+ * Atomically reads, merges, and persists Academy challenge progress inside a Firestore
+ * transaction so concurrent sessions across multiple devices can never clobber completed
+ * status, independent completions, best scores, or immutable first-attempt records.
+ * Returns the authoritative merged progress record persisted to Firestore.
+ */
 export async function saveAcademyProgressToFirestore(
   user: User,
   progress: AcademyChallengeProgress,
-  existingRemote?: AcademyChallengeProgress | null
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
-  if (!VALID_ACADEMY_ID_REGEX.test(progress.challengeId)) return;
+  existingRemoteHint?: AcademyChallengeProgress | null
+): Promise<AcademyChallengeProgress | null> {
+  if (!isActiveAuthenticatedUser(user)) return null;
+  if (!VALID_ACADEMY_ID_REGEX.test(progress.challengeId)) return null;
   const docPath = `users/${user.uid}/academyProgress/${progress.challengeId}`;
   const docRef = doc(db, 'users', user.uid, 'academyProgress', progress.challengeId);
 
-  const safeDraft = sanitizeDraftState(progress.draft);
-  const safeFirst = existingRemote?.firstAttempt
-    ? sanitizeAttemptSnapshot(existingRemote.firstAttempt)
-    : sanitizeAttemptSnapshot(progress.firstAttempt);
-  const safeBestScore = Math.max(
-    existingRemote?.bestScorePercent ?? 0,
-    Math.min(100, Math.round(progress.bestScorePercent))
-  );
-  const safeCompletionType: AcademyCompletionType =
-    existingRemote?.completionType === 'independent' || progress.completionType === 'independent'
-      ? 'independent'
-      : existingRemote?.completionType === 'solution_assisted' ||
-          progress.completionType === 'solution_assisted'
-        ? 'solution_assisted'
-        : 'none';
-
-  const revealedIndexes = progress.revealedHintIndexes
-    .filter((i) => Number.isInteger(i) && i >= 0 && i <= 2)
-    .slice(0, 3);
-  const revealedHints = progress.revealedHints
-    .filter((h): h is string => typeof h === 'string')
-    .slice(0, 3)
-    .map((h) => h.slice(0, 1000));
-
-  const baseFields = {
-    status: progress.status,
-    completed: Boolean(progress.completed),
-    completionType: safeCompletionType,
-    solutionViewed: Boolean(progress.solutionViewed),
-    favorite: Boolean(progress.favorite),
-    attemptsCount: Math.max(0, Math.min(5000, Math.round(progress.attemptsCount))),
-    bestScorePercent: safeBestScore,
-    firstAttempt: safeFirst,
-    bestAttempt: sanitizeAttemptSnapshot(progress.bestAttempt),
-    latestAttempt: sanitizeAttemptSnapshot(progress.latestAttempt),
-    revealedHintIndexes: revealedIndexes,
-    revealedHints,
-    draft: safeDraft,
-    lastPlayedAt: (progress.lastPlayedAt || new Date().toISOString()).slice(0, 64),
-    firstCompletedAt: progress.firstCompletedAt
-      ? progress.firstCompletedAt.slice(0, 64)
-      : null,
-  };
-
   try {
-    if (!existingRemote) {
-      await setDoc(docRef, {
-        uid: user.uid,
-        challengeId: progress.challengeId,
-        topicSlug: progress.topicSlug,
-        ...baseFields,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(docRef, {
-        ...baseFields,
-        updatedAt: serverTimestamp(),
-      });
-    }
-  } catch (err) {
-    if (isSignedOutPermissionError(err, user)) return;
-    // Fallback if document existed remotely without local cache knowledge
-    if (!existingRemote && err instanceof Error && /permission|already|exist/i.test(err.message)) {
-      try {
-        await updateDoc(docRef, {
+    const authoritative = await runTransaction(db, async (tx) => {
+      const snap = await tx.get(docRef);
+      const liveRemote = snap.exists()
+        ? docToAcademyProgress(snap.data() as Record<string, unknown>, progress.challengeId)
+        : null;
+      const effectiveRemote = liveRemote ?? existingRemoteHint ?? null;
+      const merged = mergeAcademyProgressAuthoritatively(effectiveRemote, progress, user.uid);
+
+      const baseFields = {
+        status: merged.status,
+        completed: merged.completed,
+        completionType: merged.completionType,
+        solutionViewed: merged.solutionViewed,
+        favorite: merged.favorite,
+        attemptsCount: merged.attemptsCount,
+        bestScorePercent: merged.bestScorePercent,
+        firstAttempt: merged.firstAttempt,
+        bestAttempt: merged.bestAttempt,
+        latestAttempt: merged.latestAttempt,
+        revealedHintIndexes: merged.revealedHintIndexes,
+        revealedHints: merged.revealedHints,
+        draft: merged.draft,
+        lastPlayedAt: merged.lastPlayedAt,
+        firstCompletedAt: merged.firstCompletedAt,
+      };
+
+      if (!snap.exists()) {
+        tx.set(docRef, {
+          uid: user.uid,
+          challengeId: merged.challengeId,
+          topicSlug: merged.topicSlug,
+          ...baseFields,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(docRef, {
           ...baseFields,
           updatedAt: serverTimestamp(),
         });
-        return;
-      } catch (retryErr) {
-        if (isSignedOutPermissionError(retryErr, user)) return;
-        throw toFirestoreSyncError(retryErr, OperationType.WRITE, docPath);
       }
-    }
+
+      return merged;
+    });
+
+    return authoritative;
+  } catch (err) {
+    if (isSignedOutPermissionError(err, user)) return null;
     throw toFirestoreSyncError(err, OperationType.WRITE, docPath);
   }
 }

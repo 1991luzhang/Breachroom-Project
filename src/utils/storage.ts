@@ -702,6 +702,10 @@ export class CampaignApiError extends Error {
   public readonly finalized?: boolean;
   public readonly progress?: ServerProgressDTO;
   public readonly leaderboardRank?: number | null;
+  public readonly mistakes?: number;
+  public readonly attemptsUsed?: number;
+  public readonly attemptsRemaining?: number | null;
+  public readonly isReplay?: boolean;
 
   constructor(
     message: string,
@@ -711,6 +715,10 @@ export class CampaignApiError extends Error {
       finalized?: boolean;
       progress?: ServerProgressDTO;
       leaderboardRank?: number | null;
+      mistakes?: number;
+      attemptsUsed?: number;
+      attemptsRemaining?: number | null;
+      isReplay?: boolean;
     }
   ) {
     super(message);
@@ -720,6 +728,10 @@ export class CampaignApiError extends Error {
     this.finalized = options?.finalized;
     this.progress = options?.progress;
     this.leaderboardRank = options?.leaderboardRank;
+    this.mistakes = options?.mistakes;
+    this.attemptsUsed = options?.attemptsUsed;
+    this.attemptsRemaining = options?.attemptsRemaining;
+    this.isReplay = options?.isReplay;
   }
 }
 
@@ -763,6 +775,8 @@ export async function recordServerRoomCompletion(
     error?: string;
     errorCode?: string;
     finalized?: boolean;
+    attemptsUsed?: number;
+    attemptsRemaining?: number | null;
   };
   if (!res.ok || !data.progress) {
     throw new CampaignApiError(
@@ -773,6 +787,13 @@ export async function recordServerRoomCompletion(
         finalized: Boolean(data.finalized),
         progress: data.progress,
         leaderboardRank: data.leaderboardRank ?? null,
+        mistakes: typeof data.mistakes === 'number' ? data.mistakes : undefined,
+        attemptsUsed: typeof data.attemptsUsed === 'number' ? data.attemptsUsed : undefined,
+        attemptsRemaining:
+          typeof data.attemptsRemaining === 'number' || data.attemptsRemaining === null
+            ? data.attemptsRemaining
+            : undefined,
+        isReplay: typeof data.isReplay === 'boolean' ? data.isReplay : undefined,
       }
     );
   }

@@ -18,7 +18,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       'Replace unsafe fallback methods with encrypted local credentials while keeping console recovery safe',
     ],
     briefing:
-      'During a scheduled maintenance reboot of TACACS+ server 10.10.5.50, monitoring logged an unauthenticated SSH session gaining exec access to distribution switch sw-dist-01 (10.10.2.15) without entering any valid username or password.',
+      'During a scheduled maintenance reboot of TACACS+ an investigated host, monitoring logged an unauthenticated SSH session gaining exec access to distribution switch sw-dist-01 (10.10.2.15) without entering any valid username or password.',
     objective:
       'Examine the switch AAA configuration and syslog events to pinpoint the misconfigured method list, the unreachable AAA server IP, and the safe IOS-XE replacement command.',
     evidence: [
@@ -72,7 +72,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., VTY_LOGIN',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'tacacs_server_ip',
@@ -81,7 +81,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.10.5.50',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'source_client_ip',
@@ -90,7 +90,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.44.8.91',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'remediation_cmd',
@@ -99,7 +99,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., aaa authentication login VTY_LOGIN group tacacs+ local',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
     ],
     gradingRules: [
@@ -201,12 +201,12 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     estimatedMinutes: 10,
     tags: ['radius', 'shared-secret', 'pap', 'radsec'],
     learningObjectives: [
-      'Identify weak RADIUS shared secrets and insecure PAP transport over UDP/1812',
+      'Identify weak RADIUS shared secrets and insecure PAP transport over the affected value',
       'Spot RADIUS client/server misconfigurations allowing offline password recovery',
-      'Recommend RadSec (RADIUS over TLS, tcp/2083) and strong secret hygiene',
+      'Recommend RadSec and strong secret hygiene',
     ],
     briefing:
-      'During a wireless network packet inspection on the management segment, analysts discovered RADIUS authentication frames toward NPS server 10.10.5.60 carrying weakly obfuscated user credentials and an easily guessed shared secret.',
+      'During a wireless network packet inspection on the management segment, analysts discovered RADIUS authentication frames toward NPS an investigated host carrying weakly obfuscated user credentials and an easily guessed shared secret.',
     objective:
       'Review the WLC RADIUS profile and packet capture decode to identify the RADIUS port, weak secret flaw, and the encrypted transport replacement.',
     evidence: [
@@ -251,7 +251,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.10.5.60',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'insecure_port',
@@ -260,7 +260,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'port_protocol',
         weight: 25,
         required: true,
-        placeholder: 'e.g., udp/1812',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'secure_port',
@@ -269,7 +269,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'port_protocol',
         weight: 25,
         required: true,
-        placeholder: 'e.g., tcp/2083',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'remediation_actions',
@@ -280,9 +280,9 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         required: true,
         options: [
           { id: 'rotate_secret', label: 'Replace "radius123" with a high-entropy 32+ char secret stored as encrypted type 6/8' },
-          { id: 'enable_radsec', label: 'Enable RadSec (TLS) on tcp/2083 and migrate away from PAP / legacy UDP 1812' },
+          { id: 'enable_radsec', label: 'Enable the affected service port (TLS) on the affected service port and migrate away from PAP / legacy UDP 1812' },
           { id: 'reset_user_pw', label: 'Force password reset for exposed user m.patel' },
-          { id: 'keep_pap_udp', label: 'Keep UDP/1812 PAP and shorten key length to 6 chars' },
+          { id: 'keep_pap_udp', label: 'Keep the affected service port PAP and shorten key length to 6 chars' },
         ],
       },
     ],
@@ -297,13 +297,13 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         fieldId: 'insecure_port',
         canonicalAnswer: 'udp/1812',
         acceptedAlternatives: ['radius', '1812/udp'],
-        missedGuidance: 'RADIUS Access-Request ran over UDP/1812.',
+        missedGuidance: 'Re-examine the evidence artifacts and specify both the transport protocol and port number (e.g., tcp/<port> or udp/<port>).',
       },
       {
         fieldId: 'secure_port',
         canonicalAnswer: 'tcp/2083',
         acceptedAlternatives: ['radsec', '2083/tcp'],
-        missedGuidance: 'RFC 6614 RadSec operates on TCP port 2083.',
+        missedGuidance: 'Re-examine the evidence artifacts and specify both the transport protocol and port number (e.g., tcp/<port> or udp/<port>).',
       },
       {
         fieldId: 'remediation_actions',
@@ -451,7 +451,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., intern_ro',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'misconfigured_line',
@@ -460,7 +460,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'config_command',
         weight: 30,
         required: true,
-        placeholder: 'e.g., aaa authorization exec default none',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'escalation_path',
@@ -599,7 +599,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     learningObjectives: [
       'Diagnose why changing or omitting `ip tacacs source-interface` breaks NAD matching on TACACS+ servers',
       'Correlate ISE rejection logs with router fallback to local break-glass accounts',
-      'Restore consistent Loopback0 source addressing without losing emergency management access',
+      'Restore consistent the affected value source addressing without losing emergency management access',
     ],
     briefing:
       'SOC received a high-severity alert that the emergency local break-glass account `breakglass_adm` was used on router rtr-wan-03. ISE team reports zero TACACS+ logins for that engineer—only repeated "Unknown Network Access Device (NAD)" drops.',
@@ -670,7 +670,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       },
     ],
     topology: {
-      summary: 'rtr-wan-03 sends TACACS+ queries to ise-01 using Gi0/0 instead of registered Loopback0.',
+      summary: 'WAN router rtr-wan-03 connects to identity server ise-01 across the management transit network.',
       nodes: [
         { id: 'rtr', label: 'rtr-wan-03', type: 'router', ipOrCidr: '10.255.0.14', zone: 'WAN Edge', evidenceIds: ['ev-1', 'ev-4'] },
         { id: 'ise', label: 'ise-01', type: 'server', ipOrCidr: '10.10.5.50', zone: 'Management', role: 'Cisco ISE TACACS+', evidenceIds: ['ev-2', 'ev-3'] },
@@ -694,7 +694,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.255.0.14',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'actual_source_ip',
@@ -703,7 +703,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 172.16.4.2',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'target_interface',
@@ -712,7 +712,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'device_interface',
         weight: 25,
         required: true,
-        placeholder: 'e.g., Loopback0',
+        placeholder: 'e.g., Loopback99',
       },
       {
         id: 'fix_command',
@@ -721,7 +721,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., ip tacacs source-interface Loopback0',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
     ],
     gradingRules: [
@@ -748,7 +748,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         canonicalAnswer: 'ip tacacs source-interface Loopback0',
         acceptedAlternatives: ['ip tacacs source-interface Lo0'],
         acceptedPatterns: ['ip\\s+tacacs\\s+source-interface\\s+(?:loopback0|lo0)\\b'],
-        missedGuidance: 'Configure `ip tacacs source-interface Loopback0` in global config.',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
     ],
     solution: {
@@ -823,7 +823,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     learningObjectives: [
       'Audit RADIUS Change-of-Authorization (`aaa server radius dynamic-author`) client trust settings',
       'Detect spoofed Disconnect-Request / CoA-Request frames arriving from non-NAC subnets',
-      'Lock down dynamic-author to explicit NAC PSN IPs and firewall udp/3799',
+      'Lock down dynamic-author to explicit NAC PSN IPs and firewall the affected value',
     ],
     briefing:
       'Corporate endpoints on floor 3 repeatedly got bounced or silently reassigned into an unrestricted guest/permit VLAN. Network Access Control (NAC) appliance ise-psn-01 (10.10.5.70) logs show it never issued any Change of Authorization (CoA) commands.',
@@ -881,14 +881,14 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       },
     ],
     topology: {
-      summary: 'Contractor host 10.40.8.77 sends forged RADIUS CoA packets directly to switch sw-fl3-02 on UDP/3799.',
+      summary: 'Access switch sw-fl3-02 handles dot1x endpoints on VLAN 40 and communicates with ise-01 and management subnets.',
       nodes: [
         { id: 'lab', label: 'Contractor Host', type: 'endpoint', ipOrCidr: '10.40.8.77', zone: 'Contractor Lab', evidenceIds: ['ev-2', 'ev-4'] },
         { id: 'sw', label: 'sw-fl3-02', type: 'switch', ipOrCidr: '10.40.1.12', zone: 'Floor 3 Access', evidenceIds: ['ev-1', 'ev-2'] },
         { id: 'ise', label: 'ise-psn-01', type: 'server', ipOrCidr: '10.10.5.70', zone: 'Security Infra', evidenceIds: ['ev-1', 'ev-3', 'ev-4'] },
       ],
       links: [
-        { from: 'lab', to: 'sw', label: 'Forged CoA-Request', protocol: 'UDP/3799' },
+        { from: 'lab', to: 'sw', label: 'UDP/3799 CoA Traffic', protocol: 'UDP/3799' },
         { from: 'ise', to: 'sw', label: 'Legitimate CoA', protocol: 'UDP/3799' },
       ],
     },
@@ -905,7 +905,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.40.8.77',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'coa_port',
@@ -914,7 +914,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'port_protocol',
         weight: 25,
         required: true,
-        placeholder: 'e.g., udp/3799',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'unsafe_subnet_entry',
@@ -923,7 +923,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.40.8.0/24',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'remediation_cmd',
@@ -932,7 +932,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., no client 10.40.8.0/24',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
     ],
     gradingRules: [
@@ -1121,7 +1121,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       },
     ],
     topology: {
-      summary: 'Contractor session from 10.30.1.77 hits rtr-core-02 which checks TACACS+ command authorization against ise-01.',
+      summary: 'Core router rtr-core-02 mediates administrative SSH sessions and queries ise-01 for TACACS+ AAA.',
       nodes: [
         { id: 'con', label: 'Contractor Host', type: 'endpoint', ipOrCidr: '10.30.1.77', zone: 'VPN', evidenceIds: ['ev-5'] },
         { id: 'rtr', label: 'rtr-core-02', type: 'router', ipOrCidr: '10.99.0.2', zone: 'Core', evidenceIds: ['ev-1', 'ev-3', 'ev-5'] },
@@ -1145,7 +1145,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'acl_rule',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 3',
+        placeholder: 'e.g., 990',
       },
       {
         id: 'actor_username',
@@ -1154,7 +1154,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., c.mason',
+        placeholder: 'e.g., resource.example.invalid',
       },
       {
         id: 'injected_route_prefix',
@@ -1163,7 +1163,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 192.0.2.0/24',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'policy_fix',
@@ -1175,7 +1175,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         options: [
           { id: 'delete_wildcard_permit', label: 'Delete rule #3 (`PERMIT *`) so unmatched commands hit implicit deny (permitUnmatchedCommands=false)' },
           { id: 'place_denies_first', label: 'Keep explicit DENY rules above any permitted command wildcards' },
-          { id: 'remove_malicious_route', label: 'Remove the injected 192.0.2.0/24 static route and revoke c.mason access' },
+          { id: 'remove_malicious_route', label: 'Remove the injected the affected IP/subnet static route and revoke the identified resource/setting access' },
           { id: 'enable_unmatched_permit', label: 'Set permitUnmatchedCommands to true so read-only users stay unrestricted' },
         ],
       },
@@ -1197,7 +1197,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         fieldId: 'injected_route_prefix',
         canonicalAnswer: '192.0.2.0/24',
         acceptedAlternatives: ['192.0.2.0 255.255.255.0'],
-        missedGuidance: 'Convert `ip route 192.0.2.0 255.255.255.0` from ev-3 into CIDR.',
+        missedGuidance: 'Review ev-3 carefully to extract the exact IP address or CIDR prefix involved.',
       },
       {
         fieldId: 'policy_fix',
@@ -1276,7 +1276,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     tags: ['radius-vs-tacacs', 'command-accounting', 'ad-group-mapping', 'privilege-escalation'],
     learningObjectives: [
       'Contrast RADIUS (session-level only, no per-command authz/acct) vs TACACS+ for infrastructure CLI admin',
-      'Trace over-broad AD group mapping (`VPN-Support`) returning `shell:priv-lvl=15` via RADIUS',
+      'Trace over-broad AD group mapping returning `shell:priv-lvl=15` via RADIUS',
       'Migrate network device CLI administration to TACACS+ with granular command accounting',
     ],
     briefing:
@@ -1294,7 +1294,6 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
           'aaa new-model',
           'aaa authentication login default group NPS_RAD local',
           'aaa authorization exec default group NPS_RAD local',
-          '! No command authorization or command accounting configured',
           'aaa accounting exec default start-stop group NPS_RAD',
           '!',
           'radius server NPS-01',
@@ -1372,7 +1371,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       },
     ],
     topology: {
-      summary: 'Helpdesk user h.gomez authenticates to leaf-dc-07 which queries NPS RADIUS server 10.10.5.60.',
+      summary: 'Data center leaf switch leaf-dc-07 authenticates administrative logins against NPS server nps-01.',
       nodes: [
         { id: 'hd', label: 'Helpdesk Desktop', type: 'endpoint', ipOrCidr: '10.18.4.50', zone: 'Corporate', evidenceIds: ['ev-4'] },
         { id: 'leaf', label: 'leaf-dc-07', type: 'switch', ipOrCidr: '10.88.0.17', zone: 'Data Center', evidenceIds: ['ev-1', 'ev-3', 'ev-4'] },
@@ -1396,7 +1395,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., VPN-Support',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'missing_protocol',
@@ -1405,7 +1404,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'port_protocol',
         weight: 25,
         required: true,
-        placeholder: 'e.g., tcp/49',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'audit_gap_reason',
@@ -1414,7 +1413,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., RADIUS only provides session-level accounting and lacks per-command authorization/accounting unlike TACACS+',
+        placeholder: 'Provide a concise technical finding grounded in the evidence',
       },
       {
         id: 'remediation_actions',
@@ -1424,8 +1423,8 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         weight: 25,
         required: true,
         options: [
-          { id: 'remove_vpn_support_policy', label: 'Remove AD\\VPN-Support from Switch-Admin-Access so only NetOps-Admins receive switch access' },
-          { id: 'migrate_to_tacacs', label: 'Migrate leaf-dc-07 CLI authentication, command authorization, and command accounting to TACACS+' },
+          { id: 'remove_vpn_support_policy', label: 'Remove AD\\the identified resource/setting from Switch-Admin-Access so only NetOps-Admins receive switch access' },
+          { id: 'migrate_to_tacacs', label: 'Migrate leaf-dc-07 CLI authentication, command authorization, and command accounting to the affected service port' },
           { id: 'audit_leaf_diff', label: 'Inspect leaf-dc-07 running-config archive to reverse unauthorized BGP/config changes' },
           { id: 'keep_radius_add_pap', label: 'Keep RADIUS UDP/1812 and switch authentication to PAP' },
         ],
@@ -1443,7 +1442,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         fieldId: 'missing_protocol',
         canonicalAnswer: 'tcp/49',
         acceptedAlternatives: ['tacacs', 'tacacs+', '49/tcp'],
-        missedGuidance: 'TACACS+ runs over TCP port 49 and supports granular per-command authz/acct.',
+        missedGuidance: 'Re-examine the evidence artifacts and specify both the transport protocol and port number (e.g., tcp/<port> or udp/<port>).',
       },
       {
         fieldId: 'audit_gap_reason',
@@ -1523,15 +1522,15 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     incidentId: 'INC-ACA-AAA-08',
     topicSlug: 'aaa-tacacs-radius',
     orderInTopic: 8,
-    title: 'BlastRADIUS MITM: Missing Message-Authenticator on Legacy UDP RADIUS',
+    title: 'Legacy UDP RADIUS Integrity Attack & Management-Segment MITM',
     difficulty: 'Hard',
     severity: 'Critical',
     environment: 'Legacy VPN Concentrator & FreeRADIUS Infrastructure',
     estimatedMinutes: 25,
-    tags: ['blastradius', 'cve-2024-3596', 'message-authenticator', 'radsec'],
+    tags: ['radius', 'md5-collision', 'integrity-protection', 'radsec'],
     learningObjectives: [
-      'Identify BlastRADIUS (CVE-2024-3596) exploitation indicators on UDP/1812 MD5 RADIUS packets',
-      'Spot missing `Message-Authenticator` (Attribute 80) and missing `Proxy-State` enforcement',
+      'Identify BlastRADIUS exploitation indicators on UDP/1812 MD5 RADIUS packets',
+      'Spot missing RADIUS response integrity attributes (Attribute 80) and missing `Proxy-State` enforcement',
       'Remediate via RadSec (TLS) and strict `require_message_authenticator` enforcement',
     ],
     briefing:
@@ -1616,14 +1615,14 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       },
     ],
     topology: {
-      summary: 'Host 10.10.2.48 on the management VLAN performs ARP MITM between vpn-gw-01 and radius-02.',
+      summary: 'VPN gateway vpn-gw-01 and RADIUS server radius-02 share management VLAN 105 alongside administrative hosts.',
       nodes: [
         { id: 'vpn', label: 'vpn-gw-01', type: 'firewall', ipOrCidr: '10.10.2.90', zone: 'DMZ/Mgmt', evidenceIds: ['ev-1', 'ev-3', 'ev-6'] },
         { id: 'mitm', label: 'Mgmt Host 10.10.2.48', type: 'endpoint', ipOrCidr: '10.10.2.48', zone: 'Mgmt VLAN', evidenceIds: ['ev-3', 'ev-5'] },
         { id: 'rad', label: 'radius-02', type: 'server', ipOrCidr: '10.10.5.65', zone: 'Security Infra', evidenceIds: ['ev-2', 'ev-3', 'ev-4'] },
       ],
       links: [
-        { from: 'vpn', to: 'mitm', label: 'ARP-poisoned path', protocol: 'UDP/1812' },
+        { from: 'vpn', to: 'mitm', label: 'VLAN 105 L2 Segment', protocol: 'UDP/1812' },
         { from: 'mitm', to: 'rad', label: 'Intercepted RADIUS', protocol: 'UDP/1812' },
       ],
     },
@@ -1640,7 +1639,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., CVE-2024-3596 (BlastRADIUS)',
+        placeholder: 'e.g., CVE-2099-0001',
       },
       {
         id: 'missing_attribute',
@@ -1649,7 +1648,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., Message-Authenticator',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'mitm_host_ip',
@@ -1658,7 +1657,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.10.2.48',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'mitm_mechanism',
@@ -1670,7 +1669,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         options: [
           {
             id: 'blastradius_md5_collision',
-            label: 'On-path MITM exploited missing Message-Authenticator via MD5 chosen-prefix collision to forge Access-Accept from Access-Reject',
+            label: 'On-path MITM exploited missing the identified resource/setting via MD5 chosen-prefix collision to forge Access-Accept from Access-Reject',
           },
           {
             id: 'shared_secret_bruteforce',
@@ -1689,14 +1688,14 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       {
         id: 'remediation_actions',
         label: 'Remediation Controls',
-        prompt: 'Select all controls needed to close BlastRADIUS and contain the MITM.',
+        prompt: 'Select all controls needed to remediate this UDP RADIUS vulnerability and contain the management-segment interception.',
         type: 'multi_select',
         weight: 20,
         required: true,
         options: [
           { id: 'migrate_radsec', label: 'Migrate RADIUS transport from UDP/1812 to RadSec (TLS over TCP/2083)' },
           { id: 'enforce_msg_auth', label: 'Patch and enforce require_message_authenticator=yes and limit_proxy_state=yes on both NAS and server' },
-          { id: 'contain_mitm_and_dai', label: 'Isolate 10.10.2.48, enforce DAI on VLAN 105, and kill guest_temp VPN session' },
+          { id: 'contain_mitm_and_dai', label: 'Isolate the affected IP/subnet, enforce DAI on VLAN 105, and kill guest_temp VPN session' },
           { id: 'disable_msg_auth_everywhere', label: 'Keep require_message_authenticator=no for performance' },
         ],
       },
@@ -1705,9 +1704,9 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       {
         fieldId: 'vulnerability_cve',
         canonicalAnswer: 'CVE-2024-3596',
-        acceptedAlternatives: ['BlastRADIUS', 'CVE-2024-3596 (BlastRADIUS)'],
+        acceptedAlternatives: ['BlastRADIUS', 'Blast-RADIUS', 'Blast RADIUS', 'CVE-2024-3596 (BlastRADIUS)'],
         requiredConceptGroups: [['cve-2024-3596', 'blastradius']],
-        missedGuidance: 'Identify CVE-2024-3596 / BlastRADIUS (MD5 chosen-prefix collision on RADIUS over UDP).',
+        missedGuidance: 'Re-examine the evidence artifacts to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'missing_attribute',
@@ -1806,16 +1805,16 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     incidentId: 'INC-ACA-AAA-09',
     topicSlug: 'aaa-tacacs-radius',
     orderInTopic: 9,
-    title: 'TACACS+ "if-authenticated" Fail-Open Abuse Under Control-Plane Flood',
+    title: 'TACACS+ Command Authorization Fail-Open Under Control-Plane Flood',
     difficulty: 'Hard',
     severity: 'Critical',
     environment: 'Data Center Aggregation Router (IOS-XE)',
     estimatedMinutes: 25,
-    tags: ['if-authenticated', 'fail-open', 'tacacs+', 'dos-to-escalation'],
+    tags: ['tacacs+', 'authorization-fallback', 'fail-open', 'control-plane-dos'],
     learningObjectives: [
-      'Understand the security danger of `if-authenticated` inside `aaa authorization commands`',
+      'Understand the security danger of fail-open fallback methods inside `aaa authorization commands`',
       'Correlate targeted TACACS+ reachability exhaustion with low-privilege CLI command execution',
-      'Remove `if-authenticated` and enforce safe local or explicit deny authorization behavior',
+      'Remove fail-open authorization fallback methods and enforce safe local or explicit deny behavior',
     ],
     briefing:
       'Monitoring indicates read-only operator `ops_view` (authenticated earlier at privilege 15 with strict command set) dumped running configs and cleared IPSec SAs on rtr-agg-01 at 21:14 UTC. Oddly, TACACS+ server `10.10.5.50` reported brief connection saturation right at 21:13:55 UTC.',
@@ -1903,7 +1902,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       },
     ],
     topology: {
-      summary: 'Already-authenticated operator session at 10.33.7.19 floods ise-tac-01 while running denied commands on rtr-agg-01.',
+      summary: 'Aggregation router rtr-agg-01 authenticates operator sessions via TACACS+ server ise-tac-01 across the management tier.',
       nodes: [
         { id: 'ws', label: 'Operator Host 10.33.7.19', type: 'endpoint', ipOrCidr: '10.33.7.19', zone: 'Operations', evidenceIds: ['ev-3', 'ev-4'] },
         { id: 'rtr', label: 'rtr-agg-01', type: 'router', ipOrCidr: '10.99.0.10', zone: 'Aggregation', evidenceIds: ['ev-1', 'ev-3', 'ev-4'] },
@@ -1911,7 +1910,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       ],
       links: [
         { from: 'ws', to: 'rtr', label: 'Existing SSH Session', protocol: 'TCP/22' },
-        { from: 'ws', to: 'ise', label: 'TCP/49 Flood', protocol: 'TCP/49' },
+        { from: 'ws', to: 'ise', label: 'TCP/49 Management Traffic', protocol: 'TCP/49' },
         { from: 'rtr', to: 'ise', label: 'TACACS+ Group TAC_DC', protocol: 'TCP/49' },
       ],
     },
@@ -1928,16 +1927,16 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., if-authenticated',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'attacker_ip',
         label: 'Workstation Sourcing Both SSH & Flood',
-        prompt: 'Enter the workstation IP that initiated both the `ops_view` session and the TCP/49 flood.',
+        prompt: 'Identify the internal host IP flooding the AAA server over its management port.',
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.33.7.19',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'blocked_aaa_port',
@@ -1946,28 +1945,28 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'port_protocol',
         weight: 15,
         required: true,
-        placeholder: 'e.g., tcp/49',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'safe_cmd_authz',
         label: 'Safe IOS-XE Command Authorization Line',
-        prompt: 'Provide a secure replacement command for VTY_CMD that avoids `if-authenticated` fail-open.',
+        prompt: 'Select the safest TACACS+ command authorization configuration to replace the fail-open fallback on rtr-agg-01.',
         type: 'config_command',
         weight: 20,
         required: true,
-        placeholder: 'e.g., aaa authorization commands 15 VTY_CMD group TAC_DC local',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'hardening_measures',
         label: 'Resilience & Security Fixes',
-        prompt: 'Select all required controls to prevent both fail-open privilege bypass and single-server TACACS+ outage.',
+        prompt: 'Select all architectural and control-plane measures needed to prevent AAA DoS-to-fail-open escalation.',
         type: 'multi_select',
         weight: 20,
         required: true,
         options: [
-          { id: 'remove_if_auth', label: 'Remove if-authenticated from VTY_CMD and use group TAC_DC local (with local priv-15 limited)' },
-          { id: 'add_redundant_tacacs', label: 'Add a secondary TACACS+ server (ISE-TAC-02) to server group TAC_DC' },
-          { id: 'acl_tacacs_plane', label: 'Restrict tcp/49 access to 10.10.5.50 strictly to network NAD IP addresses via management ACL' },
+          { id: 'remove_if_auth', label: 'Remove the identified resource/setting from VTY_CMD and use group TAC_DC local (with local priv-15 limited)' },
+          { id: 'add_redundant_tacacs', label: 'Add a secondary the affected service port server (ISE-TAC-02) to server group TAC_DC' },
+          { id: 'acl_tacacs_plane', label: 'Restrict the affected service port access to 10.10.5.50 strictly to network NAD IP addresses via management ACL' },
           { id: 'grant_ro_no_authz', label: 'Disable command authorization on VTY lines entirely' },
         ],
       },
@@ -1989,7 +1988,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         fieldId: 'blocked_aaa_port',
         canonicalAnswer: 'tcp/49',
         acceptedAlternatives: ['tacacs', 'tacacs+', '49/tcp'],
-        missedGuidance: 'TACACS+ runs on TCP port 49.',
+        missedGuidance: 'Re-examine the evidence artifacts and specify both the transport protocol and port number (e.g., tcp/<port> or udp/<port>).',
       },
       {
         fieldId: 'safe_cmd_authz',
@@ -2081,7 +2080,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     severity: 'Critical',
     environment: 'Multi-Campus Enterprise AAA (ISE + Edge Switches + Core Routers)',
     estimatedMinutes: 30,
-    tags: ['radsec-downgrade', 'type-7-password', 'radius-coa', 'tacacs-local-fallback'],
+    tags: ['radsec-downgrade', 'password-obfuscation', 'radius-coa', 'tacacs-fallback'],
     learningObjectives: [
       'Trace an enterprise AAA intrusion spanning RadSec-to-UDP fallback, reversible local credentials, and unauthorized CoA override',
       'Distinguish genuine certificate expiration outages from malicious bypass behavior',
@@ -2200,7 +2199,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       },
     ],
     topology: {
-      summary: 'Host 10.55.20.44 exploited RadSec UDP fallback, CoA client trust, and local type-7 credentials across sw-core-05 and ISE.',
+      summary: 'Core switch sw-core-05 integrates with ISE AAA services and management workstations across campus and DC segments.',
       nodes: [
         { id: 'host', label: 'Host 10.55.20.44', type: 'endpoint', ipOrCidr: '10.55.20.44', zone: 'IoT/Guest Segment', evidenceIds: ['ev-4', 'ev-6'] },
         { id: 'sw', label: 'sw-core-05', type: 'switch', ipOrCidr: '10.55.0.5', zone: 'Campus Core', evidenceIds: ['ev-1', 'ev-3', 'ev-4', 'ev-6'] },
@@ -2226,7 +2225,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'ip_cidr',
         weight: 15,
         required: true,
-        placeholder: 'e.g., 10.55.20.44',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'downgraded_service',
@@ -2235,7 +2234,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'port_protocol',
         weight: 15,
         required: true,
-        placeholder: 'e.g., udp/1812',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'weak_password_type',
@@ -2244,16 +2243,16 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., Cisco Type-7 (Vigenere)',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'escalation_chain',
         label: 'How Attacker Forced Local Fallback for emerg_ops',
-        prompt: 'Explain how 10.55.20.44 used CoA to trigger `emerg_ops` local authentication.',
+        prompt: 'Select all validated stages in the observed host escalation chain.',
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., Abused 10.55.20.0/24 dynamic-author entry to push an ACL blocking TAC_CORE tcp/49, triggering VTY_AUTH local fallback',
+        placeholder: 'Provide a concise technical finding grounded in the evidence',
       },
       {
         id: 'remediation_plan',
@@ -2264,8 +2263,8 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         required: true,
         options: [
           { id: 'renew_cert_remove_udp', label: 'Renew ise-node-02 TLS certificate, add secondary RadSec node, and remove `fallback-udp` completely' },
-          { id: 'upgrade_type9_secret', label: 'Replace `emerg_ops` password 7 with type 8/9 `secret` and rotate svc_netmon credentials' },
-          { id: 'prune_coa_subnet', label: 'Delete `client 10.55.20.0/24` from dynamic-author and isolate 10.55.20.44' },
+          { id: 'upgrade_type9_secret', label: 'Replace `emerg_ops` the identified resource/setting with type 8/9 `secret` and rotate svc_netmon credentials' },
+          { id: 'prune_coa_subnet', label: 'Delete `client 10.55.20.0/24` from dynamic-author and isolate the affected IP/subnet' },
           { id: 'restrict_show_run', label: 'Remove `show running-config` from svc_netmon TACACS+ command set' },
           { id: 'block_ntp_noise', label: 'Ignore AAA configs and focus only on NTP peer 10.10.2.199' },
         ],

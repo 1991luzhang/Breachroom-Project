@@ -426,7 +426,17 @@ export async function createApp(deps: AppDependencies = {}) {
   app.use('/api/dynamic-challenges/library', rehydrationJsonParser);
   app.use('/api/tutor/chat', rehydrationJsonParser);
   app.use(express.json({ limit: config.maxJsonBodySize }));
-  app.use('/api/academy', createAcademyRouter(asyncHandler));
+  app.use(
+    '/api/academy',
+    createAcademyRouter({
+      asyncHandler,
+      optionalAuth,
+      resolveActor,
+      store,
+      config,
+      metrics,
+    })
+  );
 
   // Minimal public readiness check (no internal metrics or topology details)
   app.get(

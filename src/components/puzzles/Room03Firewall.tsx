@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ipInCidr } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -44,31 +45,6 @@ const PROBES: PacketProbe[] = [
   { id: 'p8', label: 'Unauthorized UDP/443 Probe', srcIp: '192.0.2.90', dstIp: '10.20.10.20', dstLabel: 'Web-DMZ', protocol: 'UDP', port: 443, expectedAction: 'DENY' },
 ];
 
-function ipv4ToUint32(ip: string): number | null {
-  const parts = ip.trim().split('.');
-  if (parts.length !== 4) return null;
-  let value = 0;
-  for (const part of parts) {
-    if (!/^\d{1,3}$/.test(part)) return null;
-    const octet = Number(part);
-    if (octet < 0 || octet > 255) return null;
-    value = ((value << 8) | octet) >>> 0;
-  }
-  return value;
-}
-
-function ipInCidr(ip: string, cidr: string): boolean {
-  const [networkStr, prefixStr] = cidr.trim().split('/');
-  const ipNum = ipv4ToUint32(ip);
-  const netNum = ipv4ToUint32(networkStr ?? '');
-  if (ipNum === null || netNum === null) return false;
-  const prefix = prefixStr === undefined ? 32 : Number(prefixStr);
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > 32) return false;
-  if (prefix === 0) return true;
-  const mask = (0xffffffff << (32 - prefix)) >>> 0;
-  return (ipNum & mask) === (netNum & mask);
-}
-
 function matchesRule(rule: FirewallRule, probe: PacketProbe): boolean {
   const srcMatch = ipInCidr(probe.srcIp, rule.srcCidr);
   const dstMatch = ipInCidr(probe.dstIp, rule.dstCidr);
@@ -89,13 +65,19 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
 
+  const rulesRef = useRef(rules);
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
+
   const moveRule = (index: number, delta: -1 | 1) => {
+    const current = rulesRef.current;
     const target = index + delta;
-    if (target < 0 || target >= rules.length) return;
+    if (target < 0 || target >= current.length) return;
     soundFX.click();
-    const copy = [...rules];
+    const copy = [...current];
     const [removed] = copy.splice(index, 1);
     copy.splice(target, 0, removed);
+    rulesRef.current = copy;
     setRules(copy);
     setResults(null);
     setServerError(null);
@@ -103,16 +85,21 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
 
   const toggleAction = (id: string) => {
     soundFX.click();
-    setRules((prev) => prev.map((r) => (r.id === id ? { ...r, action: r.action === 'ALLOW' ? 'DENY' : 'ALLOW' } : r)));
+    const next = rulesRef.current.map((r) =>
+      r.id === id ? { ...r, action: r.action === 'ALLOW' ? ('DENY' as const) : ('ALLOW' as const) } : r
+    );
+    rulesRef.current = next;
+    setRules(next);
     setResults(null);
     setServerError(null);
   };
 
   const runSimulation = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
     setServerError(null);
+    const latestRules = rulesRef.current;
     const evaluated = PROBES.map((probe) => {
-      const matched = rules.find((rule) => matchesRule(rule, probe));
+      const matched = latestRules.find((rule) => matchesRule(rule, probe));
       const actual = matched ? matched.action : 'DENY';
       return {
         probe,
@@ -123,37 +110,46 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
     });
 
     setResults(evaluated);
+    const solution = { rules: latestRules.map(({ id, action }) => ({ id, action })) };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setServerError(res.error || 'Server verification failed.');
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
     const allPass = evaluated.every((item) => item.pass);
     if (!allPass) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solution = { rules: rules.map(({ id, action }) => ({ id, action })) };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(
-          solution,
-          payload
-        );
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((c) => c + 1);
-          setServerError(res.error || 'Server verification failed.');
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
     onCaptureSolution?.(solution);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

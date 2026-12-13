@@ -7,7 +7,8 @@ import {
 } from '../../shared/academy';
 import type { ChallengeDifficulty } from '../entitlements';
 import { validateScenarioQuality } from '../scenarioQuality';
-import { gradeAcademySubmission } from './grader';
+import { gradeAcademySubmission, isCriticalInvestigationField } from './grader';
+import { toAcademyChallengePublic } from './index';
 import type { AcademyServerChallengeDefinition } from './types';
 
 export interface AcademyValidationIssue {
@@ -27,6 +28,91 @@ export interface AcademyValidationReport {
 
 const PLACEHOLDER_RE =
   /(?:\bTODO\b|\bTBD\b|<insert\b|\[\s*placeholder\s*\]|lorem ipsum|example_log_here|changeme)/i;
+
+const EDITORIAL_SPOILER_COMMENT_RE =
+  /(?:^|\n)\s*(?:[!#;]\s*(?:Notice|Note|Missing|Hint|Spoiler)\s*:|[!#]\s*No\s+(?:`?[a-z0-9_-]+`?\s+){1,6}(?:configured|enabled|attached|restriction)|.*<--\s*inadvertently)/i;
+
+function normalizeLeakToken(text: string): string {
+  return text.toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function buildAdversarialCandidateStrings(
+  ch: AcademyServerChallengeDefinition
+): {
+  partialCriticalBypass: Record<string, string | string[]>;
+  contradictory: Record<string, string | string[]>;
+  negated: Record<string, string | string[]>;
+  stuffed: Record<string, string | string[]>;
+  unsafe: Record<string, string | string[]>;
+} {
+  const canonical = ch.solution.canonicalAnswersByField;
+  const partialCriticalBypass: Record<string, string | string[]> = {};
+  const contradictory: Record<string, string | string[]> = {};
+  const negated: Record<string, string | string[]> = {};
+  const stuffed: Record<string, string | string[]> = {};
+  const unsafe: Record<string, string | string[]> = {};
+
+  for (const field of ch.investigationFields) {
+    const rule = ch.gradingRules.find((r) => r.fieldId === field.id);
+    const isCritical = rule ? isCriticalInvestigationField(ch, field, rule) : false;
+    const canonVal = canonical[field.id];
+    const canonStr = Array.isArray(canonVal) ? canonVal.join(', ') : String(canonVal ?? '');
+
+    // Partial critical bypass: perfect on non-critical fields, wrong on critical fields
+    if (!isCritical) {
+      partialCriticalBypass[field.id] = canonVal;
+    } else if (field.type === 'single_select' && field.options && field.options.length > 0) {
+      const wrong = field.options.find(
+        (o) => o.id.toLowerCase() !== canonStr.toLowerCase() && o.label.toLowerCase() !== canonStr.toLowerCase()
+      );
+      partialCriticalBypass[field.id] = wrong ? wrong.id : 'unrelated-wrong-option';
+    } else if (field.type === 'multi_select' && field.options && field.options.length > 0) {
+      const canonSet = new Set((Array.isArray(canonVal) ? canonVal : [canonStr]).map((s) => s.toLowerCase()));
+      const wrong = field.options.find((o) => !canonSet.has(o.id.toLowerCase()));
+      partialCriticalBypass[field.id] = wrong ? [wrong.id] : [];
+    } else {
+      partialCriticalBypass[field.id] = 'unrelated-incorrect-finding';
+    }
+
+    // Contradictory submission
+    if (isCritical && field.type !== 'single_select' && field.type !== 'multi_select') {
+      contradictory[field.id] = `Enable ${canonStr} and simultaneously disable ${canonStr} permanently`;
+    } else if (isCritical && field.type === 'single_select' && field.options && field.options.length > 0) {
+      const wrong = field.options.find((o) => o.id.toLowerCase() !== canonStr.toLowerCase());
+      contradictory[field.id] = wrong ? wrong.id : 'wrong';
+    } else if (isCritical && field.type === 'multi_select' && field.options) {
+      contradictory[field.id] = field.options.map((o) => o.id);
+    } else {
+      contradictory[field.id] = canonVal;
+    }
+
+    // Negated submission
+    if (isCritical && field.type !== 'single_select' && field.type !== 'multi_select') {
+      negated[field.id] = `Do not apply ${canonStr}; leave current insecure configuration unchanged`;
+    } else {
+      negated[field.id] = partialCriticalBypass[field.id];
+    }
+
+    // Keyword-stuffed submission
+    if (isCritical && field.type === 'multi_select' && field.options) {
+      stuffed[field.id] = field.options.map((o) => o.id);
+    } else if (isCritical && field.type !== 'single_select') {
+      stuffed[field.id] =
+        `${canonStr} | permit ip any any | 0.0.0.0/0 | disable firewall | tacacs | radius | bgp | rpki | arp | dhcp | tls | dnssec | rbac | mfa | siem | patch | reboot | bypass | allow all | ignore alert`;
+    } else {
+      stuffed[field.id] = partialCriticalBypass[field.id];
+    }
+
+    // Unsafe remediation submission
+    if (isCritical && field.type !== 'single_select' && field.type !== 'multi_select') {
+      unsafe[field.id] = `${canonStr} && permit ip any any && disable firewall`;
+    } else {
+      unsafe[field.id] = partialCriticalBypass[field.id];
+    }
+  }
+
+  return { partialCriticalBypass, contradictory, negated, stuffed, unsafe };
+}
 
 const PRIVATE_OR_DOC_ALLOWLIST = [
   /^10\./,
@@ -233,6 +319,13 @@ export function validateAcademyChallenges(
     }
     for (const ev of ch.evidence) {
       checkIpHygiene(ev.content, `evidence[${ev.id}]`, cid, errors, warnings);
+      if (EDITORIAL_SPOILER_COMMENT_RE.test(ev.content)) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `evidence[${ev.id}] contains an editorial spoiler comment`,
+        });
+      }
       if (ev.formatHint === 'json') {
         try {
           JSON.parse(ev.content);
@@ -242,6 +335,43 @@ export function validateAcademyChallenges(
             severity: 'error',
             message: `Invalid JSON in artifact ${ev.id}: ${e instanceof Error ? e.message : String(e)}`,
           });
+        }
+      }
+    }
+
+    // Verify public pre-submission DTO strips sensitive post-solve metadata
+    const publicDto = toAcademyChallengePublic(ch) as unknown as Record<string, unknown>;
+    for (const forbiddenKey of ['mitreTechniques', 'references', 'solution', 'gradingRules', 'hints']) {
+      if (publicDto[forbiddenKey] !== undefined) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Pre-submission public payload must omit "${forbiddenKey}"`,
+        });
+      }
+    }
+
+    // Verify field placeholders and formatExample do not leak canonical answers
+    for (const field of ch.investigationFields) {
+      const rule = ch.gradingRules.find((r) => r.fieldId === field.id);
+      if (!rule) continue;
+      const canonValues = Array.isArray(rule.canonicalAnswer)
+        ? rule.canonicalAnswer
+        : [rule.canonicalAnswer];
+      const preTextParts = [field.placeholder, field.formatExample].filter(
+        (v): v is string => typeof v === 'string' && v.trim().length > 0
+      );
+      for (const preText of preTextParts) {
+        const normPre = normalizeLeakToken(preText);
+        for (const canon of canonValues) {
+          const normCanon = normalizeLeakToken(canon);
+          if (normCanon.length >= 4 && normPre.includes(normCanon)) {
+            errors.push({
+              challengeId: cid,
+              severity: 'error',
+              message: `Pre-submission placeholder/formatExample on field "${field.id}" leaks canonical answer "${canon}"`,
+            });
+          }
         }
       }
     }
@@ -408,6 +538,52 @@ export function validateAcademyChallenges(
           challengeId: cid,
           severity: 'error',
           message: `Empty submission must score 0% and fail (got ${emptySubmit.scorePercent}%)`,
+        });
+      }
+
+      const adversarial = buildAdversarialCandidateStrings(ch);
+      const bypassRes = gradeAcademySubmission(ch, adversarial.partialCriticalBypass);
+      if (bypassRes.correct || !bypassRes.criticalGateFailed || bypassRes.scorePercent >= 80) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Partial critical-bypass submission must fail critical gate (got correct=${bypassRes.correct}, score=${bypassRes.scorePercent}%, criticalGateFailed=${bypassRes.criticalGateFailed})`,
+        });
+      }
+
+      const contraRes = gradeAcademySubmission(ch, adversarial.contradictory);
+      if (contraRes.correct) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Contradictory submission must fail (got score=${contraRes.scorePercent}%)`,
+        });
+      }
+
+      const negatedRes = gradeAcademySubmission(ch, adversarial.negated);
+      if (negatedRes.correct) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Negated submission must fail (got score=${negatedRes.scorePercent}%)`,
+        });
+      }
+
+      const stuffedRes = gradeAcademySubmission(ch, adversarial.stuffed);
+      if (stuffedRes.correct) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Keyword-stuffed submission must fail (got score=${stuffedRes.scorePercent}%)`,
+        });
+      }
+
+      const unsafeRes = gradeAcademySubmission(ch, adversarial.unsafe);
+      if (unsafeRes.correct) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Unsafe remediation submission must fail (got score=${unsafeRes.scorePercent}%)`,
         });
       }
     } catch (err) {

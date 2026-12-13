@@ -35,6 +35,11 @@ export interface AcademyFieldGradingRule {
    */
   forbiddenPatterns?: string[];
   /**
+   * When true, failing this field (or submitting an unsafe/contradictory response)
+   * prevents passing the challenge regardless of total points earned on other fields.
+   */
+  critical?: boolean;
+  /**
    * Custom explanation snippet shown in feedback when missed (without giving away the answer).
    */
   missedGuidance: string;

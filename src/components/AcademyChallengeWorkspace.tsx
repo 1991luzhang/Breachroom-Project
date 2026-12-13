@@ -134,6 +134,7 @@ export function AcademyChallengeWorkspace({
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [evaluation, setEvaluation] = useState<AcademySubmitResponse | null>(null);
+  const [modifiedAfterEvalIds, setModifiedAfterEvalIds] = useState<string[]>([]);
   const [unlockedSolution, setUnlockedSolution] = useState<AcademySolutionBreakdown | null>(null);
   const [confirmRevealSolution, setConfirmRevealSolution] = useState(false);
   const [revealingSolution, setRevealingSolution] = useState(false);
@@ -152,12 +153,31 @@ export function AcademyChallengeWorkspace({
   const resultsRef = useRef<HTMLElement | null>(null);
   const draftFlushTimerRef = useRef<number | null>(null);
 
+  // Synchronous refs eliminate stale closure reads, draft-flush overwrites, and cross-challenge async races
+  const activeChallengeIdRef = useRef<string>(challengeSummary.challengeId);
+  activeChallengeIdRef.current = challengeSummary.challengeId;
+  const currentProgressRef = useRef<AcademyChallengeProgress>(currentProgress);
+  currentProgressRef.current = currentProgress;
+  const answersRef = useRef<Record<string, string | string[]>>(answers);
+  const submittingRef = useRef(false);
+
+  const cancelPendingDraftFlush = useCallback(() => {
+    if (draftFlushTimerRef.current !== null) {
+      window.clearTimeout(draftFlushTimerRef.current);
+      draftFlushTimerRef.current = null;
+    }
+  }, []);
+
   // Sync local editor state when challenge changes
   useEffect(() => {
     const controller = new AbortController();
+    cancelPendingDraftFlush();
+    submittingRef.current = false;
+    setSubmitting(false);
     setLoading(true);
     setLoadError(null);
     setEvaluation(null);
+    setModifiedAfterEvalIds([]);
     setUnlockedSolution(null);
     setConfirmRevealSolution(false);
     setHintError(null);
@@ -172,7 +192,9 @@ export function AcademyChallengeWorkspace({
     const latestProg =
       progress ??
       createEmptyAcademyProgress(challengeSummary.challengeId, challengeSummary.topicSlug);
-    setAnswers(latestProg.draft.answers ?? {});
+    const initialAnswers = latestProg.draft.answers ?? {};
+    answersRef.current = initialAnswers;
+    setAnswers(initialAnswers);
     setNotes(latestProg.draft.notes ?? '');
     setBookmarkedEvidenceIds(latestProg.draft.bookmarkedEvidenceIds ?? []);
     setMarkedLines(latestProg.draft.markedLines ?? {});
@@ -212,6 +234,8 @@ export function AcademyChallengeWorkspace({
       nextBookmarks: string[],
       nextMarkedLines: Record<string, number[]>
     ) => {
+      const latestProgress = currentProgressRef.current;
+      if (latestProgress.challengeId !== activeChallengeIdRef.current) return;
       const now = new Date().toISOString();
       const nextDraft = {
         answers: nextAnswers,
@@ -221,21 +245,23 @@ export function AcademyChallengeWorkspace({
         updatedAt: now,
       };
       const hasDraft = hasMeaningfulDraftContent(nextDraft);
-      const nextStatus = currentProgress.completed
+      const nextStatus = latestProgress.completed
         ? 'completed'
-        : hasDraft || currentProgress.attemptsCount > 0 || currentProgress.revealedHintIndexes.length > 0
+        : hasDraft || latestProgress.attemptsCount > 0 || latestProgress.revealedHintIndexes.length > 0
           ? 'in_progress'
           : 'not_started';
 
-      onUpdateProgress({
-        ...currentProgress,
+      const updated: AcademyChallengeProgress = {
+        ...latestProgress,
         status: nextStatus,
         draft: nextDraft,
         lastPlayedAt: now,
         updatedAt: now,
-      });
+      };
+      currentProgressRef.current = updated;
+      onUpdateProgress(updated);
     },
-    [currentProgress, onUpdateProgress]
+    [onUpdateProgress]
   );
 
   // Debounced draft persistence
@@ -249,9 +275,7 @@ export function AcademyChallengeWorkspace({
       return;
     }
     if (!challenge) return;
-    if (draftFlushTimerRef.current !== null) {
-      window.clearTimeout(draftFlushTimerRef.current);
-    }
+    cancelPendingDraftFlush();
     draftFlushTimerRef.current = window.setTimeout(() => {
       draftFlushTimerRef.current = null;
       const snap = draftSnapshotRef.current;
@@ -259,29 +283,36 @@ export function AcademyChallengeWorkspace({
     }, DRAFT_SYNC_DEBOUNCE_MS);
 
     return () => {
-      if (draftFlushTimerRef.current !== null) {
-        window.clearTimeout(draftFlushTimerRef.current);
-        draftFlushTimerRef.current = null;
-      }
+      cancelPendingDraftFlush();
     };
-  }, [answers, notes, bookmarkedEvidenceIds, markedLines, challenge?.challengeId]);
+  }, [answers, notes, bookmarkedEvidenceIds, markedLines, challenge?.challengeId, cancelPendingDraftFlush, flushDraftUpdate]);
 
   useEffect(() => {
     initialMountRef.current = true;
   }, [challengeSummary.challengeId]);
 
+  const markFieldModified = (fieldId: string) => {
+    setModifiedAfterEvalIds((prev) => (prev.includes(fieldId) ? prev : [...prev, fieldId]));
+  };
+
   const handleFieldChange = (fieldId: string, value: string | string[]) => {
-    setAnswers((prev) => ({ ...prev, [fieldId]: value }));
+    const next = { ...answersRef.current, [fieldId]: value };
+    answersRef.current = next;
+    setAnswers(next);
+    markFieldModified(fieldId);
     if (submitError) setSubmitError(null);
   };
 
   const handleToggleMultiSelect = (fieldId: string, optionId: string) => {
-    setAnswers((prev) => {
-      const existing = Array.isArray(prev[fieldId]) ? (prev[fieldId] as string[]) : [];
-      const exists = existing.includes(optionId);
-      const next = exists ? existing.filter((id) => id !== optionId) : [...existing, optionId];
-      return { ...prev, [fieldId]: next };
-    });
+    const existing = Array.isArray(answersRef.current[fieldId])
+      ? (answersRef.current[fieldId] as string[])
+      : [];
+    const exists = existing.includes(optionId);
+    const nextArr = exists ? existing.filter((id) => id !== optionId) : [...existing, optionId];
+    const next = { ...answersRef.current, [fieldId]: nextArr };
+    answersRef.current = next;
+    setAnswers(next);
+    markFieldModified(fieldId);
     if (submitError) setSubmitError(null);
   };
 
@@ -305,8 +336,10 @@ export function AcademyChallengeWorkspace({
 
   const handleRevealNextHint = async () => {
     if (!challenge || revealingHint) return;
+    const targetChallengeId = challenge.challengeId;
+    const latestProgress = currentProgressRef.current;
     const nextIndex = [0, 1, 2].find(
-      (idx) => !currentProgress.revealedHintIndexes.includes(idx)
+      (idx) => !latestProgress.revealedHintIndexes.includes(idx)
     );
     if (nextIndex === undefined) return;
 
@@ -314,36 +347,51 @@ export function AcademyChallengeWorkspace({
     setRevealingHint(true);
     setHintError(null);
     try {
-      const res = await revealAcademyHint(challenge.challengeId, nextIndex);
+      const res = await revealAcademyHint(targetChallengeId, nextIndex);
+      if (activeChallengeIdRef.current !== targetChallengeId) return;
       soundFX.hint();
       const updated = applyAcademyHintReveal(
-        currentProgress,
+        currentProgressRef.current,
         challenge.challengeId,
         challenge.topicSlug,
         res.hintIndex,
         res.hintText
       );
+      currentProgressRef.current = updated;
       onUpdateProgress(updated);
     } catch (err) {
+      if (activeChallengeIdRef.current !== targetChallengeId) return;
       soundFX.error();
       setHintError(err instanceof Error ? err.message : 'Unable to reveal hint.');
     } finally {
-      setRevealingHint(false);
+      if (activeChallengeIdRef.current === targetChallengeId) {
+        setRevealingHint(false);
+      }
     }
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
     e?.preventDefault();
-    if (!challenge || submitting) return;
+    if (!challenge || submittingRef.current || submitting) return;
 
+    const targetChallengeId = challenge.challengeId;
+    const submittedAnswers = { ...answersRef.current };
+    const snap = draftSnapshotRef.current;
+
+    // Cancel any pending debounced draft flush so stale pre-submit progress can never overwrite completion
+    cancelPendingDraftFlush();
     soundFX.click();
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
     try {
-      const result = await submitAcademyAttempt(challenge.challengeId, answers, {
-        alreadyUnlockedSolution: Boolean(unlockedSolution || currentProgress.solutionViewed),
+      const result = await submitAcademyAttempt(targetChallengeId, submittedAnswers, {
+        alreadyUnlockedSolution: Boolean(unlockedSolution || currentProgressRef.current.solutionViewed),
       });
+      if (activeChallengeIdRef.current !== targetChallengeId) return;
+
       setEvaluation(result);
+      setModifiedAfterEvalIds([]);
       if (result.solutionBreakdown) {
         setUnlockedSolution(result.solutionBreakdown);
       }
@@ -356,76 +404,93 @@ export function AcademyChallengeWorkspace({
 
       const updated = applyAcademySubmissionResult(
         {
-          ...currentProgress,
+          ...currentProgressRef.current,
           draft: {
-            answers,
-            notes,
-            bookmarkedEvidenceIds,
-            markedLines,
+            answers: submittedAnswers,
+            notes: snap.notes,
+            bookmarkedEvidenceIds: snap.bookmarkedEvidenceIds,
+            markedLines: snap.markedLines,
             updatedAt: new Date().toISOString(),
           },
         },
         challenge.challengeId,
         challenge.topicSlug,
-        answers,
+        submittedAnswers,
         result,
         { practiceMode }
       );
+      currentProgressRef.current = updated;
       onUpdateProgress(updated);
 
       window.setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }, 100);
     } catch (err) {
+      if (activeChallengeIdRef.current !== targetChallengeId) return;
       soundFX.error();
-      setSubmitError(err instanceof Error ? err.message : 'Unable to grade submission.');
+      const msg = err instanceof Error ? err.message : 'Unable to grade submission.';
+      setSubmitError(`${msg} Your answers were preserved and no attempt was recorded.`);
     } finally {
-      setSubmitting(false);
+      submittingRef.current = false;
+      if (activeChallengeIdRef.current === targetChallengeId) {
+        setSubmitting(false);
+      }
     }
   };
 
   const handleConfirmViewSolution = async () => {
     if (!challenge || revealingSolution) return;
+    const targetChallengeId = challenge.challengeId;
     soundFX.click();
     setRevealingSolution(true);
     setSubmitError(null);
     try {
-      const res = await revealAcademySolution(challenge.challengeId);
+      const res = await revealAcademySolution(targetChallengeId);
+      if (activeChallengeIdRef.current !== targetChallengeId) return;
       setUnlockedSolution(res.solutionBreakdown);
       setConfirmRevealSolution(false);
       const updated = applyAcademySolutionReveal(
-        currentProgress,
+        currentProgressRef.current,
         challenge.challengeId,
         challenge.topicSlug
       );
+      currentProgressRef.current = updated;
       onUpdateProgress(updated);
     } catch (err) {
+      if (activeChallengeIdRef.current !== targetChallengeId) return;
       soundFX.error();
       setSubmitError(err instanceof Error ? err.message : 'Unable to unlock solution.');
     } finally {
-      setRevealingSolution(false);
+      if (activeChallengeIdRef.current === targetChallengeId) {
+        setRevealingSolution(false);
+      }
     }
   };
 
   const handleStartPracticeAgain = () => {
+    cancelPendingDraftFlush();
     soundFX.click();
     setPracticeMode(true);
     setEvaluation(null);
+    setModifiedAfterEvalIds([]);
+    answersRef.current = {};
     setAnswers({});
     setSubmitError(null);
     const now = new Date().toISOString();
-    onUpdateProgress({
-      ...currentProgress,
+    const updated: AcademyChallengeProgress = {
+      ...currentProgressRef.current,
       draft: {
         answers: {},
-        notes,
-        bookmarkedEvidenceIds,
-        markedLines,
+        notes: draftSnapshotRef.current.notes,
+        bookmarkedEvidenceIds: draftSnapshotRef.current.bookmarkedEvidenceIds,
+        markedLines: draftSnapshotRef.current.markedLines,
         updatedAt: now,
       },
       lastPlayedAt: now,
       updatedAt: now,
-    });
+    };
+    currentProgressRef.current = updated;
+    onUpdateProgress(updated);
   };
 
   const handleToggleFavorite = () => {
@@ -595,19 +660,35 @@ export function AcademyChallengeWorkspace({
           </p>
         )}
 
-        {fieldEval && (
-          <div
-            className={`text-[11px] px-2.5 py-1.5 rounded-md border ${
-              fieldEval.status === 'correct'
-                ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
-                : fieldEval.status === 'partial'
-                  ? 'bg-amber-950/30 border-amber-800/60 text-amber-200'
-                  : 'bg-rose-950/30 border-rose-800/60 text-rose-200'
-            }`}
-          >
-            {fieldEval.feedback}
-          </div>
-        )}
+        {fieldEval &&
+          (modifiedAfterEvalIds.includes(field.id) ? (
+            <div className="text-[11px] px-2.5 py-1.5 rounded-md border bg-slate-900/70 border-slate-700/80 text-slate-300">
+              Modified since last check — re-submit to verify your updated response.
+            </div>
+          ) : (
+            <div
+              className={`text-[11px] px-2.5 py-1.5 rounded-md border ${
+                fieldEval.status === 'correct'
+                  ? 'bg-emerald-950/30 border-emerald-800/60 text-emerald-200'
+                  : fieldEval.status === 'partial'
+                    ? 'bg-amber-950/30 border-amber-800/60 text-amber-200'
+                    : fieldEval.status === 'missing'
+                      ? 'bg-slate-900/90 border-amber-700/60 text-amber-200'
+                      : 'bg-rose-950/30 border-rose-800/60 text-rose-200'
+              }`}
+            >
+              <span className="font-semibold uppercase tracking-wide mr-1.5">
+                {fieldEval.status === 'correct'
+                  ? 'Verified:'
+                  : fieldEval.status === 'partial'
+                    ? 'Partial:'
+                    : fieldEval.status === 'missing'
+                      ? 'Missing:'
+                      : 'Incorrect:'}
+              </span>
+              {fieldEval.feedback}
+            </div>
+          ))}
       </div>
     );
   };
@@ -1265,7 +1346,11 @@ export function AcademyChallengeWorkspace({
                   <h3 className="text-sm sm:text-base font-bold text-slate-100">
                     {evaluation.correct
                       ? 'Challenge Solved'
-                      : 'Partial Investigation — Retry Anytime'}
+                      : evaluation.criticalGateFailed
+                        ? 'Critical Criteria Not Met — Retry Anytime'
+                        : evaluation.scorePercent === 0
+                          ? 'Investigation Needs Revision — Retry Anytime'
+                          : 'Partial Investigation — Retry Anytime'}
                   </h3>
                 </div>
                 <span className="font-mono text-sm font-bold text-slate-100 tabular-nums">

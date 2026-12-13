@@ -75,14 +75,12 @@ export function toAcademyChallengePublic(
           links: ch.topology.links.map((l) => ({ ...l })),
         }
       : null,
-    // Strictly omit grading rules, canonical answers, hints, and solutions!
+    // Strictly omit grading rules, canonical answers, hints, MITRE spoilers, references, and solutions!
     investigationFields: ch.investigationFields.map((f) => ({
       ...f,
       ...(f.options ? { options: f.options.map((o) => ({ ...o })) } : {}),
     })),
     hintsTotal: ch.hints.length,
-    references: ch.solution.references.map((r) => ({ ...r })),
-    mitreTechniques: [...ch.solution.mitreTechniques],
   };
 }
 

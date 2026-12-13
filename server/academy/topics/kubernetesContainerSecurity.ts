@@ -13,7 +13,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
     estimatedMinutes: 10,
     tags: ['kubernetes', 'privileged-pod', 'hostpath', 'pod-security'],
     learningObjectives: [
-      'Recognize immediate container-to-host breakout risks from `privileged: true` and `hostPath: /`',
+      'Recognize immediate container-to-host breakout risks from elevated security contexts and root hostPath mounts',
       'Spot missing Pod Security Admission (`restricted` / `baseline`) enforcement on workloads',
       'Enforce `privileged: false`, `allowPrivilegeEscalation: false`, `runAsNonRoot: true`, and drop `ALL` capabilities',
     ],
@@ -22,9 +22,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
     objective:
       'Inspect the Kubernetes Pod manifest and node audit trail to pinpoint the container escape misconfigurations and select the Pod Security remediation.',
     evidence: [
-      {
-        id: 'ev-1',
-        label: 'Kubernetes Manifest: diag-agent Pod (namespace: ops)',
+      { id: 'ev-1', label: 'Kubernetes Manifest: diag-agent Pod (namespace: ops)',
         category: 'Kubernetes Config',
         formatHint: 'yaml',
         sourceDevice: 'k8s-api-01',
@@ -76,7 +74,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 30,
         required: true,
-        placeholder: 'e.g., /',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'escape_flag',
@@ -85,7 +83,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 35,
         required: true,
-        placeholder: 'e.g., privileged: true',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'pod_security_fixes',
@@ -95,9 +93,9 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         weight: 35,
         required: true,
         options: [
-          { id: 'drop_priv_hostpath', label: 'Delete `diag-agent`, cordon/replace compromised `node-wk-04`, and remove `privileged: true`, `hostPID`, and `hostPath: /`' },
+          { id: 'drop_priv_hostpath', label: 'Delete `diag-agent`, cordon/replace compromised `node-wk-04`, and remove the identified resource/setting, `hostPID`, and the identified resource/setting' },
           { id: 'enforce_psa_restricted', label: 'Enforce Kubernetes Pod Security Admission (`pod-security.kubernetes.io/enforce: restricted`) requiring `runAsNonRoot` and `allowPrivilegeEscalation: false`' },
-          { id: 'keep_hostpath_readonly_only', label: 'Keep `privileged: true` with `hostPID: true` and only rename `mountPath` to `/mnt/node`' },
+          { id: 'keep_hostpath_readonly_only', label: 'Keep the identified resource/setting with `hostPID: true` and only rename `mountPath` to `/mnt/node`' },
         ],
       },
     ],
@@ -112,7 +110,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         fieldId: 'escape_flag',
         canonicalAnswer: 'privileged: true',
         acceptedAlternatives: ['privileged'],
-        missedGuidance: 'Check `securityContext` in ev-1 (`privileged: true`).',
+        missedGuidance: 'Review ev-1 to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'pod_security_fixes',
@@ -131,8 +129,8 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Unrestricted namespace admission permitted a privileged container with root host-filesystem mount.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'Kubernetes Manifest: diag-agent Pod (namespace: ops)', finding: 'hostPID: true / privileged: true / hostPath: path: /', supportsConclusion: 'Grants unrestricted node filesystem & kernel control.' },
-        { artifactId: 'ev-2', artifactLabel: 'Node Audit & Namespace Label Status (node-wk-04)', finding: 'chroot /host /bin/sh -> modified /etc/shadow', supportsConclusion: 'Proves node takeover occurred.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'hostPID: true / privileged: true / hostPath: path: /', supportsConclusion: 'Grants unrestricted node filesystem & kernel control.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'chroot /host /bin/sh -> modified /etc/shadow', supportsConclusion: 'Proves node takeover occurred.' },
       ],
       stepByStepWalkthrough: [
         'Inspect `diag-agent` Pod YAML spotting `privileged: true`, `hostPID: true`, and `hostPath: /`.',
@@ -169,14 +167,14 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
     incidentId: 'INC-ACA-K8S-02',
     topicSlug: 'kubernetes-container-security',
     orderInTopic: 2,
-    title: 'Over-Privileged RBAC `ClusterRoleBinding` Granting `cluster-admin` to Web Pod',
+    title: 'Over-Privileged Kubernetes RBAC Binding on Public Web Workload',
     difficulty: 'Easy',
     severity: 'Critical',
     environment: 'Kubernetes RBAC & API Server Audit',
     estimatedMinutes: 10,
-    tags: ['kubernetes', 'rbac', 'cluster-admin', 'least-privilege'],
+    tags: ['kubernetes', 'rbac', 'privilege-escalation', 'least-privilege'],
     learningObjectives: [
-      'Audit Kubernetes `ClusterRoleBinding` manifests for overly broad `cluster-admin` grants',
+      'Audit Kubernetes `ClusterRoleBinding` manifests for overly broad cluster-level administrative grants',
       'Trace API Server audit logs from compromised workload ServiceAccounts accessing cross-namespace `secrets`',
       'Replace `ClusterRoleBinding` with namespace-scoped least-privilege `Role` + `RoleBinding`',
     ],
@@ -240,7 +238,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 30,
         required: true,
-        placeholder: 'e.g., frontend-debug-crb',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'granted_cluster_role',
@@ -249,7 +247,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 30,
         required: true,
-        placeholder: 'e.g., cluster-admin',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'rbac_remediation',
@@ -259,7 +257,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         weight: 40,
         required: true,
         options: [
-          { id: 'delete_crb_scope_sa', label: 'Delete `ClusterRoleBinding frontend-debug-crb`; set `automountServiceAccountToken: false` on `sa-frontend` (or bind only minimal namespace `Role`)' },
+          { id: 'delete_crb_scope_sa', label: 'Delete `ClusterRoleBinding the identified resource/setting`; set `automountServiceAccountToken: false` on `sa-frontend` (or bind only minimal namespace `Role`)' },
           { id: 'rotate_cluster_secrets', label: 'Rotate all secrets in `payments` and `kube-system` (and isolate pod `10.244.3.22`)' },
           { id: 'change_to_view_crb', label: 'Keep cluster-wide `ClusterRoleBinding` and bind `edit` ClusterRole instead' },
         ],
@@ -293,8 +291,8 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Granting `cluster-admin` via a `ClusterRoleBinding` to an internet-facing application ServiceAccount violated least-privilege isolation.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'Kubernetes RBAC Manifest (frontend-debug-crb)', finding: 'kind: ClusterRoleBinding / name: frontend-debug-crb / roleRef: cluster-admin', supportsConclusion: 'Grants full cluster takeover rights.' },
-        { artifactId: 'ev-2', artifactLabel: 'Kubernetes API Server Audit Log', finding: 'sa-frontend list secrets namespace: payments -> 200', supportsConclusion: 'Proves cross-namespace secret theft.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'kind: ClusterRoleBinding / name: frontend-debug-crb / roleRef: cluster-admin', supportsConclusion: 'Grants full cluster takeover rights.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'sa-frontend list secrets namespace: payments -> 200', supportsConclusion: 'Proves cross-namespace secret theft.' },
       ],
       stepByStepWalkthrough: [
         'Inspect API audit event (ev-2) showing `sa-frontend` reading `payments` secrets.',
@@ -331,15 +329,15 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
     incidentId: 'INC-ACA-K8S-03',
     topicSlug: 'kubernetes-container-security',
     orderInTopic: 3,
-    title: 'Exposed Kubelet API Port 10250 With Anonymous Auth & AlwaysAllow Mode',
+    title: 'Exposed Kubelet API Enabling Unauthenticated Container Execution',
     difficulty: 'Easy',
     severity: 'Critical',
     environment: 'Self-Managed Kubernetes Worker Kubelet',
     estimatedMinutes: 10,
     tags: ['kubelet', 'anonymous-auth', '10250', 'cis-benchmark'],
     learningObjectives: [
-      'Spot insecure kubelet authentication (`anonymous.enabled: true`) and authorization (`AlwaysAllow`) settings',
-      'Recognize unauthenticated RCE risk via kubelet API `/run/` on `tcp/10250`',
+      'Spot insecure kubelet authentication (`anonymous.enabled: true`) and authorization settings',
+      'Recognize unauthenticated RCE risk via an exposed kubelet API `/run/` endpoint',
       'Enforce Webhook token/x509 client-CA authentication and `Webhook` authorization on kubelet',
     ],
     briefing:
@@ -390,7 +388,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'port_protocol',
         weight: 30,
         required: true,
-        placeholder: 'e.g., tcp/10250',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'insecure_authz_mode',
@@ -399,7 +397,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 30,
         required: true,
-        placeholder: 'e.g., AlwaysAllow',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'kubelet_fixes',
@@ -410,7 +408,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         required: true,
         options: [
           { id: 'disable_anon_enable_webhook', label: 'Set `authentication.anonymous.enabled: false`, `x509.clientCAFile` / `webhook.enabled: true`, and `authorization.mode: Webhook`' },
-          { id: 'firewall_10250', label: 'Restrict `tcp/10250` ingress at the host/VPC firewall strictly to Kubernetes control-plane API servers (and rotate exposed pod secrets)' },
+          { id: 'firewall_10250', label: 'Restrict the affected service port ingress at the host/VPC firewall strictly to Kubernetes control-plane API servers (and rotate exposed pod secrets)' },
           { id: 'open_10255_readonly', label: 'Keep `AlwaysAllow` and also enable read-only port `10255`' },
         ],
       },
@@ -444,8 +442,8 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Unauthenticated kubelet configuration bypassed RBAC and API Server auditing.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'node-wk-09 /var/lib/kubelet/config.yaml', finding: 'anonymous.enabled: true / webhook.enabled: false / mode: AlwaysAllow', supportsConclusion: 'Permits unauthenticated requests to execute commands.' },
-        { artifactId: 'ev-2', artifactLabel: 'node-wk-09 Kubelet HTTPS :10250 Access Log', finding: '10.240.9.50 POST /run/payments/billing-api/app -> 200 OK', supportsConclusion: 'Proves direct unauthenticated kubelet exploitation.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'anonymous.enabled: true / webhook.enabled: false / mode: AlwaysAllow', supportsConclusion: 'Permits unauthenticated requests to execute commands.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: '10.240.9.50 POST /run/payments/billing-api/app -> 200 OK', supportsConclusion: 'Proves direct unauthenticated kubelet exploitation.' },
       ],
       stepByStepWalkthrough: [
         'Inspect `config.yaml` (ev-1) spotting `anonymous.enabled: true` + `AlwaysAllow`.',
@@ -489,7 +487,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
     tags: ['kubernetes', 'networkpolicy', 'microsegmentation', 'lateral-movement'],
     learningObjectives: [
       'Understand Kubernetes default "allow-all pod-to-pod" networking when zero `NetworkPolicy` objects match a pod',
-      'Trace lateral east-west flows from a compromised DMZ pod (`web-cart`) to another namespace’s Redis (`tcp/6379`) and node IMDS',
+      'Trace lateral east-west flows from a compromised DMZ pod (`web-cart`) to another namespace’s Redis and node IMDS',
       'Design default-deny ingress/egress `NetworkPolicy` manifests with explicit DNS & allow-listed backend rules',
     ],
     briefing:
@@ -538,11 +536,11 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       },
     ],
     topology: {
-      summary: 'Flat K8s pod network lacking NetworkPolicies, letting storefront pod reach cache Redis and IMDS.',
+      summary: 'Kubernetes cluster hosting storefront web pods, cache Redis pods, and worker node metadata service.',
       nodes: [
-        { id: 'web', label: 'storefront/web-cart', type: 'server', role: 'pod', zone: 'dmz', ipOrCidr: '10.244.2.15' },
+        { id: 'web', label: 'storefront/web-cart', type: 'endpoint', role: 'pod', zone: 'dmz', ipOrCidr: '10.244.2.15' },
         { id: 'redis', label: 'cache/redis-auth', type: 'server', role: 'database', zone: 'restricted', ipOrCidr: '10.244.8.20' },
-        { id: 'imds', label: 'Node IMDS', type: 'cloud', role: 'service', zone: 'cloud', ipOrCidr: '169.254.169.254' },
+        { id: 'imds', label: 'Node Metadata Service', type: 'cloud', role: 'service', zone: 'cloud', ipOrCidr: '169.254.169.254' },
       ],
       links: [
         { from: 'web', to: 'redis', label: 'Unfiltered TCP/6379' },
@@ -562,7 +560,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'port_protocol',
         weight: 25,
         required: true,
-        placeholder: 'e.g., tcp/6379',
+        placeholder: 'e.g., tcp/8443',
       },
       {
         id: 'default_k8s_behavior',
@@ -621,8 +619,8 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Missing default-deny `NetworkPolicy` rules across namespaces and unauthenticated in-cluster Redis.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'kubectl get networkpolicy --all-namespaces', finding: 'No resources found in storefront / cache namespaces', supportsConclusion: 'Zero NetworkPolicies deployed.' },
-        { artifactId: 'ev-2', artifactLabel: 'CNI / Hubble East-West Flow Telemetry', finding: 'web-cart-6d9b -> redis-auth-0:6379 FORWARDED & 169.254.169.254:80 FORWARDED', supportsConclusion: 'Confirms lateral pivot across flat pod network.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'No resources found in storefront / cache namespaces', supportsConclusion: 'Zero NetworkPolicies deployed.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'web-cart-6d9b -> redis-auth-0:6379 FORWARDED & 169.254.169.254:80 FORWARDED', supportsConclusion: 'Confirms lateral pivot across flat pod network.' },
       ],
       stepByStepWalkthrough: [
         'Observe zero `NetworkPolicy` objects in `storefront` and `cache` (ev-1).',
@@ -697,7 +695,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
           'rules:',
           '- apiGroups: [""]',
           '  resources: ["secrets", "configmaps"]',
-          '  verbs: ["get", "list", "watch"]  # No resourceNames restriction!',
+          '  verbs: ["get", "list", "watch"]',
         ].join('\n'),
       },
       {
@@ -741,11 +739,11 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       },
     ],
     topology: {
-      summary: 'External attacker reading automounted SA JWT via LFI and calling K8s API directly to dump namespace secrets.',
+      summary: 'External HTTP clients, web application pod, and Kubernetes API server.',
       nodes: [
         { id: 'ext', label: 'External Host', type: 'endpoint', role: 'client', zone: 'external', ipOrCidr: '198.51.100.88' },
-        { id: 'pod', label: 'billing/metrics-exporter', type: 'server', role: 'pod', zone: 'dmz', ipOrCidr: '10.244.4.18' },
-        { id: 'api', label: 'k8s-api-01', type: 'server', role: 'control-plane', zone: 'management', ipOrCidr: '10.240.0.10' },
+        { id: 'pod', label: 'billing/metrics-exporter', type: 'endpoint', role: 'pod', zone: 'dmz', ipOrCidr: '10.244.4.18' },
+        { id: 'api', label: 'k8s-api-01', type: 'cloud', role: 'control-plane', zone: 'management', ipOrCidr: '10.240.0.10' },
       ],
       links: [
         { from: 'ext', to: 'pod', label: 'LFI /serviceaccount/token' },
@@ -765,7 +763,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., /var/run/secrets/kubernetes.io/serviceaccount/token',
+        placeholder: 'e.g., /path/to/affected/resource',
       },
       {
         id: 'sa_field_fix',
@@ -774,7 +772,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'config_command',
         weight: 30,
         required: true,
-        placeholder: 'e.g., automountServiceAccountToken: false',
+        placeholder: 'Enter exact directive, key: value pair, or configuration line',
       },
       {
         id: 'k8s_fixes',
@@ -785,7 +783,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         required: true,
         options: [
           { id: 'rotate_secrets_patch_lfi', label: 'Rotate all `billing` Secrets (`stripe-live-key`, `pg-prod-pass`), invalidate `sa-metrics` tokens, and patch the `/files` path traversal bug' },
-          { id: 'disable_automount_and_rbac', label: 'Set `automountServiceAccountToken: false` on `sa-metrics` & pods, and remove `secrets` (`list`/`get`) from `metrics-reader`' },
+          { id: 'disable_automount_and_rbac', label: 'Set the hardened configuration directive on `sa-metrics` & pods, and remove `secrets` (`list`/`get`) from `metrics-reader`' },
           { id: 'restrict_api_server', label: 'Restrict Kubernetes API server network access from the public internet (private/VPN allow-list only)' },
           { id: 'grant_secrets_get_only', label: 'Keep `automountServiceAccountToken: true` and remove only `watch` from `metrics-reader`' },
         ],
@@ -801,7 +799,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         fieldId: 'sa_field_fix',
         canonicalAnswer: 'automountServiceAccountToken: false',
         acceptedPatterns: ['automountServiceAccountToken\\s*:\\s*false'],
-        missedGuidance: 'Set `automountServiceAccountToken: false` on ServiceAccounts and Pod specs that do not interact with the K8s API.',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'k8s_fixes',
@@ -820,9 +818,9 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Default `automountServiceAccountToken: true` on a workload needing zero K8s API access, combined with broad `secrets` list RBAC and internet-accessible K8s API endpoint.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'Pod & ServiceAccount Configuration (billing/metrics-exporter)', finding: 'automountServiceAccountToken omitted / resources: ["secrets"] verbs: ["get", "list", "watch"]', supportsConclusion: 'Exposes JWT token inside pod with full namespace secret read rights.' },
-        { artifactId: 'ev-2', artifactLabel: 'Web App Path Traversal Access Log', finding: 'GET /files?path=../../../../var/run/secrets/kubernetes.io/serviceaccount/token', supportsConclusion: 'LFI leaked the ServiceAccount bearer token.' },
-        { artifactId: 'ev-3', artifactLabel: 'Kubernetes API Server Audit Log (13:10:25Z)', finding: 'sourceIPs: ["198.51.100.88"] / verb: list / resource: secrets', supportsConclusion: 'External attacker queried K8s API directly.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'automountServiceAccountToken omitted / resources: ["secrets"] verbs: ["get", "list", "watch"]', supportsConclusion: 'Exposes JWT token inside pod with full namespace secret read rights.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'GET /files?path=../../../../var/run/secrets/kubernetes.io/serviceaccount/token', supportsConclusion: 'LFI leaked the ServiceAccount bearer token.' },
+        { artifactId: 'ev-3', artifactLabel: 'EV-3', finding: 'sourceIPs: ["198.51.100.88"] / verb: list / resource: secrets', supportsConclusion: 'External attacker queried K8s API directly.' },
       ],
       stepByStepWalkthrough: [
         'Trace LFI request in ev-2 leaking the default automounted ServiceAccount JWT.',
@@ -859,15 +857,15 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
     incidentId: 'INC-ACA-K8S-06',
     topicSlug: 'kubernetes-container-security',
     orderInTopic: 6,
-    title: 'Dangerous Linux Capabilities (`CAP_SYS_ADMIN`, `NET_RAW`) & `hostNetwork` Sniffing',
+    title: 'Dangerous Linux Capabilities & Host Network Namespace Exposure',
     difficulty: 'Medium',
     severity: 'High',
     environment: 'Kubernetes Network Telemetry Pod',
     estimatedMinutes: 15,
     tags: ['kubernetes', 'capabilities', 'hostnetwork', 'pod-security'],
     learningObjectives: [
-      'Spot privilege escalation risks in Linux capabilities (`CAP_SYS_ADMIN`, `CAP_NET_RAW`, `CAP_NET_ADMIN`)',
-      'Understand why `hostNetwork: true` exposes all node interface traffic and loopback services',
+      'Spot privilege escalation risks in Linux capabilities',
+      'Understand why sharing the host network namespace exposes all node interface traffic and loopback services',
       'Enforce `capabilities.drop: ["ALL"]`, `runAsNonRoot: true`, and `allowPrivilegeEscalation: false`',
     ],
     briefing:
@@ -928,10 +926,10 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       },
     ],
     topology: {
-      summary: 'Non-privileged container using hostNetwork + SYS_ADMIN/NET_RAW to sniff node eth0 plaintext DB traffic.',
+      summary: 'Worker node hosting application container pod alongside internal database network traffic.',
       nodes: [
-        { id: 'probe', label: 'telemetry/net-probe', type: 'server', role: 'pod', zone: 'internal', ipOrCidr: '10.240.2.12' },
-        { id: 'node', label: 'node-wk-02 (eth0)', type: 'server', role: 'host', zone: 'internal', ipOrCidr: '10.240.2.12' },
+        { id: 'probe', label: 'telemetry/net-probe', type: 'endpoint', role: 'pod', zone: 'internal', ipOrCidr: '10.240.2.12' },
+        { id: 'node', label: 'node-wk-02 (eth0)', type: 'endpoint', role: 'host', zone: 'internal', ipOrCidr: '10.240.2.12' },
         { id: 'db', label: 'Postgres Service', type: 'server', role: 'database', zone: 'restricted', ipOrCidr: '10.244.6.40' },
       ],
       links: [
@@ -952,7 +950,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., SYS_ADMIN',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'host_sharing_field',
@@ -961,7 +959,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., hostNetwork: true',
+        placeholder: 'Enter exact directive, key: value pair, or configuration line',
       },
       {
         id: 'cap_drop_syntax',
@@ -970,7 +968,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., ALL',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'hardening_controls',
@@ -980,9 +978,9 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         weight: 30,
         required: true,
         options: [
-          { id: 'enforce_pss_restricted', label: 'Drop `["ALL"]` capabilities, set `hostNetwork: false`, `allowPrivilegeEscalation: false`, `runAsNonRoot: true`, and `seccompProfile: RuntimeDefault`' },
+          { id: 'enforce_pss_restricted', label: 'Drop the identified resource/setting capabilities, set `hostNetwork: false`, `allowPrivilegeEscalation: false`, `runAsNonRoot: true`, and `seccompProfile: RuntimeDefault`' },
           { id: 'encrypt_cluster_tls', label: 'Enforce TLS/mTLS (DB SSL + service mesh/WireGuard CNI encryption) for pod-to-DB traffic and rotate exposed Postgres credentials' },
-          { id: 'keep_net_raw_drop_sys', label: 'Keep `NET_RAW` + `hostNetwork: true` and `runAsUser: 0` since `privileged` is `false`' },
+          { id: 'keep_net_raw_drop_sys', label: 'Keep `NET_RAW` + the hardened configuration directive and `runAsUser: 0` since `privileged` is `false`' },
         ],
       },
     ],
@@ -991,7 +989,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         fieldId: 'near_root_cap',
         canonicalAnswer: 'SYS_ADMIN',
         acceptedAlternatives: ['CAP_SYS_ADMIN'],
-        missedGuidance: 'Check `capabilities.add` in ev-1 (`SYS_ADMIN`).',
+        missedGuidance: 'Review ev-1 to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'host_sharing_field',
@@ -1003,7 +1001,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         fieldId: 'cap_drop_syntax',
         canonicalAnswer: 'ALL',
         acceptedAlternatives: ['["ALL"]', 'drop: ["ALL"]'],
-        missedGuidance: 'Kubernetes Restricted PSS requires `capabilities: { drop: ["ALL"] }`.',
+        missedGuidance: 'Re-examine the evidence artifacts to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'hardening_controls',
@@ -1023,8 +1021,8 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Permitting `hostNetwork: true`, `allowPrivilegeEscalation: true`, root UID 0, and high-risk Linux capabilities (`SYS_ADMIN`, `NET_RAW`) alongside unencrypted cluster DB connections.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'net-probe Deployment SecurityContext Snippet', finding: 'hostNetwork: true / runAsUser: 0 / add: ["SYS_ADMIN", "NET_RAW", "NET_ADMIN"]', supportsConclusion: 'Grants host network visibility and escape capabilities.' },
-        { artifactId: 'ev-2', artifactLabel: 'Runtime Telemetry & Syscall Audit (node-wk-02)', finding: 'opened AF_PACKET raw socket on host eth0 / mounted debugfs', supportsConclusion: 'Demonstrates active sniffing and capability abuse.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'hostNetwork: true / runAsUser: 0 / add: ["SYS_ADMIN", "NET_RAW", "NET_ADMIN"]', supportsConclusion: 'Grants host network visibility and escape capabilities.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'opened AF_PACKET raw socket on host eth0 / mounted debugfs', supportsConclusion: 'Demonstrates active sniffing and capability abuse.' },
       ],
       stepByStepWalkthrough: [
         'Inspect `securityContext` (ev-1) noticing `SYS_ADMIN`, `NET_RAW`, `runAsUser: 0`, and `hostNetwork: true`.',
@@ -1151,11 +1149,11 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       },
     ],
     topology: {
-      summary: 'CI ServiceAccount abusing pods/create + pods/exec to launch a pod mounting sa-payment-admin and prod-db-master-secret.',
+      summary: 'CI/CD automation ServiceAccount interacting with Kubernetes API server and namespace workloads/secrets.',
       nodes: [
         { id: 'ci', label: 'sa-ci-staging', type: 'server', role: 'identity', zone: 'internal', ipOrCidr: '10.244.1.10' },
-        { id: 'api', label: 'k8s-api-01', type: 'server', role: 'control-plane', zone: 'management', ipOrCidr: '10.240.0.10' },
-        { id: 'pod', label: 'Pod debug-helper-99', type: 'server', role: 'pod', zone: 'restricted', ipOrCidr: '10.244.9.99' },
+        { id: 'api', label: 'k8s-api-01', type: 'cloud', role: 'control-plane', zone: 'management', ipOrCidr: '10.240.0.10' },
+        { id: 'pod', label: 'Pod debug-helper-99', type: 'endpoint', role: 'pod', zone: 'restricted', ipOrCidr: '10.244.9.99' },
       ],
       links: [
         { from: 'ci', to: 'api', label: 'create pods + pods/exec' },
@@ -1171,11 +1169,11 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       {
         id: 'escalation_verbs',
         label: 'RBAC Resources Allowing Indirect Secret & SA Theft Without `secrets` Access',
-        prompt: 'Select the two RBAC resources granted in `ci-pod-operator` that chained together to read `prod-db-master-secret` and `sa-payment-admin`.',
+        prompt: 'Identify the two Kubernetes pod-related resources/subresources in the CI Role that enabled credential access without direct Secret read permissions.',
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., pods and pods/exec',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'impersonated_sa',
@@ -1184,7 +1182,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., sa-payment-admin',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'stolen_secret_name',
@@ -1193,7 +1191,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., prod-db-master-secret',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'rbac_hardening',
@@ -1204,7 +1202,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         required: true,
         options: [
           { id: 'remove_pods_create_exec', label: 'Revoke `pods: create` and `pods/exec` from `sa-ci-staging` in production (use GitOps with signed/reviewed manifests)' },
-          { id: 'rotate_db_and_sa', label: 'Delete `debug-helper-99`, rotate `prod-db-master-secret`, revoke/recreate `sa-payment-admin`, and audit downstream KMS access' },
+          { id: 'rotate_db_and_sa', label: 'Delete `debug-helper-99`, rotate the identified resource/setting, revoke/recreate the identified resource/setting, and audit downstream KMS access' },
           { id: 'isolate_ns_and_admission', label: 'Separate staging CI / helper workloads from `prod-payments` namespaces and enforce admission rules restricting `serviceAccountName` & `secretRef`' },
           { id: 'remove_pods_get_only', label: 'Remove only `pods: get` while leaving `pods: create` and `pods/exec: create` active' },
         ],
@@ -1246,9 +1244,9 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Granting `pods: create` (and `deployments`/`daemonsets: create`) plus `pods/exec` inside a sensitive namespace effectively grants read access to every Secret and ServiceAccount in that namespace.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'RBAC Role: ci-pod-operator (namespace: prod-payments)', finding: 'resources: ["pods", "pods/exec"] verbs: ["get", "list", "create"]', supportsConclusion: 'Indirect secret/SA privilege escalation path.' },
-        { artifactId: 'ev-2', artifactLabel: 'API Server Audit: Pod Created by sa-ci-staging', finding: 'debug-helper-99 -> serviceAccountName: sa-payment-admin, envFrom: prod-db-master-secret', supportsConclusion: 'Mounted target secret and privileged SA.' },
-        { artifactId: 'ev-3', artifactLabel: 'API Server Audit: Exec Into debug-helper-99 (17:12:15Z)', finding: 'pods/exec ... env; cat .../token', supportsConclusion: 'Extracted both credentials interactively.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'resources: ["pods", "pods/exec"] verbs: ["get", "list", "create"]', supportsConclusion: 'Indirect secret/SA privilege escalation path.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'debug-helper-99 -> serviceAccountName: sa-payment-admin, envFrom: prod-db-master-secret', supportsConclusion: 'Mounted target secret and privileged SA.' },
+        { artifactId: 'ev-3', artifactLabel: 'EV-3', finding: 'pods/exec ... env; cat .../token', supportsConclusion: 'Extracted both credentials interactively.' },
       ],
       stepByStepWalkthrough: [
         'Inspect `ci-pod-operator` (ev-1) noticing `pods` + `pods/exec` `create` in `prod-payments`.',
@@ -1286,14 +1284,14 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
     incidentId: 'INC-ACA-K8S-08',
     topicSlug: 'kubernetes-container-security',
     orderInTopic: 8,
-    title: 'Ingress-NGINX Snippet Annotation Injection Exposing Controller ServiceAccount & TLS Keys',
+    title: 'Multi-Tenant Ingress Annotation Injection Exposing Controller Credentials',
     difficulty: 'Hard',
     severity: 'Critical',
     environment: 'Multi-Tenant Kubernetes Cluster (ingress-nginx)',
     estimatedMinutes: 20,
-    tags: ['kubernetes', 'ingress-nginx', 'annotation-injection', 'multi-tenant'],
+    tags: ['kubernetes', 'ingress-controller', 'annotation-injection', 'multi-tenant'],
     learningObjectives: [
-      'Understand ingress-nginx `configuration-snippet` annotation injection risks in multi-tenant clusters',
+      'Understand the affected value `configuration-snippet` annotation injection risks in multi-tenant clusters',
       'Trace arbitrary nginx directive injection reaching the controller’s cluster-wide ServiceAccount token (`CVE-2021-25742` / snippet risk)',
       'Disable `allow-snippet-annotations`, restrict Ingress RBAC, and validate annotations via admission controllers',
     ],
@@ -1376,15 +1374,15 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       },
     ],
     topology: {
-      summary: 'Namespace-scoped Ingress resource injecting nginx configuration-snippet into cluster-wide ingress-nginx controller.',
+      summary: 'Multi-tenant Kubernetes cluster with tenant Ingress definitions processed by cluster-wide ingress controller.',
       nodes: [
         { id: 'ext', label: 'External Client', type: 'endpoint', role: 'client', zone: 'external', ipOrCidr: '203.0.113.45' },
-        { id: 'ing', label: 'ingress-nginx Controller', type: 'router', role: 'proxy', zone: 'dmz', ipOrCidr: '10.244.0.50' },
-        { id: 'api', label: 'k8s-api-01', type: 'server', role: 'control-plane', zone: 'management', ipOrCidr: '10.240.0.10' },
+        { id: 'ing', label: 'ingress-nginx Controller', type: 'cloud', role: 'proxy', zone: 'dmz', ipOrCidr: '10.244.0.50' },
+        { id: 'api', label: 'k8s-api-01', type: 'cloud', role: 'control-plane', zone: 'management', ipOrCidr: '10.240.0.10' },
       ],
       links: [
         { from: 'ext', to: 'ing', label: 'GET /debug-sa -> Controller SA Token' },
-        { from: 'ext', to: 'api', label: 'Stolen ingress-nginx SA -> Dump Cluster Secrets' },
+        { from: 'ext', to: 'api', label: 'Kubernetes API Requests' },
       ],
     },
     hints: [
@@ -1400,7 +1398,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., nginx.ingress.kubernetes.io/configuration-snippet',
+        placeholder: 'Provide a concise technical finding grounded in the evidence',
       },
       {
         id: 'controller_cm_flag',
@@ -1409,7 +1407,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., allow-snippet-annotations: "false"',
+        placeholder: 'Enter exact directive, key: value pair, or configuration line',
       },
       {
         id: 'compromised_sa',
@@ -1418,7 +1416,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., ingress-nginx',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'ingress_remediation',
@@ -1428,10 +1426,10 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         weight: 30,
         required: true,
         options: [
-          { id: 'disable_snippets', label: 'Set `allow-snippet-annotations: "false"` in `ingress-nginx-controller`, remove `promo-site` snippet, and block snippet annotations in admission (Kyverno/OPA)' },
-          { id: 'rotate_all_secrets', label: 'Rotate `ingress-nginx` SA token, cluster TLS private keys, and all Secrets accessible during the breach window' },
+          { id: 'disable_snippets', label: 'Set the hardened configuration directive in `the identified resource/setting-controller`, remove `promo-site` snippet, and block snippet annotations in admission (Kyverno/OPA)' },
+          { id: 'rotate_all_secrets', label: 'Rotate the identified resource/setting SA token, cluster TLS private keys, and all Secrets accessible during the breach window' },
           { id: 'scope_ingress_ns_and_api', label: 'Use `--watch-namespace` / dedicated Ingress controllers per trust tier and block public internet access to K8s API `:6443`' },
-          { id: 'lower_risk_level_label', label: 'Change `annotations-risk-level` from `Critical` to `Low` while keeping `allow-snippet-annotations: "true"`' },
+          { id: 'lower_risk_level_label', label: 'Change `annotations-risk-level` from `Critical` to `Low` while keeping `the hardened configuration directive: "true"`' },
         ],
       },
     ],
@@ -1447,7 +1445,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         canonicalAnswer: 'allow-snippet-annotations: "false"',
         acceptedAlternatives: ['allow-snippet-annotations: false', 'allow-snippet-annotations'],
         acceptedPatterns: ['allow-snippet-annotations'],
-        missedGuidance: 'Set `allow-snippet-annotations: "false"` in `ingress-nginx-controller` ConfigMap (ev-2).',
+        missedGuidance: 'Review ev-2 to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'compromised_sa',
@@ -1473,9 +1471,9 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Enabling arbitrary NGINX snippet annotations in a multi-tenant Ingress controller without disabling `allow-snippet-annotations` or enforcing annotation admission policies.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'Tenant Ingress Manifest (namespace: marketing)', finding: 'nginx.ingress.kubernetes.io/configuration-snippet: alias .../serviceaccount/token', supportsConclusion: 'Injects direct file read directive into NGINX.' },
-        { artifactId: 'ev-2', artifactLabel: 'ingress-nginx-controller ConfigMap (namespace: ingress-nginx)', finding: 'allow-snippet-annotations: "true"', supportsConclusion: 'Permitted the dangerous snippet globally.' },
-        { artifactId: 'ev-4', artifactLabel: 'HTTP Access & API Audit Log (203.0.113.45)', finding: '203.0.113.45 GET /debug-sa -> 200 / list secrets all namespaces', supportsConclusion: 'Confirmed cluster-wide secret exfiltration.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'nginx.ingress.kubernetes.io/configuration-snippet: alias .../serviceaccount/token', supportsConclusion: 'Injects direct file read directive into NGINX.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'allow-snippet-annotations: "true"', supportsConclusion: 'Permitted the dangerous snippet globally.' },
+        { artifactId: 'ev-4', artifactLabel: 'EV-4', finding: '203.0.113.45 GET /debug-sa -> 200 / list secrets all namespaces', supportsConclusion: 'Confirmed cluster-wide secret exfiltration.' },
       ],
       stepByStepWalkthrough: [
         'Inspect `promo-site` Ingress YAML spotting `configuration-snippet` serving `/var/run/secrets/kubernetes.io/serviceaccount/token`.',
@@ -1520,7 +1518,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
     estimatedMinutes: 20,
     tags: ['kubernetes', 'admission-webhook', 'cosign', 'fail-open', 'supply-chain'],
     learningObjectives: [
-      'Recognize fail-open admission vulnerabilities caused by `failurePolicy: Ignore` and tight webhook timeouts',
+      'Recognize fail-open admission vulnerabilities caused by permissive failure policies and tight webhook timeouts',
       'Correlate API Server admission latency/timeout logs with unauthorized container image admissions',
       'Configure `failurePolicy: Fail` safely (with `namespaceSelector` excluding `kube-system` and HA webhook replicas)',
     ],
@@ -1610,14 +1608,14 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       },
     ],
     topology: {
-      summary: 'API Server timing out 1-second fail-open webhook while policy also lacked Enforce mode and external registry deny.',
+      summary: 'Kubernetes API server invoking admission policy webhook during workload creation against container registries.',
       nodes: [
-        { id: 'api', label: 'k8s-api-01', type: 'server', role: 'control-plane', zone: 'management', ipOrCidr: '10.240.0.10' },
+        { id: 'api', label: 'k8s-api-01', type: 'cloud', role: 'control-plane', zone: 'management', ipOrCidr: '10.240.0.10' },
         { id: 'kyv', label: 'Kyverno (1 Replica)', type: 'server', role: 'service', zone: 'management', ipOrCidr: '10.244.0.25' },
-        { id: 'pod', label: 'apps/batch-worker-91', type: 'server', role: 'pod', zone: 'internal', ipOrCidr: '10.244.5.44' },
+        { id: 'pod', label: 'apps/batch-worker-91', type: 'endpoint', role: 'pod', zone: 'internal', ipOrCidr: '10.244.5.44' },
       ],
       links: [
-        { from: 'api', to: 'kyv', label: 'Timeout 1s / failurePolicy: Ignore' },
+        { from: 'api', to: 'kyv', label: 'Admission Webhook Call' },
         { from: 'api', to: 'pod', label: 'Admitted 201 public.registry.example/xmr-worker:1.0' },
       ],
     },
@@ -1634,7 +1632,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., failurePolicy: Ignore',
+        placeholder: 'Enter exact directive, key: value pair, or configuration line',
       },
       {
         id: 'kyverno_action_bug',
@@ -1643,7 +1641,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., validationFailureAction: Audit',
+        placeholder: 'Enter exact directive, key: value pair, or configuration line',
       },
       {
         id: 'image_scope_flaw',
@@ -1669,7 +1667,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
           { id: 'fail_closed_ha', label: 'Set `failurePolicy: Fail`, run HA webhook replicas (`>= 3`), raise timeout (e.g., 10s), and keep `kube-system`/webhook namespaces safely excluded' },
           { id: 'enforce_all_registries', label: 'Set `validationFailureAction: Enforce`, deny unapproved external registries (`*`), and require Cosign signatures + `@sha256:` digests for `registry.corp.internal/*`' },
           { id: 'cleanup_miner_workload', label: 'Delete `batch-worker-91`, block `198.51.100.240:3333`, and audit how the Pod spec was submitted' },
-          { id: 'set_timeout_0', label: 'Lower `timeoutSeconds` to `0` with `failurePolicy: Ignore`' },
+          { id: 'set_timeout_0', label: 'Lower `timeoutSeconds` to `0` with the hardened configuration directive' },
         ],
       },
     ],
@@ -1709,9 +1707,9 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Fail-open webhook configuration (`failurePolicy: Ignore`) combined with non-enforcing `Audit` mode and missing external-registry allowlist enforcement.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'ValidatingWebhookConfiguration: kyverno-verify-images', finding: 'failurePolicy: Ignore / timeoutSeconds: 1', supportsConclusion: 'Admitted Pod on webhook timeout.' },
-        { artifactId: 'ev-2', artifactLabel: 'Kubernetes API Server & Webhook Audit Log (08:15:12Z)', finding: 'context deadline exceeded after 1s -> 201 Created', supportsConclusion: 'Proves live fail-open bypass.' },
-        { artifactId: 'ev-3', artifactLabel: 'Kyverno VerifyImages ClusterPolicy', finding: 'validationFailureAction: Audit / imageReferences: ["registry.corp.internal/*"]', supportsConclusion: 'Reveals non-blocking mode and external-registry blind spot.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'failurePolicy: Ignore / timeoutSeconds: 1', supportsConclusion: 'Admitted Pod on webhook timeout.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'context deadline exceeded after 1s -> 201 Created', supportsConclusion: 'Proves live fail-open bypass.' },
+        { artifactId: 'ev-3', artifactLabel: 'EV-3', finding: 'validationFailureAction: Audit / imageReferences: ["registry.corp.internal/*"]', supportsConclusion: 'Reveals non-blocking mode and external-registry blind spot.' },
       ],
       stepByStepWalkthrough: [
         'Trace `201 Created` despite `failed-admission-webhooks` timeout in ev-2 back to `failurePolicy: Ignore` (ev-1).',
@@ -1853,17 +1851,17 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       },
     ],
     topology: {
-      summary: 'Multi-stage cluster breakout: dmz RCE -> runner-api -> pods/create privileged hostPath -> node-wk-07 kubelet -> Secret exfil.',
+      summary: 'Multi-namespace Kubernetes cluster spanning DMZ frontend, CI operations namespace, worker node runtime, and external egress.',
       nodes: [
-        { id: 'web', label: 'dmz/web-portal', type: 'server', role: 'pod', zone: 'dmz', ipOrCidr: '10.244.1.8' },
-        { id: 'runner', label: 'ci-ops/runner-api', type: 'server', role: 'pod', zone: 'internal', ipOrCidr: '10.244.7.12' },
-        { id: 'node', label: 'node-wk-07 (Kubelet)', type: 'server', role: 'host', zone: 'internal', ipOrCidr: '10.240.3.17' },
-        { id: 'ext', label: 'Exfil Endpoint', type: 'endpoint', role: 'external', zone: 'external', ipOrCidr: '203.0.113.245' },
+        { id: 'web', label: 'dmz/web-portal', type: 'endpoint', role: 'pod', zone: 'dmz', ipOrCidr: '10.244.1.8' },
+        { id: 'runner', label: 'ci-ops/runner-api', type: 'cloud', role: 'pod', zone: 'internal', ipOrCidr: '10.244.7.12' },
+        { id: 'node', label: 'node-wk-07 (Kubelet)', type: 'endpoint', role: 'host', zone: 'internal', ipOrCidr: '10.240.3.17' },
+        { id: 'ext', label: 'External Endpoint', type: 'firewall', role: 'external', zone: 'external', ipOrCidr: '203.0.113.245' },
       ],
       links: [
         { from: 'web', to: 'runner', label: 'No NetworkPolicy -> :8081' },
         { from: 'runner', to: 'node', label: 'sa-ci-ops -> privileged hostPath /var/lib/kubelet' },
-        { from: 'node', to: 'ext', label: 'Exfil 203.0.113.245:443' },
+        { from: 'node', to: 'ext', label: 'TCP/443 Outbound Egress' },
       ],
     },
     hints: [
@@ -1879,7 +1877,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.244.7.12',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'hostpath_mounted',
@@ -1888,7 +1886,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., /var/lib/kubelet',
+        placeholder: 'e.g., /path/to/affected/resource',
       },
       {
         id: 'exfil_dest_ip',
@@ -1897,7 +1895,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 203.0.113.245',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'cluster_remediation',
@@ -1920,7 +1918,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         fieldId: 'lateral_target_pod_ip',
         canonicalAnswer: '10.244.7.12',
         acceptedAlternatives: ['10.244.7.12/32'],
-        missedGuidance: 'Check `ev-1` (`ci-ops/runner-api (10.244.7.12:8081)`).',
+        missedGuidance: 'Review ev-1 carefully to extract the exact IP address or CIDR prefix involved.',
       },
       {
         fieldId: 'hostpath_mounted',
@@ -1931,7 +1929,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         fieldId: 'exfil_dest_ip',
         canonicalAnswer: '203.0.113.245',
         acceptedAlternatives: ['203.0.113.245/32'],
-        missedGuidance: 'Check `ev-6` (`10.240.3.17 -> 203.0.113.245:443`).',
+        missedGuidance: 'Review ev-6 carefully to extract the exact IP address or CIDR prefix involved.',
       },
       {
         fieldId: 'cluster_remediation',
@@ -1961,10 +1959,10 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       rootCause:
         'Simultaneous breakdown across four Kubernetes control layers: flat pod networking, broad `pods: create` RBAC, unenforced Pod Security & image admission, and insecure `AlwaysAllow` kubelet.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'CNI Flow Telemetry & NetworkPolicy Audit', finding: 'NetworkPolicies NONE / web-portal -> runner-api (10.244.7.12:8081)', supportsConclusion: 'Initial cross-namespace lateral hop.' },
-        { artifactId: 'ev-2', artifactLabel: 'RBAC Role Bound to sa-ci-ops (namespace: ci-ops)', finding: 'ci-ops-runner pods/pods/exec create', supportsConclusion: 'Allowed launching arbitrary breakout pod.' },
-        { artifactId: 'ev-3', artifactLabel: 'Malicious Escape Pod Manifest Spawned by sa-ci-ops', finding: 'privileged: true / hostPath: /var/lib/kubelet', supportsConclusion: 'Escaped to node-wk-07 kubelet PKI.' },
-        { artifactId: 'ev-4', artifactLabel: 'node-wk-07 Node Audit & Kubelet Config (10.240.3.17)', finding: 'kubelet-client-current.pem & tcp/10250 AlwaysAllow', supportsConclusion: 'Cluster secret access & lateral node compromise.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'NetworkPolicies NONE / web-portal -> runner-api (10.244.7.12:8081)', supportsConclusion: 'Initial cross-namespace lateral hop.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'ci-ops-runner pods/pods/exec create', supportsConclusion: 'Allowed launching arbitrary breakout pod.' },
+        { artifactId: 'ev-3', artifactLabel: 'EV-3', finding: 'privileged: true / hostPath: /var/lib/kubelet', supportsConclusion: 'Escaped to node-wk-07 kubelet PKI.' },
+        { artifactId: 'ev-4', artifactLabel: 'EV-4', finding: 'kubelet-client-current.pem & tcp/10250 AlwaysAllow', supportsConclusion: 'Cluster secret access & lateral node compromise.' },
       ],
       stepByStepWalkthrough: [
         'Trace lateral pivot from `10.244.1.8` (`dmz`) to `10.244.7.12:8081` (`ci-ops`) due to zero `NetworkPolicy` (ev-1).',

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, Cpu, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
@@ -133,23 +133,80 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const isolatedIdsRef = useRef(isolatedIds);
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
+
   const selectedNode = NODES.find((n) => n.id === selectedNodeId) ?? NODES[0];
 
   const toggleIsolate = (id: string) => {
     soundFX.click();
     setErrorMsg(null);
-    setIsolatedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+    const next = isolatedIdsRef.current.includes(id)
+      ? isolatedIdsRef.current.filter((item) => item !== id)
+      : [...isolatedIdsRef.current, id];
+    isolatedIdsRef.current = next;
+    setIsolatedIds(next);
   };
 
   const handleContain = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    const latestIsolated = isolatedIdsRef.current;
+    const solution = {
+      isolatedIds: latestIsolated,
+      shadowCmd,
+      preserveEvidence,
+      validateBackups,
+    };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solution, {
+          mistakes: mistakesRef.current,
+          firstTryBonus: mistakesRef.current === 0,
+        });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current, firstTryBonus: mistakesRef.current === 0 });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (latestIsolated.length === 0) {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg(
+        'No hosts have been isolated yet. Isolate all 4 compromised hosts while keeping Web-DMZ and Backup-NAS online.'
+      );
+      return;
+    }
+
     const expectedIds = NODES.filter((n) => n.compromised).map((n) => n.id);
     const exactMatch =
-      isolatedIds.length === expectedIds.length && expectedIds.every((id) => isolatedIds.includes(id));
+      latestIsolated.length === expectedIds.length && expectedIds.every((id) => latestIsolated.includes(id));
 
     if (!exactMatch) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
         'Inspect every host’s process tree and network peers: isolate only the 4 hosts in the active lateral movement chain, and keep unaffected Web-DMZ and Backup-NAS online.'
@@ -157,9 +214,21 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
       return;
     }
 
+    if (!shadowCmd) {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg(
+        'Select the shadow-copy deletion binary spotted on FileShare-01 before executing containment.'
+      );
+      return;
+    }
+
     if (shadowCmd !== 'vssadmin') {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Select the exact Windows binary spotted on FileShare-01 attempting to destroy Volume Shadow Copies.');
       return;
@@ -167,35 +236,16 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
 
     if (!preserveEvidence || !validateBackups) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Confirm both forensic evidence preservation (memory/logs before wipe) and immutable backup validation before executing containment.');
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes, firstTryBonus: mistakes === 0 };
-    const solution = { isolatedIds, shadowCmd, preserveEvidence, validateBackups };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(
-          solution,
-          payload
-        );
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((c) => c + 1);
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
     onCaptureSolution?.(solution);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current, firstTryBonus: mistakesRef.current === 0 });
   };
 
   return (

@@ -6,20 +6,73 @@ import {
   toAcademyChallengePublic,
 } from './academy';
 import { gradeAcademySubmission } from './academy/grader';
+import type { ServerConfig } from './config';
+import type { MetricsRegistry } from './logger';
+import type { PersistenceStore } from './store';
 
 type AsyncHandler = (
   fn: (req: Request, res: Response, next: NextFunction) => Promise<void>
 ) => (req: Request, res: Response, next: NextFunction) => void;
 
+type MiddlewareFn = (req: Request, res: Response, next: NextFunction) => void;
+
+export interface AcademyRouterDeps {
+  asyncHandler: AsyncHandler;
+  optionalAuth?: MiddlewareFn;
+  resolveActor?: (req: Request) => { subjectKey: string };
+  store?: Pick<PersistenceStore, 'consumeRateLimit'>;
+  config?: Pick<ServerConfig, 'rateLimitAcademyReadPerMin' | 'rateLimitAcademyActionPerMin'>;
+  metrics?: Pick<MetricsRegistry, 'rateLimitBlocked'>;
+}
+
 const VALID_ACADEMY_CHALLENGE_ID_RE = /^[a-z0-9-]{2,64}$/;
 
-export function createAcademyRouter(asyncHandler: AsyncHandler): Router {
-  const router = createRouter();
+export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterDeps): Router {
+  const deps: AcademyRouterDeps =
+    typeof depsOrHandler === 'function' ? { asyncHandler: depsOrHandler } : depsOrHandler;
+  const { asyncHandler, optionalAuth, resolveActor, store, config, metrics } = deps;
 
-  // Public static curriculum catalog (zero answers, hints, or grading rules)
+  const router = createRouter();
+  if (optionalAuth) {
+    router.use(optionalAuth);
+  }
+
+  const enforceBurstLimit = async (
+    req: Request,
+    res: Response,
+    bucket: 'read' | 'action'
+  ): Promise<boolean> => {
+    if (!store) return true;
+    const subjectKey = resolveActor
+      ? resolveActor(req).subjectKey
+      : `ip:${req.ip || 'unknown'}`;
+    const limit =
+      bucket === 'read'
+        ? (config?.rateLimitAcademyReadPerMin ?? 120)
+        : (config?.rateLimitAcademyActionPerMin ?? 45);
+    const rl = await store.consumeRateLimit(`academy-${bucket}:${subjectKey}`, limit, 60_000);
+    if (!rl.allowed) {
+      if (metrics) {
+        metrics.rateLimitBlocked += 1;
+      }
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      res.status(429).json({
+        error:
+          bucket === 'read'
+            ? 'Too many Training Academy requests in a short window. Please wait a moment and try again.'
+            : 'Too many Training Academy submissions in a short window. Please wait a moment and try again.',
+        retryAfterSeconds: rl.retryAfterSeconds,
+      });
+      return false;
+    }
+    return true;
+  };
+
+  // Public static curriculum catalog (zero answers, hints, or grading rules; zero daily quota)
   router.get(
     '/catalog',
-    asyncHandler(async (_req, res) => {
+    asyncHandler(async (req, res) => {
+      if (!(await enforceBurstLimit(req, res, 'read'))) return;
       res.setHeader('Cache-Control', 'no-store');
       res.json(buildAcademyCatalogResponse());
     })
@@ -30,6 +83,7 @@ export function createAcademyRouter(asyncHandler: AsyncHandler): Router {
   router.get(
     '/challenges/:challengeId',
     asyncHandler(async (req, res) => {
+      if (!(await enforceBurstLimit(req, res, 'read'))) return;
       const challengeId = String(req.params.challengeId ?? '').trim();
       if (!VALID_ACADEMY_CHALLENGE_ID_RE.test(challengeId)) {
         res.status(400).json({ error: 'Invalid challenge ID.' });
@@ -49,6 +103,7 @@ export function createAcademyRouter(asyncHandler: AsyncHandler): Router {
   router.post(
     '/challenges/:challengeId/hints',
     asyncHandler(async (req, res) => {
+      if (!(await enforceBurstLimit(req, res, 'action'))) return;
       const challengeId = String(req.params.challengeId ?? '').trim();
       if (!VALID_ACADEMY_CHALLENGE_ID_RE.test(challengeId)) {
         res.status(400).json({ error: 'Invalid challenge ID.' });
@@ -74,10 +129,11 @@ export function createAcademyRouter(asyncHandler: AsyncHandler): Router {
     })
   );
 
-  // Deterministic server-side grading — unlimited retries, zero Gemini usage, zero leaderboard impact
+  // Deterministic server-side grading — unlimited daily retries, zero Gemini usage, zero leaderboard impact
   router.post(
     '/challenges/:challengeId/submit',
     asyncHandler(async (req, res) => {
+      if (!(await enforceBurstLimit(req, res, 'action'))) return;
       const challengeId = String(req.params.challengeId ?? '').trim();
       if (!VALID_ACADEMY_CHALLENGE_ID_RE.test(challengeId)) {
         res.status(400).json({ error: 'Invalid challenge ID.' });
@@ -120,6 +176,7 @@ export function createAcademyRouter(asyncHandler: AsyncHandler): Router {
   router.post(
     '/challenges/:challengeId/reveal-solution',
     asyncHandler(async (req, res) => {
+      if (!(await enforceBurstLimit(req, res, 'action'))) return;
       const challengeId = String(req.params.challengeId ?? '').trim();
       if (!VALID_ACADEMY_CHALLENGE_ID_RE.test(challengeId)) {
         res.status(400).json({ error: 'Invalid challenge ID.' });

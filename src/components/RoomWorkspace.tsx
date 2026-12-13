@@ -171,6 +171,9 @@ export function RoomWorkspace({
     roomId: number;
     data: ServerVerifiedCompletionResponse;
   } | null>(null);
+  const campaignSessionIdRef = useRef<string | null>(campaignSessionId);
+  campaignSessionIdRef.current = campaignSessionId;
+  const sessionInitPromiseRef = useRef<Promise<string | null> | null>(null);
 
   const [finalizedSummary, setFinalizedSummary] = useState<FinalizedRoomSummary | null>(null);
 
@@ -197,6 +200,8 @@ export function RoomWorkspace({
     setShowSolutionDuringReplay(false);
     setVerifiedSolution(null);
     setCampaignSessionId(null);
+    campaignSessionIdRef.current = null;
+    sessionInitPromiseRef.current = null;
     setRoomLockedOnServer(false);
     setShowTutor(false);
     verifiedResultRef.current = null;
@@ -204,17 +209,18 @@ export function RoomWorkspace({
 
     if (!user) return;
     let cancelled = false;
-    const initSession = async () => {
+    const initSession = async (): Promise<string | null> => {
       try {
         const token = await getFreshTokenRef.current();
-        if (!token || cancelled || authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtEffect) return;
+        if (!token || cancelled || authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtEffect) return null;
         const started = await startServerCampaignSession(room.id, token);
-        if (cancelled || authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtEffect) return;
+        if (cancelled || authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtEffect) return null;
         if (started.locked) {
           setRoomLockedOnServer(true);
-          return;
+          return null;
         }
         if (started.sessionId) {
+          campaignSessionIdRef.current = started.sessionId;
           setCampaignSessionId(started.sessionId);
         }
         if (started.isReplay) {
@@ -236,11 +242,15 @@ export function RoomWorkspace({
             scopeAtEffect
           );
         }
+        return started.sessionId ?? null;
       } catch {
-        // Keep play uninterrupted if transient network error occurs on init
+        // Keep play uninterrupted if transient network error occurs on init; handleVerifySolution will lazily retry
+        return null;
       }
     };
-    void initSession();
+    const promise = initSession();
+    sessionInitPromiseRef.current = promise;
+    void promise;
     return () => {
       cancelled = true;
     };
@@ -572,8 +582,15 @@ export function RoomWorkspace({
   const handleVerifySolution = async (
     solution: Record<string, unknown>,
     payload: PuzzleSolvePayload
-  ): Promise<{ ok: boolean; error?: string }> => {
-    if (!user || !campaignSessionId) {
+  ): Promise<{
+    ok: boolean;
+    error?: string;
+    penaltyApplied?: boolean;
+    isApplicationError?: boolean;
+    attemptsUsed?: number;
+    finalized?: boolean;
+  }> => {
+    if (!user) {
       setVerifiedSolution(solution);
       return { ok: true };
     }
@@ -582,13 +599,51 @@ export function RoomWorkspace({
     try {
       const token = await getFreshTokenRef.current();
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
-        return { ok: false, error: 'Account session changed. Please retry.' };
+        return {
+          ok: false,
+          isApplicationError: true,
+          penaltyApplied: false,
+          error: 'Account session changed. No attempt was deducted—please retry.',
+        };
       }
       if (!token) {
         return {
           ok: false,
-          error: 'Authentication session expired. Sign in again to record your verified completion.',
+          isApplicationError: true,
+          penaltyApplied: false,
+          error: 'Authentication session expired. Sign in again to record your verified completion (no attempt deducted).',
         };
+      }
+
+      // Ensure a valid server campaign session exists before verifying (eliminates mount race conditions)
+      let activeSessionId = campaignSessionIdRef.current;
+      if (!activeSessionId && sessionInitPromiseRef.current) {
+        activeSessionId = await sessionInitPromiseRef.current.catch(() => null);
+      }
+      if (!activeSessionId) {
+        const started = await startServerCampaignSession(room.id, token);
+        if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+          return {
+            ok: false,
+            isApplicationError: true,
+            penaltyApplied: false,
+            error: 'Account session changed. No attempt was deducted—please retry.',
+          };
+        }
+        if (started.locked || !started.sessionId) {
+          if (started.locked) setRoomLockedOnServer(true);
+          return {
+            ok: false,
+            isApplicationError: true,
+            penaltyApplied: false,
+            error: started.locked
+              ? 'Complete the previous sequential Campaign room before submitting this room.'
+              : 'Unable to initialize your verification session. No attempt was deducted—please retry.',
+          };
+        }
+        activeSessionId = started.sessionId;
+        campaignSessionIdRef.current = activeSessionId;
+        setCampaignSessionId(activeSessionId);
       }
 
       const submitWithSession = (sid: string) =>
@@ -604,26 +659,35 @@ export function RoomWorkspace({
 
       let res: ServerVerifiedCompletionResponse;
       try {
-        res = await submitWithSession(campaignSessionId);
+        res = await submitWithSession(activeSessionId);
       } catch (err) {
-        if (err instanceof CampaignApiError && err.status === 410) {
-          // Transparently refresh expired session; server activeRoomStates preserves attempts & hints
+        if (err instanceof CampaignApiError && (err.status === 410 || err.status === 404)) {
+          // Transparently refresh expired or missing session; server activeRoomStates preserves attempts & hints
           const refreshed = await startServerCampaignSession(room.id, token);
           if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
-            return { ok: false, error: 'Account session changed. Please retry.' };
+            return {
+              ok: false,
+              isApplicationError: true,
+              penaltyApplied: false,
+              error: 'Account session changed. No attempt was deducted—please retry.',
+            };
           }
           if (refreshed.locked || !refreshed.sessionId) {
             return {
               ok: false,
+              isApplicationError: true,
+              penaltyApplied: false,
               error: 'Complete the previous sequential Campaign room before submitting this room.',
             };
           }
           const freshId = refreshed.sessionId;
+          campaignSessionIdRef.current = freshId;
           setCampaignSessionId(freshId);
-          for (let i = refreshed.hintsRevealed ?? 0; i < hintsRevealed; i += 1) {
+          for (let i = refreshed.hintsRevealed ?? 0; i < hintsRevealedRef.current; i += 1) {
             await revealServerCampaignHint(freshId, token).catch(() => {});
           }
-          for (let i = refreshed.attemptsUsed ?? 0; i < (payload.mistakes ?? attemptsUsed); i += 1) {
+          const targetMistakes = Math.max(payload.mistakes ?? 0, attemptsUsedRef.current);
+          for (let i = refreshed.attemptsUsed ?? 0; i < targetMistakes; i += 1) {
             await recordServerCampaignMistake(freshId, token).catch(() => {});
           }
           res = await submitWithSession(freshId);
@@ -633,16 +697,28 @@ export function RoomWorkspace({
       }
 
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
-        return { ok: false, error: 'Account session changed. Please retry.' };
+        return {
+          ok: false,
+          isApplicationError: true,
+          penaltyApplied: false,
+          error: 'Account session changed. No attempt was deducted—please retry.',
+        };
       }
       verifiedResultRef.current = { roomId: room.id, data: res };
       setVerifiedSolution(solution);
       return { ok: true };
     } catch (err) {
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
-        return { ok: false, error: 'Account session changed. Please retry.' };
+        return {
+          ok: false,
+          isApplicationError: true,
+          penaltyApplied: false,
+          error: 'Account session changed. No attempt was deducted—please retry.',
+        };
       }
       if (err instanceof CampaignApiError && err.finalized && err.progress) {
+        attemptsUsedRef.current = MAX_ROOM_ATTEMPTS;
+        setAttemptsUsed(MAX_ROOM_ATTEMPTS);
         finalizeUnsuccessfulCompetitiveRun({
           evaluatedAttempts: MAX_ROOM_ATTEMPTS,
           hintsUsed: err.progress.completedRooms[room.id]?.hintsUsed ?? hintsRevealedRef.current,
@@ -651,11 +727,45 @@ export function RoomWorkspace({
           serverProgress: err.progress,
           leaderboardRank: err.leaderboardRank,
         });
-        return { ok: false, error: err.message };
+        return {
+          ok: false,
+          penaltyApplied: true,
+          finalized: true,
+          attemptsUsed: MAX_ROOM_ATTEMPTS,
+          error: err.message,
+        };
       }
+      // HTTP 422 is an authoritative server rejection of an incorrect solution (attempt deducted on server)
+      if (err instanceof CampaignApiError && err.status === 422) {
+        const nextAttempts =
+          typeof err.attemptsUsed === 'number'
+            ? err.attemptsUsed
+            : typeof err.mistakes === 'number'
+              ? err.mistakes
+              : attemptsUsedRef.current + 1;
+        attemptsUsedRef.current = nextAttempts;
+        setAttemptsUsed(nextAttempts);
+        if (err.isReplay) {
+          setIsReplaySession(true);
+          clearLocalActiveCampaignRoomState(room.id, scopeAtStart);
+        } else if (!isReplaySession && !hasPriorCompletion) {
+          saveLocalActiveCampaignRoomState(room.id, { attemptsUsed: nextAttempts }, scopeAtStart);
+        }
+        return {
+          ok: false,
+          penaltyApplied: true,
+          attemptsUsed: nextAttempts,
+          error: err.message,
+        };
+      }
+      // Network, 5xx, 401, 429, or other application errors MUST NOT deduct attempts or penalize scores
+      const rawMessage =
+        err instanceof Error ? err.message : 'Unable to reach verification server.';
       return {
         ok: false,
-        error: err instanceof Error ? err.message : 'Unable to verify solution with server.',
+        isApplicationError: true,
+        penaltyApplied: false,
+        error: `${rawMessage} No attempt was deducted—please retry.`,
       };
     }
   };
@@ -755,7 +865,7 @@ export function RoomWorkspace({
     const verifyProps = {
       onMistake: handlePuzzleMistake,
       onCaptureSolution: setVerifiedSolution,
-      onVerifySolution: user && campaignSessionId ? handleVerifySolution : undefined,
+      onVerifySolution: user ? handleVerifySolution : undefined,
     };
 
     switch (room.id) {

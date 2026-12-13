@@ -14,17 +14,15 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
     tags: ['dns', 'axfr', 'zone-transfer', 'bind9'],
     learningObjectives: [
       'Recognize unauthorized TCP/53 AXFR zone transfer telemetry in DNS logs',
-      'Spot insecure `allow-transfer { any; };` BIND9 configuration directives',
+      'Spot insecure zone-transfer access controls in BIND9 configuration directives',
       'Restrict zone transfers via secondary server IP ACLs and TSIG keys',
     ],
     briefing:
-      'External reconnaissance alerts flagged an unknown host at 203.0.113.44 downloading the complete DNS zone file for corp.internal over TCP/53 from DMZ server ns1-ext (198.51.100.53), leaking internal HR and database host records.',
+      'External reconnaissance alerts flagged an unknown host at the flagged host downloading the complete DNS zone file for corp.internal over TCP/53 from DMZ server ns1-ext (198.51.100.53), leaking internal HR and database host records.',
     objective:
       'Inspect the BIND9 named.conf snippet and DNS query logs to identify the misconfigured directive, source IP, and remediation controls.',
     evidence: [
-      {
-        id: 'ev-1',
-        label: 'ns1-ext BIND9 named.conf Zone Block',
+      { id: 'ev-1', label: 'ns1-ext BIND9 named.conf Zone Block',
         category: 'Device Configuration',
         formatHint: 'config',
         sourceDevice: 'ns1-ext',
@@ -64,7 +62,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 30,
         required: true,
-        placeholder: 'e.g., 203.0.113.44',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'flawed_directive',
@@ -73,7 +71,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'config_command',
         weight: 35,
         required: true,
-        placeholder: 'e.g., allow-transfer { any; };',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'axfr_remediation',
@@ -95,7 +93,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         fieldId: 'recon_client_ip',
         canonicalAnswer: '203.0.113.44',
         acceptedAlternatives: ['203.0.113.44/32'],
-        missedGuidance: 'Check the `client` IP in ev-2 (`203.0.113.44`).',
+        missedGuidance: 'Review ev-2 carefully to extract the exact IP address or CIDR prefix involved.',
       },
       {
         fieldId: 'flawed_directive',
@@ -120,8 +118,8 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         '`allow-transfer { any; };` in `/etc/bind/named.conf` permits any IP on TCP/53 to dump the full zone file.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'ns1-ext BIND9 named.conf Zone Block', finding: 'allow-transfer { any; };', supportsConclusion: 'Permits unauthenticated zone transfers to any client.' },
-        { artifactId: 'ev-2', artifactLabel: 'ns1-ext BIND9 Query & Xfer Logs', finding: 'client 203.0.113.44#49812 ... AXFR ended (1482 records)', supportsConclusion: 'Confirms complete zone exfiltration.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'allow-transfer { any; };', supportsConclusion: 'Permits unauthenticated zone transfers to any client.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'client 203.0.113.44#49812 ... AXFR ended (1482 records)', supportsConclusion: 'Confirms complete zone exfiltration.' },
       ],
       stepByStepWalkthrough: [
         'Inspect `xfer-out` logs in ev-2 to confirm `203.0.113.44` completed an AXFR.',
@@ -223,7 +221,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 30,
         required: true,
-        placeholder: 'e.g., RC4-SHA',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'secure_protocols_cmd',
@@ -232,7 +230,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'config_command',
         weight: 35,
         required: true,
-        placeholder: 'e.g., ssl_protocols TLSv1.2 TLSv1.3;',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'cipher_hardening',
@@ -243,7 +241,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         required: true,
         options: [
           { id: 'aead_pfs', label: 'Restrict TLS 1.2 ciphers to ECDHE with AEAD (`AES-GCM` / `CHACHA20-POLY1305`) for Forward Secrecy' },
-          { id: 'drop_rc4_3des', label: 'Remove `RC4-SHA` and `DES-CBC3-SHA` (plus non-PFS RSA key exchange)' },
+          { id: 'drop_rc4_3des', label: 'Remove the identified resource/setting and the identified resource/setting (plus non-PFS RSA key exchange)' },
           { id: 'enable_sslv3', label: 'Enable `SSLv3` fallback for legacy kiosks' },
           { id: 'disable_hsts', label: 'Remove `Strict-Transport-Security` header' },
         ],
@@ -254,14 +252,14 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         fieldId: 'weak_cipher_line',
         canonicalAnswer: 'RC4-SHA',
         acceptedAlternatives: ['TLS_RSA_WITH_RC4_128_SHA', 'DES-CBC3-SHA'],
-        missedGuidance: 'Check ev-1 (`ssl_ciphers`) and ev-2 for `RC4-SHA`.',
+        missedGuidance: 'Review ev-1 and ev-2 to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'secure_protocols_cmd',
         canonicalAnswer: 'ssl_protocols TLSv1.2 TLSv1.3;',
         acceptedPatterns: ['ssl_protocols\\s+TLSv1\\.2\\s+TLSv1\\.3', 'ssl_protocols\\s+TLSv1\\.3'],
         forbiddenPatterns: ['TLSv1(?:\\s|;|$)', 'TLSv1\\.1', 'SSLv3'],
-        missedGuidance: 'Configure `ssl_protocols TLSv1.2 TLSv1.3;` (removing `TLSv1` and `TLSv1.1`).',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'cipher_hardening',
@@ -280,8 +278,8 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Legacy TLS 1.0/1.1 protocols and broken RC4/3DES cipher suites remained active in `/etc/nginx/conf.d/`.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'gw-pay-01 Nginx TLS Server Block', finding: 'ssl_protocols TLSv1 TLSv1.1 TLSv1.2; / ssl_ciphers HIGH:RC4-SHA:DES-CBC3-SHA', supportsConclusion: 'Explicitly permits deprecated protocols and broken ciphers.' },
-        { artifactId: 'ev-2', artifactLabel: 'TLS Scanner Output (198.51.100.44:443)', finding: 'TLS_RSA_WITH_RC4_128_SHA [BROKEN] / TLS_RSA_WITH_3DES_EDE_CBC_SHA', supportsConclusion: 'Confirms live exposure on TCP/443.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'ssl_protocols TLSv1 TLSv1.1 TLSv1.2; / ssl_ciphers HIGH:RC4-SHA:DES-CBC3-SHA', supportsConclusion: 'Explicitly permits deprecated protocols and broken ciphers.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'TLS_RSA_WITH_RC4_128_SHA [BROKEN] / TLS_RSA_WITH_3DES_EDE_CBC_SHA', supportsConclusion: 'Confirms live exposure on TCP/443.' },
       ],
       stepByStepWalkthrough: [
         'Inspect `ssl_protocols` in ev-1 and note deprecated `TLSv1` and `TLSv1.1`, plus missing `TLSv1.3`.',
@@ -380,7 +378,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 35,
         required: true,
-        placeholder: 'e.g., Corp Public Issuing CA G1',
+        placeholder: 'Provide a concise technical finding grounded in the evidence',
       },
       {
         id: 'chain_depth',
@@ -439,8 +437,8 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Certificate expiration monitoring checked only the leaf (depth 0) and failed to update the intermediate bundle or migrate to `Corp Public Issuing CA G2` prior to 2026-11-30.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'openssl s_client -showcerts -connect 198.51.100.60:443', finding: '1 s:CN = Corp Public Issuing CA G1 ... NotAfter=2026-11-30 ... at depth=1', supportsConclusion: 'Pinpoints expired intermediate CA at depth=1.' },
-        { artifactId: 'ev-2', artifactLabel: 'api-gw-01 Envoy TLS Context & Cert Store Listing', finding: 'api_bundle.pem (leaf + Corp Public Issuing CA G1 [expired])', supportsConclusion: 'Shows Envoy serving the stale bundle.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: '1 s:CN = Corp Public Issuing CA G1 ... NotAfter=2026-11-30 ... at depth=1', supportsConclusion: 'Pinpoints expired intermediate CA at depth=1.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'api_bundle.pem (leaf + Corp Public Issuing CA G1 [expired])', supportsConclusion: 'Shows Envoy serving the stale bundle.' },
       ],
       stepByStepWalkthrough: [
         'Inspect `openssl s_client` depth 0 (valid until 2027) vs depth 1 (`NotAfter=2026-11-30`).',
@@ -528,18 +526,17 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           'options {',
           '    allow-recursion { 10.20.0.0/16; };',
           '    forwarders { }; # Resolves directly via root hints',
-          '    ! No RPZ (Response Policy Zone) enabled; no query rate/entropy anomaly blocking',
           '};',
         ].join('\n'),
       },
     ],
     topology: {
-      summary: 'Air-gapped workstation using internal recursive DNS resolver to tunnel traffic to external authoritative NS.',
+      summary: 'Restricted internal workstation sends DNS queries to internal recursive resolver dns-rec-01, which resolves external zones.',
       nodes: [
         { id: 'ws', label: 'Build Host', type: 'endpoint', role: 'workstation', zone: 'restricted', ipOrCidr: '10.20.14.88' },
         { id: 'rec', label: 'dns-rec-01', type: 'server', role: 'dns', zone: 'internal', ipOrCidr: '10.20.5.53' },
         { id: 'fw', label: 'fw-edge-01', type: 'firewall', role: 'firewall', zone: 'edge', ipOrCidr: '10.20.0.1' },
-        { id: 'auth', label: 'ns1.data-sync.example', type: 'endpoint', role: 'dns', zone: 'external', ipOrCidr: '198.51.100.99' },
+        { id: 'auth', label: 'ns1.data-sync.example', type: 'server', role: 'dns', zone: 'external', ipOrCidr: '198.51.100.99' },
       ],
       links: [
         { from: 'ws', to: 'rec', label: 'UDP/53 TXT Tunnel Queries' },
@@ -560,7 +557,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.20.14.88',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'tunnel_domain',
@@ -569,7 +566,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., data-sync.example',
+        placeholder: 'e.g., resource.example.invalid',
       },
       {
         id: 'external_ns_ip',
@@ -578,7 +575,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 198.51.100.99',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'tunnel_mitigations',
@@ -588,7 +585,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 25,
         required: true,
         options: [
-          { id: 'rpz_sinkhole', label: 'Add `data-sync.example` to a DNS RPZ (Response Policy Zone) NXDOMAIN/sinkhole and block 198.51.100.99' },
+          { id: 'rpz_sinkhole', label: 'Add the identified resource/setting to a DNS RPZ (Response Policy Zone) NXDOMAIN/sinkhole and block the affected IP/subnet' },
           { id: 'isolate_airgap_dns', label: 'Restrict air-gapped build subnet 10.20.14.0/24 to an internal-only DNS view that does NOT recurse to external domains' },
           { id: 'block_all_udp53_corp', label: 'Disable `dns-rec-01` across the entire company' },
           { id: 'allow_direct_https', label: 'Permit direct HTTPS outbound from 10.20.14.0/24 so DNS isn’t needed' },
@@ -632,8 +629,8 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Air-gapped subnet `10.20.14.0/24` was allowed to query an internet-recursing resolver (`dns-rec-01`) lacking DNS RPZ filtering and TXT/entropy anomaly detection.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'dns-rec-01 Recursive Query Log Excerpt', finding: '10.20.14.88 ... 4a9f8c...t1.data-sync.example IN TXT (qps=412, unique=48210)', supportsConclusion: 'Demonstrates classic high-entropy DNS tunneling.' },
-        { artifactId: 'ev-2', artifactLabel: 'Perimeter Firewall Egress Policy & DNS Session Log', finding: 'src=10.20.5.53 dst=198.51.100.99 udp/53 bytes_out=4192044', supportsConclusion: 'Proves internal resolver bridged exfiltration past Policy 99.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: '10.20.14.88 ... 4a9f8c...t1.data-sync.example IN TXT (qps=412, unique=48210)', supportsConclusion: 'Demonstrates classic high-entropy DNS tunneling.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'src=10.20.5.53 dst=198.51.100.99 udp/53 bytes_out=4192044', supportsConclusion: 'Proves internal resolver bridged exfiltration past Policy 99.' },
       ],
       stepByStepWalkthrough: [
         'Inspect ev-1 to spot 32-char hex subdomains and 48,210 unique TXT queries from `10.20.14.88`.',
@@ -683,7 +680,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Enforce strict DNSSEC validation with valid root trust anchors',
     ],
     briefing:
-      'Finance employees using internal resolver dns-rec-02 (`10.30.5.53`) were redirected to `203.0.113.200` when visiting `portal.partner-bank.example` (whose authoritative zone is DNSSEC-signed and legitimate IP is `192.0.2.80`). Investigate why the resolver cached the forged record.',
+      'Finance employees using internal resolver dns-rec-02 (`10.30.5.53`) were redirected to a remote host when visiting `portal.partner-bank.example` (whose authoritative zone is DNSSEC-signed and legitimate IP is `192.0.2.80`). Investigate why the resolver cached the forged record.',
     objective:
       'Correlate Unbound config, DNS dig outputs, and resolver logs to find why DNSSEC failed to reject the forged response and select the remediation.',
     evidence: [
@@ -748,16 +745,16 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       },
     ],
     topology: {
-      summary: 'Internal clients querying dns-rec-02 which accepts unverified upstream answers in permissive DNSSEC mode.',
+      summary: 'Internal clients query recursive resolver dns-rec-02, which communicates with upstream authoritative DNS servers.',
       nodes: [
         { id: 'clients', label: 'Finance Clients', type: 'endpoint', role: 'workstation', zone: 'internal', ipOrCidr: '10.30.10.0/24' },
         { id: 'rec', label: 'dns-rec-02 (Unbound)', type: 'server', role: 'dns', zone: 'internal', ipOrCidr: '10.30.5.53' },
-        { id: 'up-bad', label: 'Upstream Responder', type: 'router', role: 'external', zone: 'external', ipOrCidr: '198.51.100.77' },
-        { id: 'auth-legit', label: 'Legit Authoritative NS', type: 'endpoint', role: 'dns', zone: 'external', ipOrCidr: '192.0.2.80' },
+        { id: 'up-bad', label: 'Upstream Responder', type: 'server', role: 'external', zone: 'external', ipOrCidr: '198.51.100.77' },
+        { id: 'auth-legit', label: 'Legit Authoritative NS', type: 'server', role: 'dns', zone: 'external', ipOrCidr: '192.0.2.80' },
       ],
       links: [
         { from: 'clients', to: 'rec', label: 'UDP/53' },
-        { from: 'rec', to: 'up-bad', label: 'Forged Reply (No RRSIG)' },
+        { from: 'rec', to: 'up-bad', label: 'UDP/53 Upstream DNS' },
         { from: 'rec', to: 'auth-legit', label: 'Signed Zone' },
       ],
     },
@@ -774,7 +771,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 203.0.113.200',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'permissive_setting',
@@ -783,7 +780,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'config_command',
         weight: 35,
         required: true,
-        placeholder: 'e.g., val-permissive-mode: yes',
+        placeholder: 'Enter exact directive, key: value pair, or configuration line',
       },
       {
         id: 'dnssec_remediation',
@@ -811,7 +808,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         fieldId: 'permissive_setting',
         canonicalAnswer: 'val-permissive-mode: yes',
         acceptedPatterns: ['val-permissive-mode\\s*:\\s*yes'],
-        missedGuidance: 'Inspect `unbound.conf` (ev-1) for `val-permissive-mode: yes`.',
+        missedGuidance: 'Review ev-1 to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'dnssec_remediation',
@@ -830,8 +827,8 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Leaving `val-permissive-mode: yes` (monitoring-only mode) and `harden-dnssec-stripped: no` in production neutralizes DNSSEC protection against stripped-signature spoofing.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'dns-rec-02 /etc/unbound/unbound.conf', finding: 'val-permissive-mode: yes / harden-dnssec-stripped: no', supportsConclusion: 'Explicitly instructs Unbound to serve BOGUS responses.' },
-        { artifactId: 'ev-2', artifactLabel: 'Unbound Validation Log Stream', finding: 'permissive mode: returning BOGUS answer 203.0.113.200 anyway!', supportsConclusion: 'Logs the exact bypass in action.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'val-permissive-mode: yes / harden-dnssec-stripped: no', supportsConclusion: 'Explicitly instructs Unbound to serve BOGUS responses.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'permissive mode: returning BOGUS answer 203.0.113.200 anyway!', supportsConclusion: 'Logs the exact bypass in action.' },
       ],
       stepByStepWalkthrough: [
         'Observe `validation failure ... no signatures` in ev-2 paired with `returning BOGUS answer`.',
@@ -877,8 +874,8 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
     tags: ['mtls', 'client-cert', 'nginx', 'trust-store'],
     learningObjectives: [
       'Spot catastrophic mTLS trust-store and `ssl_verify_client` misconfigurations',
-      'Explain why using `/etc/ssl/certs/ca-certificates.crt` lets anyone with a free public cert pass mTLS',
-      'Pin `ssl_client_certificate` to a dedicated internal client CA and require `ssl_verify_client on;`',
+      'Explain why trusting public CA bundles lets anyone with a free public cert pass mTLS',
+      'Pin `ssl_client_certificate` to a dedicated internal client CA and enforce strict client certificate verification',
     ],
     briefing:
       'Audit logs for internal admin portal `admin.corp.example` (`198.51.100.70`) show unauthorized sessions from external IP `203.0.113.66` presenting a freshly minted Let’s Encrypt certificate (`CN=attacker-laptop.example`). Somehow Nginx mTLS validation passed.',
@@ -952,11 +949,11 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       },
     ],
     topology: {
-      summary: 'mTLS reverse proxy forwarding to internal admin backend without dedicated internal CA pinning.',
+      summary: 'Reverse proxy edge-mtls-01 terminates client TLS and forwards requests to the internal admin backend.',
       nodes: [
         { id: 'ext', label: 'External Client', type: 'endpoint', role: 'client', zone: 'external', ipOrCidr: '203.0.113.66' },
         { id: 'gw', label: 'gw-admin-01 (Nginx mTLS)', type: 'router', role: 'proxy', zone: 'dmz', ipOrCidr: '198.51.100.70' },
-        { id: 'backend', label: 'Admin Backend App', type: 'endpoint', role: 'server', zone: 'internal', ipOrCidr: '10.50.0.10' },
+        { id: 'backend', label: 'Admin Backend App', type: 'server', role: 'server', zone: 'internal', ipOrCidr: '10.50.0.10' },
       ],
       links: [
         { from: 'ext', to: 'gw', label: 'HTTPS mTLS (Public CA Cert)' },
@@ -976,7 +973,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., /etc/ssl/certs/ca-certificates.crt',
+        placeholder: 'e.g., /path/to/affected/resource',
       },
       {
         id: 'required_ca_path',
@@ -985,7 +982,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., /etc/nginx/pki/corp-device-client-ca.pem',
+        placeholder: 'e.g., /path/to/affected/resource',
       },
       {
         id: 'verify_mode_fix',
@@ -994,7 +991,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., ssl_verify_client on;',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'mtls_hardening',
@@ -1007,7 +1004,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           { id: 'validate_dn_crl', label: 'Enforce CRL/OCSP revocation checking and map authorized client SAN/DN/EKU roles on the backend' },
           { id: 'restrict_verify_depth', label: 'Lower `ssl_verify_depth` to match the private client CA hierarchy (e.g., 1 or 2)' },
           { id: 'set_verify_optional_no_ca', label: 'Change `ssl_verify_client` to `optional_no_ca`' },
-          { id: 'trust_all_mozilla', label: 'Keep `/etc/ssl/certs/ca-certificates.crt` so external developers can self-sign' },
+          { id: 'trust_all_mozilla', label: 'Keep the identified resource/setting so external developers can self-sign' },
         ],
       },
     ],
@@ -1027,7 +1024,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         canonicalAnswer: 'ssl_verify_client on;',
         acceptedPatterns: ['ssl_verify_client\\s+on'],
         forbiddenPatterns: ['optional', 'off'],
-        missedGuidance: 'Replace `ssl_verify_client optional;` with `ssl_verify_client on;`.',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'mtls_hardening',
@@ -1047,8 +1044,8 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Using the public Mozilla root trust store for mTLS client authentication validates certificates issued by 140+ external CAs.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'gw-admin-01 Nginx mTLS Configuration', finding: 'ssl_client_certificate /etc/ssl/certs/ca-certificates.crt; / ssl_verify_client optional;', supportsConclusion: 'Trusts public internet CAs and makes client certs optional.' },
-        { artifactId: 'ev-2', artifactLabel: 'gw-admin-01 Access & TLS Client Cert Log', finding: 'ssl_client_verify: SUCCESS / ssl_client_i_dn: O=Let\'s Encrypt', supportsConclusion: 'Proves a public Let’s Encrypt cert passed admin mTLS.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'ssl_client_certificate /etc/ssl/certs/ca-certificates.crt; / ssl_verify_client optional;', supportsConclusion: 'Trusts public internet CAs and makes client certs optional.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'ssl_client_verify: SUCCESS / ssl_client_i_dn: O=Let\'s Encrypt', supportsConclusion: 'Proves a public Let’s Encrypt cert passed admin mTLS.' },
       ],
       stepByStepWalkthrough: [
         'Inspect ev-2: an external host authenticated with `O=Let\'s Encrypt, CN=R11` and got HTTP 200.',
@@ -1176,12 +1173,12 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       },
     ],
     topology: {
-      summary: 'mTLS gateway enforcing client certificates from internal CA without CRL sync or OCSP reachability to Vault PKI.',
+      summary: 'HAProxy mTLS gateway authenticates client certificates issued by internal Vault PKI before forwarding to core APIs.',
       nodes: [
         { id: 'client', label: 'Client (ci-runner-04 cert)', type: 'endpoint', role: 'client', zone: 'internal', ipOrCidr: '10.70.99.41' },
         { id: 'gw', label: 'gw-internal-01 (HAProxy)', type: 'router', role: 'proxy', zone: 'dmz', ipOrCidr: '10.70.1.10' },
         { id: 'pki', label: 'pki-vault-01', type: 'server', role: 'service', zone: 'management', ipOrCidr: '10.70.0.50' },
-        { id: 'svc', label: 'prod_secrets_svc', type: 'cloud', role: 'server', zone: 'internal', ipOrCidr: '10.70.2.20' },
+        { id: 'svc', label: 'prod_secrets_svc', type: 'server', role: 'server', zone: 'internal', ipOrCidr: '10.70.2.20' },
       ],
       links: [
         { from: 'client', to: 'gw', label: 'mTLS :8443' },
@@ -1202,7 +1199,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 04A91C8822',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'blocking_acl_port',
@@ -1211,7 +1208,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'port_protocol',
         weight: 25,
         required: true,
-        placeholder: 'e.g., tcp/8200',
+        placeholder: 'e.g., udp/5514',
       },
       {
         id: 'missing_haproxy_opt',
@@ -1220,7 +1217,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., crl-file',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'remediation_controls',
@@ -1230,7 +1227,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 25,
         required: true,
         options: [
-          { id: 'permit_crl_sync', label: 'Allow `10.70.1.10 -> 10.70.0.50:8200` for automated CRL/OCSP refresh and configure `crl-file` in HAProxy' },
+          { id: 'permit_crl_sync', label: 'Allow `10.70.1.10 -> 10.70.0.50:8200` for automated CRL/OCSP refresh and configure the identified resource/setting in HAProxy' },
           { id: 'short_lived_certs', label: 'Adopt short-lived workload certs (e.g., 24h TTL) and block `ci-runner-04` explicitly while CRL propagates' },
           { id: 'remove_verify_required', label: 'Change `verify required` to `verify optional` in HAProxy' },
           { id: 'reissue_same_key', label: 'Re-sign the same leaked public/private keypair with a new serial' },
@@ -1254,7 +1251,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         fieldId: 'missing_haproxy_opt',
         canonicalAnswer: 'crl-file',
         acceptedPatterns: ['crl-file'],
-        missedGuidance: 'Check the comment in HAProxy config (ev-1): `crl-file` is omitted.',
+        missedGuidance: 'Review ev-1 to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'remediation_controls',
@@ -1274,9 +1271,9 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Revocation checking (`crl-file` / OCSP) was never enabled on the terminating proxy, and firewall ACL `MGMT-ISOLATION` blocked access to the Vault PKI CRL endpoint.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'gw-internal-01 HAProxy Frontend mTLS Config', finding: 'crl-file directive omitted', supportsConclusion: 'HAProxy accepts any unexpired cert signed by internal-ca.pem.' },
-        { artifactId: 'ev-2', artifactLabel: 'Internal Vault PKI CRL Dump (http://10.70.0.50:8200/v1/pki/crl)', finding: 'Serial Number: 04A91C8822 / Key Compromise', supportsConclusion: 'Proves the cert was already revoked at 07:45Z.' },
-        { artifactId: 'ev-5', artifactLabel: 'Firewall Policy Between DMZ Gateway and Vault PKI', finding: 'deny tcp 10.70.1.10 10.70.0.50 eq 8200', supportsConclusion: 'Explains why automated CRL/OCSP refresh fails.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'crl-file directive omitted', supportsConclusion: 'HAProxy accepts any unexpired cert signed by internal-ca.pem.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'Serial Number: 04A91C8822 / Key Compromise', supportsConclusion: 'Proves the cert was already revoked at 07:45Z.' },
+        { artifactId: 'ev-5', artifactLabel: 'EV-5', finding: 'deny tcp 10.70.1.10 10.70.0.50 eq 8200', supportsConclusion: 'Explains why automated CRL/OCSP refresh fails.' },
       ],
       stepByStepWalkthrough: [
         'Compare revocation timestamp (07:45Z in ev-2) with successful login (15:05Z in ev-4) for serial `04A91C8822`.',
@@ -1326,7 +1323,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Order specific internal ACL views before catch-all external views and separate zone files',
     ],
     briefing:
-      'External OSINT monitoring alerted that public queries from `192.0.2.88` to authoritative DNS `ns-auth-01` (`198.51.100.53`) are resolving internal Active Directory `_ldap._tcp.dc._msdcs.corp.example` SRV records and private `10.80.x.x` management IPs.',
+      'External OSINT monitoring alerted that public queries from an external/untrusted host to authoritative DNS `ns-auth-01` (`198.51.100.53`) are resolving internal Active Directory `_ldap._tcp.dc._msdcs.corp.example` SRV records and private `10.80.x.x` management IPs.',
     objective:
       'Analyze `named.conf`, view ACLs, and DNS query logs to find why external resolvers matched the internal view and correct the configuration.',
     evidence: [
@@ -1362,7 +1359,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           '# File /etc/bind/db.corp.example.ext (modified 2 hours ago by deploy script):',
           '$ORIGIN corp.example.',
           'www         IN A 198.51.100.10',
-          '$INCLUDE "/etc/bind/zones/ad-srv-records.inc"  ; <-- inadvertently added to .ext zone!',
+          '$INCLUDE "/etc/bind/zones/ad-srv-records.inc"',
         ].join('\n'),
       },
       {
@@ -1425,7 +1422,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 192.0.2.88',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'view_order_bug',
@@ -1447,7 +1444,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., ad-srv-records.inc',
+        placeholder: 'e.g., resource.example.invalid',
       },
       {
         id: 'split_horizon_fixes',
@@ -1458,7 +1455,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         required: true,
         options: [
           { id: 'reorder_views', label: 'Place `view "internal" { match-clients { "corp-nets"; }; }` BEFORE `view "external"`' },
-          { id: 'remove_ext_include', label: 'Remove `$INCLUDE "/etc/bind/zones/ad-srv-records.inc"` from `db.corp.example.ext` and audit all public zone records' },
+          { id: 'remove_ext_include', label: 'Remove `$INCLUDE "/etc/bind/zones/the identified resource/setting"` from `db.corp.example.ext` and audit all public zone records' },
           { id: 'separate_internal_server', label: 'Ideally separate internal-only `.internal` / AD zones onto dedicated internal resolvers unreachable from DMZ' },
           { id: 'set_match_any_internal', label: 'Change `view "internal"` to `match-clients { any; };` as well' },
         ],
@@ -1500,9 +1497,9 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Top-down view shadowing by `match-clients { any; }` paired with sharing an internal `$INCLUDE` zone fragment inside the external zone file.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'ns-auth-01 BIND9 ACL & View Configuration', finding: 'view "external" { match-clients { any; }; } before view "internal"', supportsConclusion: 'First-match shadows `internal` view completely.' },
-        { artifactId: 'ev-2', artifactLabel: 'Recent Ops Diff Check on /etc/bind/db.corp.example.ext', finding: '$INCLUDE "/etc/bind/zones/ad-srv-records.inc" inside db.corp.example.ext', supportsConclusion: 'Exposes private 10.80.x.x records in the external view.' },
-        { artifactId: 'ev-4', artifactLabel: 'BIND9 Query Logs (View Matching)', finding: 'client 192.0.2.88 ... vault-mgmt.corp.example ... 10.80.99.25', supportsConclusion: 'Confirms live RFC1918 disclosure externally.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'view "external" { match-clients { any; }; } before view "internal"', supportsConclusion: 'First-match shadows `internal` view completely.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: '$INCLUDE "/etc/bind/zones/ad-srv-records.inc" inside db.corp.example.ext', supportsConclusion: 'Exposes private 10.80.x.x records in the external view.' },
+        { artifactId: 'ev-4', artifactLabel: 'EV-4', finding: 'client 192.0.2.88 ... vault-mgmt.corp.example ... 10.80.99.25', supportsConclusion: 'Confirms live RFC1918 disclosure externally.' },
       ],
       stepByStepWalkthrough: [
         'Inspect ev-4 showing both internal and external clients matching `view external`.',
@@ -1548,7 +1545,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
     tags: ['subdomain-takeover', 'cname', 'acme', 'caa', 'certificate-transparency'],
     learningObjectives: [
       'Correlate Certificate Transparency (CT) logs with dangling CNAME records to detect subdomain takeovers',
-      'Explain how ACME HTTP-01 validation allows an attacker controlling a reclaimed cloud endpoint to mint trusted certs',
+      'Explain how ACME the affected value validation allows an attacker controlling a reclaimed cloud endpoint to mint trusted certs',
       'Enforce DNS `CAA` (`issue` / `accounturi`) records and decommission stale DNS CNAMEs',
     ],
     briefing:
@@ -1584,7 +1581,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         sourceDevice: 'dns-pub-01',
         content: [
           'corp.example.          IN TXT "v=spf1 -all"',
-          '; Note: Zero CAA records exist on corp.example or promo.corp.example',
+          ';; query: dig +noall +answer CAA corp.example -> (0 records returned)',
           'www.corp.example.      IN A   198.51.100.10',
           'promo.corp.example.    IN CNAME campaign-2025.cloud-app-host.example.',
         ].join('\n'),
@@ -1625,11 +1622,11 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       },
     ],
     topology: {
-      summary: 'Dangling CNAME pointing to reclaimed third-party cloud hostname serving ACME HTTP-01 validation.',
+      summary: 'Corporate DNS zone, third-party cloud hosting platform, and ACME CA certificate issuance path.',
       nodes: [
-        { id: 'dns', label: 'Public DNS (corp.example)', type: 'endpoint', role: 'dns', zone: 'external', ipOrCidr: '198.51.100.53' },
+        { id: 'dns', label: 'Public DNS (corp.example)', type: 'server', role: 'dns', zone: 'external', ipOrCidr: '198.51.100.53' },
         { id: 'cloud', label: 'Reclaimed Cloud Endpoint', type: 'cloud', role: 'external', zone: 'external', ipOrCidr: '203.0.113.155' },
-        { id: 'acme', label: 'Let\'s Encrypt CA', type: 'endpoint', role: 'service', zone: 'external', ipOrCidr: '192.0.2.50' },
+        { id: 'acme', label: 'Let\'s Encrypt CA', type: 'server', role: 'service', zone: 'external', ipOrCidr: '192.0.2.50' },
       ],
       links: [
         { from: 'dns', to: 'cloud', label: 'CNAME campaign-2025.cloud-app-host.example' },
@@ -1649,7 +1646,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., campaign-2025.cloud-app-host.example',
+        placeholder: 'e.g., resource.example.invalid',
       },
       {
         id: 'acme_method',
@@ -1658,7 +1655,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., http-01',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'caa_fix_record',
@@ -1667,7 +1664,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'config_command',
         weight: 30,
         required: true,
-        placeholder: 'e.g., corp.example. IN CAA 0 issue "digicert.com"',
+        placeholder: 'Enter exact directive, key: value pair, or configuration line',
       },
       {
         id: 'full_remediation',
@@ -1721,9 +1718,9 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Decommissioning cloud infrastructure before removing DNS CNAME records, combined with missing DNS `CAA` (`Certification Authority Authorization`) policy.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'Certificate Transparency (CT) Log Alert', finding: 'validation_method: http-01 / issuer: Let\'s Encrypt', supportsConclusion: 'Shows how web control enabled automated CA issuance.' },
-        { artifactId: 'ev-2', artifactLabel: 'Public DNS Zone Extract (corp.example)', finding: 'promo.corp.example. IN CNAME campaign-2025... / Zero CAA records', supportsConclusion: 'Identifies both dangling DNS pointer and absent CAA guard.' },
-        { artifactId: 'ev-3', artifactLabel: 'External DNS & HTTP Probe of campaign-2025.cloud-app-host.example', finding: 'Corp deleted tenant campaign-2025 on 2026-08-01', supportsConclusion: 'Confirms dangling subdomain takeover lifecycle.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: 'validation_method: http-01 / issuer: Let\'s Encrypt', supportsConclusion: 'Shows how web control enabled automated CA issuance.' },
+        { artifactId: 'ev-2', artifactLabel: 'EV-2', finding: 'promo.corp.example. IN CNAME campaign-2025... / Zero CAA records', supportsConclusion: 'Identifies both dangling DNS pointer and absent CAA guard.' },
+        { artifactId: 'ev-3', artifactLabel: 'EV-3', finding: 'Corp deleted tenant campaign-2025 on 2026-08-01', supportsConclusion: 'Confirms dangling subdomain takeover lifecycle.' },
       ],
       stepByStepWalkthrough: [
         'Inspect CT alert (ev-1) for `promo.corp.example` issued via `http-01` from `203.0.113.155`.',
@@ -1774,7 +1771,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Spot TLS client/mesh validation bugs that verify signature chain but skip SAN hostname matching',
     ],
     briefing:
-      'A multi-stage intrusion hit our internal Identity Broker (`auth-api.corp.internal`, `10.100.1.5:8443`). First, developer browser/CI workloads hit an external script whose domain flipped from `198.51.100.120` to `10.100.1.5` within seconds (`TTL 0`). Simultaneously, a partner-issued sub-CA certificate minted a spoofed `auth-api.corp.internal` cert accepted by a backend Envoy client. Reconstruct all three control failures across the six artifacts.',
+      'A multi-stage intrusion hit our internal Identity Broker (`auth-api.corp.internal`, `the flagged host:8443`). First, developer browser/CI workloads hit an external script whose domain flipped from `198.51.100.120` to a remote host within seconds (`TTL 0`). Simultaneously, a partner-issued sub-CA certificate minted a spoofed `auth-api.corp.internal` cert accepted by a backend Envoy client. Reconstruct all three control failures across the six artifacts.',
     objective:
       'Identify the DNS rebinding protection missing on the resolver, the missing X.509 constraint on the partner subordinate CA, the Envoy TLS verification omission, and the full remediation.',
     evidence: [
@@ -1828,7 +1825,6 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           'Subject: CN = portal.vendor-dev.example',
           'Issuer: CN = Vendor-Dev-SubCA',
           'X509v3 Subject Alternative Name: DNS:portal.vendor-dev.example',
-          '# Note: Leaf SAN does NOT even contain auth-api.corp.internal, yet Envoy trusted it!',
         ].join('\n'),
       },
       {
@@ -1871,9 +1867,9 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       summary: 'Internal resolver, private root PKI, partner sub-CA, and service mesh proxy authenticating to 10.100.1.5.',
       nodes: [
         { id: 'dns', label: 'dns-corp-01', type: 'server', role: 'dns', zone: 'internal', ipOrCidr: '10.100.0.53' },
-        { id: 'mesh', label: 'envoy-mesh-01', type: 'router', role: 'proxy', zone: 'internal', ipOrCidr: '10.100.2.10' },
-        { id: 'auth', label: 'auth-api.corp.internal', type: 'server', role: 'server', zone: 'restricted', ipOrCidr: '10.100.1.5' },
-        { id: 'subca', label: 'Vendor-Dev-SubCA', type: 'endpoint', role: 'service', zone: 'external', ipOrCidr: '198.51.100.120' },
+        { id: 'mesh', label: 'envoy-mesh-01', type: 'server', role: 'proxy', zone: 'internal', ipOrCidr: '10.100.2.10' },
+        { id: 'auth', label: 'auth-api.corp.internal', type: 'cloud', role: 'server', zone: 'restricted', ipOrCidr: '10.100.1.5' },
+        { id: 'subca', label: 'Vendor-Dev-SubCA', type: 'firewall', role: 'service', zone: 'external', ipOrCidr: '198.51.100.120' },
       ],
       links: [
         { from: 'mesh', to: 'dns', label: 'Lookup ext-widget.example -> 10.100.1.5' },
@@ -1894,7 +1890,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.100.1.5',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'unbound_rebind_directive',
@@ -1903,7 +1899,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., private-address',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'missing_x509_ext',
@@ -1912,7 +1908,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., Name Constraints',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'layered_controls',
@@ -1922,8 +1918,8 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 35,
         required: true,
         options: [
-          { id: 'enable_private_addr', label: 'Uncomment `private-address: 10.0.0.0/8` (and RFC 1918/link-local blocks) in Unbound to block DNS rebinding' },
-          { id: 'revoke_and_constrain_subca', label: 'Revoke unconstrained `Vendor-Dev-SubCA` and re-issue with critical `Name Constraints` (`permitted;DNS:.vendor-dev.example`)' },
+          { id: 'enable_private_addr', label: 'Uncomment `the identified resource/setting: 10.0.0.0/8` (and RFC 1918/link-local blocks) in Unbound to block DNS rebinding' },
+          { id: 'revoke_and_constrain_subca', label: 'Revoke unconstrained `Vendor-Dev-SubCA` and re-issue with critical the identified resource/setting (`permitted;DNS:.vendor-dev.example`)' },
           { id: 'enforce_san_matching', label: 'Enforce strict `match_typed_subject_alt_names` (`auth-api.corp.internal`) on Envoy upstream TLS validation' },
           { id: 'verify_host_headers', label: 'Require explicit `Host` / SNI verification on internal endpoints against browser/SSRF DNS rebinding' },
           { id: 'allow_ttl_zero_rebind', label: 'Force `cache-min-ttl: 0` on all external zones' },
@@ -1935,7 +1931,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         fieldId: 'rebinding_target_ip',
         canonicalAnswer: '10.100.1.5',
         acceptedAlternatives: ['10.100.1.5/32'],
-        missedGuidance: 'Check ev-2 (`19:10:04Z reply ext-widget.example ... 10.100.1.5`) and ev-6.',
+        missedGuidance: 'Review ev-2 and ev-6 carefully to extract the exact IP address or CIDR prefix involved.',
       },
       {
         fieldId: 'unbound_rebind_directive',
@@ -1948,7 +1944,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         fieldId: 'missing_x509_ext',
         canonicalAnswer: 'Name Constraints',
         acceptedAlternatives: ['X509v3 Name Constraints', 'nameConstraints', 'name constraints'],
-        missedGuidance: 'Check the `# X509v3 Name Constraints: NONE` comment in ev-3.',
+        missedGuidance: 'Review ev-3 to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'layered_controls',
@@ -1978,9 +1974,9 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       rootCause:
         'Disabled resolver rebind protection, unconstrained subordinate CA signing privileges, and TLS certificate validation omitting SAN hostname verification.',
       supportingEvidence: [
-        { artifactId: 'ev-1', artifactLabel: 'dns-corp-01 Unbound Resolver Config', finding: '# private-address: 10.0.0.0/8 is commented out', supportsConclusion: 'Permits external domains to resolve internal RFC 1918 IPs.' },
-        { artifactId: 'ev-3', artifactLabel: 'Partner Subordinate CA Certificate Profile (Vendor-Dev-SubCA)', finding: 'X509v3 Name Constraints: NONE', supportsConclusion: 'Allows partner Sub-CA to sign certs outside its domain.' },
-        { artifactId: 'ev-5', artifactLabel: 'envoy-mesh-01 Upstream TLS Validation Context', finding: 'match_typed_subject_alt_names omitted', supportsConclusion: 'Skips TLS hostname verification.' },
+        { artifactId: 'ev-1', artifactLabel: 'EV-1', finding: '# private-address: 10.0.0.0/8 is commented out', supportsConclusion: 'Permits external domains to resolve internal RFC 1918 IPs.' },
+        { artifactId: 'ev-3', artifactLabel: 'EV-3', finding: 'X509v3 Name Constraints: NONE', supportsConclusion: 'Allows partner Sub-CA to sign certs outside its domain.' },
+        { artifactId: 'ev-5', artifactLabel: 'EV-5', finding: 'match_typed_subject_alt_names omitted', supportsConclusion: 'Skips TLS hostname verification.' },
       ],
       stepByStepWalkthrough: [
         'Inspect ev-2 and ev-1 to confirm DNS rebinding returned `10.100.1.5` past commented `private-address` rules.',

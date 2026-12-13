@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, GlobeLock, ShieldCheck } from 'lucide-react';
+import { normalizeHexFingerprint } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -83,59 +84,99 @@ export function Room06DnsTls({ onSolve, onMistake, onCaptureSolution, onVerifySo
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const actionsRef = useRef(actions);
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
+
   const setAction = (id: 'A' | 'B' | 'C', action: Exclude<TunnelAction, null>) => {
     soundFX.click();
     setErrorMsg(null);
-    setActions((prev) => ({ ...prev, [id]: action }));
+    const next = { ...actionsRef.current, [id]: action };
+    actionsRef.current = next;
+    setActions(next);
   };
 
   const handleVerify = async () => {
-    if (submitting) return;
-    const allAssigned = CAPTURES.every((c) => actions[c.id] !== null);
+    if (submittingRef.current || submitting) return;
+    const latestActions = actionsRef.current;
+
+    // Non-penalizing completeness guard: all 3 captures must have an action assigned
+    const allAssigned = CAPTURES.every((c) => latestActions[c.id] !== null);
     if (!allAssigned) {
       soundFX.error();
       setErrorMsg('Assign a response action (Quarantine DNS, Reject Cert, or Pin & Trust) to all 3 captures.');
       return;
     }
 
-    const allCorrect = CAPTURES.every((c) => actions[c.id] === c.expectedAction);
+    const cleanPin = normalizeHexFingerprint(pinPrefix);
+    const solution = { actions: { ...latestActions }, pinPrefix: cleanPin };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    const allCorrect = CAPTURES.every((c) => latestActions[c.id] === c.expectedAction);
     if (!allCorrect) {
       soundFX.error();
-      setMistakes((m) => m + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Correlate split-horizon DNS policy, resolver anomaly logs, SAN match, validity, and issuer trust chain for each capture.');
       return;
     }
 
-    const cleanPin = pinPrefix.trim().toLowerCase().replace(/:/g, '');
-    if (!cleanPin || cleanPin.length < 8 || cleanPin.length > 64 || !/^[0-9a-f]+$/.test(cleanPin) || !TRUSTED_LEAF_SHA256.startsWith(cleanPin)) {
+    if (!cleanPin) {
       soundFX.error();
-      setMistakes((m) => m + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Enter at least the first 8 hex characters (or full 64-hex digest) of Capture C’s SHA-256 fingerprint.');
+      setErrorMsg('Capture actions are correct, but no SHA-256 certificate fingerprint prefix has been entered yet.');
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solution = { actions, pinPrefix: cleanPin };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, payload);
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((m) => m + 1);
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
+    if (cleanPin.length < 8) {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg('SHA-256 certificate fingerprint prefix is too short (enter at least 8 hex characters from Capture C).');
+      return;
+    }
+
+    if (cleanPin.length > 64 || !/^[0-9a-f]+$/.test(cleanPin) || !TRUSTED_LEAF_SHA256.startsWith(cleanPin)) {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg('SHA-256 certificate fingerprint prefix is incorrect. Enter at least the first 8 hex characters (or full 64-hex digest) of Capture C’s SHA-256 fingerprint.');
+      return;
     }
 
     onCaptureSolution?.(solution);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

@@ -534,6 +534,9 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (!('firstAttempt' in existing()) || existing().firstAttempt == null || incoming().firstAttempt == existing().firstAttempt)
+          && (!('firstCompletedAt' in existing()) || existing().firstCompletedAt == null || incoming().firstCompletedAt == existing().firstCompletedAt)
+          && (!existing().completed || (incoming().completed == true && incoming().status == 'completed'))
+          && incoming().attemptsCount >= existing().attemptsCount
           && incoming().bestScorePercent >= existing().bestScorePercent
           && (existing().completionType != 'independent' || incoming().completionType == 'independent')
           && incoming().diff(existing()).affectedKeys().hasOnly([

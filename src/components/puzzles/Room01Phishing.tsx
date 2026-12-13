@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { normalizeCampaignDomain } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -101,6 +102,14 @@ const EMAILS: EmailItem[] = [
   },
 ];
 
+const EXPECTED_SSO_DOMAIN = 'rnicrosoft-sso.com';
+
+interface ExtractedDomainEntry {
+  mailId: string;
+  mailNumber: string;
+  domain: string;
+}
+
 interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
@@ -114,43 +123,136 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
     'mail-4': null,
   });
   const [isolatedDomain, setIsolatedDomain] = useState<string>('');
+  const [isolatedSourceMailId, setIsolatedSourceMailId] = useState<string | null>(null);
+  const [extractedByMail, setExtractedByMail] = useState<Record<string, ExtractedDomainEntry>>({});
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
 
-  const selected = EMAILS.find((m) => m.id === selectedId) ?? EMAILS[0];
+  // Synchronous refs eliminate stale closure reads & rapid double-submit race conditions
+  const verdictsRef = useRef(verdicts);
+  const isolatedDomainRef = useRef(isolatedDomain);
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
+
+  const selectedIdx = Math.max(
+    0,
+    EMAILS.findIndex((m) => m.id === selectedId)
+  );
+  const selected = EMAILS[selectedIdx] ?? EMAILS[0];
 
   const handleVerdict = (mailId: string, verdict: 'safe' | 'phishing') => {
     soundFX.click();
-    setVerdicts((prev) => ({ ...prev, [mailId]: verdict }));
+    const next = { ...verdictsRef.current, [mailId]: verdict };
+    verdictsRef.current = next;
+    setVerdicts(next);
     setFeedback(null);
   };
 
-  const handleInspectDomain = (domain: string) => {
+  const handleSelectExtractedDomain = (entry: ExtractedDomainEntry) => {
     soundFX.click();
-    setIsolatedDomain(domain);
+    const normalized = normalizeCampaignDomain(entry.domain);
+    isolatedDomainRef.current = normalized;
+    setIsolatedDomain(normalized);
+    setIsolatedSourceMailId(entry.mailId);
     setFeedback({
       type: 'info',
-      text: `Captured suspicious domain indicator: ${domain}`,
+      text: `Active SSO Spoof Domain set to ${normalized} (from Message ${entry.mailNumber}).`,
     });
   };
 
+  const handleInspectDomain = (mail: EmailItem, mailIndex: number) => {
+    soundFX.click();
+    const normalized = normalizeCampaignDomain(mail.linkHref);
+    const mailNumber = `0${mailIndex + 1}`;
+    const prevDomain = isolatedDomainRef.current;
+
+    const entry: ExtractedDomainEntry = {
+      mailId: mail.id,
+      mailNumber,
+      domain: normalized,
+    };
+
+    isolatedDomainRef.current = normalized;
+    setIsolatedDomain(normalized);
+    setIsolatedSourceMailId(mail.id);
+    setExtractedByMail((prev) => ({ ...prev, [mail.id]: entry }));
+
+    if (prevDomain && prevDomain !== normalized) {
+      setFeedback({
+        type: 'info',
+        text: `Active SSO Spoof Domain updated to ${normalized} (from Message ${mailNumber}), replacing ${prevDomain}.`,
+      });
+    } else {
+      setFeedback({
+        type: 'info',
+        text: `Captured suspicious domain indicator: ${normalized} (from Message ${mailNumber}).`,
+      });
+    }
+  };
+
   const handleVerify = async () => {
-    if (submitting) return;
-    const allClassified = EMAILS.every((m) => verdicts[m.id] !== null);
+    if (submittingRef.current || submitting) return;
+
+    const latestVerdicts = verdictsRef.current;
+    const normalizedDomain = normalizeCampaignDomain(isolatedDomainRef.current);
+
+    // Non-penalizing completeness guard: ensure all 4 emails have a verdict before evaluation
+    const allClassified = EMAILS.every((m) => latestVerdicts[m.id] !== null);
     if (!allClassified) {
       soundFX.error();
-      setFeedback({ type: 'error', text: 'Classify all 4 emails as Safe or Phishing before locking the inbox.' });
+      setFeedback({
+        type: 'error',
+        text: 'Classify all 4 emails as Safe or Phishing before locking the inbox.',
+      });
       return;
     }
 
+    const solution = {
+      verdicts: { ...latestVerdicts },
+      isolatedDomain: normalizedDomain,
+    };
+
+    // Competitive server-authoritative verification when signed in
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const payload: PuzzleSolvePayload = { mistakes: mistakesRef.current };
+        const res = await onVerifySolution(solution, payload);
+        if (!res.ok) {
+          soundFX.error();
+          // Only increment mistake counter when the server actually rejected the solution (HTTP 422),
+          // never for network/auth/5xx application errors.
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    // Guest/local evaluation matching server/campaignSpecs.ts normalization & feedback
     const correctClassification = EMAILS.every((m) =>
-      m.isPhishing ? verdicts[m.id] === 'phishing' : verdicts[m.id] === 'safe'
+      m.isPhishing ? latestVerdicts[m.id] === 'phishing' : latestVerdicts[m.id] === 'safe'
     );
 
     if (!correctClassification) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      const nextMistakes = mistakesRef.current + 1;
+      mistakesRef.current = nextMistakes;
+      setMistakes(nextMistakes);
       onMistake?.();
       setFeedback({
         type: 'error',
@@ -159,38 +261,45 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
       return;
     }
 
-    if (isolatedDomain !== 'rnicrosoft-sso.com') {
+    if (!normalizedDomain) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      const nextMistakes = mistakesRef.current + 1;
+      mistakesRef.current = nextMistakes;
+      setMistakes(nextMistakes);
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'All lures are flagged, but you still need to extract the active SSO lookalike domain from Email #1.',
+        text: 'All lures are flagged, but no domain IOC has been extracted yet. Open Message 01 and click "Extract Domain IOC" to capture the active SSO lookalike domain.',
       });
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solution = { verdicts, isolatedDomain };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, payload);
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((c) => c + 1);
-          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
+    if (normalizedDomain !== EXPECTED_SSO_DOMAIN) {
+      soundFX.error();
+      const nextMistakes = mistakesRef.current + 1;
+      mistakesRef.current = nextMistakes;
+      setMistakes(nextMistakes);
+      onMistake?.();
+      setFeedback({
+        type: 'error',
+        text: `All lures are flagged, but the selected domain "${normalizedDomain}" is not the active SSO lookalike domain from Email #1. Select or extract the domain from Message 01.`,
+      });
+      return;
     }
 
+    const payload: PuzzleSolvePayload = { mistakes: mistakesRef.current };
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
   };
+
+  const extractedEntries = Object.values(extractedByMail);
+  const activeSourceLabel = isolatedSourceMailId
+    ? `Message 0${EMAILS.findIndex((m) => m.id === isolatedSourceMailId) + 1}`
+    : null;
+  const selectedLinkDomain = normalizeCampaignDomain(selected.linkHref);
+  const isCurrentEmailExtractedAsActive =
+    isolatedDomain !== '' && isolatedDomain === selectedLinkDomain;
 
   return (
     <div className="space-y-6">
@@ -315,11 +424,12 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
               </div>
               <button
                 type="button"
-                onClick={() => {
-                  const hostname = new URL(selected.linkHref).hostname;
-                  handleInspectDomain(hostname);
-                }}
-                className="px-3 py-2 text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                onClick={() => handleInspectDomain(selected, selectedIdx)}
+                className={`px-3 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  isCurrentEmailExtractedAsActive
+                    ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
+                    : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700'
+                }`}
               >
                 Extract Domain IOC
               </button>
@@ -330,21 +440,49 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
             </p>
           </div>
 
-          <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="text-xs text-slate-400">
-              Active SSO Spoof Domain:{' '}
-              <span className="font-mono text-slate-200">
-                {isolatedDomain || 'Not extracted yet'}
-              </span>
+          <div className="pt-3 border-t border-slate-800 space-y-3">
+            {extractedEntries.length > 1 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="text-slate-400">Extracted IOCs (select active SSO spoof):</span>
+                {extractedEntries.map((entry) => {
+                  const active = isolatedDomain === entry.domain;
+                  return (
+                    <button
+                      key={entry.mailId}
+                      type="button"
+                      onClick={() => handleSelectExtractedDomain(entry)}
+                      className={`px-2.5 py-1 rounded-md border font-mono transition-colors ${
+                        active
+                          ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
+                          : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      M{entry.mailNumber}: {entry.domain}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs text-slate-400">
+                Active SSO Spoof Domain:{' '}
+                <span className="font-mono text-slate-200">
+                  {isolatedDomain || 'Not extracted yet'}
+                </span>
+                {activeSourceLabel && (
+                  <span className="text-slate-500 ml-1.5">({activeSourceLabel})</span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={handleVerify}
+                disabled={submitting}
+                className="px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {submitting ? 'Verifying...' : 'Verify & Unlock Door'}
+              </button>
             </div>
-            <button
-              type="button"
-              onClick={handleVerify}
-              disabled={submitting}
-              className="px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {submitting ? 'Verifying...' : 'Verify & Unlock Door'}
-            </button>
           </div>
         </div>
       </div>

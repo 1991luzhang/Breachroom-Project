@@ -265,8 +265,12 @@ export interface AcademyChallengePublic {
   topology: NetworkTopologyData | null;
   investigationFields: AcademyInvestigationField[];
   hintsTotal: number;
-  references: Array<{ title: string; identifier: string }>;
-  mitreTechniques: string[];
+  /**
+   * Intentionally omitted pre-submission to prevent answer leakage;
+   * full MITRE ATT&CK mappings and references are included in solutionBreakdown after completion/unlock.
+   */
+  references?: Array<{ title: string; identifier: string }>;
+  mitreTechniques?: string[];
 }
 
 export interface AcademyCatalogResponse {
@@ -283,6 +287,8 @@ export interface AcademyFieldEvaluation {
   scorePercent: number;
   status: 'correct' | 'partial' | 'incorrect' | 'missing';
   feedback: string;
+  critical?: boolean;
+  rejectionReason?: 'unsafe' | 'contradictory' | 'negated' | 'keyword_stuffing' | 'invalid_syntax';
 }
 
 export interface AcademySolutionBreakdown {
@@ -304,6 +310,8 @@ export interface AcademySubmitResponse {
   correct: boolean;
   scorePercent: number;
   passingScorePercent: number;
+  criticalGateFailed?: boolean;
+  criticalRequirementsFailed?: string[];
   feedbackSummary: string;
   fieldResults: AcademyFieldEvaluation[];
   whatYouGotRight: string[];

@@ -185,9 +185,17 @@ export function AcademyHubView({
         setCloudSyncError(null);
         const existingRemote = remoteProgressRef.current[stamped.challengeId] ?? null;
         void saveAcademyProgressToFirestore(user, stamped, existingRemote)
-          .then(() => {
+          .then((authoritative) => {
             if (syncEpochRef.current !== epochAtCall || scopeUidRef.current !== targetUid) return;
-            remoteProgressRef.current[stamped.challengeId] = stamped;
+            const resolved = authoritative ?? stamped;
+            remoteProgressRef.current[resolved.challengeId] = resolved;
+            setProgressMap((prev) => {
+              const current = prev[resolved.challengeId];
+              const converged = current ? mergeAcademyProgress(current, resolved) : resolved;
+              const updatedMap = { ...prev, [resolved.challengeId]: converged };
+              saveLocalAcademyProgressMap(updatedMap, targetUid);
+              return updatedMap;
+            });
             setCloudSyncStatus('synced');
             setCloudSyncError(null);
           })

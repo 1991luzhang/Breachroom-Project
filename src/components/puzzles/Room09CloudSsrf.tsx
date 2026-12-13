@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, Cloud, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
@@ -17,11 +17,43 @@ export function Room09CloudSsrf({ onSolve, onMistake, onCaptureSolution, onVerif
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
+
   const handleDeploy = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    const solution = { blockLinkLocal, imdsVersion, revokeCompromisedCreds, iamAction, iamResource };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (!blockLinkLocal) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Outbound URL fetcher still lacks SSRF egress filtering (private/link-local CIDRs, redirect validation, and post-DNS IP checks).');
       return;
@@ -29,7 +61,8 @@ export function Room09CloudSsrf({ onSolve, onMistake, onCaptureSolution, onVerif
 
     if (imdsVersion !== 'v2') {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('IMDSv1 accepts unauthenticated GET requests from SSRF payloads. Require IMDSv2 session tokens.');
       return;
@@ -37,7 +70,8 @@ export function Room09CloudSsrf({ onSolve, onMistake, onCaptureSolution, onVerif
 
     if (!revokeCompromisedCreds) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
         'Enabling IMDSv2 prevents future metadata theft, but ASIA...LEAKED is already compromised! Revoke active role sessions (aws:TokenIssueTime) and audit CloudTrail.'
@@ -47,35 +81,16 @@ export function Room09CloudSsrf({ onSolve, onMistake, onCaptureSolution, onVerif
 
     if (iamAction !== 's3_get' || iamResource !== 'specific_bucket') {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('IAM role still contains wildcard permissions ("*"). Enforce least-privilege Action and Resource.');
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solution = { blockLinkLocal, imdsVersion, revokeCompromisedCreds, iamAction, iamResource };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(
-          solution,
-          payload
-        );
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((c) => c + 1);
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
     onCaptureSolution?.(solution);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

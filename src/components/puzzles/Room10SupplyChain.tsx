@@ -1,5 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Lock, ShieldCheck, Terminal } from 'lucide-react';
+import {
+  normalizeCampaignDomain,
+  normalizeHexFingerprint,
+} from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -73,6 +77,9 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
+
   const runDecode = () => {
     soundFX.click();
     const trimmed = base64Input.trim();
@@ -88,35 +95,102 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
   };
 
   const handleFinalSeal = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    const cleanHash = normalizeHexFingerprint(hashPrefixInput);
+    const cleanDomain = normalizeCampaignDomain(c2DomainInput);
+    const solution = {
+      selectedArtifact: selectedArtifact.trim(),
+      hashPrefix: cleanHash,
+      c2Domain: cleanDomain,
+      sinkholeEnabled,
+      rotatePipelineSecrets,
+      rebuildAffectedDeployments,
+    };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (!selectedArtifact.trim()) {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg('Stage 1 failed: No compromised build artifact has been selected yet. Select the tampered tarball from the SBOM.');
+      return;
+    }
+
     if (selectedArtifact !== 'auth-helper-2.4.1.tgz') {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Stage 1 failed: Select the CI/CD artifact whose 64-hex SHA-256 differs from the signed SBOM manifest and lacks SLSA provenance.');
       return;
     }
 
-    const cleanHash = hashPrefixInput.trim().toLowerCase();
-    if (cleanHash.length < 6 || cleanHash.length > 64 || !/^[0-9a-f]+$/.test(cleanHash) || !TAMPERED_FULL_SHA256.startsWith(cleanHash)) {
+    if (!cleanHash) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Enter at least the first 6 hex characters (or full 64-hex digest) of the tampered auth-helper-2.4.1.tgz SHA-256 checksum.');
       return;
     }
 
-    if (c2DomainInput.trim().toLowerCase() !== 'exfil-vault.badc2.net') {
+    if (cleanHash.length < 6 || cleanHash.length > 64 || !/^[0-9a-f]+$/.test(cleanHash) || !TAMPERED_FULL_SHA256.startsWith(cleanHash)) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Stage 2 failed: Inspect the Runtime & DNS Telemetry tab, load/decode the Base64 beacon subdomain, and enter the decoded C2 domain.');
+      setErrorMsg('Tampered artifact SHA-256 prefix is incorrect. Enter at least the first 6 hex characters (or full 64-hex digest) of auth-helper-2.4.1.tgz.');
+      return;
+    }
+
+    if (!cleanDomain) {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg('Stage 2 failed: Enter the decoded C2 exfiltration domain from Runtime & DNS Telemetry.');
+      return;
+    }
+
+    if (cleanDomain !== 'exfil-vault.badc2.net') {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg(`Stage 2 failed: "${cleanDomain}" is not the decoded C2 domain. Inspect Runtime & DNS Telemetry and decode the Base64 beacon subdomain.`);
       return;
     }
 
     if (!sinkholeEnabled || !rotatePipelineSecrets || !rebuildAffectedDeployments) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
         'DNS sinkholing alone does NOT contain a supply-chain compromise. Enable the DNS sinkhole, rotate CI/CD & runtime credentials, AND rebuild affected deployments from verified provenance.'
@@ -124,36 +198,9 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solution = {
-      selectedArtifact,
-      hashPrefix: cleanHash,
-      c2Domain: c2DomainInput,
-      sinkholeEnabled,
-      rotatePipelineSecrets,
-      rebuildAffectedDeployments,
-    };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(
-          solution,
-          payload
-        );
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((c) => c + 1);
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
     onCaptureSolution?.(solution);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

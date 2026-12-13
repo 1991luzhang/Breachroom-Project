@@ -1,5 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Code2, Play, ShieldCheck } from 'lucide-react';
+import { isValidSimulatedSqlBypass } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -40,54 +41,22 @@ function evaluateSqlSandbox(rawInput: string): { bypassed: boolean; summary: str
     return { bypassed: false, summary: 'Closing quote caused a SQL syntax error without altering query logic.' };
   }
 
-  if (ACTIVE_SANDBOX_USERS.has(beforeQuote) && /^(--|#|\/\*)/.test(afterQuote)) {
-    return {
-      bypassed: true,
-      summary: `Comment truncation bypassed the trailing AND status = 'active' check for account "${beforeQuote}".`,
-    };
-  }
-
-  const orMatch = /^(?:or|\|\|)\s+(.+)$/i.exec(afterQuote);
-  if (orMatch) {
-    const expr = orMatch[1].replace(/(--|#|\/\*).*$/, '').trim();
-    if (/^true\b/i.test(expr) || (/^1\b/.test(expr) && !/^1\s*=\s*0/i.test(expr)) || /^not\s+false\b/i.test(expr)) {
+  if (isValidSimulatedSqlBypass(input)) {
+    if (ACTIVE_SANDBOX_USERS.has(beforeQuote) && /^(--|#|\/\*)/.test(afterQuote)) {
       return {
         bypassed: true,
-        summary: 'Boolean OR tautology forced the WHERE predicate to evaluate TRUE and returned privileged rows.',
+        summary: `Comment truncation bypassed the trailing AND status = 'active' check for account "${beforeQuote}".`,
       };
     }
-    const strEq = /^'([^']*)'\s*=\s*'([^']*)'?/.exec(expr);
-    if (strEq && strEq[1] === strEq[2]) {
+    if (/^union\s+(all\s+)?select\s+/i.test(afterQuote)) {
       return {
         bypassed: true,
-        summary: 'String equality tautology forced the WHERE predicate to evaluate TRUE and returned privileged rows.',
+        summary: 'UNION SELECT appended a synthetic result row to the authentication query.',
       };
     }
-    const numCmp = /^(-?\d+)\s*(=|!=|<>|>|<|>=|<=)\s*(-?\d+)/.exec(expr);
-    if (numCmp) {
-      const a = Number(numCmp[1]);
-      const op = numCmp[2];
-      const b = Number(numCmp[3]);
-      const holds =
-        (op === '=' && a === b) ||
-        ((op === '!=' || op === '<>') && a !== b) ||
-        (op === '>' && a > b) ||
-        (op === '<' && a < b) ||
-        (op === '>=' && a >= b) ||
-        (op === '<=' && a <= b);
-      if (holds) {
-        return {
-          bypassed: true,
-          summary: 'Numeric comparison tautology forced the WHERE predicate to evaluate TRUE and returned privileged rows.',
-        };
-      }
-    }
-  }
-
-  if (/^union\s+(all\s+)?select\s+/i.test(afterQuote)) {
     return {
       bypassed: true,
-      summary: 'UNION SELECT appended a synthetic result row to the authentication query.',
+      summary: 'Boolean OR tautology forced the WHERE predicate to evaluate TRUE and returned privileged rows.',
     };
   }
 
@@ -107,6 +76,9 @@ export function Room05SqlInjection({ onSolve, onMistake, onCaptureSolution, onVe
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
+
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
 
   const evalResult = evaluateSqlSandbox(payloadInput);
 
@@ -129,10 +101,44 @@ export function Room05SqlInjection({ onSolve, onMistake, onCaptureSolution, onVe
   };
 
   const verifyPatch = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+
+    const solution = {
+      exploitPayload: payloadInput.trim(),
+      selectedPatch,
+      strictValidation,
+    };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (selectedPatch !== 'prepared' && selectedPatch !== 'named_params') {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setFeedback({
         type: 'error',
@@ -141,33 +147,9 @@ export function Room05SqlInjection({ onSolve, onMistake, onCaptureSolution, onVe
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solution = {
-      exploitPayload: payloadInput,
-      selectedPatch,
-      strictValidation,
-    };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(
-          solution,
-          payload
-        );
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((c) => c + 1);
-          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
     onCaptureSolution?.(solution);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

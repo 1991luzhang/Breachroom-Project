@@ -18,7 +18,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Enforce BGP neighbor MD5/TCP-AO authentication and strict inbound prefix-lists',
     ],
     briefing:
-      'Internal traffic destined for Branch Subnet 10.99.0.0/24 suddenly started routing out external WAN interface Gi0/0/1 instead of the MPLS core. Check the edge router BGP configuration and RIB.',
+      'Internal traffic destined for Branch an internal subnet suddenly started routing out external WAN interface Gi0/0/1 instead of the MPLS core. Check the edge router BGP configuration and RIB.',
     objective:
       'Identify the external eBGP neighbor injecting the more-specific route, the unauthenticated peering flaw, and the prefix being hijacked.',
     evidence: [
@@ -37,7 +37,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           ' address-family ipv4',
           '  network 10.99.0.0 mask 255.255.0.0',
           '  neighbor 198.51.100.2 activate',
-          '  ! Missing neighbor 198.51.100.2 password and inbound prefix-list',
           ' exit-address-family',
         ].join('\n'),
       },
@@ -68,11 +67,11 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       {
         id: 'peer_ip',
         label: 'eBGP Peer IP Advertising the Hijacked Prefix',
-        prompt: 'Enter the IPv4 address of the eBGP neighbor advertising 10.99.0.0/24.',
+        prompt: 'Identify the external BGP neighbor IP advertising the hijacked branch prefix.',
         type: 'ip_cidr',
         weight: 30,
         required: true,
-        placeholder: 'e.g., 198.51.100.2',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'hijacked_prefix',
@@ -81,7 +80,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 30,
         required: true,
-        placeholder: 'e.g., 10.99.0.0/24',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'remediation_controls',
@@ -91,8 +90,8 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 40,
         required: true,
         options: [
-          { id: 'inbound_prefix_list', label: 'Apply an inbound `prefix-list` denying internal 10.99.0.0/16 space from 198.51.100.2' },
-          { id: 'bgp_auth', label: 'Enable BGP session authentication (`password` / TCP-AO) on neighbor 198.51.100.2' },
+          { id: 'inbound_prefix_list', label: 'Apply an inbound `prefix-list` denying internal 10.99.0.0/16 space from the affected IP/subnet' },
+          { id: 'bgp_auth', label: 'Enable BGP session authentication (`password` / TCP-AO) on neighbor the affected IP/subnet' },
           { id: 'redistribute_connected', label: 'Add `redistribute connected` under OSPF to override eBGP' },
           { id: 'disable_log_changes', label: 'Remove `bgp log-neighbor-changes` to reduce CPU overhead' },
         ],
@@ -175,11 +174,11 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
     tags: ['ospf', 'routing-auth', 'key-chain', 'sha-256'],
     learningObjectives: [
       'Spot legacy clear-text OSPF Type 1 authentication weaknesses on shared broadcast segments',
-      'Detect unexpected OSPF Type-5 External LSA (0.0.0.0/0) injection',
+      'Detect unexpected OSPF Type-5 External LSA injection',
       'Upgrade OSPF neighbor authentication to HMAC-SHA-256 using an IOS key chain',
     ],
     briefing:
-      'Hosts across Campus Core VLAN 100 suddenly lost internet egress after an unexpected OSPF External Type-2 default route (0.0.0.0/0) appeared from 10.10.10.250 on shared interface Gi0/1.',
+      'Hosts across Campus Core VLAN 100 suddenly lost internet egress after an unexpected OSPF External Type-2 default route (0.0.0.0/0) appeared from an external/untrusted host on shared a router interface.',
     objective:
       'Identify the weak OSPF authentication mode configured on Gi0/1, the offending OSPF router ID injecting 0.0.0.0/0, and the cryptographic replacement command.',
     evidence: [
@@ -232,7 +231,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 30,
         required: true,
-        placeholder: 'e.g., 10.10.10.250',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'affected_interface',
@@ -241,16 +240,16 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'device_interface',
         weight: 30,
         required: true,
-        placeholder: 'e.g., Gi0/1',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'auth_fix_cmd',
         label: 'IOS-XE Interface Command for Key-Chain Cryptographic OSPF Auth',
-        prompt: 'Enter the interface command enabling OSPF key-chain authentication (e.g., for chain OSPF-SHA256).',
+        prompt: 'Enter the IOS/IOS-XE interface command that binds an OSPF key-chain authentication policy to the interface.',
         type: 'config_command',
         weight: 40,
         required: true,
-        placeholder: 'e.g., ip ospf authentication key-chain OSPF-SHA256',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
     ],
     gradingRules: [
@@ -339,7 +338,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Configure warning thresholds and tear-down protections on BGP neighbors',
     ],
     briefing:
-      'Internal Route Reflector rr-01 began dropping BGP sessions and logging %BGP-3-MAXPFX_MEM memory alerts right after Partner Peer 10.10.255.14 surged from 120 prefixes to 480,000 prefixes.',
+      'Internal Route Reflector rr-01 began dropping BGP sessions and logging %BGP-3-MAXPFX_MEM memory alerts right after Partner an investigated host surged from 120 prefixes to 480,000 prefixes.',
     objective:
       'Identify the flooding BGP neighbor, the missing BGP neighbor safeguard command, and safe warning/restart parameters.',
     evidence: [
@@ -368,7 +367,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           '  remote-as 65210',
           '  address-family ipv4 unicast',
           '   route-policy ACCEPT-ALL in',
-          '   ! No maximum-prefix cap configured',
           '  !',
         ].join('\n'),
       },
@@ -387,21 +385,21 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 30,
         required: true,
-        placeholder: 'e.g., 10.10.255.14',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'missing_safeguard',
         label: 'BGP Neighbor Feature Missing to Cap Accepted Prefixes',
-        prompt: 'Provide the IOS/IOS-XR BGP address-family command keyword that caps received routes (e.g., maximum-prefix 500 80).',
+        prompt: 'Provide the IOS/IOS-XR BGP neighbor address-family command keyword and threshold syntax that caps received prefixes from a peer.',
         type: 'config_command',
         weight: 35,
         required: true,
-        placeholder: 'e.g., maximum-prefix 500 80',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'remediation_actions',
         label: 'Remediation Steps to Restore Router Stability',
-        prompt: 'Select all required fixes for neighbor 10.10.255.14.',
+        prompt: 'Select all controls required to protect BGP routers from prefix floods from partner peers.',
         type: 'multi_select',
         weight: 35,
         required: true,
@@ -494,7 +492,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Enforce `ip as-path access-list` (`^$`) and strict outbound prefix-lists to block transit',
     ],
     briefing:
-      'ISP-B (AS 65502) throttled our edge circuit after observing thousands of external internet prefixes—including 203.0.113.0/24—being advertised out our AS 65020 peering toward them, saturating our 10G WAN link with third-party transit traffic.',
+      'ISP-B (AS 65502) throttled our edge circuit after observing thousands of external internet prefixes—including the affected subnet—being advertised out our AS 65020 peering toward them, saturating our 10G WAN link with third-party transit traffic.',
     objective:
       'Correlate the BGP advertised-routes output, route-map policy, and syslogs to find the leaky outbound policy and fix the AS-path/prefix export rule.',
     evidence: [
@@ -517,7 +515,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           '!',
           'route-map EXPORT-ISP-B permit 10',
           ' set metric 100',
-          ' ! Missing match ip address prefix-list OUR-ORIGIN-NETS or match as-path',
         ].join('\n'),
       },
       {
@@ -580,7 +577,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., EXPORT-ISP-B',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'leaked_prefix_example',
@@ -589,7 +586,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 203.0.113.0/24',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'as_path_regex',
@@ -598,7 +595,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., ^$',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'fix_action',
@@ -608,7 +605,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 25,
         required: true,
         options: [
-          { id: 'add_match_clauses', label: 'Add `match ip address prefix-list OUR-ORIGIN-NETS` and `match as-path` (`^$`) to `EXPORT-ISP-B`' },
+          { id: 'add_match_clauses', label: 'Add `match ip address prefix-list OUR-ORIGIN-NETS` and `match as-path` (`^$`) to the identified resource/setting' },
           { id: 'enable_next_hop_self', label: 'Configure `neighbor 198.51.100.5 next-hop-self`' },
           { id: 'disable_bgp_network', label: 'Remove `network 192.0.2.0 mask 255.255.255.0`' },
         ],
@@ -704,7 +701,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Enforce Route Origin Validation (ROV) drop policies on RPKI-invalid announcements',
     ],
     briefing:
-      'Production API traffic to partner prefix 203.0.113.128/25 is failing after AS 65499 announced a /25 sub-prefix. Even though our RPKI RTR validator reports the route as Invalid, the border router still selected it as best path.',
+      'Production API traffic to partner an internal subnet is failing after AS 65499 announced a /25 sub-prefix. Even though our RPKI RTR validator reports the route as Invalid, the border router still selected it as best path.',
     objective:
       'Examine the ROA table, BGP RIB, and router configuration to explain why the RPKI-Invalid route was installed and select the remediation.',
     evidence: [
@@ -724,7 +721,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           ' neighbor 198.51.100.14 route-map INBOUND-PEER in',
           '!',
           'route-map INBOUND-PEER permit 10',
-          ' ! No match rpki invalid deny clause',
         ].join('\n'),
       },
       {
@@ -789,7 +785,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 203.0.113.128/25',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'authorized_as',
@@ -798,7 +794,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 65400',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'flawed_config_line',
@@ -807,7 +803,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., bgp bestpath prefix-validate allow-invalid',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'rov_remediation',
@@ -817,7 +813,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 25,
         required: true,
         options: [
-          { id: 'remove_allow_invalid', label: 'Remove `bgp bestpath prefix-validate allow-invalid` (enforce default/strict ROV rejection)' },
+          { id: 'remove_allow_invalid', label: 'Remove the hardened configuration directive (enforce default/strict ROV rejection)' },
           { id: 'deny_rpki_invalid_rm', label: 'Add a `route-map INBOUND-PEER deny` clause matching `rpki invalid`' },
           { id: 'disable_rtr_3323', label: 'Remove `bgp rpki server tcp 10.40.1.50` so state stays NotFound' },
           { id: 'force_localpref_200', label: 'Increase `local-preference 200` on AS 65499' },
@@ -933,7 +929,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           'router bgp 65040',
           ' neighbor 198.51.100.10 remote-as 65600',
           ' neighbor 198.51.100.10 ebgp-multihop 5',
-          ' ! No ttl-security hops configured; TCP MD5 missing',
         ].join('\n'),
       },
       {
@@ -996,7 +991,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 48',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'weak_ebgp_cmd',
@@ -1005,7 +1000,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'config_command',
         weight: 25,
         required: true,
-        placeholder: 'e.g., neighbor 198.51.100.10 ebgp-multihop 5',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'gtsm_cmd',
@@ -1014,12 +1009,12 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'config_command',
         weight: 30,
         required: true,
-        placeholder: 'e.g., neighbor 198.51.100.10 ttl-security hops 1',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'expected_min_ttl',
         label: 'Minimum Incoming TTL Enforced by GTSM (1 Hop)',
-        prompt: 'With `ttl-security hops 1` (originating at 255), what minimum incoming IP TTL is accepted?',
+        prompt: 'When single-hop GTSM is configured on a directly connected eBGP peering, what minimum IP TTL value must arriving BGP packets carry to be accepted?',
         type: 'single_select',
         weight: 20,
         required: true,
@@ -1035,20 +1030,20 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         fieldId: 'spoofed_ttl',
         canonicalAnswer: '48',
         acceptedAlternatives: ['ttl 48', 'ttl=48'],
-        missedGuidance: 'Check the second packet line in ev-2 (`ttl 48`, `Flags [R]`).',
+        missedGuidance: 'Review ev-2 to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'weak_ebgp_cmd',
         canonicalAnswer: 'neighbor 198.51.100.10 ebgp-multihop 5',
         acceptedAlternatives: ['ebgp-multihop 5', 'ebgp-multihop'],
-        missedGuidance: 'Check ev-1 for `ebgp-multihop 5`, which dropped `Min incoming TTL` to 0.',
+        missedGuidance: 'Review ev-1 to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'gtsm_cmd',
         canonicalAnswer: 'neighbor 198.51.100.10 ttl-security hops 1',
         acceptedAlternatives: ['ttl-security hops 1'],
         acceptedPatterns: ['ttl-security\\s+hops\\s+1'],
-        missedGuidance: 'Use `neighbor 198.51.100.10 ttl-security hops 1` (mutually exclusive with `ebgp-multihop`).',
+        missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
         fieldId: 'expected_min_ttl',
@@ -1121,7 +1116,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Implement ingress community scrubbing (`set comm-list DELETE-INTERNAL delete`) on untrusted eBGP peers',
     ],
     briefing:
-      'Internal data center traffic toward Backup Storage 172.16.40.0/22 suddenly shifted off our private MPLS link (`local-pref 150`) onto untrusted partner link Gi0/0/2 (`198.51.100.22`). The partner link is supposed to act only as a cold backup (`local-pref 80`).',
+      'Internal data center traffic toward Backup Storage the affected subnet suddenly shifted off our private MPLS link (`local-pref 150`) onto untrusted partner link Gi0/0/2 (`198.51.100.22`). The partner link is supposed to act only as a cold backup (`local-pref 80`).',
     objective:
       'Trace the BGP attribute elevation across the routing tables, inbound route-maps, and community lists to pinpoint the policy bypass.',
     evidence: [
@@ -1236,7 +1231,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 65001:999',
+        placeholder: 'e.g., 65530:999',
       },
       {
         id: 'diverted_prefix',
@@ -1245,7 +1240,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 172.16.40.0/22',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'elevated_localpref',
@@ -1254,7 +1249,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 250',
+        placeholder: 'Enter exact identifier or technical value from the artifacts',
       },
       {
         id: 'community_remediation',
@@ -1265,7 +1260,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         required: true,
         options: [
           { id: 'scrub_internal_comms', label: 'Strip all internal `65001:*` communities at eBGP ingress (`set comm-list ... delete`)' },
-          { id: 'remove_gold_from_partner', label: 'Remove `match community INTERNAL-GOLD` from `PARTNER-IN` so external peers cannot trigger `local-preference 250`' },
+          { id: 'remove_gold_from_partner', label: 'Remove `match community INTERNAL-GOLD` from `PARTNER-IN` so external peers cannot trigger the identified resource/setting' },
           { id: 'enable_send_community', label: 'Add `send-community both` toward 198.51.100.22' },
           { id: 'lower_mpls_localpref', label: 'Change MPLS core `local-preference` from 150 to 50' },
         ],
@@ -1360,7 +1355,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Apply route-tags (`set tag` / `match tag` deny) in redistribution route-maps',
     ],
     briefing:
-      'Packet loss and severe route flapping hit subnet 10.88.0.0/16 across Data Center 1 and Data Center 2 right after a second border router (`rtr-dc-02`) went live with mutual BGP/OSPF redistribution.',
+      'Packet loss and severe route flapping hit an internal subnet across Data Center 1 and Data Center 2 right after a second border router (`rtr-dc-02`) went live with mutual BGP/OSPF redistribution.',
     objective:
       'Analyze configs and routing tables from both border routers to pinpoint the redistribution feedback loop, the AD inversion, and the route-tag remediation.',
     evidence: [
@@ -1379,7 +1374,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           ' neighbor 10.255.0.2 remote-as 65010',
           ' neighbor 192.0.2.5 remote-as 65800',
           ' redistribute ospf 1 match internal external 1 external 2',
-          ' ! No route-map or route-tag filtering configured',
         ].join('\n'),
       },
       {
@@ -1465,7 +1459,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 10.88.0.0/16',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'ad_comparison',
@@ -1628,7 +1622,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         content: [
           '203.0.113.0/24',
           '  nexthop 198.51.100.1 TenGigabitEthernet0/0/0 (Upstream ISP)',
-          '! Note: reachable via Te0/0/0, NOT Te0/1/0',
         ].join('\n'),
       },
       {
@@ -1679,35 +1672,35 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'device_interface',
         weight: 25,
         required: true,
-        placeholder: 'e.g., Te0/1/0',
+        placeholder: 'e.g., Gi9/9/9',
       },
       {
         id: 'spoofed_src_ip',
         label: 'Forged Source IP Observed in NetFlow',
-        prompt: 'Enter the spoofed source IPv4 address seen entering Te0/1/0.',
+        prompt: 'Identify the spoofed source IP entering the customer aggregation interface.',
         type: 'ip_cidr',
         weight: 25,
         required: true,
-        placeholder: 'e.g., 203.0.113.55',
+        placeholder: 'e.g., 198.18.240.10',
       },
       {
         id: 'strict_urpf_cmd',
         label: 'IOS-XE Interface Command Enabling Strict uRPF',
-        prompt: 'Provide the command to enable strict Reverse Path Forwarding on Te0/1/0.',
+        prompt: 'Provide the IOS-XE interface command to enforce strict-mode uRPF on the customer aggregation interface.',
         type: 'config_command',
         weight: 30,
         required: true,
-        placeholder: 'e.g., ip verify unicast source reachable-via rx',
+        placeholder: 'Enter exact vendor CLI or policy configuration command',
       },
       {
         id: 'why_loose_insufficient',
         label: 'Why Loose uRPF (`reachable-via any`) Would Fail Here',
-        prompt: 'Why is `reachable-via any` (loose uRPF) ineffective at stopping `203.0.113.55` spoofing?',
+        prompt: 'Explain why loose-mode uRPF failed to drop packets carrying the spoofed source IP.',
         type: 'single_select',
         weight: 20,
         required: true,
         options: [
-          { id: 'route_exists_via_upstream', label: '`203.0.113.0/24` exists in the FIB via Te0/0/0, so loose uRPF passes it even though it arrived on Te0/1/0' },
+          { id: 'route_exists_via_upstream', label: '`203.0.113.0/24` exists in the FIB via Te0/0/0, so loose uRPF passes it even though it arrived on the affected interface' },
           { id: 'loose_drops_rfc1918', label: 'Loose uRPF only drops RFC 1918 prefixes' },
           { id: 'loose_disables_bgp', label: 'Loose uRPF disables BGP prefix-lists' },
         ],
@@ -1800,11 +1793,11 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
     tags: ['bgp', 'rtbh', 'rpki', 'community-poisoning', 'ospf-leak'],
     learningObjectives: [
       'Correlate chained routing attacks spanning BGP RTBH communities, RPKI bypass, and OSPF redistribution',
-      'Detect how external community `65000:666` triggers unintended internal Null0 blackholing',
+      'Detect how untrusted external BGP communities trigger unintended internal Null0 blackholing',
       'Design layered ingress scrubbing, ROV enforcement, and core isolation',
     ],
     briefing:
-      'A catastrophic routing outage simultaneously blackholed our public API VIP (`203.0.113.10/32`) across internal core routers AND diverted `10.60.0.0/16` branch traffic out untrusted partner circuit `Gi0/0/3` (`198.51.100.34`, AS 65410). Investigate all six artifacts to reconstruct every stage of the incident.',
+      'A catastrophic routing outage simultaneously blackholed our public API VIP across internal core routers AND diverted the affected subnet branch traffic out untrusted partner circuit `Gi0/0/3` (`198.51.100.34`, AS 65410). Investigate all six artifacts to reconstruct every stage of the incident.',
     objective:
       'Identify the poisoned RTBH trigger community, the RPKI-invalid hijack accepted on `rtr-edge-01`, the unintended OSPF redistribution vector into Area 10, and all required layered fixes.',
     evidence: [
@@ -1831,7 +1824,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           ' set origin igp',
           '!',
           'route-map PARTNER-65410-IN permit 20',
-          ' ! No prefix-list, no RPKI validation, no community strip',
         ].join('\n'),
       },
       {
@@ -1845,7 +1837,6 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           ' router-id 10.0.0.2',
           ' area 10 stub',
           ' redistribute bgp 65000 subnets',
-          ' ! Missing route-map blocking eBGP external / partner prefixes from entering OSPF',
           '!',
           'router bgp 65000',
           ' neighbor 10.0.0.1 remote-as 65000',
@@ -1933,11 +1924,11 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       {
         id: 'rtbh_community',
         label: 'RTBH Blackhole Community Exploited on Untrusted eBGP Ingress',
-        prompt: 'Enter the community tag (`ASN:VAL`) used to redirect 203.0.113.10/32 to Null0.',
+        prompt: 'Enter the BGP community value attached by AS 65410 that triggered internal Null0 blackholing of the public API VIP.',
         type: 'short_text',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 65000:666',
+        placeholder: 'e.g., 65530:999',
       },
       {
         id: 'blackholed_vip',
@@ -1946,7 +1937,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 203.0.113.10/32',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'diverted_internal_net',
@@ -1955,7 +1946,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         type: 'ip_cidr',
         weight: 20,
         required: true,
-        placeholder: 'e.g., 10.60.0.0/16',
+        placeholder: 'e.g., 198.18.240.0/24',
       },
       {
         id: 'layered_remediations',
@@ -1977,7 +1968,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       {
         fieldId: 'rtbh_community',
         canonicalAnswer: '65000:666',
-        missedGuidance: 'Check `RTBH-BLACKHOLE` in ev-1 and ev-3 (`Community: 65000:666`).',
+        missedGuidance: 'Review ev-1 and ev-3 to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
         fieldId: 'blackholed_vip',

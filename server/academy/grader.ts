@@ -10,14 +10,21 @@ import type {
 } from './types';
 
 function collapseWhitespace(val: string): string {
-  return val.trim().replace(/\s+/g, ' ');
+  return val
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .trim()
+    .replace(/\s+/g, ' ');
 }
 
 function normalizeTextToken(val: string): string {
-  return collapseWhitespace(val)
+  const base = collapseWhitespace(val)
     .toLowerCase()
     .replace(/[`'"]/g, '')
     .replace(/\s*([/:,=()])\s*/g, '$1');
+  if (/^[a-z0-9-]+(?:\.[a-z0-9-]+)+\.$/.test(base)) {
+    return base.slice(0, -1);
+  }
+  return base;
 }
 
 function parseIpv4Int(ip: string): number | null {
@@ -46,7 +53,6 @@ function maskToPrefix(maskStr: string, isWildcard: boolean): number | null {
   const maskInt = parseIpv4Int(maskStr);
   if (maskInt === null) return null;
   const effective = isWildcard ? (~maskInt >>> 0) : maskInt;
-  // Verify contiguous 1s followed by 0s
   let seenZero = false;
   let ones = 0;
   for (let bit = 31; bit >= 0; bit--) {
@@ -69,14 +75,12 @@ export function normalizeIpOrCidr(raw: string): string {
   const trimmed = collapseWhitespace(raw).replace(/^ip\s+/i, '');
   if (!trimmed) return '';
 
-  // Handle "host 192.0.2.10"
   const hostMatch = trimmed.match(/^host\s+(\d{1,3}(?:\.\d{1,3}){3})$/i);
   if (hostMatch) {
     const ipInt = parseIpv4Int(hostMatch[1]);
     return ipInt !== null ? intToIpv4(ipInt) : trimmed.toLowerCase();
   }
 
-  // Handle CIDR "192.0.2.0/24" or "192.0.2.10/32"
   const cidrMatch = trimmed.match(/^(\d{1,3}(?:\.\d{1,3}){3})\/(\d{1,2})$/);
   if (cidrMatch) {
     const ipInt = parseIpv4Int(cidrMatch[1]);
@@ -91,7 +95,6 @@ export function normalizeIpOrCidr(raw: string): string {
     }
   }
 
-  // Handle "192.0.2.0 255.255.255.0" or "192.0.2.0 0.0.0.255"
   const twoPart = trimmed.match(/^(\d{1,3}(?:\.\d{1,3}){3})\s+(\d{1,3}(?:\.\d{1,3}){3})$/);
   if (twoPart) {
     const ipInt = parseIpv4Int(twoPart[1]);
@@ -111,13 +114,11 @@ export function normalizeIpOrCidr(raw: string): string {
     }
   }
 
-  // Plain IPv4 (strip leading zeros in octets)
   const plainInt = parseIpv4Int(trimmed);
   if (plainInt !== null) {
     return intToIpv4(plainInt);
   }
 
-  // Handle IPv6 basic lowercase normalization
   return trimmed.toLowerCase();
 }
 
@@ -154,7 +155,6 @@ export function normalizePortProtocol(raw: string): string {
   if (SERVICE_PORT_ALIASES[cleaned]) {
     return SERVICE_PORT_ALIASES[cleaned];
   }
-  // tcp/443 or udp/53 or tcp 443 or 443/tcp
   const protoFirst = cleaned.match(/^(tcp|udp|icmp|sctp|gre|esp)\s*[/: ]\s*(\d{1,5})$/);
   if (protoFirst) {
     return `${protoFirst[1]}/${Number(protoFirst[2])}`;
@@ -188,7 +188,6 @@ const INTERFACE_PREFIX_EXPANSIONS: Array<[RegExp, string]> = [
 export function normalizeDeviceInterface(raw: string): string {
   const cleaned = collapseWhitespace(raw).toLowerCase();
   if (!cleaned) return '';
-  // Optional device prefix like "fw-01:gi0/1" or "r1 Gi0/1"
   const colonParts = cleaned.split(/\s*[:@]\s*/);
   const normalizeIface = (segment: string): string => {
     let out = segment.trim();
@@ -258,6 +257,264 @@ function normalizeFieldByType(type: AcademyInvestigationField['type'], val: stri
   }
 }
 
+/**
+ * Determines whether a field represents a critical root-cause or remediation gate.
+ * Explicit `rule.critical` always takes precedence; otherwise root-cause, remediation,
+ * containment, hardening, and config_command fields are treated as critical so easier
+ * fields can never bypass core incident understanding or safe remediation.
+ */
+export function isCriticalInvestigationField(
+  challenge: AcademyServerChallengeDefinition,
+  field: AcademyInvestigationField,
+  rule: AcademyFieldGradingRule
+): boolean {
+  if (typeof rule.critical === 'boolean') {
+    return rule.critical;
+  }
+  const combined = `${field.id} ${field.label}`.toLowerCase();
+  if (
+    field.type === 'config_command' ||
+    /(?:remediat|fix|mitigat|harden|contain|control|root|cause|reason|mechanism|rationale|flaw|why_|chain|strategy|safeguard|action|escalation|bypass|policy_bug|verify_mode|cap_drop|imds_fix|sa_field_fix|auth_fix|portsec|bpduguard|dai_enable|vrf_bind|strict_urpf|gtsm_cmd|copp_fix|vty_transport|vty_acl|disable_http|enforce_v2|interface_cdp|dangerous_directive)/i.test(
+      combined
+    )
+  ) {
+    return true;
+  }
+  // Guarantee at least one critical field per challenge (highest-weight field fallback)
+  const anyExplicitOrHeuristic = challenge.investigationFields.some((f) => {
+    const r = challenge.gradingRules.find((gr) => gr.fieldId === f.id);
+    if (typeof r?.critical === 'boolean') return r.critical;
+    const c = `${f.id} ${f.label}`.toLowerCase();
+    return (
+      f.type === 'config_command' ||
+      /(?:remediat|fix|mitigat|harden|contain|control|root|cause|reason|mechanism|rationale|flaw|why_|chain|strategy|safeguard|action|escalation|bypass)/i.test(
+        c
+      )
+    );
+  });
+  if (!anyExplicitOrHeuristic) {
+    const maxWeight = Math.max(...challenge.investigationFields.map((f) => f.weight));
+    return field.weight === maxWeight;
+  }
+  return false;
+}
+
+const UNIVERSAL_UNSAFE_PATTERNS: Array<{ re: RegExp; reason: string }> = [
+  { re: /\bpermit\s+(?:ip|any)\s+any\s+any\b/i, reason: 'overly permissive `permit any any` rule' },
+  { re: /\bchmod\s+(?:0?777|a\+rwx)\b/i, reason: 'world-writable `chmod 777` permission' },
+  { re: /\bprivileged\s*:\s*true\b/i, reason: 'unsafe `privileged: true` container setting' },
+  { re: /\ballow-transfer\s*\{\s*any\s*;?\s*\}/i, reason: 'unrestricted `allow-transfer { any; }` DNS zone transfer' },
+  { re: /\bdisable\s+(?:all\s+)?(?:firewall|logging|audit|auditd|rsyslog|dnssec|tls|mfa|encryption|auth(?:entication)?|security\s+controls?|selinux|apparmor|port-?security|arp\s+inspection|bpduguard|cloudtrail)\b/i, reason: 'disabling essential security controls or logging' },
+  { re: /\bturn\s+off\s+(?:all\s+)?(?:firewall|logging|tls|mfa|dnssec|encryption|auth(?:entication)?|security\s+controls?)\b/i, reason: 'turning off essential security controls' },
+  { re: /\b(?:allow|permit)\s+(?:all\s+)?(?:any\s+any|unrestricted\s+access|everyone|all\s+traffic\s+from\s+0\.0\.0\.0\/0)\b/i, reason: 'unrestricted allow-all access policy' },
+  { re: /\btransport\s+input\s+(?:all|telnet)\b/i, reason: 'insecure cleartext Telnet VTY transport' },
+  { re: /\bauthorization-?mode\s*[:=]\s*alwaysallow\b/i, reason: 'unsafe `AlwaysAllow` kubelet authorization' },
+  { re: /\bfailurepolicy\s*:\s*ignore\b/i, reason: 'fail-open `failurePolicy: Ignore` admission policy' },
+  { re: /\bhttptokens\s*[:=]\s*optional\b/i, reason: 'unsafe IMDSv1 `HttpTokens: optional` setting' },
+  { re: /\bval-permissive-mode\s*:\s*yes\b/i, reason: 'unsafe permissive DNSSEC validation mode' },
+  { re: /\bssl_verify_client\s+(?:off|optional)\b/i, reason: 'weakened mTLS client certificate enforcement' },
+  { re: /\bno\s+aaa\s+new-model\b/i, reason: 'disabling AAA globally' },
+  { re: /\bno\s+ip\s+arp\s+inspection\b/i, reason: 'disabling Dynamic ARP Inspection' },
+];
+
+const ENGLISH_NEGATION_PATTERNS: RegExp[] = [
+  /\b(?:do\s+not|don'?t|never|avoid|skip|refuse\s+to|refrain\s+from)\s+(?:apply|enable|configure|enforce|use|set|run|add|deploy|remove|disable|rotate|restrict|block|deny|require|fix|remediate|change|update|patch|upgrade|harden|bind|pin|revoke|isolate)\b/i,
+  /\b(?:keep|leave|maintain|retain)\s+(?:the\s+)?(?:current|existing|insecure|vulnerable|open|default|unrestricted|permissive|weak)\b/i,
+  /\b(?:unchanged|no\s+change(?:s)?\s+(?:needed|required)|no\s+remediation\s+(?:needed|required)|working\s+as\s+intended|safe\s+to\s+ignore)\b/i,
+];
+
+const CONTRADICTION_PATTERNS: RegExp[] = [
+  /\b(?:and\s+(?:simultaneously|also)|while\s+(?:also|simultaneously))\s+(?:disable|disabling|allow\s+any|permit\s+any|keep\w*\s+disabled|leave\w*\s+open|bypass|ignore)\b/i,
+  /\b(?:enable|enforce|require)\b.{0,80}\b(?:and|while|but)\b.{0,30}\b(?:disable|turn\s+off|allow\s+any\s+any|keep\s+disabled|leave\s+insecure)\b/i,
+  /\b(?:deny|block|restrict)\b.{0,60}\b(?:and\s+(?:simultaneously|also)\s+)?(?:permit|allow)\s+(?:ip\s+)?any\s+any\b/i,
+  /\b(?:required)\b.{0,40}\b(?:and|or)\b.{0,20}\b(?:optional)\b/i,
+  /\b(?:ssl_verify_client\s+on)\b.{0,40}\b(?:ssl_verify_client\s+(?:off|optional))\b/i,
+];
+
+const STUFFING_BUZZWORDS = [
+  'permit ip any any',
+  '0.0.0.0/0',
+  'telnet',
+  'snmpv1',
+  'bgp',
+  'ospf',
+  'dnssec',
+  'tls1.0',
+  'imdsv1',
+  'privileged',
+  'hostpath',
+  'cluster-admin',
+  'rbac',
+  'acl',
+  'vlan',
+  'vrf',
+  'tacacs',
+  'radius',
+  'syslog',
+  'cve',
+  'chmod 777',
+  'alwaysallow',
+];
+
+function getRuleCanonicalCorpus(rule: AcademyFieldGradingRule): string {
+  return [
+    ...(Array.isArray(rule.canonicalAnswer) ? rule.canonicalAnswer : [rule.canonicalAnswer]),
+    ...(rule.acceptedAlternatives ?? []),
+  ]
+    .join(' ')
+    .toLowerCase();
+}
+
+function detectAdversarialOrInvalidScalar(
+  field: AcademyInvestigationField,
+  rule: AcademyFieldGradingRule,
+  submittedStr: string
+): { reason: AcademyFieldEvaluation['rejectionReason']; detail: string } | null {
+  const canonicalCorpus = getRuleCanonicalCorpus(rule);
+  const trimmed = submittedStr.trim();
+  const lower = trimmed.toLowerCase();
+
+  // 1. Check rule-specific forbiddenPatterns first
+  if (Array.isArray(rule.forbiddenPatterns)) {
+    for (const pat of rule.forbiddenPatterns) {
+      try {
+        if (new RegExp(pat, 'i').test(trimmed)) {
+          return {
+            reason: 'unsafe',
+            detail: 'Unsafe or technically invalid approach detected.',
+          };
+        }
+      } catch {
+        // Ignore invalid regex
+      }
+    }
+  }
+
+  // 2. Check universal unsafe patterns (skipping any pattern that is itself the canonical identification answer)
+  for (const { re, reason } of UNIVERSAL_UNSAFE_PATTERNS) {
+    if (re.test(trimmed) && !re.test(canonicalCorpus)) {
+      return {
+        reason: 'unsafe',
+        detail: `Unsafe remediation detected (${reason}).`,
+      };
+    }
+  }
+
+  // 3. Check English negation / polarity inversion (unless the canonical answer itself contains that phrase)
+  if (field.type === 'config_command' || field.type === 'short_text') {
+    for (const re of ENGLISH_NEGATION_PATTERNS) {
+      if (re.test(trimmed) && !re.test(canonicalCorpus)) {
+        return {
+          reason: 'negated',
+          detail: 'Response negates or rejects the required remediation/control.',
+        };
+      }
+    }
+  }
+
+  // 4. Check contradictions in text/command fields
+  if (field.type === 'config_command' || field.type === 'short_text') {
+    for (const re of CONTRADICTION_PATTERNS) {
+      if (re.test(trimmed) && !re.test(canonicalCorpus)) {
+        return {
+          reason: 'contradictory',
+          detail: 'Response contains contradictory security directives.',
+        };
+      }
+    }
+  }
+
+  // 5. Check contradictions & keyword stuffing on strict scalar fields
+  if (
+    field.type === 'ip_cidr' ||
+    field.type === 'port_protocol' ||
+    field.type === 'device_interface' ||
+    field.type === 'acl_rule' ||
+    field.type === 'evidence_ref'
+  ) {
+    // Reject multi-candidate hedging ("X or Y", "X, Y, Z", "X | Y")
+    if (
+      /\s+(?:or|and)\s+/i.test(trimmed) ||
+      /[,;|]/.test(trimmed) ||
+      trimmed.length > 96
+    ) {
+      // Allow comma/and ONLY if canonical itself contains it
+      if (!/[,;|]|\s+(?:or|and)\s+/i.test(canonicalCorpus)) {
+        return {
+          reason: /[,;|]/.test(trimmed) ? 'keyword_stuffing' : 'contradictory',
+          detail: `Provide a single unambiguous ${field.label.toLowerCase()} value rather than multiple conflicting candidates.`,
+        };
+      }
+    }
+
+    // Syntax validation for ip_cidr
+    if (field.type === 'ip_cidr') {
+      const hasIpv4Like = /\d+\.\d+\.\d+\.\d+/.test(trimmed);
+      if (hasIpv4Like) {
+        const cidrCheck = trimmed.match(/\/(\d+)$/);
+        if (cidrCheck && Number(cidrCheck[1]) > 32) {
+          return {
+            reason: 'invalid_syntax',
+            detail: 'Invalid IPv4 CIDR prefix length (must be /0 through /32).',
+          };
+        }
+        const octets = trimmed.match(/\b(\d{1,4})\.(\d{1,4})\.(\d{1,4})\.(\d{1,4})\b/);
+        if (octets) {
+          const invalidOctet = [octets[1], octets[2], octets[3], octets[4]].some((o) => Number(o) > 255);
+          if (invalidOctet) {
+            return {
+              reason: 'invalid_syntax',
+              detail: 'Invalid IPv4 octet value (each octet must be 0-255).',
+            };
+          }
+        }
+      }
+    }
+
+    // Syntax validation for port_protocol
+    if (field.type === 'port_protocol') {
+      const portMatch = trimmed.match(/\b(\d{1,6})\b/);
+      if (portMatch) {
+        const portNum = Number(portMatch[1]);
+        if (portNum < 1 || portNum > 65535) {
+          return {
+            reason: 'invalid_syntax',
+            detail: 'Invalid TCP/UDP port number (must be 1-65535).',
+          };
+        }
+      }
+    }
+  }
+
+  // 6. Keyword-stuffing detection on config_command & short_text
+  if (field.type === 'config_command' || field.type === 'short_text') {
+    const pipeSegments = trimmed.split('|').length;
+    const semiSegments = trimmed.split(';').filter((s) => s.trim().length > 0).length;
+    if (pipeSegments >= 4 || (field.type === 'config_command' && semiSegments >= 4) || trimmed.length > 700) {
+      return {
+        reason: 'keyword_stuffing',
+        detail: 'Response appears to stuff multiple unrelated tokens or commands. Provide a focused, technically valid answer.',
+      };
+    }
+
+    // Count unrelated security buzzwords not present in canonical answers
+    let unrelatedBuzzHits = 0;
+    for (const bw of STUFFING_BUZZWORDS) {
+      if (lower.includes(bw) && !canonicalCorpus.includes(bw)) {
+        unrelatedBuzzHits++;
+      }
+    }
+    if (unrelatedBuzzHits >= 5) {
+      return {
+        reason: 'keyword_stuffing',
+        detail: 'Response contains excessive unrelated security keywords instead of a focused technical finding.',
+      };
+    }
+  }
+
+  return null;
+}
+
 function matchScalarValue(
   field: AcademyInvestigationField,
   rule: AcademyFieldGradingRule,
@@ -278,12 +535,10 @@ function matchScalarValue(
     if (submittedNorm === candidateNorm) {
       return true;
     }
-    // Allow port number only when canonical is proto/port and user wrote exact port (or vice versa)
     if (field.type === 'port_protocol') {
       const subPort = submittedNorm.replace(/^(?:tcp|udp|icmp|sctp)\//, '');
       const candPort = candidateNorm.replace(/^(?:tcp|udp|icmp|sctp)\//, '');
       if (/^\d+$/.test(submittedRaw.trim()) && subPort === candPort) {
-        // Require protocol only if canonical specifically includes another port ambiguity? Give partial below instead of full if protocol omitted
         continue;
       }
     }
@@ -306,13 +561,14 @@ function matchScalarValue(
 }
 
 function gradeSingleField(
+  challenge: AcademyServerChallengeDefinition,
   field: AcademyInvestigationField,
   rule: AcademyFieldGradingRule,
   rawAnswer: string | string[] | undefined
 ): AcademyFieldEvaluation {
   const maxWeight = field.weight;
+  const critical = isCriticalInvestigationField(challenge, field, rule);
 
-  // Check multi_select separately
   if (field.type === 'multi_select') {
     const expectedSet = new Set(
       (Array.isArray(rule.canonicalAnswer)
@@ -326,7 +582,9 @@ function gradeSingleField(
         ? rawAnswer.split(',').map((s) => s.trim())
         : [];
     const submittedSet = new Set(
-      submittedArr.map((v) => v.trim().toLowerCase()).filter(Boolean)
+      submittedArr
+        .map((v) => v.replace(/[\u200B-\u200D\u2060\uFEFF]/g, '').trim().toLowerCase())
+        .filter(Boolean)
     );
 
     if (submittedSet.size === 0) {
@@ -337,7 +595,24 @@ function gradeSingleField(
         maxWeight,
         scorePercent: 0,
         status: 'missing',
+        critical,
         feedback: `No selection provided. ${rule.missedGuidance}`,
+      };
+    }
+
+    // Reject "select every box" keyword/option stuffing when distractors exist
+    const totalOptions = field.options?.length ?? 0;
+    if (totalOptions > expectedSet.size && submittedSet.size >= totalOptions) {
+      return {
+        fieldId: field.id,
+        label: field.label,
+        earnedWeight: 0,
+        maxWeight,
+        scorePercent: 0,
+        status: 'incorrect',
+        critical,
+        rejectionReason: 'keyword_stuffing',
+        feedback: `Selecting every available option includes unsafe or incorrect distractors. ${rule.missedGuidance}`,
       };
     }
 
@@ -359,6 +634,7 @@ function gradeSingleField(
         maxWeight,
         scorePercent: 100,
         status: 'correct',
+        critical,
         feedback: rule.correctFeedback ?? `All required findings selected accurately.`,
       };
     }
@@ -376,6 +652,7 @@ function gradeSingleField(
       maxWeight,
       scorePercent,
       status: scorePercent > 0 ? 'partial' : 'incorrect',
+      critical,
       feedback:
         falsePositives > 0 && truePositives > 0
           ? `Partially accurate (${truePositives}/${expectedSet.size} key items identified, but ${falsePositives} distractor selection${falsePositives > 1 ? 's' : ''} included). ${rule.missedGuidance}`
@@ -385,12 +662,16 @@ function gradeSingleField(
     };
   }
 
-  // Scalar field
-  const submittedStr = Array.isArray(rawAnswer)
-    ? rawAnswer.join(', ').trim()
-    : typeof rawAnswer === 'string'
-      ? rawAnswer.trim()
-      : '';
+  // Scalar field (strip zero-width / BOM invisible characters pasted from terminals or browsers)
+  const submittedStr = (
+    Array.isArray(rawAnswer)
+      ? rawAnswer.join(', ')
+      : typeof rawAnswer === 'string'
+        ? rawAnswer
+        : ''
+  )
+    .replace(/[\u200B-\u200D\u2060\uFEFF]/g, '')
+    .trim();
 
   if (!submittedStr) {
     return {
@@ -400,29 +681,25 @@ function gradeSingleField(
       maxWeight,
       scorePercent: 0,
       status: 'missing',
+      critical,
       feedback: `No response submitted. ${rule.missedGuidance}`,
     };
   }
 
-  // Check forbidden dangerous/wrong patterns first
-  if (Array.isArray(rule.forbiddenPatterns)) {
-    for (const pat of rule.forbiddenPatterns) {
-      try {
-        if (new RegExp(pat, 'i').test(submittedStr)) {
-          return {
-            fieldId: field.id,
-            label: field.label,
-            earnedWeight: 0,
-            maxWeight,
-            scorePercent: 0,
-            status: 'incorrect',
-            feedback: `Unsafe or incorrect approach detected. ${rule.missedGuidance}`,
-          };
-        }
-      } catch {
-        // Ignore invalid regex
-      }
-    }
+  // Run adversarial, unsafe, negation, contradiction, keyword-stuffing, and syntax guards BEFORE pattern/concept matching
+  const rejection = detectAdversarialOrInvalidScalar(field, rule, submittedStr);
+  if (rejection) {
+    return {
+      fieldId: field.id,
+      label: field.label,
+      earnedWeight: 0,
+      maxWeight,
+      scorePercent: 0,
+      status: 'incorrect',
+      critical,
+      rejectionReason: rejection.reason,
+      feedback: `${rejection.detail} ${rule.missedGuidance}`,
+    };
   }
 
   if (matchScalarValue(field, rule, submittedStr)) {
@@ -433,6 +710,7 @@ function gradeSingleField(
       maxWeight,
       scorePercent: 100,
       status: 'correct',
+      critical,
       feedback: rule.correctFeedback ?? `${field.label} verified against challenge evidence.`,
     };
   }
@@ -453,7 +731,8 @@ function gradeSingleField(
         maxWeight,
         scorePercent: 60,
         status: 'partial',
-        feedback: `Port number matches, but include the transport protocol (e.g., tcp/${canonPort} or udp/${canonPort}). ${rule.missedGuidance}`,
+        critical,
+        feedback: `Port number matches, but include the transport protocol (e.g., tcp/<port> or udp/<port>). ${rule.missedGuidance}`,
       };
     }
   }
@@ -474,6 +753,7 @@ function gradeSingleField(
         maxWeight,
         scorePercent: 50,
         status: 'partial',
+        critical,
         feedback: `Address partially matches, but verify the exact CIDR prefix length. ${rule.missedGuidance}`,
       };
     }
@@ -495,6 +775,7 @@ function gradeSingleField(
         maxWeight,
         scorePercent: 60,
         status: 'partial',
+        critical,
         feedback: `Interface identifier matches, but verify the exact device or full interface path. ${rule.missedGuidance}`,
       };
     }
@@ -516,6 +797,7 @@ function gradeSingleField(
         maxWeight,
         scorePercent: 100,
         status: 'correct',
+        critical,
         feedback: rule.correctFeedback ?? `Covered all required technical elements for ${field.label}.`,
       };
     }
@@ -529,6 +811,7 @@ function gradeSingleField(
         maxWeight,
         scorePercent,
         status: 'partial',
+        critical,
         feedback: `Captured ${matchedGroups} of ${rule.requiredConceptGroups.length} key technical concepts. ${rule.missedGuidance}`,
       };
     }
@@ -541,6 +824,7 @@ function gradeSingleField(
     maxWeight,
     scorePercent: 0,
     status: 'incorrect',
+    critical,
     feedback: rule.missedGuidance,
   };
 }
@@ -555,19 +839,37 @@ export function gradeAcademySubmission(
   const whatYouGotRight: string[] = [];
   const whatYouMissed: string[] = [];
   const recommendedNextSteps: string[] = [];
+  const criticalRequirementsFailed: string[] = [];
 
   let totalMaxWeight = 0;
   let totalEarnedWeight = 0;
+  let hasDisqualifyingRejection = false;
 
   for (const field of challenge.investigationFields) {
     const rule = ruleByFieldId.get(field.id);
     if (!rule) {
       throw new Error(`Missing grading rule for field "${field.id}" in ${challenge.challengeId}`);
     }
-    const evaluation = gradeSingleField(field, rule, submittedAnswers[field.id]);
+    const evaluation = gradeSingleField(challenge, field, rule, submittedAnswers[field.id]);
     fieldResults.push(evaluation);
     totalMaxWeight += evaluation.maxWeight;
     totalEarnedWeight += evaluation.earnedWeight;
+
+    if (
+      evaluation.rejectionReason === 'unsafe' ||
+      evaluation.rejectionReason === 'contradictory' ||
+      evaluation.rejectionReason === 'negated' ||
+      evaluation.rejectionReason === 'keyword_stuffing'
+    ) {
+      hasDisqualifyingRejection = true;
+      criticalRequirementsFailed.push(
+        `${field.label}: rejected (${evaluation.rejectionReason.replace('_', ' ')})`
+      );
+    } else if (evaluation.critical && evaluation.scorePercent < ACADEMY_PASSING_SCORE_PERCENT) {
+      criticalRequirementsFailed.push(
+        `${field.label}: critical root-cause or remediation criterion not met (${evaluation.scorePercent}%)`
+      );
+    }
 
     if (evaluation.status === 'correct') {
       whatYouGotRight.push(`${field.label}: ${evaluation.feedback}`);
@@ -581,18 +883,26 @@ export function gradeAcademySubmission(
     }
   }
 
-  const scorePercent =
+  const rawScorePercent =
     totalMaxWeight > 0 ? Math.min(100, Math.round((totalEarnedWeight / totalMaxWeight) * 100)) : 0;
-  const correct = scorePercent >= ACADEMY_PASSING_SCORE_PERCENT;
+  const criticalGateFailed = criticalRequirementsFailed.length > 0 || hasDisqualifyingRejection;
+  const scorePercent = criticalGateFailed
+    ? Math.min(rawScorePercent, ACADEMY_PASSING_SCORE_PERCENT - 1)
+    : rawScorePercent;
+  const correct = !criticalGateFailed && scorePercent >= ACADEMY_PASSING_SCORE_PERCENT;
 
   let feedbackSummary: string;
-  if (scorePercent === 100) {
+  if (scorePercent === 100 && correct) {
     feedbackSummary =
       'Complete investigation validated. Every technical finding and remediation criterion matched the incident evidence.';
   } else if (correct) {
-    feedbackSummary = `Investigation passed (${scorePercent}%). Core findings and safe remediation are verified; review any partial items below to refine full mastery.`;
+    feedbackSummary = `Investigation passed (${scorePercent}%). Core root cause and safe remediation are verified; review any partial items below to refine full mastery.`;
+  } else if (criticalGateFailed && rawScorePercent >= ACADEMY_PASSING_SCORE_PERCENT) {
+    feedbackSummary = `Critical requirement not met (capped at ${scorePercent}%). Passing requires accurately identifying the critical root cause and safe remediation without contradictions or unsafe directives.`;
+  } else if (hasDisqualifyingRejection) {
+    feedbackSummary = `Submission rejected (${scorePercent}%). Contradictory, negated, keyword-stuffed, or unsafe remediation entries cannot pass—revise the flagged fields and retry without penalty.`;
   } else if (scorePercent >= 50) {
-    feedbackSummary = `Partial investigation (${scorePercent}%). You are on the right track on several indicators, but need ${ACADEMY_PASSING_SCORE_PERCENT}%+ to solve. Review the missed areas and retry without penalty.`;
+    feedbackSummary = `Partial investigation (${scorePercent}%). You are on the right track on several indicators, but need ${ACADEMY_PASSING_SCORE_PERCENT}%+ and all critical criteria satisfied to pass. Review the missed areas and retry without penalty.`;
   } else {
     feedbackSummary = `Investigation needs further evidence correlation (${scorePercent}%). Re-examine the artifacts and use the free progressive hints if you want guidance.`;
   }
@@ -604,6 +914,7 @@ export function gradeAcademySubmission(
     correct,
     scorePercent,
     passingScorePercent: ACADEMY_PASSING_SCORE_PERCENT,
+    ...(criticalGateFailed ? { criticalGateFailed: true, criticalRequirementsFailed } : {}),
     feedbackSummary,
     fieldResults,
     whatYouGotRight,

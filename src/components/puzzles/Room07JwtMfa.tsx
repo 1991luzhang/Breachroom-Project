@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AlertTriangle, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
@@ -95,6 +95,10 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const revokedIdsRef = useRef(revokedIds);
+  const mistakesRef = useRef(mistakes);
+  const submittingRef = useRef(false);
+
   const activeSession = SESSIONS.find((s) => s.id === activeId) ?? SESSIONS[0];
   const [rawHeader, rawPayload, rawSig] = activeSession.token.split('.');
   const isDecoded = decodedIds.includes(activeSession.id);
@@ -102,7 +106,11 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
   const toggleRevoke = (id: string) => {
     soundFX.click();
     setErrorMsg(null);
-    setRevokedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+    const next = revokedIdsRef.current.includes(id)
+      ? revokedIdsRef.current.filter((item) => item !== id)
+      : [...revokedIdsRef.current, id];
+    revokedIdsRef.current = next;
+    setRevokedIds(next);
   };
 
   const handleDecode = (id: string) => {
@@ -113,14 +121,59 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
   };
 
   const handleLockdown = async () => {
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
+    const latestRevoked = revokedIdsRef.current;
+    const solution = {
+      revokedIds: latestRevoked,
+      jwtPolicy,
+      validateClaims,
+      mfaPolicy,
+      rotateCredentials,
+    };
+
+    if (onVerifySolution) {
+      submittingRef.current = true;
+      setSubmitting(true);
+      try {
+        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+        if (!res.ok) {
+          soundFX.error();
+          if (res.penaltyApplied) {
+            const nextMistakes =
+              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+            mistakesRef.current = nextMistakes;
+            setMistakes(nextMistakes);
+          }
+          setErrorMsg(res.error || 'Server verification failed.');
+          return;
+        }
+        onCaptureSolution?.(solution);
+        soundFX.unlock();
+        onSolve({ mistakes: mistakesRef.current });
+      } finally {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
+      return;
+    }
+
+    if (latestRevoked.length === 0) {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg('No active sessions have been revoked yet. Revoke the forged "alg: none" admin session (sess-2) and the push-bombed session (sess-3).');
+      return;
+    }
+
     const expectedRevoked = SESSIONS.filter((s) => s.isMalicious).map((s) => s.id);
     const revocationsMatch =
-      revokedIds.length === expectedRevoked.length && expectedRevoked.every((id) => revokedIds.includes(id));
+      latestRevoked.length === expectedRevoked.length && expectedRevoked.every((id) => latestRevoked.includes(id));
 
     if (!revocationsMatch) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Revoke ONLY the forged "alg: none" admin session (sess-2) and the push-bombed session (sess-3).');
       return;
@@ -128,7 +181,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
 
     if (jwtPolicy === 'honor_header') {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Trusting the token header "alg" permits alg:none and algorithm-confusion attacks. Pin an explicit allowlist (RS256/ES256 JWKS or HS256).');
       return;
@@ -136,7 +190,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
 
     if (!validateClaims) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Enable strict claim validation (iss, aud, exp, jti) alongside signature verification.');
       return;
@@ -144,7 +199,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
 
     if (mfaPolicy !== 'fido2_webauthn') {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
         mfaPolicy === 'number_match'
@@ -156,35 +212,16 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
 
     if (!rotateCredentials) {
       soundFX.error();
-      setMistakes((c) => c + 1);
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg('Revoking access tokens alone is insufficient: also invalidate refresh tokens and rotate credentials for compromised accounts.');
       return;
     }
 
-    const payload: PuzzleSolvePayload = { mistakes };
-    const solution = { revokedIds, jwtPolicy, validateClaims, mfaPolicy, rotateCredentials };
-    if (onVerifySolution) {
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(
-          solution,
-          payload
-        );
-        if (!res.ok) {
-          soundFX.error();
-          setMistakes((c) => c + 1);
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
-        }
-      } finally {
-        setSubmitting(false);
-      }
-    }
-
     onCaptureSolution?.(solution);
     soundFX.unlock();
-    onSolve(payload);
+    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (
