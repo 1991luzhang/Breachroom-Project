@@ -15,6 +15,7 @@ import {
   unsealScenarioRecord,
   verifyCompletionProof,
 } from '../server/sealedScenario';
+import { StructuredLogger } from '../server/logger';
 import { LocalAtomicStore, type SavedScenarioRecord } from '../server/store';
 import { OperationType } from '../src/utils/firebase';
 import {
@@ -698,5 +699,169 @@ describe('Firestore Sync Client Utilities & Spark Quota Efficiency', () => {
     expect(extractFirestoreErrorCode(quotaErr)).toBe('resource-exhausted');
 
     expect(MAX_DELETED_TOMBSTONE_IDS).toBe(250);
+  });
+});
+
+describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Logging', () => {
+  it('enforces auth/ownership on GET /library/:id/sync, makes 0 sessions/writes/AI calls, protects rubrics/solutions, and handles malformed legacy records without 500', async () => {
+    const dir = createTempDir();
+    const scenario = makeScenarioData(2);
+    const generateSpy = vi.fn(async () => scenario);
+    const evaluateSpy = vi.fn(async () => ({
+      resultStatus: 'partially_correct' as const,
+      correct: false,
+      scorePercent: 50,
+      feedback: 'Good start.',
+      whatYouGotRight: ['Spotted indicator.'],
+      whatYouMissed: ['Need remediation.'],
+      keyPointsCovered: ['Indicator'],
+      keyPointsMissed: ['Remediation'],
+      recommendedNextSteps: ['Add containment'],
+      tokensUsed: 100,
+    }));
+
+    const config = loadServerConfig({
+      dataDir: dir,
+      geminiApiKey: 'sync-test-secret',
+      fallbackChallengePoolEnabled: false,
+      quotaFreeDaily: 10,
+      quotaFreeMonthly: 50,
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      tokenVerifier: createTokenVerifier(),
+      gemini: {
+        generateScenario: generateSpy,
+        evaluateSubmission: evaluateSpy,
+      },
+      enableFrontendMiddleware: false,
+    });
+
+    const genRes = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer token-alice')
+      .send({ difficulty: 'Medium' });
+    expect(genRes.status).toBe(200);
+    const { challengeId, sessionId } = genRes.body as { challengeId: string; sessionId: string };
+
+    // Reveal 1 hint so hintsRevealed=1 while hints 2 & 3 stay hidden
+    const hintRes = await request(app)
+      .post(`/api/dynamic-challenges/${sessionId}/hints`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({});
+    expect(hintRes.status).toBe(200);
+
+    // Corrupt draftState & attempts subtly on disk to mimic legacy/partial persisted data
+    const savedEntriesPath = path.join(dir, 'user-saved-challenges.json');
+    const savedEntries = JSON.parse(fs.readFileSync(savedEntriesPath, 'utf-8')) as Array<Record<string, unknown>>;
+    savedEntries[0].draftState = { answerFormat: 'freeform', notes: 'Legacy draft without answer/bookmarks' };
+    fs.writeFileSync(savedEntriesPath, JSON.stringify(savedEntries, null, 2), 'utf-8');
+
+    const attemptsPath = path.join(dir, 'dynamic-attempts.json');
+    if (fs.existsSync(attemptsPath)) {
+      const atts = JSON.parse(fs.readFileSync(attemptsPath, 'utf-8')) as Array<Record<string, unknown>>;
+      for (const a of atts) delete a.createdAt;
+      fs.writeFileSync(attemptsPath, JSON.stringify(atts, null, 2), 'utf-8');
+    }
+
+    // Auth & ownership guards
+    const guestSync = await request(app).get(`/api/dynamic-challenges/library/${challengeId}/sync`);
+    expect(guestSync.status).toBe(401);
+
+    const bobSync = await request(app)
+      .get(`/api/dynamic-challenges/library/${challengeId}/sync`)
+      .set('Authorization', 'Bearer token-bob');
+    expect(bobSync.status).toBe(403);
+
+    const missingSync = await request(app)
+      .get('/api/dynamic-challenges/library/99999999-9999-4999-8999-999999999999/sync')
+      .set('Authorization', 'Bearer token-alice');
+    expect(missingSync.status).toBe(404);
+
+    // Spy on mutating session methods and AI calls to verify /sync is strictly read-only
+    const createSessionSpy = vi.spyOn(store, 'createDynamicSession');
+    const linkSessionSpy = vi.spyOn(store, 'recordSavedChallengeSessionLink');
+    generateSpy.mockClear();
+    evaluateSpy.mockClear();
+
+    const libRes = await request(app)
+      .get('/api/dynamic-challenges/library')
+      .set('Authorization', 'Bearer token-alice');
+    expect(libRes.status).toBe(200);
+    expect(libRes.body.items).toHaveLength(1);
+
+    const syncRes = await request(app)
+      .get(`/api/dynamic-challenges/library/${challengeId}/sync`)
+      .set('Authorization', 'Bearer token-alice');
+    expect(syncRes.status).toBe(200);
+    expect(createSessionSpy).not.toHaveBeenCalled();
+    expect(linkSessionSpy).not.toHaveBeenCalled();
+    expect(generateSpy).not.toHaveBeenCalled();
+    expect(evaluateSpy).not.toHaveBeenCalled();
+
+    // Unrevealed solutions, private rubrics, and hints 2-3 must remain strictly protected
+    expect(syncRes.body.challenge.expectedAnswer).toBeUndefined();
+    expect(syncRes.body.challenge.evaluationCriteria).toBeUndefined();
+    expect(syncRes.body.challenge.rubric).toBeUndefined();
+    expect(syncRes.body.challenge.explanation).toBeUndefined();
+    expect(syncRes.body.challenge.revealedHints).toEqual(['HINT_ONE_SECRET']);
+    expect(syncRes.body.solutionBreakdown).toBeNull();
+    expect(syncRes.body.completionProof).toBeUndefined();
+    expect(syncRes.body.challenge.sealedScenario).toMatch(/^brs1\./);
+  });
+
+  it('logs structured diagnostic context with requestId and redacted tokens on HTTP 500 and returns sanitized error JSON', async () => {
+    const dir = createTempDir();
+    const config = loadServerConfig({
+      dataDir: dir,
+      geminiApiKey: 'super-secret-gemini-key-999',
+    });
+    const store = new LocalAtomicStore(config);
+    const logger = new StructuredLogger(true);
+    const errorLogs: Array<Record<string, unknown>> = [];
+    vi.spyOn(logger, 'error').mockImplementation((event, fields) => {
+      errorLogs.push({ event, ...(fields ?? {}) });
+    });
+
+    const { app } = await createApp({
+      config,
+      store,
+      logger,
+      tokenVerifier: createTokenVerifier(),
+      gemini: {
+        generateScenario: async () => makeScenarioData(0),
+        evaluateSubmission: async () => ({
+          correct: false,
+          scorePercent: 0,
+          feedback: 'nope',
+          keyPointsCovered: [],
+          keyPointsMissed: [],
+          tokensUsed: 1,
+        }),
+      },
+      enableFrontendMiddleware: false,
+    });
+
+    vi.spyOn(store, 'listUserSavedChallenges').mockRejectedValueOnce(
+      new Error('Simulated disk read failure with key AIzaSyFakeSecretToken1234567890')
+    );
+
+    const res = await request(app)
+      .get('/api/dynamic-challenges/library')
+      .set('Authorization', 'Bearer token-alice')
+      .set('X-Request-Id', 'req-diag-500-test');
+
+    expect(res.status).toBe(500);
+    expect(res.headers['x-request-id']).toBe('req-diag-500-test');
+    expect(res.body).toEqual({ error: 'Internal server error.' });
+
+    const libErrLog = errorLogs.find((l) => l.event === 'dynamic_library_list_error');
+    expect(libErrLog).toBeDefined();
+    expect(libErrLog?.requestId).toBe('req-diag-500-test');
+    expect(libErrLog?.databaseMode).toBe('local-atomic');
+    expect(String(libErrLog?.message)).toContain('[REDACTED]');
+    expect(String(libErrLog?.message)).not.toContain('AIzaSyFakeSecretToken');
   });
 });

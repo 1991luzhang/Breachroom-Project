@@ -406,6 +406,7 @@ export class GenerateChallengeError extends Error {
 export class DynamicChallengeApiError extends Error {
   public readonly status: number;
   public readonly errorCode?: string;
+  public readonly requestId?: string;
   public readonly attemptConsumed?: boolean;
   public readonly answerPreserved?: boolean;
 
@@ -414,6 +415,7 @@ export class DynamicChallengeApiError extends Error {
     options: {
       status: number;
       errorCode?: string;
+      requestId?: string;
       attemptConsumed?: boolean;
       answerPreserved?: boolean;
     }
@@ -422,6 +424,7 @@ export class DynamicChallengeApiError extends Error {
     this.name = 'DynamicChallengeApiError';
     this.status = options.status;
     this.errorCode = options.errorCode;
+    this.requestId = options.requestId;
     this.attemptConsumed = options.attemptConsumed;
     this.answerPreserved = options.answerPreserved;
   }
@@ -795,11 +798,19 @@ export async function fetchChallengeLibrary(
   });
   const data = (await response.json().catch(() => ({}))) as SavedChallengeLibraryResponse & {
     error?: string;
+    requestId?: string;
   };
   if (!response.ok) {
+    const headerRequestId = response.headers?.get?.('x-request-id') ?? undefined;
     throw new DynamicChallengeApiError(
       data.error || `Unable to load saved challenges (${response.status}).`,
-      { status: response.status }
+      {
+        status: response.status,
+        requestId:
+          typeof data.requestId === 'string' && data.requestId
+            ? data.requestId
+            : headerRequestId,
+      }
     );
   }
   const items = Array.isArray(data.items) ? data.items : [];
@@ -847,11 +858,19 @@ export async function fetchMissingScenarioSeals(
     sealedById?: Record<string, string>;
     completionProofsById?: Record<string, string>;
     error?: string;
+    requestId?: string;
   };
   if (!response.ok) {
+    const headerRequestId = response.headers?.get?.('x-request-id') ?? undefined;
     throw new DynamicChallengeApiError(
       data.error || `Unable to seal saved challenges (${response.status}).`,
-      { status: response.status }
+      {
+        status: response.status,
+        requestId:
+          typeof data.requestId === 'string' && data.requestId
+            ? data.requestId
+            : headerRequestId,
+      }
     );
   }
   return {
@@ -860,6 +879,57 @@ export async function fetchMissingScenarioSeals(
       data.completionProofsById && typeof data.completionProofsById === 'object'
         ? data.completionProofsById
         : {},
+  };
+}
+
+/**
+ * Authenticated, strictly read-only challenge state retrieval for cloud sync reconciliation.
+ * Never creates sessions, consumes Gemini quotas, creates attempts, or modifies progress.
+ */
+export async function syncSavedChallengeFromServer(
+  challengeId: string,
+  idToken: string,
+  signal?: AbortSignal
+): Promise<ReviewChallengeResponse> {
+  const response = await fetch(
+    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/sync`,
+    {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal,
+    }
+  );
+  const data = (await response.json().catch(() => ({}))) as ReviewChallengeResponse & {
+    error?: string;
+    code?: string;
+    requestId?: string;
+  };
+  if (!response.ok) {
+    const headerRequestId = response.headers?.get?.('x-request-id') ?? undefined;
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to synchronize saved challenge (${response.status}).`,
+      {
+        status: response.status,
+        errorCode: data.code,
+        requestId:
+          typeof data.requestId === 'string' && data.requestId
+            ? data.requestId
+            : headerRequestId,
+      }
+    );
+  }
+  return {
+    ...data,
+    challenge: normalizeChallengePublic(data.challenge),
+    latestEvaluation: data.latestEvaluation
+      ? normalizeEvaluationResponse(data.latestEvaluation)
+      : null,
+    solutionBreakdown: normalizeSolutionBreakdown(data.solutionBreakdown),
+    attemptHistory: Array.isArray(data.attemptHistory)
+      ? data.attemptHistory.map((item) => ({
+          ...item,
+          evaluation: normalizeEvaluationResponse(item.evaluation),
+        }))
+      : [],
   };
 }
 

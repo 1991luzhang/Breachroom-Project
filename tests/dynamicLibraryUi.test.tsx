@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
+import * as firestoreSync from '../src/utils/firestoreSync';
 
 const authState = {
   user: {
@@ -466,5 +467,157 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
 
     fireEvent.click(screen.getByRole('button', { name: /Sign In for Durable Library/i }));
     expect(onRequestSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it('never displays Cloud Synced when backend /library returns HTTP 500, reconciles via read-only /sync, and recovers once on Retry Sync', async () => {
+    const saveFirestoreSpy = vi
+      .spyOn(firestoreSync, 'saveChallengeToFirestore')
+      .mockResolvedValue(undefined);
+
+    const loadFirestoreSpy = vi
+      .spyOn(firestoreSync, 'loadAllSavedChallengesWithTombstonesFromFirestore')
+      .mockResolvedValue({
+        summaries: [SAMPLE_COMPLETED_SUMMARY],
+        deletedIds: [],
+        rawDocsById: {
+          [SAMPLE_COMPLETED_SUMMARY.challengeId]: {
+            ...SAMPLE_COMPLETED_SUMMARY,
+            sealedScenario: 'brs1.mock.tag.cipher',
+            completionProof: 'proof-ok',
+          },
+        },
+        hasSealedById: { [SAMPLE_COMPLETED_SUMMARY.challengeId]: true },
+        hasCompletionProofById: { [SAMPLE_COMPLETED_SUMMARY.challengeId]: true },
+      });
+
+    let failLibrary = true;
+    let libraryGetCount = 0;
+    const calledUrls: string[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      calledUrls.push(`${method} ${url}`);
+
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            tier: 'free',
+            status: 'active',
+            dailyUsed: 1,
+            dailyLimit: 5,
+            monthlyUsed: 1,
+            monthlyLimit: 30,
+            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+            currentPeriodEnd: null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/dynamic-challenges/stats')) {
+        return new Response(
+          JSON.stringify({
+            challengesAttempted: 1,
+            challengesSolved: 1,
+            totalPoints: 950,
+            averageScorePercent: 95,
+          }),
+          { status: 200 }
+        );
+      }
+      if (
+        url.includes(`/api/dynamic-challenges/library/${SAMPLE_UNFINISHED_SUMMARY.challengeId}/sync`) &&
+        method === 'GET'
+      ) {
+        return new Response(
+          JSON.stringify({
+            challenge: {
+              sessionId: `sync-${SAMPLE_UNFINISHED_SUMMARY.challengeId}`,
+              challengeId: SAMPLE_UNFINISHED_SUMMARY.challengeId,
+              incidentId: SAMPLE_UNFINISHED_SUMMARY.incidentId,
+              title: SAMPLE_UNFINISHED_SUMMARY.title,
+              domain: SAMPLE_UNFINISHED_SUMMARY.domain,
+              difficulty: SAMPLE_UNFINISHED_SUMMARY.difficulty,
+              severity: SAMPLE_UNFINISHED_SUMMARY.severity,
+              briefing: 'Edge BGP peer leaked internal prefixes.',
+              objective: 'Identify the missing route-map filter.',
+              evidence: [],
+              hintsTotal: 3,
+              hintsRevealed: 1,
+              revealedHints: ['Inspect outbound route-map.'],
+              hintPenaltyPerHint: 75,
+              expiresAt: SAMPLE_UNFINISHED_SUMMARY.generatedAt,
+              maxScore: 1750,
+              attemptsUsed: 1,
+              maxAttempts: 3,
+              attemptsRemaining: 2,
+              savedToLibrary: true,
+            },
+            entry: SAMPLE_UNFINISHED_SUMMARY,
+            draftState: null,
+            latestEvaluation: null,
+            lastSubmittedAnswer: null,
+            attemptHistory: [],
+            solutionBreakdown: null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.startsWith('/api/dynamic-challenges/library') && method === 'GET') {
+        libraryGetCount += 1;
+        if (failLibrary) {
+          return new Response(
+            JSON.stringify({ error: 'Internal server error.', requestId: 'req-ui-500-1' }),
+            { status: 500 }
+          );
+        }
+        return new Response(
+          JSON.stringify(makeLibraryResponse([SAMPLE_UNFINISHED_SUMMARY, SAMPLE_COMPLETED_SUMMARY])),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    render(
+      <DynamicChallengeWorkspace
+        muted={true}
+        onToggleMute={vi.fn()}
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    // Must display Sync Failed (NOT Cloud Synced) even though Firestore returned a document
+    expect(await screen.findByText('Sync Failed')).toBeInTheDocument();
+    expect(screen.queryByText(/Cloud Synced/i)).not.toBeInTheDocument();
+
+    // Switch to Library tab -> preserves Firestore challenge and displays error + Retry Sync
+    fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));
+    expect(
+      await screen.findByText('Weak TACACS+ Fallback to Local None Authentication')
+    ).toBeInTheDocument();
+    expect(screen.getByText('Cloud sync failed')).toBeInTheDocument();
+    expect(screen.getByText(/Internal server error\. \(Ref: req-ui-500-1\)/)).toBeInTheDocument();
+    const retrySyncBtn = screen.getByRole('button', { name: /Retry Sync/i });
+
+    // Recover backend and click Retry Sync -> triggers ONE refresh and uses read-only /sync (never /resume)
+    failLibrary = false;
+    const beforeRetryCount = libraryGetCount;
+    fireEvent.click(retrySyncBtn);
+
+    expect(await screen.findByText('Cloud synced')).toBeInTheDocument();
+    expect(screen.queryByText('Sync Failed')).not.toBeInTheDocument();
+    expect(libraryGetCount).toBe(beforeRetryCount + 1);
+    expect(
+      calledUrls.some(
+        (u) => u === `GET /api/dynamic-challenges/library/${SAMPLE_UNFINISHED_SUMMARY.challengeId}/sync`
+      )
+    ).toBe(true);
+    expect(calledUrls.some((u) => u.includes('/resume'))).toBe(false);
+    expect(saveFirestoreSpy).toHaveBeenCalledTimes(1);
+    expect(loadFirestoreSpy).toHaveBeenCalled();
   });
 });

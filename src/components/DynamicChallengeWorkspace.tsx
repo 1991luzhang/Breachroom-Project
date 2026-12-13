@@ -86,6 +86,7 @@ import {
   reviewSavedChallenge,
   saveChallengeDraftToServer,
   submitDynamicChallengeAnswer,
+  syncSavedChallengeFromServer,
   toggleSavedChallengeFavorite,
 } from '../utils/dynamicChallenges';
 import { getFirebaseRuntimeIdentity } from '../utils/firebase';
@@ -566,10 +567,16 @@ export function DynamicChallengeWorkspace({
       ) {
         return;
       }
-      const message =
+      const rawMessage =
         err instanceof Error && err.message
           ? err.message
           : 'Cloud synchronization failed. Your local work is preserved—click Retry Sync to try again.';
+      const requestId =
+        err instanceof DynamicChallengeApiError && err.requestId ? err.requestId : undefined;
+      const message =
+        requestId && !rawMessage.includes(requestId)
+          ? `${rawMessage} (Ref: ${requestId})`
+          : rawMessage;
       setCloudSyncStatus('error');
       setCloudSyncError(message);
       if (retryOp) {
@@ -671,6 +678,7 @@ export function DynamicChallengeWorkspace({
       }
       setLibraryLoading(true);
       setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
       try {
         const token = await getFreshToken();
         if (
@@ -699,20 +707,14 @@ export function DynamicChallengeWorkspace({
         }
 
         const backendData = backendResult.status === 'fulfilled' ? backendResult.value : null;
+        const backendErr = backendResult.status === 'rejected' ? backendResult.reason : null;
         const firestoreLoaded =
           firestoreResult.status === 'fulfilled' ? firestoreResult.value : null;
         const firestoreErr =
           firestoreResult.status === 'rejected' ? firestoreResult.reason : null;
 
         if (firestoreErr) {
-          recordCloudSyncFailure(
-            firestoreErr,
-            async () => {
-              await refreshLibrary();
-            },
-            epoch,
-            scopeAtStart
-          );
+          recordCloudSyncFailure(firestoreErr, undefined, epoch, scopeAtStart);
         }
 
         // Case 1: Active Firestore connection returned authoritative state
@@ -775,6 +777,10 @@ export function DynamicChallengeWorkspace({
           }
 
           let syncHadPartialError = false;
+          if (backendErr) {
+            syncHadPartialError = true;
+            recordCloudSyncFailure(backendErr, undefined, epoch, scopeAtStart);
+          }
 
           // Backfill missing sealedScenario / completionProof on Firestore docs that exist in current container
           if (user && backendData) {
@@ -792,8 +798,18 @@ export function DynamicChallengeWorkspace({
 
             if (missingSealIds.length > 0) {
               try {
-                const sealed = await fetchMissingScenarioSeals(missingSealIds, token);
-                if (authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtStart) return;
+                const sealed = await fetchMissingScenarioSeals(
+                  missingSealIds,
+                  token,
+                  controller.signal
+                );
+                if (
+                  controller.signal.aborted ||
+                  authEpochRef.current !== epoch ||
+                  uidScopeRef.current !== scopeAtStart
+                ) {
+                  return;
+                }
                 const backfillEntries = missingSealIds
                   .map((id) => ({
                     challengeId: id,
@@ -828,19 +844,12 @@ export function DynamicChallengeWorkspace({
                 }
               } catch (backfillErr) {
                 syncHadPartialError = true;
-                recordCloudSyncFailure(
-                  backfillErr,
-                  async () => {
-                    await refreshLibrary();
-                  },
-                  epoch,
-                  scopeAtStart
-                );
+                recordCloudSyncFailure(backfillErr, undefined, epoch, scopeAtStart);
               }
             }
           }
 
-          // Reconcile server-only or newer backend items into Cloud Firestore cleanly without duplicates
+          // Reconcile server-only or newer backend items into Cloud Firestore via strictly read-only /sync
           if (user && reconcileToFirestoreIds.length > 0) {
             for (const target of reconcileToFirestoreIds.slice(0, 15)) {
               if (
@@ -851,44 +860,38 @@ export function DynamicChallengeWorkspace({
                 return;
               }
               try {
-                if (target.isCompleted) {
-                  const rev = await reviewSavedChallenge(target.id, token);
-                  await saveChallengeToFirestore(user, {
-                    challenge: rev.challenge,
-                    summary: rev.entry,
-                    draftState: rev.draftState,
-                    latestEvaluation: rev.latestEvaluation,
-                    lastSubmittedAnswer: rev.lastSubmittedAnswer,
-                    solutionBreakdown: rev.solutionBreakdown,
-                    attemptHistory: rev.attemptHistory,
-                    completionProof: rev.completionProof ?? null,
-                  });
-                } else {
-                  const res = await resumeSavedChallenge(target.id, token);
-                  await saveChallengeToFirestore(user, {
-                    challenge: res.challenge,
-                    summary: res.entry,
-                    draftState: res.draftState,
-                    latestEvaluation: res.latestEvaluation,
-                    lastSubmittedAnswer: res.lastSubmittedAnswer,
-                    attemptHistory: res.attemptHistory,
-                  });
+                const syncRes = await syncSavedChallengeFromServer(
+                  target.id,
+                  token,
+                  controller.signal
+                );
+                if (
+                  controller.signal.aborted ||
+                  authEpochRef.current !== epoch ||
+                  uidScopeRef.current !== scopeAtStart
+                ) {
+                  return;
                 }
+                await saveChallengeToFirestore(user, {
+                  challenge: syncRes.challenge,
+                  summary: syncRes.entry,
+                  draftState: syncRes.draftState,
+                  latestEvaluation: syncRes.latestEvaluation,
+                  lastSubmittedAnswer: syncRes.lastSubmittedAnswer,
+                  solutionBreakdown: target.isCompleted ? syncRes.solutionBreakdown : null,
+                  attemptHistory: syncRes.attemptHistory,
+                  completionProof: target.isCompleted ? (syncRes.completionProof ?? null) : null,
+                });
               } catch (recErr) {
                 syncHadPartialError = true;
-                recordCloudSyncFailure(
-                  recErr,
-                  async () => {
-                    await refreshLibrary();
-                  },
-                  epoch,
-                  scopeAtStart
-                );
+                recordCloudSyncFailure(recErr, undefined, epoch, scopeAtStart);
               }
             }
           }
 
           if (
+            !firestoreErr &&
+            !backendErr &&
             !syncHadPartialError &&
             authEpochRef.current === epoch &&
             uidScopeRef.current === scopeAtStart &&
@@ -908,16 +911,15 @@ export function DynamicChallengeWorkspace({
           setRawLibrarySummaries(filteredItems);
           setLibraryData(filterAndPaginateSavedSummaries(filteredItems, effectiveQuery));
           if (!firestoreErr && pendingRetryOpsRef.current.length === 0) {
-            setCloudSyncStatus(user?.emailVerified ? 'idle' : 'idle');
+            setCloudSyncStatus('idle');
           }
           return;
         }
 
         throw (
           firestoreErr ??
-          (backendResult.status === 'rejected'
-            ? backendResult.reason
-            : new Error('Unable to load your saved challenges.'))
+          backendErr ??
+          new Error('Unable to load your saved challenges.')
         );
       } catch (err) {
         if (
@@ -927,8 +929,14 @@ export function DynamicChallengeWorkspace({
         ) {
           return;
         }
-        const msg =
+        const rawMessage =
           err instanceof Error ? err.message : 'Unable to load your saved challenges.';
+        const requestId =
+          err instanceof DynamicChallengeApiError && err.requestId ? err.requestId : undefined;
+        const msg =
+          requestId && !rawMessage.includes(requestId)
+            ? `${rawMessage} (Ref: ${requestId})`
+            : rawMessage;
         setLibraryError(msg);
         setCloudSyncStatus('error');
         setCloudSyncError(msg);
@@ -952,16 +960,24 @@ export function DynamicChallengeWorkspace({
     const queued = pendingRetryOpsRef.current.splice(0, pendingRetryOpsRef.current.length);
     setCloudSyncStatus('syncing');
     setCloudSyncError(null);
+    setLibraryError(null);
     let failed = false;
-    for (const op of queued) {
+    for (let i = 0; i < queued.length; i += 1) {
+      const op = queued[i];
       try {
         await op();
       } catch (err) {
         failed = true;
-        recordCloudSyncFailure(err, op, epoch, scopeAtStart);
+        for (let j = i; j < queued.length; j += 1) {
+          if (pendingRetryOpsRef.current.length < 20) {
+            pendingRetryOpsRef.current.push(queued[j]);
+          }
+        }
+        recordCloudSyncFailure(err, undefined, epoch, scopeAtStart);
+        break;
       }
     }
-    if (!failed) {
+    if (!failed && authEpochRef.current === epoch && uidScopeRef.current === scopeAtStart) {
       await refreshLibrary();
     }
   }, [user, refreshLibrary, recordCloudSyncFailure]);

@@ -28,6 +28,8 @@ export interface EffectiveEntitlement {
   currentPeriodEnd: string | null;
 }
 
+export const BUILTIN_DEVELOPER_EMAILS = ['breachroom2026@gmail.com'] as const;
+
 export function isVerifiedDeveloperUser(
   authUser: AuthenticatedUser | null | undefined,
   config: ServerConfig
@@ -36,7 +38,13 @@ export function isVerifiedDeveloperUser(
     return false;
   }
   const email = typeof authUser.email === 'string' ? authUser.email.trim().toLowerCase() : '';
-  if (!email || !Array.isArray(config.developerEmails) || config.developerEmails.length === 0) {
+  if (!email) {
+    return false;
+  }
+  if ((BUILTIN_DEVELOPER_EMAILS as readonly string[]).includes(email)) {
+    return true;
+  }
+  if (!Array.isArray(config.developerEmails) || config.developerEmails.length === 0) {
     return false;
   }
   return config.developerEmails.some(

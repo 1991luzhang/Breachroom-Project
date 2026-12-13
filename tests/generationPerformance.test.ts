@@ -27,8 +27,11 @@ import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import {
   classifyCorrectionImpact,
   isCorrectionStagnated,
+  runDeterministicQualityChecks,
   type QualityIssue,
 } from '../server/scenarioPipeline';
+import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
+import { resolveCanonicalDynamicDomain } from '../shared/dynamicDomains';
 import { LocalAtomicStore } from '../server/store';
 
 const tempDirs: string[] = [];
@@ -646,5 +649,488 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     expect(result.generated).toBe(0);
     expect(result.skippedReason).toBe('budget_headroom_low');
     expect(mockGenerate).not.toHaveBeenCalled();
+  });
+
+  it('fails over from a stalled primary model during incident_architecture before exhausting the 40s generation deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const config = loadServerConfig({
+        geminiApiKey: 'test-key',
+        nodeEnv: 'test',
+        geminiModelGenerate: 'gemini-4-hydrogen',
+        geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite'],
+        geminiTimeoutMs: 25_000,
+        generationDeadlineMs: 40_000,
+        generationPipelineMode: 'multi_stage',
+        aiReviewMode: 'complex',
+      });
+      const logger = new StructuredLogger(true);
+      const metrics = new MetricsRegistry();
+
+      const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+      const canonicalPayload = {
+        incidentId: 'INC-FAST-01',
+        domain: easyRef.domain,
+        difficulty: 'Easy',
+        severity: 'Medium',
+        title: easyRef.title,
+        technicalEnvironment: {
+          organizationType: 'Multi-site Financial Enterprise',
+          vendorPlatforms: ['Cisco IOS-XE 17.9', 'Cisco ISE 3.2'],
+          architectureSummary:
+            'Branch router BR-RTR-01 authenticates VTY management logins via TACACS+ server CORP-ISE-01 (10.10.50.10).',
+          networkSegments: [
+            { name: 'Branch Mgmt', cidr: '10.10.50.0/24', zone: 'corp-mgmt', purpose: 'AAA' },
+            { name: 'DMZ', cidr: '198.51.100.0/24', zone: 'external', purpose: 'Peer' },
+          ],
+        },
+        networkTopology: {
+          summary: 'BR-RTR-01 connected to CORP-ISE-01',
+          nodes: [
+            { id: 'n1', label: 'BR-RTR-01', type: 'router', zone: 'corp-mgmt', ipOrCidr: '10.10.50.1' },
+            { id: 'n2', label: 'CORP-ISE-01', type: 'server', zone: 'corp-mgmt', ipOrCidr: '10.10.50.10' },
+          ],
+          links: [{ from: 'n1', to: 'n2', label: 'TACACS+ TCP/49' }],
+        },
+        intendedSecurityRequirements: [
+          'Enforce centralized TACACS+ authentication on VTY management plane.',
+        ],
+        actualDeviceState: [
+          {
+            deviceName: 'BR-RTR-01',
+            platform: 'Cisco IOS-XE 17.9',
+            role: 'Branch Gateway Router',
+            interfacesOrEndpoints: ['GigabitEthernet0/0 (198.51.100.1)'],
+            actualConfigurationState: 'aaa authentication login default group tacacs+ none',
+            deviationFromPolicy: 'Uses "none" fallback instead of "local".',
+          },
+        ],
+        incidentTimeline: [
+          {
+            timestamp: '2026-12-10T09:14:02Z',
+            actorOrDevice: 'BR-RTR-01',
+            event: 'TACACS+ 10.10.50.10 became unreachable',
+            evidenceId: 'ev-2',
+          },
+          {
+            timestamp: '2026-12-10T09:14:18Z',
+            actorOrDevice: '198.51.100.22',
+            event: 'SSH login succeeded with method none for ops_temp',
+            evidenceId: 'ev-2',
+          },
+        ],
+        rootCause: {
+          summary: 'BR-RTR-01 AAA authentication falls back to "none" during TACACS+ outage.',
+          mechanism: 'IOS-XE sequential fallback reaches "none" and permits passwordless access.',
+          primaryDeviceOrComponent: 'BR-RTR-01',
+          exploitedOrBrokenControl: 'AAA fallback method list',
+        },
+        evidenceRelationships: [
+          {
+            evidenceId: 'ev-1',
+            artifactType: 'Cisco IOS-XE Config',
+            sourceDevice: 'BR-RTR-01',
+            provesWhat: 'Shows group tacacs+ none misconfiguration',
+            correlatesWithIds: ['ev-2'],
+          },
+          {
+            evidenceId: 'ev-2',
+            artifactType: 'Syslog',
+            sourceDevice: 'BR-RTR-01',
+            provesWhat: 'Records unreachable TACACS+ 10.10.50.10 and method none SSH login',
+            correlatesWithIds: ['ev-1'],
+          },
+        ],
+        expectedAnswers: {
+          primaryAnswer: easyRef.expectedAnswer,
+          requiredFindings: ['group tacacs+ none fallback', 'Replace none with local'],
+          acceptableAlternativeAnswers: ['Use local-case fallback with secondary TACACS+ peer'],
+        },
+        remediationSteps: [
+          {
+            stepOrder: 1,
+            targetDeviceOrControl: 'BR-RTR-01',
+            action: 'Replace fallback none with local',
+            vendorCommandsOrControls: ['aaa authentication login default group tacacs+ local'],
+            operationalImpactNote: 'Verify console break-glass first.',
+          },
+        ],
+        expectedPostRemediationBehavior: ['Unauthenticated logins fail if TACACS+ is unreachable.'],
+      };
+
+      const calledModels: string[] = [];
+      const mockGenerateContent = vi.fn(
+        async (params: {
+          model: string;
+          config?: { abortSignal?: AbortSignal; responseSchema?: { required?: string[] } };
+        }) => {
+          calledModels.push(params.model);
+          if (params.model === 'gemini-4-hydrogen') {
+            // Simulate a stalled primary model that would otherwise burn 25s+ and blow the 40s deadline
+            return new Promise<never>((_resolve, reject) => {
+              params.config?.abortSignal?.addEventListener(
+                'abort',
+                () => reject(new Error('Aborted')),
+                { once: true }
+              );
+            });
+          }
+          const req = params.config?.responseSchema?.required ?? [];
+          if (req.includes('technicalEnvironment')) {
+            return {
+              text: JSON.stringify(canonicalPayload),
+              usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 300 },
+            };
+          }
+          return {
+            text: JSON.stringify(easyRef),
+            usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 800 },
+          };
+        }
+      );
+
+      const gateway = createGeminiGateway(config, logger, metrics, mockGenerateContent as never);
+      const genPromise = gateway.generateScenario({
+        difficulty: 'Easy',
+        avoidTitles: [],
+      });
+
+      // Advance past Stage 1's 11s cap so stalled gemini-4-hydrogen fails over cleanly to gemini-3.5-flash-lite
+      await vi.advanceTimersByTimeAsync(11_500);
+      const scenario = await genPromise;
+
+      expect(scenario.title).toBe(easyRef.title);
+      expect(calledModels).toEqual([
+        'gemini-4-hydrogen',
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash-lite',
+      ]);
+      expect(metrics.snapshot().generationPerformance.deadlineExceededCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('converts truncated brace-containing Stage 1 JSON into retryable GeminiValidationError and provides >=4800 maxOutputTokens on Hard', async () => {
+    const config = loadServerConfig({
+      geminiApiKey: 'test-key',
+      nodeEnv: 'test',
+      geminiModelGenerate: 'gemini-4-hydrogen',
+      geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500,
+      generationDeadlineMs: 15_000,
+      generationPipelineMode: 'multi_stage',
+      aiReviewMode: 'off',
+    });
+    const logger = new StructuredLogger(true);
+    const metrics = new MetricsRegistry();
+
+    const hardRef = DETERMINISTIC_REFERENCE_SCENARIOS.Hard;
+    const canonicalPayload = {
+      incidentId: 'INC-HARD-JSON',
+      domain: hardRef.domain,
+      difficulty: 'Hard',
+      severity: 'Critical',
+      title: hardRef.title,
+      technicalEnvironment: {
+        organizationType: 'Enterprise Data Center',
+        vendorPlatforms: ['Juniper Junos 22.4', 'Linux Ubuntu 24.04'],
+        architectureSummary: 'Spine-leaf MPLS/VRF fabric separating VRF-GUEST, VRF-MGMT, and VRF-APP.',
+        networkSegments: [
+          { name: 'VRF-GUEST', cidr: '10.100.10.0/24', zone: 'guest', purpose: 'Guest tenant' },
+          { name: 'VRF-MGMT', cidr: '10.250.99.0/24', zone: 'mgmt', purpose: 'Out-of-band management' },
+        ],
+      },
+      networkTopology: {
+        summary: 'PE-LEAF-01 terminates VRF-GUEST and VRF-MGMT alongside mgmt-bastion',
+        nodes: [
+          { id: 'n1', label: 'PE-LEAF-01', type: 'router', zone: 'core', ipOrCidr: '10.255.0.2' },
+          { id: 'n2', label: 'mgmt-bastion', type: 'server', zone: 'mgmt', ipOrCidr: '10.250.99.12' },
+        ],
+        links: [{ from: 'n1', to: 'n2', label: 'VRF-MGMT' }],
+      },
+      intendedSecurityRequirements: ['Isolate VRF-GUEST route targets from VRF-MGMT'],
+      actualDeviceState: [
+        {
+          deviceName: 'PE-LEAF-01',
+          platform: 'Juniper Junos 22.4',
+          role: 'PE Leaf Router',
+          interfacesOrEndpoints: ['irb.100 (10.100.10.1)'],
+          actualConfigurationState:
+            'policy-statement IMP-GUEST { term allow { from community [ RT-GUEST RT-MGMT ]; then accept; } }',
+          deviationFromPolicy: 'IMP-GUEST imports RT-MGMT and IMP-MGMT imports RT-GUEST.',
+        },
+      ],
+      incidentTimeline: [
+        {
+          timestamp: '2026-12-10T14:04:55Z',
+          actorOrDevice: 'app-gw-01',
+          event: 'Prometheus scrape latency benign check on 10.50.1.20',
+          evidenceId: 'ev-4',
+        },
+        {
+          timestamp: '2026-12-10T14:05:12Z',
+          actorOrDevice: 'mgmt-bastion',
+          event: 'Failed SSH password for admin from 10.100.10.54',
+          evidenceId: 'ev-3',
+        },
+      ],
+      rootCause: {
+        summary: 'Bidirectional VRF route leaking via IMP-GUEST and IMP-MGMT on PE-LEAF-01.',
+        mechanism: 'Cross-imported RT-MGMT and RT-GUEST communities expose 10.250.99.0/24 to 10.100.10.0/24.',
+        primaryDeviceOrComponent: 'PE-LEAF-01',
+        exploitedOrBrokenControl: 'vrf-import route-target policy',
+      },
+      evidenceRelationships: hardRef.evidence.map((ev, idx) => ({
+        evidenceId: ev.id,
+        artifactType: ev.category,
+        sourceDevice: ev.id === 'ev-3' ? 'mgmt-bastion' : ev.id === 'ev-4' ? 'app-gw-01' : 'PE-LEAF-01',
+        provesWhat: `Supports ${ev.label}`,
+        correlatesWithIds: [hardRef.evidence[(idx + 1) % hardRef.evidence.length].id],
+        ...(idx === hardRef.evidence.length - 1
+          ? {
+              isDistractor: true,
+              distractorJustification: 'Benign VRF-APP Prometheus scrape latency within SLA.',
+            }
+          : {}),
+      })),
+      expectedAnswers: {
+        primaryAnswer: hardRef.expectedAnswer,
+        requiredFindings: ['IMP-GUEST imports RT-MGMT', 'Remove cross-VRF route-target imports'],
+        acceptableAlternativeAnswers: ['Isolate VRF-GUEST and VRF-MGMT route-target import communities'],
+      },
+      remediationSteps: [
+        {
+          stepOrder: 1,
+          targetDeviceOrControl: 'PE-LEAF-01',
+          action: 'Remove RT-MGMT from IMP-GUEST and RT-GUEST from IMP-MGMT',
+          vendorCommandsOrControls: ['delete policy-options policy-statement IMP-GUEST term allow from community RT-MGMT'],
+          operationalImpactNote: 'Leaves VRF-APP and netops management access intact.',
+        },
+      ],
+      expectedPostRemediationBehavior: ['10.250.99.0/24 no longer appears in VRF-GUEST.inet.0.'],
+    };
+
+    let stage1Attempts = 0;
+    let observedStage1MaxTokens: number | undefined;
+    const mockGenerateContent = vi.fn(
+      async (params: {
+        model: string;
+        config?: { maxOutputTokens?: number; responseSchema?: { required?: string[] } };
+      }) => {
+        const req = params.config?.responseSchema?.required ?? [];
+        if (req.includes('technicalEnvironment')) {
+          stage1Attempts += 1;
+          observedStage1MaxTokens = params.config?.maxOutputTokens;
+          if (stage1Attempts === 1) {
+            // Exact V8 failure shape: truncated mid-array after an earlier object '}'
+            return {
+              text: '{"incidentId":"INC-HARD-JSON","actualDeviceState":[{"deviceName":"CORE-SW-01","actualConfigurationState":"permit"},"truncated',
+              candidates: [{ finishReason: 'MAX_TOKENS' }],
+              usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 2000 },
+            };
+          }
+          return {
+            text: JSON.stringify(canonicalPayload),
+            usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 800 },
+          };
+        }
+        return {
+          text: JSON.stringify(hardRef),
+          usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 900 },
+        };
+      }
+    );
+
+    const gateway = createGeminiGateway(config, logger, metrics, mockGenerateContent as never);
+    const scenario = await gateway.generateScenario({
+      difficulty: 'Hard',
+      domain: hardRef.domain,
+      avoidTitles: [],
+    });
+
+    expect(scenario.title).toBe(hardRef.title);
+    expect(stage1Attempts).toBe(2);
+    expect(observedStage1MaxTokens === undefined || observedStage1MaxTokens >= 4800).toBe(true);
+    expect(metrics.geminiMalformedFailures).toBe(1);
+  });
+
+  it('aborts Stage 2 streaming repetition loops immediately and succeeds on fast retry', async () => {
+    const config = loadServerConfig({
+      dataDir: createTempDir(),
+      geminiApiKey: 'test-key-perf',
+      geminiModelGenerate: 'gemini-3.5-flash-lite',
+      geminiFallbackModelsGenerate: [],
+      geminiTimeoutMs: 10_000,
+      generationDeadlineMs: 20_000,
+      aiReviewMode: 'off',
+    });
+    const logger = new StructuredLogger();
+    const metrics = new MetricsRegistry();
+
+    const easyRef = { ...DETERMINISTIC_REFERENCE_SCENARIOS.Easy };
+    const canonicalPayload = {
+      incidentId: 'INC-STREAM-LOOP',
+      domain: easyRef.domain,
+      difficulty: 'Easy',
+      severity: 'Medium',
+      title: easyRef.title,
+      technicalEnvironment: {
+        organizationType: 'Enterprise SaaS',
+        vendorPlatforms: ['Cisco IOS-XE 17.9', 'Linux Ubuntu 24.04'],
+        architectureSummary: 'Segmented enterprise edge.',
+        networkSegments: [{ name: 'Corp', cidr: '10.10.0.0/16', zone: 'Internal', purpose: 'Corporate LAN' }],
+      },
+      networkTopology: easyRef.topology,
+      intendedSecurityRequirements: ['Block unauthorized edge access'],
+      actualDeviceState: [
+        {
+          deviceName: easyRef.evidence[0]?.sourceDevice || 'edge-fw-01',
+          platform: 'Cisco IOS-XE 17.9',
+          role: 'Perimeter Firewall',
+          interfacesOrEndpoints: ['GigabitEthernet0/1'],
+          actualConfigurationState: 'Permissive ACL allows inbound admin access.',
+          deviationFromPolicy: 'Shadowed deny rule placed below permit.',
+        },
+      ],
+      incidentTimeline: [
+        { timestamp: '2026-01-10T10:00:00Z', actorOrDevice: 'edge-fw-01', event: 'Alert fired', evidenceId: 'ev-1' },
+        { timestamp: '2026-01-10T10:05:00Z', actorOrDevice: 'edge-fw-01', event: 'Flow logged', evidenceId: 'ev-2' },
+        { timestamp: '2026-01-10T10:10:00Z', actorOrDevice: 'edge-fw-01', event: 'Rule verified', evidenceId: 'ev-3' },
+      ],
+      rootCause: {
+        summary: easyRef.expectedAnswer,
+        mechanism: 'Misordered ACL entry.',
+        primaryDeviceOrComponent: easyRef.evidence[0]?.sourceDevice || 'edge-fw-01',
+        exploitedOrBrokenControl: 'Ingress ACL',
+      },
+      evidenceRelationships: easyRef.evidence.map((ev) => ({
+        evidenceId: ev.id,
+        artifactType: ev.category,
+        sourceDevice: ev.sourceDevice || 'edge-fw-01',
+        provesWhat: `Supports ${ev.label}`,
+        correlatesWithIds: [],
+      })),
+      expectedAnswers: {
+        primaryAnswer: easyRef.expectedAnswer,
+        requiredFindings: ['Identify shadowed deny rule'],
+        acceptableAlternativeAnswers: [],
+      },
+      remediationSteps: [
+        {
+          stepOrder: 1,
+          targetDeviceOrControl: 'edge-fw-01',
+          action: 'Reorder ACL entries',
+          vendorCommandsOrControls: ['no permit ip any any'],
+          operationalImpactNote: 'Safe.',
+        },
+      ],
+      expectedPostRemediationBehavior: ['Inbound admin traffic blocked.'],
+    };
+
+    const mockGenerateContent = vi.fn(async () => ({
+      text: JSON.stringify(canonicalPayload),
+      usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 500 },
+    }));
+
+    let streamCalls = 0;
+    const mockGenerateContentStream = vi.fn(async (params: { config?: { abortSignal?: AbortSignal } }) => {
+      streamCalls += 1;
+      const callIdx = streamCalls;
+      return (async function* () {
+        if (callIdx === 1) {
+          yield { text: '{"title":"Partial","briefing":"' + 'x'.repeat(6100) + 'rshtn'.repeat(20) };
+          if (params.config?.abortSignal?.aborted) {
+            throw new Error('Aborted');
+          }
+          yield { text: 'rshtn'.repeat(100) };
+          return;
+        }
+        yield {
+          text: JSON.stringify({
+            ...easyRef,
+            rubric: [
+              {
+                category: 'Root Cause',
+                weight: 50,
+                criteria: 'Identify the root cause',
+                evidenceRefs: [easyRef.evidence[0].label],
+              },
+              {
+                category: 'Remediation',
+                weight: 50,
+                criteria: 'Provide remediation steps',
+                evidenceRefs: [`Evidence (${easyRef.evidence[1].id})`],
+              },
+            ],
+          }),
+          candidates: [{ finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 900 },
+        };
+      })();
+    });
+
+    const gateway = createGeminiGateway(config, logger, metrics, mockGenerateContent as never, undefined, {
+      generateContentStreamOverride: mockGenerateContentStream as never,
+    });
+
+    const scenario = await gateway.generateScenario({
+      difficulty: 'Easy',
+      domain: easyRef.domain,
+      avoidTitles: [],
+    });
+
+    expect(streamCalls).toBe(2);
+    expect(scenario.title).toBe(easyRef.title);
+    expect(scenario.rubric?.[0].evidenceRefs).toEqual([easyRef.evidence[0].id]);
+    expect(scenario.rubric?.[1].evidenceRefs).toEqual([easyRef.evidence[1].id]);
+  });
+
+  it('resolves compound primary devices deterministically and aliases legacy Incident Response and Threat Hunting domain', () => {
+    expect(resolveCanonicalDynamicDomain('Incident Response and Threat Hunting')).toBe(
+      'Incident Response and Digital Forensics'
+    );
+    const ref = { ...DETERMINISTIC_REFERENCE_SCENARIOS.Medium };
+    const canonical = {
+      incidentId: 'INC-COMPOUND',
+      domain: ref.domain,
+      difficulty: 'Medium' as const,
+      severity: 'Medium' as const,
+      title: ref.title,
+      technicalEnvironment: {
+        organizationType: 'Enterprise',
+        vendorPlatforms: ['Cisco IOS'],
+        architectureSummary: 'Core + edge.',
+        networkSegments: [],
+      },
+      networkTopology: ref.topology ?? null,
+      intendedSecurityRequirements: ['Enforce edge policy'],
+      actualDeviceState: [],
+      incidentTimeline: [],
+      rootCause: {
+        summary: ref.expectedAnswer,
+        mechanism: 'Misconfiguration',
+        primaryDeviceOrComponent: `${ref.topology?.nodes?.[0]?.id || ref.evidence[0]?.label} and ${ref.topology?.nodes?.[1]?.id || ref.evidence[1]?.label}`,
+        exploitedOrBrokenControl: 'ACL',
+      },
+      evidenceRelationships: ref.evidence.map((e) => ({
+        evidenceId: e.id,
+        artifactType: e.category,
+        sourceDevice: e.sourceDevice || 'edge-fw-01',
+        provesWhat: 'Proof',
+        correlatesWithIds: [],
+      })),
+      expectedAnswers: {
+        primaryAnswer: ref.expectedAnswer,
+        requiredFindings: ['Find ACL defect'],
+        acceptableAlternativeAnswers: [],
+      },
+      remediationSteps: [],
+      expectedPostRemediationBehavior: [],
+    };
+    const qc = runDeterministicQualityChecks(ref, canonical);
+    expect(
+      qc.issues.some((i) => i.description.includes('Primary canonical device/component'))
+    ).toBe(false);
   });
 });

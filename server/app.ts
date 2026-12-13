@@ -188,6 +188,9 @@ function buildPublicChallengePayload(
   const attemptsUsed = session.attemptsUsed ?? 0;
   const maxAttempts = session.maxAttempts ?? 3;
   const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
+  const safeEvidence = Array.isArray(session.evidence) ? session.evidence : [];
+  const safeHints = Array.isArray(session.hints) ? session.hints : [];
+  const safeHintsRevealed = Math.min(safeHints.length, Math.max(0, session.hintsRevealed ?? 0));
   return {
     sessionId: session.sessionId,
     challengeId: session.challengeId ?? null,
@@ -199,12 +202,14 @@ function buildPublicChallengePayload(
     difficulty: session.difficulty,
     briefing: session.briefing,
     objective: session.objective,
-    evidence: session.evidence,
+    evidence: safeEvidence,
     topology: session.topology ?? null,
-    recommendedReportSections: session.recommendedReportSections,
+    recommendedReportSections: Array.isArray(session.recommendedReportSections)
+      ? session.recommendedReportSections
+      : [],
     hintsTotal: 3,
-    hintsRevealed: session.hintsRevealed,
-    revealedHints: session.hints.slice(0, session.hintsRevealed),
+    hintsRevealed: safeHintsRevealed,
+    revealedHints: safeHints.slice(0, safeHintsRevealed),
     hintPenaltyPerHint: HINT_PENALTY_POINTS,
     expiresAt: new Date(session.expiresAt).toISOString(),
     maxScore: session.maxScore,
@@ -405,6 +410,7 @@ export async function createApp(deps: AppDependencies = {}) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id');
 
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -2245,26 +2251,57 @@ export async function createApp(deps: AppDependencies = {}) {
       const page = Number(req.query.page ?? 1);
       const pageSize = Number(req.query.pageSize ?? 12);
 
-      const result = await store.listUserSavedChallenges(
-        uid,
-        {
-          q: rawQ,
-          domain: rawDomain,
-          difficulty,
-          status,
-          favoriteOnly,
-          dateRange,
-          sortBy,
-          sortOrder,
-          page: Number.isFinite(page) ? page : 1,
-          pageSize: Number.isFinite(pageSize) ? pageSize : 12,
-        },
-        config.maxSavedChallengesPerUser
-      );
+      try {
+        const result = await store.listUserSavedChallenges(
+          uid,
+          {
+            q: rawQ,
+            domain: rawDomain,
+            difficulty,
+            status,
+            favoriteOnly,
+            dateRange,
+            sortBy,
+            sortOrder,
+            page: Number.isFinite(page) ? page : 1,
+            pageSize: Number.isFinite(pageSize) ? pageSize : 12,
+          },
+          config.maxSavedChallengesPerUser
+        );
 
-      res.json(result);
+        res.json(result);
+      } catch (err) {
+        logLibraryRouteError('dynamic_library_list_error', req, err, uid);
+        throw err;
+      }
     })
   );
+
+  const hashActorUid = (uid: string | undefined): string | undefined =>
+    uid ? crypto.createHash('sha256').update(uid).digest('hex').slice(0, 16) : undefined;
+
+  const logLibraryRouteError = (
+    event: string,
+    req: Request,
+    err: unknown,
+    uid?: string,
+    extra?: Record<string, unknown>
+  ): void => {
+    const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
+    const rawMessage = err instanceof Error ? err.message : String(err ?? 'Unknown error');
+    logger.error(event, {
+      requestId: req.requestId,
+      method: req.method,
+      path: req.originalUrl,
+      actorUidHash: hashActorUid(uid),
+      databaseMode: store.mode,
+      isProduction: config.isProduction,
+      errorName: err instanceof Error ? err.name : typeof err,
+      errorCode: typeof errObj.code === 'string' || typeof errObj.code === 'number' ? String(errObj.code) : undefined,
+      message: redactSensitiveTokens(rawMessage),
+      ...extra,
+    });
+  };
 
   const trySealScenario = (scenario: SavedScenarioRecord | undefined | null): string | null => {
     if (!scenario) return null;
@@ -2338,32 +2375,163 @@ export async function createApp(deps: AppDependencies = {}) {
         )
       ).slice(0, 25);
 
-      const sealedById: Record<string, string> = {};
-      const completionProofsById: Record<string, string> = {};
-      await Promise.all(
-        challengeIds.map(async (id) => {
-          const lookup = await store.getSavedChallengeForOwner(uid, id);
-          if (lookup.status !== 'ok' || !lookup.scenario || !lookup.entry) return;
-          const sealed = trySealScenario(lookup.scenario);
-          if (sealed) {
-            sealedById[id] = sealed;
-          }
-          if (
-            lookup.entry.status === 'completed' ||
-            lookup.entry.solutionUnlocked ||
-            lookup.entry.solved ||
-            lookup.entry.gaveUp
-          ) {
-            try {
-              completionProofsById[id] = signCompletionProof(uid, id, config);
-            } catch {
-              // Ignore if signing fails in misconfigured dev env
+      try {
+        const sealedById: Record<string, string> = {};
+        const completionProofsById: Record<string, string> = {};
+        await Promise.all(
+          challengeIds.map(async (id) => {
+            const lookup = await store.getSavedChallengeForOwner(uid, id);
+            if (lookup.status !== 'ok' || !lookup.scenario || !lookup.entry) return;
+            const sealed = trySealScenario(lookup.scenario);
+            if (sealed) {
+              sealedById[id] = sealed;
             }
-          }
-        })
-      );
+            if (
+              lookup.entry.status === 'completed' ||
+              lookup.entry.solutionUnlocked ||
+              lookup.entry.solved ||
+              lookup.entry.gaveUp
+            ) {
+              try {
+                completionProofsById[id] = signCompletionProof(uid, id, config);
+              } catch {
+                // Ignore if signing fails in misconfigured dev env
+              }
+            }
+          })
+        );
 
-      res.json({ sealedById, completionProofsById });
+        res.json({ sealedById, completionProofsById });
+      } catch (err) {
+        logLibraryRouteError('dynamic_library_seal_missing_error', req, err, uid, {
+          requestedCount: challengeIds.length,
+        });
+        throw err;
+      }
+    })
+  );
+
+  // Dedicated authenticated, strictly read-only sync snapshot endpoint (0 sessions created, 0 Gemini calls, 0 mutations)
+  app.get(
+    '/api/dynamic-challenges/library/:challengeId/sync',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({
+          error: 'Too many library requests. Please wait a moment.',
+          ...(req.requestId ? { requestId: req.requestId } : {}),
+        });
+        return;
+      }
+
+      const challengeId = sanitizeText(req.params.challengeId, 64);
+      if (!UUID_REGEX.test(challengeId)) {
+        res.status(400).json({ error: 'Invalid challenge ID format.' });
+        return;
+      }
+
+      try {
+        const lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+        if (lookup.status === 'not_found') {
+          res.status(404).json({ error: 'Saved challenge not found.' });
+          return;
+        }
+        if (lookup.status === 'forbidden' || !lookup.scenario || !lookup.entry) {
+          res.status(403).json({ error: 'You do not have access to this saved challenge.' });
+          return;
+        }
+
+        const { scenario, entry, attempts = [] } = lookup;
+        const isCompleted = entry.status === 'completed';
+        const isUnlocked = isCompleted || entry.solutionUnlocked === true;
+        const safeHints = Array.isArray(scenario.hints) ? scenario.hints : [];
+        const safeEvidence = Array.isArray(scenario.evidence) ? scenario.evidence : [];
+        const revealedHintsCount = Math.min(safeHints.length, Math.max(0, entry.hintsRevealed ?? 0));
+        const attemptsUsed = Math.max(0, entry.attemptsCount ?? 0);
+        const maxAttempts = Math.max(1, entry.maxAttempts ?? config.maxDynamicAttempts);
+
+        // Private grading rubrics & unrevealed solutions remain strictly protected on the server
+        const solutionBreakdown = entry.solutionUnlocked === true
+          ? buildSessionSolutionBreakdown(scenario)
+          : null;
+        const sealedScenario = trySealScenario(scenario);
+        let completionProof: string | undefined;
+        if (isUnlocked) {
+          try {
+            completionProof = signCompletionProof(uid, scenario.challengeId, config);
+          } catch {
+            completionProof = undefined;
+          }
+        }
+
+        res.json({
+          challenge: {
+            sessionId: entry.activeSessionId ?? `sync-${scenario.challengeId}`,
+            challengeId: scenario.challengeId,
+            incidentId: scenario.incidentId,
+            environment: scenario.environment,
+            severity: scenario.severity,
+            title: scenario.title,
+            domain: scenario.domain,
+            difficulty: scenario.difficulty,
+            briefing: scenario.briefing,
+            objective: scenario.objective,
+            evidence: safeEvidence,
+            topology: scenario.topology ?? null,
+            recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
+              ? scenario.recommendedReportSections
+              : [],
+            hintsTotal: 3,
+            hintsRevealed: revealedHintsCount,
+            revealedHints: safeHints.slice(0, revealedHintsCount),
+            hintPenaltyPerHint: HINT_PENALTY_POINTS,
+            expiresAt: entry.completedAt ?? scenario.generatedAt,
+            maxScore: scenario.maxScore ?? 1000,
+            attemptsUsed,
+            maxAttempts,
+            attemptsRemaining: Math.max(0, maxAttempts - attemptsUsed),
+            servedFromFallbackPool: scenario.source === 'offline_practice',
+            isOfflinePractice: scenario.source === 'offline_practice',
+            isReplay: false,
+            unrankedPractice: false,
+            savedToLibrary: true,
+            generatedAt: scenario.generatedAt,
+            version: scenario.version ?? 1,
+            ...(sealedScenario ? { sealedScenario } : {}),
+          },
+          entry: summarizeSavedChallengeEntry(entry),
+          draftState: entry.draftState ?? null,
+          latestEvaluation: entry.latestEvaluation
+            ? {
+                ...entry.latestEvaluation,
+                solutionBreakdown: isUnlocked
+                  ? entry.latestEvaluation.solutionBreakdown ?? solutionBreakdown
+                  : null,
+              }
+            : null,
+          lastSubmittedAnswer: entry.lastSubmittedAnswer ?? null,
+          attemptHistory: attempts.map((att) => ({
+            ...att,
+            evaluation: {
+              ...att.evaluation,
+              solutionBreakdown: isUnlocked ? att.evaluation?.solutionBreakdown ?? null : null,
+            },
+          })),
+          solutionBreakdown,
+          ...(completionProof ? { completionProof } : {}),
+        });
+      } catch (err) {
+        logLibraryRouteError('dynamic_library_sync_error', req, err, uid, { challengeId });
+        throw err;
+      }
     })
   );
 
@@ -2783,6 +2951,9 @@ export async function createApp(deps: AppDependencies = {}) {
       return;
     }
 
+    const safeHints = Array.isArray(scenario.hints) ? scenario.hints : [];
+    const safeEvidence = Array.isArray(scenario.evidence) ? scenario.evidence : [];
+    const revealedHintsCount = Math.min(safeHints.length, Math.max(0, entry.hintsRevealed ?? 0));
     const solutionBreakdown = entry.solutionUnlocked
       ? buildSessionSolutionBreakdown(scenario)
       : null;
@@ -2806,12 +2977,14 @@ export async function createApp(deps: AppDependencies = {}) {
         difficulty: scenario.difficulty,
         briefing: scenario.briefing,
         objective: scenario.objective,
-        evidence: scenario.evidence,
+        evidence: safeEvidence,
         topology: scenario.topology ?? null,
-        recommendedReportSections: scenario.recommendedReportSections,
+        recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
+          ? scenario.recommendedReportSections
+          : [],
         hintsTotal: 3,
-        hintsRevealed: entry.hintsRevealed,
-        revealedHints: scenario.hints.slice(0, entry.hintsRevealed),
+        hintsRevealed: revealedHintsCount,
+        revealedHints: safeHints.slice(0, revealedHintsCount),
         hintPenaltyPerHint: HINT_PENALTY_POINTS,
         expiresAt: entry.completedAt ?? scenario.generatedAt,
         maxScore: scenario.maxScore,
@@ -4183,10 +4356,27 @@ export async function createApp(deps: AppDependencies = {}) {
       res.status(400).json({ error: 'Malformed JSON request body.' });
       return;
     }
+    const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
+    const rawMessage = err instanceof Error ? err.message : String(err ?? 'Unknown error');
     logger.error('unhandled_express_error', {
       requestId: req.requestId,
-      message: err instanceof Error ? err.message : 'Unknown error',
+      method: req.method,
+      path: req.originalUrl,
+      actorUidHash: req.authUser?.uid
+        ? crypto.createHash('sha256').update(req.authUser.uid).digest('hex').slice(0, 16)
+        : undefined,
+      databaseMode: store.mode,
+      isProduction: config.isProduction,
+      errorName: err instanceof Error ? err.name : typeof err,
+      errorCode:
+        typeof errObj.code === 'string' || typeof errObj.code === 'number'
+          ? String(errObj.code)
+          : undefined,
+      message: redactSensitiveTokens(rawMessage),
     });
+    if (req.requestId) {
+      res.setHeader('X-Request-Id', req.requestId);
+    }
     res.status(500).json({ error: 'Internal server error.' });
   });
 

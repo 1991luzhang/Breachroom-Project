@@ -827,7 +827,7 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       environment: 'Enterprise Core Network & Identity Federation',
       severity: 'Critical',
       title: 'Compromised SNMPv2c Write String Pivoting to Rogue GRE Tunnel & SIEM Blindspot',
-      domain: 'Incident Response and Threat Hunting',
+      domain: 'Incident Response and Digital Forensics',
       briefing:
         'Fictional training scenario: SOC analysts noticed an unexplained 12-minute gap in netflow alerts for the R&D subnet while an automated configuration backup job also ran on core router CORE-RTR-02. Threat hunters collected router configs, SNMP audit events, syslog, NetFlow records, and firewall telemetry.',
       objective:

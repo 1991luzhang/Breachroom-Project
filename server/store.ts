@@ -1236,8 +1236,11 @@ export function buildSessionSolutionBreakdown(
     | 'canonicalScenario'
   >
 ): DynamicSolutionBreakdown {
+  const safeEvidence = Array.isArray(session.evidence) ? session.evidence : [];
   const evidenceById = new Map<string, DynamicEvidenceItem>(
-    session.evidence.map((ev) => [ev.id.toLowerCase(), ev])
+    safeEvidence
+      .filter((ev): ev is DynamicEvidenceItem => Boolean(ev && typeof ev.id === 'string'))
+      .map((ev) => [ev.id.toLowerCase(), ev])
   );
 
   const supportingEvidence = resolveSupportingEvidenceFromSession(session, evidenceById);
@@ -1251,6 +1254,7 @@ export function buildSessionSolutionBreakdown(
       : Array.isArray(session.keyEvidenceSupportingSolution) &&
           session.keyEvidenceSupportingSolution.length > 0
         ? session.keyEvidenceSupportingSolution
+            .filter((line): line is string => typeof line === 'string' && line.trim().length > 0)
             .map((line) => replaceInlineEvidenceIdsWithLabels(line.trim(), evidenceById))
             .filter(Boolean)
         : supportingEvidence.map((item) =>
@@ -1357,8 +1361,10 @@ export function buildSessionSolutionBreakdown(
           ? normalizeCleanStepList(session.evaluationCriteria, evidenceById)
           : [];
 
+  const expectedAnswerText = typeof session.expectedAnswer === 'string' ? session.expectedAnswer : '';
+
   return {
-    correctSolution: session.expectedAnswer,
+    correctSolution: expectedAnswerText,
     ...(incidentSummary ? { incidentSummary } : {}),
     rootCause: resolvedRootCause,
     supportingEvidence,
@@ -1371,7 +1377,7 @@ export function buildSessionSolutionBreakdown(
     ...(isLegacyWithoutRootCause
       ? {
           legacyReferenceSolution: replaceInlineEvidenceIdsWithLabels(
-            session.expectedAnswer,
+            expectedAnswerText,
             evidenceById
           ),
           legacyDataNotice:
@@ -1391,41 +1397,50 @@ function buildUserEntryId(uid: string, challengeId: string): string {
 export function summarizeSavedChallengeEntry(
   entry: UserSavedChallengeEntry
 ): UserSavedChallengeSummary {
-  const draft = entry.draftState;
+  const draft = entry.draftState && typeof entry.draftState === 'object' ? entry.draftState : null;
+  const markedLinesCount =
+    draft?.markedLines && typeof draft.markedLines === 'object' && !Array.isArray(draft.markedLines)
+      ? Object.keys(draft.markedLines).length
+      : 0;
+  const structuredValues =
+    draft?.structuredReport &&
+    typeof draft.structuredReport === 'object' &&
+    !Array.isArray(draft.structuredReport)
+      ? Object.values(draft.structuredReport)
+      : [];
   const hasDraft = Boolean(
     draft &&
-      (draft.answer.trim().length > 0 ||
-        draft.notes.trim().length > 0 ||
-        draft.bookmarkedEvidenceIds.length > 0 ||
-        Object.keys(draft.markedLines ?? {}).length > 0 ||
-        (draft.structuredReport &&
-          Object.values(draft.structuredReport).some((v) => typeof v === 'string' && v.trim().length > 0)))
+      ((typeof draft.answer === 'string' && draft.answer.trim().length > 0) ||
+        (typeof draft.notes === 'string' && draft.notes.trim().length > 0) ||
+        (Array.isArray(draft.bookmarkedEvidenceIds) && draft.bookmarkedEvidenceIds.length > 0) ||
+        markedLinesCount > 0 ||
+        structuredValues.some((v) => typeof v === 'string' && v.trim().length > 0))
   );
   return {
     challengeId: entry.challengeId,
-    incidentId: entry.incidentId,
-    title: entry.title,
-    domain: entry.domain,
-    difficulty: entry.difficulty,
-    severity: entry.severity,
-    environment: entry.environment,
-    maxScore: entry.maxScore,
-    source: entry.source,
-    version: entry.version,
-    generatedAt: entry.generatedAt,
-    status: entry.status,
-    solved: entry.solved,
-    gaveUp: entry.gaveUp,
-    solutionUnlocked: entry.solutionUnlocked,
-    bestScore: entry.bestScore,
-    bestScorePercent: entry.bestScorePercent,
-    attemptsCount: entry.attemptsCount,
-    maxAttempts: entry.maxAttempts,
-    replayCount: entry.replayCount,
-    hintsRevealed: entry.hintsRevealed,
-    favorite: entry.favorite,
-    lastPlayedAt: entry.lastPlayedAt,
-    completedAt: entry.completedAt,
+    incidentId: entry.incidentId ?? 'INC-001',
+    title: entry.title ?? 'Untitled Challenge',
+    domain: entry.domain ?? 'Security Operations',
+    difficulty: entry.difficulty ?? 'Medium',
+    severity: entry.severity ?? 'Medium',
+    environment: entry.environment ?? 'Enterprise Production Network',
+    maxScore: typeof entry.maxScore === 'number' ? entry.maxScore : 1000,
+    source: entry.source ?? 'live_generated',
+    version: typeof entry.version === 'number' ? entry.version : 1,
+    generatedAt: entry.generatedAt || entry.lastPlayedAt || new Date().toISOString(),
+    status: entry.status === 'completed' ? 'completed' : 'unfinished',
+    solved: Boolean(entry.solved),
+    gaveUp: Boolean(entry.gaveUp),
+    solutionUnlocked: Boolean(entry.solutionUnlocked),
+    bestScore: typeof entry.bestScore === 'number' ? entry.bestScore : 0,
+    bestScorePercent: typeof entry.bestScorePercent === 'number' ? entry.bestScorePercent : 0,
+    attemptsCount: typeof entry.attemptsCount === 'number' ? entry.attemptsCount : 0,
+    maxAttempts: typeof entry.maxAttempts === 'number' ? entry.maxAttempts : 3,
+    replayCount: typeof entry.replayCount === 'number' ? entry.replayCount : 0,
+    hintsRevealed: typeof entry.hintsRevealed === 'number' ? entry.hintsRevealed : 0,
+    favorite: Boolean(entry.favorite),
+    lastPlayedAt: entry.lastPlayedAt || entry.generatedAt || new Date().toISOString(),
+    completedAt: entry.completedAt ?? null,
     hasDraft,
   };
 }
@@ -3148,7 +3163,7 @@ export class LocalAtomicStore implements PersistenceStore {
         return { status: 'not_found' };
       }
       const attempts = [...(this.challengeAttempts.get(entryId) ?? [])].sort((a, b) =>
-        a.createdAt.localeCompare(b.createdAt)
+        (a.createdAt ?? '').localeCompare(b.createdAt ?? '')
       );
       return {
         status: 'ok',
@@ -3378,7 +3393,7 @@ export class LocalAtomicStore implements PersistenceStore {
       const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
       const existingEntry = this.userSavedChallenges.get(entryId);
       const existingAttempts = [...(this.challengeAttempts.get(entryId) ?? [])].sort((a, b) =>
-        a.createdAt.localeCompare(b.createdAt)
+        (a.createdAt ?? '').localeCompare(b.createdAt ?? '')
       );
       if (existingScenario && existingEntry) {
         const verifiedCompleted =
@@ -5675,7 +5690,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         .get();
       const attempts = attemptsSnap.docs
         .map((d) => d.data() as SavedChallengeAttemptRecord)
-        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+        .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
       return {
         status: 'ok',
         scenario,

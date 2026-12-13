@@ -57,6 +57,22 @@ function makeVerifier(): TokenVerifier {
         name: 'No Email User',
       };
     }
+    if (token === 'verified-builtin-dev') {
+      return {
+        uid: 'builtin-dev-uid-1',
+        email: 'Breachroom2026@Gmail.com',
+        emailVerified: true,
+        name: 'Breachroom Builtin Dev',
+      };
+    }
+    if (token === 'unverified-builtin-dev') {
+      return {
+        uid: 'builtin-dev-unverified-uid',
+        email: 'breachroom2026@gmail.com',
+        emailVerified: false,
+        name: 'Unverified Builtin Spoof',
+      };
+    }
     throw new Error('Invalid Firebase ID token');
   };
 }
@@ -607,5 +623,70 @@ describe('Unlimited Developer Access Entitlement & Security Guards', () => {
     expect(matched.dailyLimit).toBeNull();
     expect(matched.monthlyLimit).toBeNull();
     expect(matched.allowedDifficulties).toEqual(['Easy', 'Medium', 'Hard', 'Expert']);
+  });
+
+  it('grants built-in developer unlimited quota to verified breachroom2026@gmail.com even when DEVELOPER_EMAILS is unset or empty', async () => {
+    delete process.env.DEVELOPER_EMAILS;
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const config = loadServerConfig({
+      dataDir,
+      quotaFreeDaily: 1,
+      quotaFreeMonthly: 1,
+      rateLimitGenPerMin: 20,
+      globalGeminiDailyRequests: 100,
+      globalGeminiMonthlyRequests: 1000,
+    });
+    expect(config.developerEmails).toEqual([]);
+
+    const gemini = makeFakeGemini(250);
+    const { app } = await createApp({
+      config,
+      store: new LocalAtomicStore(config),
+      gemini,
+      tokenVerifier: makeVerifier(),
+      logger: new StructuredLogger(true),
+      metrics: new MetricsRegistry(),
+      enableFrontendMiddleware: false,
+    });
+
+    const entRes = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer verified-builtin-dev');
+    expect(entRes.status).toBe(200);
+    expect(entRes.body).toMatchObject({
+      authenticated: true,
+      tier: 'developer',
+      status: 'active',
+      unlimitedQuota: true,
+      isDeveloper: true,
+      dailyLimit: null,
+      monthlyLimit: null,
+      allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+    });
+
+    for (const difficulty of ['Easy', 'Medium', 'Hard', 'Expert'] as const) {
+      const genRes = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('Authorization', 'Bearer verified-builtin-dev')
+        .send({ difficulty, domain: 'Identity & JWT' });
+      expect(genRes.status).toBe(200);
+      expect(genRes.body.unlimitedQuota).toBe(true);
+      expect(genRes.body.quotaRemainingDaily).toBeNull();
+    }
+    expect(gemini.generateCalls).toBe(4);
+
+    // Unverified breachroom2026@gmail.com must still be denied developer access
+    const unverifiedRes = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer unverified-builtin-dev');
+    expect(unverifiedRes.status).toBe(200);
+    expect(unverifiedRes.body).toMatchObject({
+      tier: 'free',
+      unlimitedQuota: false,
+      isDeveloper: false,
+      dailyLimit: 1,
+      monthlyLimit: 1,
+    });
   });
 });

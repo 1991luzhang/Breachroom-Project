@@ -1010,13 +1010,30 @@ export function runDeterministicQualityChecks(
       }
     }
 
-    // 3b. Primary canonical device name must appear somewhere in player-visible evidence
+    // 3b. Primary canonical device name must appear somewhere in player-visible evidence, briefing, or topology
     const primaryDevice = canonical.rootCause.primaryDeviceOrComponent.trim();
-    if (
-      primaryDevice.length >= 3 &&
-      !combinedEvidenceLower.includes(primaryDevice.toLowerCase()) &&
-      !candidate.briefing.toLowerCase().includes(primaryDevice.toLowerCase())
-    ) {
+    const topologyLowerForDevice = JSON.stringify(
+      baseline.sanitizedTopology ?? candidate.topology ?? {}
+    ).toLowerCase();
+    const hasDeviceToken = (token: string): boolean => {
+      const low = token.trim().toLowerCase();
+      if (low.length < 3) return true;
+      return (
+        combinedEvidenceLower.includes(low) ||
+        candidate.briefing.toLowerCase().includes(low) ||
+        topologyLowerForDevice.includes(low)
+      );
+    };
+    const compoundParts = primaryDevice
+      .replace(/[()]/g, ' ')
+      .split(/\s*(?:,|\/|&|\+|\band\b)\s*/i)
+      .map((p) => p.trim())
+      .filter((p) => p.length >= 3);
+    const primaryDevicePresent =
+      hasDeviceToken(primaryDevice) ||
+      (compoundParts.length > 1 && compoundParts.every((part) => hasDeviceToken(part)));
+
+    if (primaryDevice.length >= 3 && !primaryDevicePresent) {
       pushIssue(
         'major',
         'evidence_consistency',
@@ -2566,7 +2583,7 @@ export function buildStage1DesignPrompt(params: {
       ? `FIXES REQUIRED FROM PREVIOUS REJECTED DESIGN:\n- ${params.priorDesignFeedback.join('\n- ')}`
       : '',
     `Architectural Standards (${params.difficulty}):`,
-    `- Plan ${spec.minArtifacts} to ${spec.maxArtifactsPrompt} (max ${spec.maxArtifacts}) evidence artifacts with stable IDs (ev-1, ev-2, ...) in evidenceRelationships.`,
+    `- REQUIRED: Plan between ${spec.minArtifacts} and ${spec.maxArtifactsPrompt} (strictly >= ${spec.minArtifacts} and <= ${spec.maxArtifacts}) evidence artifacts with unique stable IDs (ev-1, ev-2, ...). Do NOT emit fewer than ${spec.minArtifacts} items in evidenceRelationships.`,
     `- Reasoning depth: ${spec.reasoningGuidance}`,
     `- Distractors: ${spec.distractorGuidance} (include brief distractorJustification on distractors).`,
     `- Operational realism: ${spec.operationalGuidance}`,
@@ -2598,10 +2615,10 @@ export function buildStage2ContentPrompt(params: {
       ? `CRITICAL ISSUES TO FIX:\n- ${params.correctiveFeedback.join('\n- ')}`
       : '',
     `Strict Generation & Conciseness Rules:`,
-    `- Emit EVERY planned evidenceId (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) as pure, realistic multiline technical artifacts: EXACTLY 5 to 12 distinct lines per artifact separated by \\n (never 1 line, never >15 lines, zero prose commentary inside artifacts).`,
+    `- Emit EVERY planned evidenceId (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) as pure, realistic multiline technical artifacts: EXACTLY 5 to 12 distinct lines per artifact separated by \\n (never 1 line, never >15 lines, under 1400 chars each, zero prose commentary inside artifacts). Never emit multi-KB PEM certs, DNSSEC RRSIG base64 dumps, or long JWT/key blobs (truncate any key/cert/signature/token body past ~48 chars with "...").`,
     `- Match exact vendor syntax (Cisco IOS ACLs = wildcard masks; Cisco ASA ACLs = subnet masks; JSON/NDJSON must parse cleanly with JSON.parse).`,
     `- Any cryptographic hash labeled SHA-256, SHA-1, or MD5 MUST use exact valid hex length (64, 40, or 32 hex chars) or append "..." when abbreviated (e.g., sha256: 7a8b9c0d1e2f...).`,
-    `- Every IPv4 address, CIDR, hostname, or indicator mentioned in briefing or expectedAnswer MUST appear verbatim in at least one evidence artifact.`,
+    `- Every IPv4 address, CIDR, hostname, or indicator mentioned in briefing MUST appear verbatim in at least one evidence[] artifact content or topology (never introduce an uncorroborated IP in briefing).`,
     `- Keep text tight and high-signal: briefing 3-5 sentences, objective 2-3 neutral sentences (no spoilers), 3 progressive hints (1-2 sentences each; Hint 1/2 must NOT reveal root cause or fix), concise expectedAnswer & explanation.`,
     `- Populate acceptableAlternativeAnswers, 3-5 evaluationCriteria, rubric (2-5 categories with positive integer weights summing to EXACTLY 100 and valid evidenceRefs), and all 9 semantically distinct Solution & Analysis fields:`,
     `  1. incidentSummary: concise post-investigation summary of what occurred and confirmed findings (DO NOT copy the raw unresolved briefing).`,

@@ -91,6 +91,7 @@ export const LEGACY_DOMAIN_ALIASES: Readonly<Record<string, string>> = {
   'Firewall & Network ACLs': 'Firewall and ACL Security',
   'DNS & TLS Trust': 'DNS and TLS Security',
   'Cloud SSRF & IAM': 'Cloud Networking and IAM',
+  'Incident Response and Threat Hunting': 'Incident Response and Digital Forensics',
 };
 
 const CANONICAL_DOMAIN_LOOKUP = new Map<string, string>();

@@ -770,7 +770,11 @@ export function sanitizeStringArray(
   return cleaned;
 }
 
-function parseGeminiJson(raw: string, maxChars: number): Record<string, unknown> {
+function parseGeminiJson(
+  raw: string,
+  maxChars: number,
+  context?: { finishReason?: string | null; stageLabel?: string }
+): Record<string, unknown> {
   if (raw.length > maxChars) {
     throw new GeminiValidationError('Model response exceeded maximum allowed output size.');
   }
@@ -786,9 +790,21 @@ function parseGeminiJson(raw: string, maxChars: number): Record<string, unknown>
   } catch {
     const firstBrace = unfenced.indexOf('{');
     const lastBrace = unfenced.lastIndexOf('}');
+    let sliceParsed = false;
     if (firstBrace >= 0 && lastBrace > firstBrace) {
-      parsed = JSON.parse(unfenced.slice(firstBrace, lastBrace + 1)) as unknown;
-    } else {
+      try {
+        parsed = JSON.parse(unfenced.slice(firstBrace, lastBrace + 1)) as unknown;
+        sliceParsed = true;
+      } catch {
+        sliceParsed = false;
+      }
+    }
+    if (!sliceParsed) {
+      if (context?.finishReason === 'MAX_TOKENS') {
+        throw new GeminiValidationError(
+          `${context.stageLabel ?? 'Model'} output was truncated (MAX_TOKENS) before completing valid JSON.`
+        );
+      }
       throw new GeminiValidationError('Model response was malformed JSON.');
     }
   }
@@ -856,7 +872,34 @@ function normalizeSeverity(raw: unknown, difficulty: ChallengeDifficulty): 'Low'
   return 'Critical';
 }
 
-function parseRubricCategories(raw: unknown): ScenarioRubricCategory[] | undefined {
+function normalizeEvidenceRefToId(
+  rawRef: string,
+  evidence?: Array<{ id: string; label: string }>
+): string {
+  const trimmed = rawRef.trim();
+  if (!trimmed || !evidence || evidence.length === 0) return trimmed;
+  const exactId = evidence.find((e) => e.id.toLowerCase() === trimmed.toLowerCase());
+  if (exactId) return exactId.id;
+  const embeddedIdMatch = trimmed.match(/\b(ev-\d+)\b/i);
+  if (embeddedIdMatch) {
+    const matched = evidence.find(
+      (e) => e.id.toLowerCase() === embeddedIdMatch[1].toLowerCase()
+    );
+    if (matched) return matched.id;
+  }
+  const byLabel = evidence.find((e) => e.label.trim().toLowerCase() === trimmed.toLowerCase());
+  if (byLabel) return byLabel.id;
+  const partialLabel = evidence.find((e) => {
+    const lbl = e.label.trim().toLowerCase();
+    return lbl.length >= 6 && (lbl.includes(trimmed.toLowerCase()) || trimmed.toLowerCase().includes(lbl));
+  });
+  return partialLabel ? partialLabel.id : trimmed;
+}
+
+function parseRubricCategories(
+  raw: unknown,
+  evidence?: Array<{ id: string; label: string }>
+): ScenarioRubricCategory[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const parsed: ScenarioRubricCategory[] = [];
   for (const item of raw.slice(0, 6)) {
@@ -866,7 +909,16 @@ function parseRubricCategories(raw: unknown): ScenarioRubricCategory[] | undefin
     const criteria = sanitizeText(rec.criteria, 400);
     const rawWeight = Number(rec.weight);
     const weight = Number.isFinite(rawWeight) ? rawWeight : NaN;
-    const evidenceRefs = sanitizeStringArray(rec.evidenceRefs, 0, 8, 32) ?? [];
+    const rawEvidenceRefs = sanitizeStringArray(rec.evidenceRefs, 0, 8, 120) ?? [];
+    const seenRefs = new Set<string>();
+    const evidenceRefs: string[] = [];
+    for (const ref of rawEvidenceRefs) {
+      const normalized = normalizeEvidenceRefToId(ref, evidence).slice(0, 32);
+      if (normalized && !seenRefs.has(normalized.toLowerCase())) {
+        seenRefs.add(normalized.toLowerCase());
+        evidenceRefs.push(normalized);
+      }
+    }
     const acceptedAlternatives = sanitizeStringArray(rec.acceptedAlternatives, 0, 4, 240) ?? undefined;
     parsed.push({
       category,
@@ -1581,6 +1633,9 @@ export function createGeminiGateway(
         headers: {
           'User-Agent': 'aistudio-build',
         },
+        retryOptions: {
+          attempts: 1,
+        },
       },
     });
     return ai.models.generateContent(params);
@@ -1597,6 +1652,9 @@ export function createGeminiGateway(
       httpOptions: {
         headers: {
           'User-Agent': 'aistudio-build',
+        },
+        retryOptions: {
+          attempts: 1,
         },
       },
     });
@@ -1828,6 +1886,9 @@ export function createGeminiGateway(
     deadlineAt?: number;
     deadlineSignal?: AbortSignal;
     deadlineErrorFactory?: () => Error;
+    maxAttemptTimeoutMs?: number;
+    stageBudgetRatio?: number;
+    demotedModels?: Set<string>;
     onTelemetry?: (telemetry: RunWithRetryTelemetry) => void;
     fn: (
       signal: AbortSignal,
@@ -1901,6 +1962,21 @@ export function createGeminiGateway(
       }
     }
 
+    if (opts.demotedModels && opts.demotedModels.size > 0 && availableModels.length > 1) {
+      const preferred: string[] = [];
+      const demoted: string[] = [];
+      for (const m of availableModels) {
+        if (opts.demotedModels.has(m)) {
+          demoted.push(m);
+        } else {
+          preferred.push(m);
+        }
+      }
+      if (preferred.length > 0) {
+        availableModels.splice(0, availableModels.length, ...preferred, ...demoted);
+      }
+    }
+
     if (availableModels.length === 0) {
       let shortestRemainingMs = Number.POSITIVE_INFINITY;
       let primaryReason: GenerationErrorCategory = 'provider_daily_quota';
@@ -1954,6 +2030,39 @@ export function createGeminiGateway(
           typeof opts.deadlineAt === 'number'
             ? Math.max(25, opts.deadlineAt - Date.now())
             : undefined;
+        let attemptTimeoutMs = remainingMs;
+        const hasFallbackForTimeout = findNextHealthyModel() !== null;
+        if (!isFastTestTimeout) {
+          if (hasFallbackForTimeout) {
+            const budgetCandidates: number[] = [];
+            if (typeof remainingMs === 'number') {
+              budgetCandidates.push(remainingMs);
+              if (typeof opts.stageBudgetRatio === 'number' && remainingMs > 8_000) {
+                budgetCandidates.push(
+                  Math.max(7_000, Math.floor(remainingMs * opts.stageBudgetRatio))
+                );
+              }
+            }
+            if (typeof opts.maxAttemptTimeoutMs === 'number' && opts.maxAttemptTimeoutMs > 0) {
+              budgetCandidates.push(opts.maxAttemptTimeoutMs);
+            }
+            if (budgetCandidates.length > 0) {
+              attemptTimeoutMs = Math.min(...budgetCandidates);
+            }
+          } else if (
+            modelAttempt === 0 &&
+            typeof remainingMs === 'number' &&
+            remainingMs >= 24_000 &&
+            typeof opts.stageBudgetRatio === 'number'
+          ) {
+            // Even when only one model is healthy, cap the first attempt when plenty of budget remains
+            // so a hung upstream socket retries cleanly instead of consuming the entire 40s deadline.
+            attemptTimeoutMs =
+              typeof opts.maxAttemptTimeoutMs === 'number' && opts.maxAttemptTimeoutMs > 0
+                ? Math.min(remainingMs, Math.max(12_000, opts.maxAttemptTimeoutMs))
+                : Math.max(20_000, Math.floor(remainingMs * 0.68));
+          }
+        }
         telemetry.model = activeModel;
         telemetry.apiCalls += 1;
         metrics.recordModelRequest(activeModel);
@@ -1964,7 +2073,7 @@ export function createGeminiGateway(
             externalSignal: opts.externalSignal,
             deadlineSignal: opts.deadlineSignal,
             deadlineErrorFactory: opts.deadlineErrorFactory,
-            timeoutOverrideMs: remainingMs,
+            timeoutOverrideMs: attemptTimeoutMs,
             fn: async (signal, reportObservedTokens) => {
               const callRes = await opts.fn(signal, reportObservedTokens, activeModel);
               return {
@@ -2005,6 +2114,7 @@ export function createGeminiGateway(
 
           // Daily quota exhausted on this model: mark unavailable immediately (0 retries on this model) and failover
           if (details.category === 'provider_daily_quota') {
+            opts.demotedModels?.add(activeModel);
             const cd = modelHealth.markUnavailable(
               activeModel,
               'provider_daily_quota',
@@ -2043,6 +2153,7 @@ export function createGeminiGateway(
           ) {
             const nextModel = findNextHealthyModel();
             if (nextModel) {
+              opts.demotedModels?.add(activeModel);
               const cd = modelHealth.markUnavailable(
                 activeModel,
                 details.category,
@@ -2085,6 +2196,7 @@ export function createGeminiGateway(
               continue;
             }
 
+            opts.demotedModels?.add(activeModel);
             modelHealth.markUnavailable(activeModel, details.category, details.retryAfterSeconds);
             break;
           }
@@ -2094,6 +2206,7 @@ export function createGeminiGateway(
             if (details.isTimeout) {
               const nextModel = findNextHealthyModel();
               if (nextModel) {
+                opts.demotedModels?.add(activeModel);
                 const cd = modelHealth.markUnavailable(
                   activeModel,
                   'service_outage',
@@ -2131,12 +2244,14 @@ export function createGeminiGateway(
                 continue;
               }
 
+              opts.demotedModels?.add(activeModel);
               modelHealth.markUnavailable(activeModel, 'service_outage', details.retryAfterSeconds);
               break;
             }
 
             const nextModel = findNextHealthyModel();
             if (nextModel) {
+              opts.demotedModels?.add(activeModel);
               const cd = modelHealth.markUnavailable(
                 activeModel,
                 'service_outage',
@@ -2372,6 +2487,7 @@ export function createGeminiGateway(
     deadlineSignal?: AbortSignal;
     deadlineErrorFactory?: () => Error;
     externalSignal?: AbortSignal;
+    demotedModels?: Set<string>;
     onTelemetry?: (telemetry: RunWithRetryTelemetry) => void;
   };
 
@@ -2417,7 +2533,10 @@ export function createGeminiGateway(
       deadlineAt: params.execOpts?.deadlineAt,
       deadlineSignal: params.execOpts?.deadlineSignal,
       deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
+      maxAttemptTimeoutMs: 11_000,
+      stageBudgetRatio: 0.35,
       externalSignal: params.execOpts?.externalSignal,
+      demotedModels: params.execOpts?.demotedModels,
       onTelemetry: params.execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
         const useLowThinking = supportsLowThinking(activeModel);
@@ -2428,7 +2547,6 @@ export function createGeminiGateway(
           config: {
             abortSignal,
             ...(!isGemini4 ? { temperature: 0.3 } : {}),
-            maxOutputTokens: 2600,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
               'You are a principal network security architect designing an internally consistent canonical cybersecurity incident blueprint. Be concise and technically precise. Emit compact strictly valid JSON matching the schema with no excess whitespace or indentation.',
@@ -2445,10 +2563,14 @@ export function createGeminiGateway(
         metrics.geminiCandidateTokens += candidateTokens;
 
         const rawText = (response.text ?? '').trim();
+        const finishReason = response.candidates?.[0]?.finishReason;
         if (!rawText) {
           throw new GeminiValidationError('Stage 1 Scenario Design returned an empty response.');
         }
-        const parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars);
+        const parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars, {
+          finishReason,
+          stageLabel: 'Stage 1 Scenario Design',
+        });
         const rawCanonical = parseCanonicalScenarioPayload(
           parsed,
           params.difficulty,
@@ -2500,6 +2622,7 @@ export function createGeminiGateway(
       deadlineSignal: execOpts?.deadlineSignal,
       deadlineErrorFactory: execOpts?.deadlineErrorFactory,
       externalSignal: execOpts?.externalSignal,
+      demotedModels: execOpts?.demotedModels,
       onTelemetry: execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
         const useLowThinking = supportsLowThinking(activeModel);
@@ -2510,7 +2633,6 @@ export function createGeminiGateway(
           config: {
             abortSignal,
             ...(!isGemini4 ? { temperature: 0.2 } : {}),
-            maxOutputTokens: 1400,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
               'You are a senior network security engineer independently investigating an incident using ONLY the player-visible artifacts provided. Be concise and never guess undisclosed facts. Output strict JSON only.',
@@ -2527,7 +2649,10 @@ export function createGeminiGateway(
         metrics.geminiCandidateTokens += candidateTokens;
 
         const rawText = (response.text ?? '').trim();
-        const parsed = parseGeminiJson(rawText, 12_000);
+        const parsed = parseGeminiJson(rawText, 12_000, {
+          finishReason: response.candidates?.[0]?.finishReason,
+          stageLabel: 'Stage 3A Blind Solve',
+        });
         const rawConf = sanitizeText(parsed.confidence, 16).toLowerCase();
         const confidence: BlindSolveResult['confidence'] =
           rawConf === 'high' || rawConf === 'low' ? rawConf : 'medium';
@@ -2585,6 +2710,7 @@ export function createGeminiGateway(
       deadlineSignal: execOpts?.deadlineSignal,
       deadlineErrorFactory: execOpts?.deadlineErrorFactory,
       externalSignal: execOpts?.externalSignal,
+      demotedModels: execOpts?.demotedModels,
       onTelemetry: execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
         const useLowThinking = supportsLowThinking(activeModel);
@@ -2595,7 +2721,6 @@ export function createGeminiGateway(
           config: {
             abortSignal,
             ...(!isGemini4 ? { temperature: 0.2 } : {}),
-            maxOutputTokens: 1800,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
               'You are a skeptical principal network security engineer performing a strict technical accuracy, cross-evidence consistency, and solvability audit. Reject any scenario with unresolved critical or major defects. Keep issue descriptions concise. Output strict JSON only.',
@@ -2612,7 +2737,10 @@ export function createGeminiGateway(
         metrics.geminiCandidateTokens += candidateTokens;
 
         const rawText = (response.text ?? '').trim();
-        const parsed = parseGeminiJson(rawText, 16_000);
+        const parsed = parseGeminiJson(rawText, 16_000, {
+          finishReason: response.candidates?.[0]?.finishReason,
+          stageLabel: 'Stage 3B Technical Review',
+        });
         const approved = Boolean(parsed.approved);
         const blindSolveAligned =
           parsed.blindSolveAligned === undefined ? approved : Boolean(parsed.blindSolveAligned);
@@ -2675,7 +2803,10 @@ export function createGeminiGateway(
       deadlineAt: params.execOpts?.deadlineAt,
       deadlineSignal: params.execOpts?.deadlineSignal,
       deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
+      maxAttemptTimeoutMs: 12_000,
+      stageBudgetRatio: 0.55,
       externalSignal: params.execOpts?.externalSignal,
+      demotedModels: params.execOpts?.demotedModels,
       onTelemetry: params.execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
         const useLowThinking = supportsLowThinking(activeModel);
@@ -2686,10 +2817,9 @@ export function createGeminiGateway(
           config: {
             abortSignal,
             ...(!isGemini4 ? { temperature: 0.2 } : {}),
-            maxOutputTokens: 4200,
             ...(useLowThinking ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } } : {}),
             systemInstruction:
-              'You are a principal network security engineer performing surgical QA corrections on a cybersecurity training scenario. Keep evidence artifacts concise (5-12 lines each) and emit compact strictly valid JSON containing only the fields requiring correction.',
+              'You are a principal network security engineer performing surgical QA corrections on a cybersecurity training scenario. Keep evidence artifacts concise (5-12 lines each, compact JWT/PEM/crypto snippets under 1400 chars) and emit compact strictly valid JSON containing only the fields requiring correction.',
             responseMimeType: 'application/json',
             responseSchema: TARGETED_CORRECTION_RESPONSE_SCHEMA,
           },
@@ -2703,7 +2833,10 @@ export function createGeminiGateway(
         metrics.geminiCandidateTokens += candidateTokens;
 
         const rawText = (response.text ?? '').trim();
-        const parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars);
+        const parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars, {
+          finishReason: response.candidates?.[0]?.finishReason,
+          stageLabel: 'Stage 4 Targeted Correction',
+        });
 
         const rawPatches = Array.isArray(parsed.evidencePatches) ? parsed.evidencePatches : [];
         const evidencePatches: NonNullable<TargetedCorrectionPatch['evidencePatches']> = rawPatches
@@ -2876,6 +3009,7 @@ export function createGeminiGateway(
       let redesignAttempts = 0;
       let blindSolveReusedCount = 0;
       const stageTraces: GenerationStageTrace[] = [];
+      const demotedModelsInGeneration = new Set<string>();
 
       const buildProfile = (
         passed: boolean,
@@ -2977,6 +3111,7 @@ export function createGeminiGateway(
             deadlineSignal: deadlineController.signal,
             deadlineErrorFactory: () => makeDeadlineError(stage),
             externalSignal: abortSignal,
+            demotedModels: demotedModelsInGeneration,
             onTelemetry: (t) => {
               captured = t;
             },
@@ -3050,210 +3185,329 @@ export function createGeminiGateway(
           deadlineAt: params.execOpts?.deadlineAt,
           deadlineSignal: params.execOpts?.deadlineSignal,
           deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
+          stageBudgetRatio: 0.58,
           externalSignal: params.execOpts?.externalSignal,
+          demotedModels: params.execOpts?.demotedModels,
           onTelemetry: params.execOpts?.onTelemetry,
           fn: async (abortSignal, reportObservedTokens, activeModel) => {
             const activeUseLowThinking = supportsLowThinking(activeModel);
             const isGemini4 = /^gemini-4\b/i.test(activeModel.trim());
-            const response = await invokeGenerateContent({
-              model: activeModel,
-              contents: [{ role: 'user', parts: [{ text: params.prompt }] }],
-              config: {
-                abortSignal,
-                ...(!isGemini4 ? { temperature: 0.3 } : {}),
-                maxOutputTokens: difficulty === 'Easy' || difficulty === 'Medium' ? 5600 : 6800,
-                ...(activeUseLowThinking
-                  ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
-                  : {}),
-                systemInstruction:
-                  'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Keep each evidence artifact realistic and concise (5-12 lines per artifact, under 1800 characters each) with zero filler. Emit compact strictly valid JSON matching the requested schema with no excess whitespace or indentation.',
-                responseMimeType: 'application/json',
-                responseSchema: {
+            const stage2ResponseSchema = {
+              type: Type.OBJECT,
+              properties: {
+                incidentId: { type: Type.STRING },
+                environment: { type: Type.STRING },
+                severity: { type: Type.STRING, enum: ['Low', 'Medium', 'High', 'Critical'] },
+                title: { type: Type.STRING },
+                domain: { type: Type.STRING },
+                briefing: { type: Type.STRING },
+                objective: { type: Type.STRING },
+                evidence: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      label: { type: Type.STRING },
+                      category: { type: Type.STRING },
+                      content: { type: Type.STRING },
+                      formatHint: { type: Type.STRING },
+                      sourceDevice: { type: Type.STRING },
+                      timezone: { type: Type.STRING },
+                    },
+                    required: ['id', 'label', 'category', 'content'],
+                  },
+                },
+                topology: {
                   type: Type.OBJECT,
                   properties: {
-                    incidentId: { type: Type.STRING },
-                    environment: { type: Type.STRING },
-                    severity: { type: Type.STRING, enum: ['Low', 'Medium', 'High', 'Critical'] },
-                    title: { type: Type.STRING },
-                    domain: { type: Type.STRING },
-                    briefing: { type: Type.STRING },
-                    objective: { type: Type.STRING },
-                    evidence: {
+                    summary: { type: Type.STRING },
+                    nodes: {
                       type: Type.ARRAY,
                       items: {
                         type: Type.OBJECT,
                         properties: {
                           id: { type: Type.STRING },
                           label: { type: Type.STRING },
-                          category: { type: Type.STRING },
-                          content: { type: Type.STRING },
-                          formatHint: { type: Type.STRING },
-                          sourceDevice: { type: Type.STRING },
-                          timezone: { type: Type.STRING },
+                          type: { type: Type.STRING },
+                          ipOrCidr: { type: Type.STRING },
+                          zone: { type: Type.STRING },
+                          role: { type: Type.STRING },
+                          evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
                         },
-                        required: ['id', 'label', 'category', 'content'],
+                        required: ['id', 'label', 'type'],
                       },
                     },
-                    topology: {
-                      type: Type.OBJECT,
-                      properties: {
-                        summary: { type: Type.STRING },
-                        nodes: {
-                          type: Type.ARRAY,
-                          items: {
-                            type: Type.OBJECT,
-                            properties: {
-                              id: { type: Type.STRING },
-                              label: { type: Type.STRING },
-                              type: { type: Type.STRING },
-                              ipOrCidr: { type: Type.STRING },
-                              zone: { type: Type.STRING },
-                              role: { type: Type.STRING },
-                              evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
-                            },
-                            required: ['id', 'label', 'type'],
-                          },
-                        },
-                        links: {
-                          type: Type.ARRAY,
-                          items: {
-                            type: Type.OBJECT,
-                            properties: {
-                              from: { type: Type.STRING },
-                              to: { type: Type.STRING },
-                              label: { type: Type.STRING },
-                              protocol: { type: Type.STRING },
-                            },
-                            required: ['from', 'to'],
-                          },
-                        },
-                      },
-                    },
-                    hints: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    expectedAnswer: { type: Type.STRING },
-                    acceptableAlternativeAnswers: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    evaluationCriteria: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    rubric: {
+                    links: {
                       type: Type.ARRAY,
                       items: {
                         type: Type.OBJECT,
                         properties: {
-                          category: { type: Type.STRING },
-                          weight: { type: Type.INTEGER },
-                          criteria: { type: Type.STRING },
-                          evidenceRefs: {
-                            type: Type.ARRAY,
-                            items: { type: Type.STRING },
-                          },
-                          acceptedAlternatives: { type: Type.ARRAY, items: { type: Type.STRING } },
+                          from: { type: Type.STRING },
+                          to: { type: Type.STRING },
+                          label: { type: Type.STRING },
+                          protocol: { type: Type.STRING },
                         },
-                        required: ['category', 'weight', 'criteria', 'evidenceRefs'],
+                        required: ['from', 'to'],
                       },
-                    },
-                    explanation: { type: Type.STRING },
-                    incidentSummary: { type: Type.STRING },
-                    rootCause: { type: Type.STRING },
-                    supportingEvidence: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          evidenceId: { type: Type.STRING },
-                          artifactLabel: { type: Type.STRING },
-                          finding: { type: Type.STRING },
-                          supportsConclusion: { type: Type.STRING },
-                        },
-                        required: ['artifactLabel', 'finding', 'supportsConclusion'],
-                      },
-                    },
-                    stepByStepExplanation: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    containmentSteps: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    remediationSteps: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    recoverySteps: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    verificationSteps: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    keyTakeaways: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    keyEvidenceSupportingSolution: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    cybersecurityConcepts: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
-                    },
-                    defensiveRecommendations: {
-                      type: Type.ARRAY,
-                      items: { type: Type.STRING },
                     },
                   },
-                  required: [
-                    'title',
-                    'domain',
-                    'briefing',
-                    'objective',
-                    'evidence',
-                    'hints',
-                    'expectedAnswer',
-                    'evaluationCriteria',
-                    'rubric',
-                    'explanation',
-                    'incidentSummary',
-                    'rootCause',
-                    'supportingEvidence',
-                    'stepByStepExplanation',
-                    'containmentSteps',
-                    'remediationSteps',
-                    'verificationSteps',
-                    'keyTakeaways',
-                    'keyEvidenceSupportingSolution',
-                    'cybersecurityConcepts',
-                    'defensiveRecommendations',
-                  ],
+                },
+                hints: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                expectedAnswer: { type: Type.STRING },
+                acceptableAlternativeAnswers: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                evaluationCriteria: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                rubric: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      category: { type: Type.STRING },
+                      weight: { type: Type.INTEGER },
+                      criteria: { type: Type.STRING },
+                      evidenceRefs: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      acceptedAlternatives: { type: Type.ARRAY, items: { type: Type.STRING } },
+                    },
+                    required: ['category', 'weight', 'criteria', 'evidenceRefs'],
+                  },
+                },
+                explanation: { type: Type.STRING },
+                incidentSummary: { type: Type.STRING },
+                rootCause: { type: Type.STRING },
+                supportingEvidence: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      evidenceId: { type: Type.STRING },
+                      artifactLabel: { type: Type.STRING },
+                      finding: { type: Type.STRING },
+                      supportsConclusion: { type: Type.STRING },
+                    },
+                    required: ['artifactLabel', 'finding', 'supportsConclusion'],
+                  },
+                },
+                stepByStepExplanation: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                containmentSteps: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                remediationSteps: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                recoverySteps: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                verificationSteps: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                keyTakeaways: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                keyEvidenceSupportingSolution: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                cybersecurityConcepts: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                },
+                defensiveRecommendations: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
                 },
               },
-            });
+              required: [
+                'title',
+                'domain',
+                'briefing',
+                'objective',
+                'evidence',
+                'hints',
+                'expectedAnswer',
+                'evaluationCriteria',
+                'rubric',
+                'explanation',
+                'incidentSummary',
+                'rootCause',
+                'supportingEvidence',
+                'stepByStepExplanation',
+                'containmentSteps',
+                'remediationSteps',
+                'verificationSteps',
+                'keyTakeaways',
+                'keyEvidenceSupportingSolution',
+                'cybersecurityConcepts',
+                'defensiveRecommendations',
+              ],
+            };
+            const stage2SystemInstruction =
+              'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Keep each evidence artifact realistic and concise (5-12 lines per artifact, under 1400 characters each; keep any JWT/PEM/certificate/hash blobs compact or truncated with ... instead of multi-KB keys) with zero filler. Emit compact strictly valid JSON matching the requested schema with no excess whitespace or indentation.';
 
-            const promptTokens = response.usageMetadata?.promptTokenCount ?? 0;
-            const candidateTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
+            let promptTokens = 0;
+            let candidateTokens = 0;
+            let rawText = '';
+            let finishReason: string | undefined;
+
+            const useUnaryMock = Boolean(generateContentOverride && !generateContentStreamOverride);
+            if (useUnaryMock) {
+              const response = await invokeGenerateContent({
+                model: activeModel,
+                contents: [{ role: 'user', parts: [{ text: params.prompt }] }],
+                config: {
+                  abortSignal,
+                  ...(!isGemini4 ? { temperature: 0.3 } : {}),
+                  ...(activeUseLowThinking
+                    ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                    : {}),
+                  systemInstruction: stage2SystemInstruction,
+                  responseMimeType: 'application/json',
+                  responseSchema: stage2ResponseSchema,
+                },
+              });
+              promptTokens = response.usageMetadata?.promptTokenCount ?? 0;
+              candidateTokens = response.usageMetadata?.candidatesTokenCount ?? 0;
+              rawText = (response.text ?? '').trim();
+              finishReason = response.candidates?.[0]?.finishReason;
+            } else {
+              const streamController = new AbortController();
+              const onParentAbort = () => streamController.abort();
+              if (abortSignal.aborted) {
+                streamController.abort();
+              } else {
+                abortSignal.addEventListener('abort', onParentAbort, { once: true });
+              }
+
+              const remainingBudgetMs =
+                typeof params.execOpts?.deadlineAt === 'number'
+                  ? params.execOpts.deadlineAt - Date.now()
+                  : undefined;
+              let receivedFirstChunk = false;
+              let stalledReason: 'first_token' | 'inter_chunk' | null = null;
+              let firstTokenTimer: ReturnType<typeof setTimeout> | undefined;
+              let interChunkTimer: ReturnType<typeof setTimeout> | undefined;
+              const resetInterChunkTimer = () => {
+                if (interChunkTimer) clearTimeout(interChunkTimer);
+                if (remainingBudgetMs === undefined || remainingBudgetMs >= 16_000) {
+                  interChunkTimer = setTimeout(() => {
+                    stalledReason = 'inter_chunk';
+                    streamController.abort();
+                  }, 12_000);
+                }
+              };
+              if (remainingBudgetMs === undefined || remainingBudgetMs >= 20_000) {
+                firstTokenTimer = setTimeout(() => {
+                  if (!receivedFirstChunk) {
+                    stalledReason = 'first_token';
+                    streamController.abort();
+                  }
+                }, 10_000);
+              }
+
+              const maxStreamChars = Math.min(config.maxGeminiOutputChars, 36_000);
+              const repetitionLoopRegex = /([^\s=\-*#_~]{2,12})\1{14,}|([a-zA-Z])\2{28,}/;
+              try {
+                const stream = await invokeGenerateContentStream({
+                  model: activeModel,
+                  contents: [{ role: 'user', parts: [{ text: params.prompt }] }],
+                  config: {
+                    abortSignal: streamController.signal,
+                    ...(!isGemini4 ? { temperature: 0.3 } : {}),
+                    ...(activeUseLowThinking
+                      ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+                      : {}),
+                    systemInstruction: stage2SystemInstruction,
+                    responseMimeType: 'application/json',
+                    responseSchema: stage2ResponseSchema,
+                  },
+                });
+                let streamed = '';
+                for await (const chunk of stream) {
+                  if (!receivedFirstChunk) {
+                    receivedFirstChunk = true;
+                    if (firstTokenTimer) {
+                      clearTimeout(firstTokenTimer);
+                      firstTokenTimer = undefined;
+                    }
+                  }
+                  resetInterChunkTimer();
+                  if (abortSignal.aborted) {
+                    throw new TimeoutError();
+                  }
+                  if (chunk.text) {
+                    streamed += chunk.text;
+                  }
+                  if (chunk.usageMetadata) {
+                    promptTokens = chunk.usageMetadata.promptTokenCount ?? promptTokens;
+                    candidateTokens = chunk.usageMetadata.candidatesTokenCount ?? candidateTokens;
+                    reportObservedTokens(promptTokens + candidateTokens);
+                  }
+                  const chunkFinish = chunk.candidates?.[0]?.finishReason;
+                  if (chunkFinish) {
+                    finishReason = chunkFinish;
+                  }
+                  if (streamed.length > 6000 && repetitionLoopRegex.test(streamed.slice(-320))) {
+                    streamController.abort();
+                    throw new GeminiValidationError(
+                      'Stage 2 Evidence Generation entered a degenerate repetition loop and was aborted for fast retry.',
+                      502
+                    );
+                  }
+                  if (streamed.length > maxStreamChars) {
+                    streamController.abort();
+                    throw new GeminiValidationError(
+                      'Stage 2 Evidence Generation output was truncated (MAX_TOKENS) before completing valid JSON.',
+                      502
+                    );
+                  }
+                }
+                rawText = streamed.trim();
+              } catch (streamErr) {
+                if (stalledReason && !abortSignal.aborted) {
+                  throw new TimeoutError();
+                }
+                throw streamErr;
+              } finally {
+                if (firstTokenTimer) clearTimeout(firstTokenTimer);
+                if (interChunkTimer) clearTimeout(interChunkTimer);
+                abortSignal.removeEventListener('abort', onParentAbort);
+              }
+            }
+
             const observedTokens = promptTokens + candidateTokens;
             reportObservedTokens(observedTokens);
             metrics.geminiPromptTokens += promptTokens;
             metrics.geminiCandidateTokens += candidateTokens;
 
-            const rawText = (response.text ?? '').trim();
             if (!rawText) {
               throw new GeminiValidationError('Model returned an empty response while generating the challenge.');
             }
 
             let parsed: Record<string, unknown>;
             try {
-              parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars);
+              parsed = parseGeminiJson(rawText, config.maxGeminiOutputChars, {
+                finishReason,
+                stageLabel: 'Stage 2 Evidence Generation',
+              });
             } catch (err) {
               if (err instanceof GeminiValidationError) throw err;
               throw new GeminiValidationError('Generated scenario was malformed JSON. Please try again.');
@@ -3312,7 +3566,7 @@ export function createGeminiGateway(
               throw new GeminiValidationError('Generated scenario failed schema validation checks.');
             }
 
-            const rubric = parseRubricCategories(parsed.rubric);
+            const rubric = parseRubricCategories(parsed.rubric, evidence);
             const rawTopology = parseRawTopology(parsed.topology);
             const stripLeadNum = (s: string) =>
               s.replace(/^(?:\d+[.)]\s*|step\s+\d+\s*[:.\-–—]\s*)+/i, '').trim();
@@ -3714,7 +3968,7 @@ export function createGeminiGateway(
               prevBlockingIssues = detBlocking;
 
               if (willAutoCorrect) {
-                checkDeadline('targeted_correction');
+                checkDeadline('targeted_correction', effectiveDeadlineMs >= 15_000 ? 2_500 : 100);
                 emitProgress(
                   'correcting_inconsistencies',
                   'Correcting inconsistencies',
@@ -4046,7 +4300,7 @@ export function createGeminiGateway(
           }
 
           if (triggerFullRedesign && qcAttempt + 1 < maxQcAttempts) {
-            const minRedesignBudget = effectiveDeadlineMs >= 15_000 ? 6_000 : 100;
+            const minRedesignBudget = effectiveDeadlineMs >= 20_000 ? 12_000 : 100;
             checkDeadline('full_redesign', minRedesignBudget);
             redesignAttempts += 1;
             stageTraces.push({
