@@ -33,12 +33,14 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('match /tutorThreads/{threadId}');
     expect(rulesContent).toContain('match /messages/{messageId}');
     expect(rulesContent).toContain('match /savedChallenges/{challengeId}');
+    expect(rulesContent).toContain('match /academyProgress/{challengeId}');
     expect(rulesContent).toContain('match /claimedGuestSnapshots/{snapshotId}');
     expect(collectionPaths).toEqual(
       expect.arrayContaining([
         '/users/{userId}/tutorThreads/{threadId}',
         '/users/{userId}/tutorThreads/{threadId}/messages/{messageId}',
         '/users/{userId}/savedChallenges/{challengeId}',
+        '/users/{userId}/academyProgress/{challengeId}',
         '/claimedGuestSnapshots/{snapshotId}',
       ])
     );
@@ -63,6 +65,7 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toMatch(/match \/rooms\/\{roomId\}[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/);
     expect(rulesContent).toMatch(/match \/tutorThreads\/\{threadId\}[\s\S]*match \/messages\/\{messageId\}[\s\S]*allow update: if false;/);
     expect(rulesContent).toMatch(/match \/savedChallenges\/\{challengeId\}[\s\S]*isValidSavedChallenge\(incoming\(\), userId, challengeId\)[\s\S]*existing\(\)\.status == 'unfinished'/);
+    expect(rulesContent).toMatch(/match \/academyProgress\/\{challengeId\}[\s\S]*isValidAcademyProgress\(incoming\(\), userId, challengeId\)[\s\S]*incoming\(\)\.bestScorePercent >= existing\(\)\.bestScorePercent/);
   });
 
   it('requires email_verified, strict keys, request.time timestamps, and owner UID immutability', () => {
@@ -75,6 +78,7 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain("docId == 'deletedChallenges'");
     expect(rulesContent).toContain("'sealedScenario'");
     expect(rulesContent).toContain("'completionProof'");
+    expect(rulesContent).toContain("'academy'");
   });
 
   it('defines leaderboard composite index and TTL field overrides in firestore.indexes.json', () => {

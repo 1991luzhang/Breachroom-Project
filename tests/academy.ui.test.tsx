@@ -1,0 +1,340 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  AcademyCatalogResponse,
+  AcademyChallengeProgress,
+  AcademyChallengePublic,
+  AcademyChallengeSummary,
+  AcademySolutionBreakdown,
+} from '../shared/academy';
+import App from '../src/App';
+import { AcademyChallengeWorkspace } from '../src/components/AcademyChallengeWorkspace';
+import { AcademyHubView } from '../src/components/AcademyHubView';
+import { buildAcademyCatalogResponse, getAcademyChallengeById } from '../server/academy';
+
+const authMockState = vi.hoisted(() => ({
+  user: null as {
+    uid: string;
+    email: string;
+    emailVerified: boolean;
+    displayName: string;
+  } | null,
+  token: null as string | null,
+}));
+
+const getFreshTokenStable = async () => (authMockState.user ? authMockState.token : null);
+
+vi.mock('../src/contexts/AuthContext', () => ({
+  useAuth: () => ({
+    authReady: true,
+    firebaseConfigured: true,
+    user: authMockState.user,
+    getFreshToken: getFreshTokenStable,
+    signInWithEmail: vi.fn(),
+    registerWithEmail: vi.fn(),
+    signInWithGoogle: vi.fn(),
+    resendVerificationEmail: vi.fn(),
+    reloadUser: vi.fn(),
+    signOutUser: vi.fn(),
+  }),
+  AuthProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
+
+const syncSpies = vi.hoisted(() => ({
+  loadAllAcademyProgressFromFirestore: vi.fn(async () => ({})),
+  saveAcademyProgressToFirestore: vi.fn(async () => {}),
+}));
+
+vi.mock('../src/utils/academySync', () => ({
+  loadAllAcademyProgressFromFirestore: syncSpies.loadAllAcademyProgressFromFirestore,
+  saveAcademyProgressToFirestore: syncSpies.saveAcademyProgressToFirestore,
+}));
+
+const FULL_CATALOG: AcademyCatalogResponse = buildAcademyCatalogResponse();
+const SAMPLE_DEF = getAcademyChallengeById('aaa-01')!;
+const SAMPLE_SUMMARY: AcademyChallengeSummary = FULL_CATALOG.challenges.find(
+  (c) => c.challengeId === 'aaa-01'
+)!;
+
+const SAMPLE_PUBLIC: AcademyChallengePublic = {
+  challengeId: SAMPLE_DEF.challengeId,
+  incidentId: SAMPLE_DEF.incidentId,
+  topicSlug: SAMPLE_DEF.topicSlug,
+  topicTitle: SAMPLE_SUMMARY.topicTitle,
+  topicOrder: SAMPLE_SUMMARY.topicOrder,
+  orderInTopic: SAMPLE_DEF.orderInTopic,
+  title: SAMPLE_DEF.title,
+  difficulty: SAMPLE_DEF.difficulty,
+  severity: SAMPLE_DEF.severity,
+  environment: SAMPLE_DEF.environment,
+  estimatedMinutes: SAMPLE_DEF.estimatedMinutes,
+  tags: [...SAMPLE_DEF.tags],
+  learningObjectives: [...SAMPLE_DEF.learningObjectives],
+  briefing: SAMPLE_DEF.briefing,
+  objective: SAMPLE_DEF.objective,
+  evidence: SAMPLE_DEF.evidence,
+  topology: SAMPLE_DEF.topology,
+  investigationFields: SAMPLE_DEF.investigationFields,
+  hintsTotal: SAMPLE_DEF.hints.length,
+  references: SAMPLE_DEF.solution.references,
+  mitreTechniques: SAMPLE_DEF.solution.mitreTechniques,
+};
+
+const SAMPLE_SOLUTION: AcademySolutionBreakdown = SAMPLE_DEF.solution;
+
+describe('Training Academy & Three-Mode UI Flows', () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    Element.prototype.scrollIntoView = vi.fn();
+    authMockState.user = null;
+    authMockState.token = null;
+    syncSpies.loadAllAcademyProgressFromFirestore.mockResolvedValue({});
+    syncSpies.saveAcademyProgressToFirestore.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders all 3 distinct gameplay modes on the Home screen and enters Training Academy cleanly', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/api/academy/catalog')) {
+          return { ok: true, json: async () => FULL_CATALOG };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            authenticated: false,
+            tier: 'guest',
+            status: 'none',
+            dailyUsed: 0,
+            dailyLimit: 2,
+            monthlyUsed: 0,
+            monthlyLimit: 2,
+            allowedDifficulties: ['Easy', 'Medium'],
+            currentPeriodEnd: null,
+            entries: [],
+          }),
+        };
+      })
+    );
+
+    render(<App />);
+
+    expect(screen.getByText('Training Academy')).toBeInTheDocument();
+    expect(screen.getByText('Dynamic Challenge Mode')).toBeInTheDocument();
+    expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Learn & Master' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Train Your Skills' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Prove Your Skills' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Learn & Master' }));
+    expect(await screen.findByText('Training Academy · Learn & Master')).toBeInTheDocument();
+    expect(await screen.findByText('Curriculum Topics (10)')).toBeInTheDocument();
+  });
+
+  it('renders 0 / 100 mastery overview, 10 topics, and topic/difficulty/search filtering in AcademyHubView', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/academy/catalog')) {
+          return { ok: true, json: async () => FULL_CATALOG };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+      })
+    );
+
+    render(
+      <AcademyHubView
+        muted={true}
+        onToggleMute={vi.fn()}
+        onBackHome={vi.fn()}
+        onSwitchToDynamic={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Curriculum Topics (10)')).toBeInTheDocument();
+    expect(screen.getByText('Showing 100 of 100 challenges')).toBeInTheDocument();
+    expect(screen.getByText('/ 100')).toBeInTheDocument();
+
+    // Filter by topic via topic card button -> 10 challenges
+    fireEvent.click(screen.getByRole('button', { name: /Module 01/i }));
+    expect(screen.getByText('Showing 10 of 100 challenges')).toBeInTheDocument();
+
+    // Filter by Expert inside Module 01 -> 1 challenge
+    fireEvent.change(screen.getByLabelText('Filter by difficulty'), {
+      target: { value: 'Expert' },
+    });
+    expect(screen.getByText('Showing 1 of 100 challenges')).toBeInTheDocument();
+
+    // Search filter with no matches -> empty state, then Reset Filters
+    fireEvent.change(screen.getByLabelText('Search Training Academy challenges'), {
+      target: { value: 'nonexistent-query-xyz' },
+    });
+    expect(screen.getByText('No challenges match your active filters')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Reset Filters' }));
+    expect(screen.getByText('Showing 100 of 100 challenges')).toBeInTheDocument();
+  });
+
+  it('supports EvidenceExplorer, penalty-free hints, graded feedback, Practice Again preserving firstAttempt, and Cloud Sync retry', async () => {
+    const onRetryCloudSync = vi.fn();
+    let latestProgress = undefined as ReturnType<typeof Object> | undefined;
+    let submitCalls = 0;
+
+    authMockState.user = {
+      uid: 'uid-academy-tester',
+      email: 'tester@breachroom.test',
+      emailVerified: true,
+      displayName: 'AcademyTester',
+    };
+    authMockState.token = 'mock-token';
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes(`/api/academy/challenges/${SAMPLE_DEF.challengeId}/hints`)) {
+          return {
+            ok: true,
+            json: async () => ({
+              challengeId: SAMPLE_DEF.challengeId,
+              hintIndex: 0,
+              hintText: SAMPLE_DEF.hints[0],
+              hintsTotal: 3,
+            }),
+          };
+        }
+        if (url.includes(`/api/academy/challenges/${SAMPLE_DEF.challengeId}/submit`)) {
+          submitCalls += 1;
+          if (submitCalls === 1) {
+            return {
+              ok: true,
+              json: async () => ({
+                challengeId: SAMPLE_DEF.challengeId,
+                correct: false,
+                scorePercent: 50,
+                passingScorePercent: 80,
+                feedbackSummary: 'Partial investigation (50%). Review missed findings.',
+                fieldResults: SAMPLE_PUBLIC.investigationFields.map((f, idx) => ({
+                  fieldId: f.id,
+                  label: f.label,
+                  earnedWeight: idx === 0 ? f.weight : 0,
+                  maxWeight: f.weight,
+                  scorePercent: idx === 0 ? 100 : 0,
+                  status: idx === 0 ? 'correct' : 'incorrect',
+                  feedback: idx === 0 ? 'Matched artifact' : 'Re-check device logs',
+                })),
+                whatYouGotRight: ['First indicator verified'],
+                whatYouMissed: ['Check authorization log'],
+                recommendedNextSteps: ['Inspect TACACS+ config'],
+                solutionBreakdown: null,
+                evaluatedAt: '2026-12-13T09:00:00.000Z',
+              }),
+            };
+          }
+          return {
+            ok: true,
+            json: async () => ({
+              challengeId: SAMPLE_DEF.challengeId,
+              correct: true,
+              scorePercent: 100,
+              passingScorePercent: 80,
+              feedbackSummary: 'Complete investigation validated.',
+              fieldResults: SAMPLE_PUBLIC.investigationFields.map((f) => ({
+                fieldId: f.id,
+                label: f.label,
+                earnedWeight: f.weight,
+                maxWeight: f.weight,
+                scorePercent: 100,
+                status: 'correct',
+                feedback: 'Verified',
+              })),
+              whatYouGotRight: ['All findings verified'],
+              whatYouMissed: [],
+              recommendedNextSteps: [],
+              solutionBreakdown: SAMPLE_SOLUTION,
+              evaluatedAt: '2026-12-13T09:02:00.000Z',
+            }),
+          };
+        }
+        if (url.includes(`/api/academy/challenges/${SAMPLE_DEF.challengeId}`)) {
+          return { ok: true, json: async () => SAMPLE_PUBLIC };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+      })
+    );
+
+    let syncStatus: 'error' | 'synced' = 'error';
+    const buildWorkspace = (prog: AcademyChallengeProgress | undefined) => (
+      <AcademyChallengeWorkspace
+        challengeSummary={SAMPLE_SUMMARY}
+        progress={prog}
+        nextChallengeSummary={null}
+        muted={true}
+        onToggleMute={vi.fn()}
+        cloudSyncStatus={syncStatus}
+        cloudSyncError={syncStatus === 'error' ? 'Firestore unavailable' : null}
+        onRetryCloudSync={onRetryCloudSync}
+        onUpdateProgress={(next) => {
+          latestProgress = next;
+          syncStatus = 'synced';
+          rerender(buildWorkspace(next));
+        }}
+        onBackToHub={vi.fn()}
+        onOpenChallenge={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    const { rerender } = render(buildWorkspace(undefined));
+
+    // Wait for challenge artifacts & Sync Failed retry button
+    expect(await screen.findByText(SAMPLE_DEF.title)).toBeInTheDocument();
+    expect(screen.getByText('Sync Failed')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetryCloudSync).toHaveBeenCalledTimes(1);
+
+    // Reveal Hint 1 (free, no penalty)
+    fireEvent.click(screen.getByRole('button', { name: 'Reveal Hint 1' }));
+    expect(await screen.findByText(SAMPLE_DEF.hints[0])).toBeInTheDocument();
+
+    // Fill first field to enable Submit Investigation -> partial result (50%)
+    const firstField = SAMPLE_PUBLIC.investigationFields[0];
+    if (firstField.type === 'single_select' && firstField.options) {
+      fireEvent.click(screen.getByLabelText(firstField.options[0].label));
+    } else if (firstField.type === 'multi_select' && firstField.options) {
+      fireEvent.click(screen.getByLabelText(firstField.options[0].label));
+    } else {
+      fireEvent.change(document.getElementById(`academy-field-${firstField.id}`)!, {
+        target: { value: 'partial input' },
+      });
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: /Submit Investigation/i }));
+    expect(await screen.findByText('Partial Investigation — Retry Anytime')).toBeInTheDocument();
+    expect(screen.queryByText('Canonical Investigation Answers')).not.toBeInTheDocument();
+
+    // Re-submit -> 100% solved -> unlocks Solution & Analysis and Practice Again button
+    fireEvent.click(screen.getByRole('button', { name: /Re-submit Findings/i }));
+    expect(await screen.findByText('Challenge Solved')).toBeInTheDocument();
+    expect(screen.getByText('Independently Solved')).toBeInTheDocument();
+    expect(screen.getByText('Canonical Investigation Answers')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
+
+    // Verify Practice Again preserves First Attempt (50%) and Best Score (100%)
+    const practiceBtn = screen.getByRole('button', { name: 'Practice Again' });
+    fireEvent.click(practiceBtn);
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Practice Replay Active — your best & first attempt records remain preserved/)
+      ).toBeInTheDocument();
+    });
+    expect(latestProgress).toBeDefined();
+  });
+});

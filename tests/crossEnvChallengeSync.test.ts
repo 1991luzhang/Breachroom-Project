@@ -159,7 +159,8 @@ describe('Sealed Scenario Cryptography & Completion Proof Security', () => {
 
     // Reject tampered ciphertext/tag
     const parts = token.split('.');
-    const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${parts[3].slice(0, -2)}AA`;
+    const replacementSuffix = parts[3].endsWith('AA') ? 'BB' : 'AA';
+    const tampered = `${parts[0]}.${parts[1]}.${parts[2]}.${parts[3].slice(0, -2)}${replacementSuffix}`;
     expect(() =>
       unsealScenarioRecord(tampered, 'uid-alice', record.challengeId, config)
     ).toThrowError(InvalidSealedScenarioError);

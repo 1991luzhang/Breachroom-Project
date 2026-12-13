@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
+  BookOpen,
   CheckCircle2,
   Loader2,
   LogIn,
@@ -11,7 +12,9 @@ import {
   Upload,
   UserCheck,
 } from 'lucide-react';
+import type { AcademyChallengeSummary } from '../shared/academy';
 import type { FeedbackKind } from '../shared/feedback';
+import { AcademyHubView } from './components/AcademyHubView';
 import { AuthModal } from './components/AuthModal';
 import { CampaignModeView, type CampaignSubView } from './components/CampaignModeView';
 import {
@@ -65,7 +68,7 @@ import {
   type ServerProgressDTO,
 } from './utils/storage';
 
-type AppView = 'home' | 'campaign' | 'dynamic';
+type AppView = 'home' | 'academy' | 'campaign' | 'dynamic';
 
 interface ScopedProgressState {
   scope: string;
@@ -107,6 +110,8 @@ export default function App() {
   const [dynamicStats, setDynamicStats] = useState<DynamicChallengeStats>(() =>
     loadLocalDynamicStats(null)
   );
+  const [activeAcademyChallenge, setActiveAcademyChallenge] =
+    useState<AcademyChallengeSummary | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
   const [initializingAccount, setInitializingAccount] = useState(false);
@@ -163,6 +168,7 @@ export default function App() {
     if (scopeChanged) {
       // Immediately clear previous account's UI & transient workspace state
       setActiveRoomId(null);
+      setActiveAcademyChallenge(null);
       setDynamicDraft(INITIAL_DYNAMIC_DRAFT);
       setMigrationError(null);
       setMigrationNotice(null);
@@ -583,6 +589,20 @@ export default function App() {
         roomOrChallengeId: 'None',
       };
     }
+    if (activeView === 'academy') {
+      if (activeAcademyChallenge) {
+        return {
+          currentPage: `Training Academy — ${activeAcademyChallenge.topicTitle} (${activeAcademyChallenge.difficulty})`,
+          mode: 'Training Academy',
+          roomOrChallengeId: activeAcademyChallenge.incidentId || activeAcademyChallenge.challengeId,
+        };
+      }
+      return {
+        currentPage: 'Training Academy Hub',
+        mode: 'Training Academy',
+        roomOrChallengeId: 'None',
+      };
+    }
     if (activeView === 'dynamic') {
       if (dynamicDraft.challenge) {
         const publicId =
@@ -607,6 +627,7 @@ export default function App() {
       roomOrChallengeId: 'None',
     };
   }, [
+    activeAcademyChallenge,
     activeRoom,
     activeView,
     campaignSubView,
@@ -642,6 +663,7 @@ export default function App() {
               onClick={() => {
                 soundFX.click();
                 setActiveRoomId(null);
+                setActiveAcademyChallenge(null);
                 setActiveView('home');
               }}
               className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
@@ -655,6 +677,20 @@ export default function App() {
               onClick={() => {
                 soundFX.click();
                 setActiveRoomId(null);
+                setActiveView('academy');
+              }}
+              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'academy' ? 'text-white underline underline-offset-8 decoration-sky-400' : ''
+              }`}
+            >
+              Academy
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setActiveAcademyChallenge(null);
                 setActiveView('dynamic');
               }}
               className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
@@ -668,6 +704,7 @@ export default function App() {
               onClick={() => {
                 soundFX.click();
                 setActiveRoomId(null);
+                setActiveAcademyChallenge(null);
                 setCampaignSubView('rooms');
                 setActiveView('campaign');
               }}
@@ -684,6 +721,7 @@ export default function App() {
               onClick={() => {
                 soundFX.click();
                 setActiveRoomId(null);
+                setActiveAcademyChallenge(null);
                 setCampaignSubView('leaderboard');
                 setActiveView('campaign');
               }}
@@ -890,6 +928,28 @@ export default function App() {
             }}
             onRequestSignIn={() => setAuthModalOpen(true)}
           />
+        ) : activeView === 'academy' ? (
+          <AcademyHubView
+            key={`academy:${user?.uid ?? 'guest'}`}
+            muted={progress.muted}
+            onToggleMute={() =>
+              updateScopedProgress(activeScope, (prev) => ({
+                ...prev,
+                muted: !prev.muted,
+              }))
+            }
+            onBackHome={() => {
+              setActiveAcademyChallenge(null);
+              setActiveView('home');
+            }}
+            onSwitchToDynamic={() => {
+              setActiveAcademyChallenge(null);
+              setActiveRoomId(null);
+              setActiveView('dynamic');
+            }}
+            onRequestSignIn={() => setAuthModalOpen(true)}
+            onActiveChallengeChange={setActiveAcademyChallenge}
+          />
         ) : activeView === 'dynamic' ? (
           <DynamicChallengeWorkspace
             key={`dynamic:${user?.uid ?? 'guest'}`}
@@ -913,8 +973,8 @@ export default function App() {
             onStatsChange={setDynamicStats}
           />
         ) : (
-          <div className="max-w-5xl mx-auto py-4 sm:py-10 space-y-8 sm:space-y-10">
-            <section className="space-y-3 max-w-2xl">
+          <div className="max-w-6xl mx-auto py-4 sm:py-10 space-y-8 sm:space-y-10">
+            <section className="space-y-3 max-w-3xl">
               <p className="text-xs font-semibold text-sky-400">
                 Cybersecurity Incident Response &amp; Escape Labs
               </p>
@@ -922,15 +982,62 @@ export default function App() {
                 Train in open labs. Prove it in the campaign.
               </h1>
               <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
-                Develop hands-on forensic and defensive skills with unlimited AI-generated practice in Dynamic Challenge Mode, then step into Campaign Mode to compete across 10 standardized rooms and earn a verified global ranking.
+                Master core defensive domains across 100 structured Training Academy labs, explore fresh AI-generated incidents in Dynamic Challenge Mode, and test your skills across 10 ranked Campaign rooms.
               </p>
             </section>
 
             <section
               aria-label="Game Modes"
-              className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6 items-stretch"
+              className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6 items-stretch"
             >
-              {/* Dynamic Challenge Mode: Train your skills */}
+              {/* Training Academy: Learn & Master */}
+              <div className="bg-slate-900/70 border border-slate-800/90 hover:border-amber-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
+                <div className="space-y-3.5">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-center justify-center shrink-0">
+                      <BookOpen className="w-5 h-5 text-amber-400" />
+                    </div>
+                    <div>
+                      <p className="text-xs font-semibold text-amber-400">Structured curriculum</p>
+                      <h2 className="text-xl font-bold text-slate-100">Training Academy</h2>
+                    </div>
+                  </div>
+                  <p className="text-sm text-slate-300 leading-relaxed">
+                    Build foundational mastery through 100 validated, multi-artifact investigation challenges across 10 cybersecurity domains.
+                  </p>
+                  <ul className="space-y-1.5 text-sm text-slate-300">
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>10 topics × 10 challenges (Easy through Expert), 100% playable offline from AI quotas.</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>Deterministic server grading, unlimited retries, and penalty-free hints.</span>
+                    </li>
+                    <li className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span>Independent vs. solution-assisted tracking with full walkthroughs.</span>
+                    </li>
+                  </ul>
+                </div>
+
+                <div className="pt-4 border-t border-slate-800/70">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setActiveRoomId(null);
+                      setActiveView('academy');
+                    }}
+                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Learn &amp; Master
+                    <ArrowRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Dynamic Challenge Mode: Explore & Challenge Yourself */}
               <div className="bg-slate-900/70 border border-slate-800/90 hover:border-emerald-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
                 <div className="space-y-3.5">
                   <div className="flex items-center gap-3">
@@ -943,16 +1050,16 @@ export default function App() {
                     </div>
                   </div>
                   <p className="text-sm text-slate-300 leading-relaxed">
-                    Build and sharpen cybersecurity expertise on demand before entering competitive Campaign rooms.
+                    Explore fresh, AI-generated incident investigations tailored by domain and difficulty on demand.
                   </p>
                   <ul className="space-y-1.5 text-sm text-slate-300">
                     <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <span>AI-generated scenarios across all domains and difficulty levels.</span>
+                      <span>Live AI-generated scenarios validated through an independent solve pipeline.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-                      <span>Untimed practice, guided Gemini tutor, hints, and partial-credit rubric feedback.</span>
+                      <span>Untimed practice, guided Gemini tutor, hints, and rubric feedback.</span>
                     </li>
                     <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
@@ -967,6 +1074,7 @@ export default function App() {
                     onClick={() => {
                       soundFX.click();
                       setActiveRoomId(null);
+                      setActiveAcademyChallenge(null);
                       setActiveView('dynamic');
                     }}
                     className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
@@ -977,7 +1085,7 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Campaign Mode: Prove your skills */}
+              {/* Campaign Mode: Compete & Achieve */}
               <div className="bg-slate-900/70 border border-slate-800/90 hover:border-sky-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
                 <div className="space-y-3.5">
                   <div className="flex items-center gap-3">
@@ -1014,6 +1122,7 @@ export default function App() {
                     onClick={() => {
                       soundFX.click();
                       setActiveRoomId(null);
+                      setActiveAcademyChallenge(null);
                       setCampaignSubView('rooms');
                       setActiveView('campaign');
                     }}

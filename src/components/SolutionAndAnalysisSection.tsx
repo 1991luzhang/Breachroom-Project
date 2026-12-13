@@ -1,5 +1,9 @@
 import { ArrowUpRight, BookOpen, ChevronDown, Info } from 'lucide-react';
 import type {
+  AcademyChallengePublic,
+  AcademySolutionBreakdown,
+} from '../../shared/academy';
+import type {
   DynamicChallengePublic,
   DynamicEvidenceItem,
   DynamicSolutionBreakdown,
@@ -390,6 +394,54 @@ export function buildDynamicSolutionAnalysis(
   };
 }
 
+/**
+ * Normalizes a Training Academy unlocked solution into the canonical Solution & Analysis structure.
+ */
+export function buildAcademySolutionAnalysis(
+  challenge: Pick<
+    AcademyChallengePublic,
+    'topicTitle' | 'difficulty' | 'environment' | 'severity' | 'evidence'
+  >,
+  breakdown: AcademySolutionBreakdown
+): UnifiedSolutionAnalysis {
+  const seen = new Set<string>();
+  const evidenceMap = buildEvidenceLabelMap(challenge.evidence);
+
+  const incidentSummary = replaceRawEvidenceIds(breakdown.incidentSummary, evidenceMap);
+  if (incidentSummary) seen.add(normalizeKey(incidentSummary));
+
+  const rootCause = replaceRawEvidenceIds(breakdown.rootCause, evidenceMap) || null;
+  if (rootCause) seen.add(normalizeKey(rootCause));
+
+  const rawSupporting: SupportingEvidenceItem[] = breakdown.supportingEvidence.map((item) => {
+    const matched = matchEvidenceItem(challenge.evidence, item.artifactId, item.artifactLabel);
+    return {
+      ...(matched?.id ? { artifactId: matched.id } : item.artifactId ? { artifactId: item.artifactId } : {}),
+      artifactLabel: matched?.label || item.artifactLabel,
+      finding: replaceRawEvidenceIds(item.finding, evidenceMap),
+      ...(item.supportsConclusion
+        ? { supportsConclusion: replaceRawEvidenceIds(item.supportsConclusion, evidenceMap) }
+        : {}),
+    };
+  });
+  const supportingEvidence = dedupeSupportingEvidence(rawSupporting, seen);
+
+  return {
+    mitreId: breakdown.mitreTechniques?.[0] ?? challenge.topicTitle,
+    actorPattern: `${challenge.environment} · ${challenge.severity} Severity`,
+    incidentSummary,
+    rootCause,
+    supportingEvidence,
+    stepByStepSolution: dedupeCleanList(breakdown.stepByStepWalkthrough, seen, evidenceMap),
+    containment: dedupeCleanList(breakdown.containmentSteps, seen, evidenceMap),
+    remediation: dedupeCleanList(breakdown.remediationSteps, seen, evidenceMap),
+    verification: dedupeCleanList(breakdown.verificationSteps, seen, evidenceMap),
+    keyTakeaways: dedupeCleanList(breakdown.keyTakeaways, seen, evidenceMap),
+    mitreTechniques: breakdown.mitreTechniques,
+    references: breakdown.references,
+  };
+}
+
 export interface SolutionAndAnalysisSectionProps {
   analysis: UnifiedSolutionAnalysis;
   /**
@@ -628,6 +680,30 @@ export function SolutionAndAnalysisSection({
                   <li key={`takeaway-${idx}-${item}`}>{item}</li>
                 ))}
               </ul>
+            </div>
+          )}
+
+          {/* Optional MITRE & Standards References (Training Academy) */}
+          {((analysis.mitreTechniques && analysis.mitreTechniques.length > 0) ||
+            (analysis.references && analysis.references.length > 0)) && (
+            <div className="pt-3.5 pb-0.5 space-y-2">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-400">
+                Standards &amp; ATT&amp;CK References
+              </h4>
+              {analysis.mitreTechniques && analysis.mitreTechniques.length > 0 && (
+                <p className="text-xs font-mono text-slate-300">
+                  Techniques: {analysis.mitreTechniques.join(' · ')}
+                </p>
+              )}
+              {analysis.references && analysis.references.length > 0 && (
+                <ul className="space-y-1 text-xs text-slate-300 list-disc pl-5">
+                  {analysis.references.map((ref, idx) => (
+                    <li key={`ref-${idx}-${ref.identifier}`}>
+                      <span className="font-mono text-sky-300">{ref.identifier}</span> — {ref.title}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
           )}
         </div>

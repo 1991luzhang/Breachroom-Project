@@ -1133,4 +1133,112 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       qc.issues.some((i) => i.description.includes('Primary canonical device/component'))
     ).toBe(false);
   });
+
+  it('records evidence_generation trace and apiCalls inside GenerationDeadlineExceededError performanceProfile', async () => {
+    const config = loadServerConfig({
+      dataDir: createTempDir(),
+      geminiApiKey: 'test-key-perf',
+      geminiModelGenerate: 'gemini-3.5-flash-lite',
+      geminiFallbackModelsGenerate: [],
+      geminiTimeoutMs: 5_000,
+      generationDeadlineMs: 1_200,
+      generationPipelineMode: 'multi_stage',
+      aiReviewMode: 'off',
+    });
+    const logger = new StructuredLogger();
+    const metrics = new MetricsRegistry();
+    const easyRef = { ...DETERMINISTIC_REFERENCE_SCENARIOS.Easy };
+    const canonicalPayload = {
+      incidentId: 'INC-DL-TRACE',
+      domain: easyRef.domain,
+      difficulty: 'Easy',
+      severity: 'Medium',
+      title: easyRef.title,
+      technicalEnvironment: {
+        organizationType: 'Enterprise SaaS',
+        vendorPlatforms: ['Cisco IOS-XE 17.9'],
+        architectureSummary: 'Segmented enterprise edge.',
+        networkSegments: [{ name: 'Corp', cidr: '10.10.0.0/16', zone: 'Internal', purpose: 'Corp' }],
+      },
+      networkTopology: easyRef.topology,
+      intendedSecurityRequirements: ['Block unauthorized edge access'],
+      actualDeviceState: [
+        {
+          deviceName: 'edge-fw-01',
+          platform: 'Cisco IOS-XE 17.9',
+          role: 'Firewall',
+          interfacesOrEndpoints: ['GigabitEthernet0/1'],
+          actualConfigurationState: 'Permissive ACL.',
+          deviationFromPolicy: 'Shadowed deny.',
+        },
+      ],
+      incidentTimeline: [
+        { timestamp: '2026-01-10T10:00:00Z', actorOrDevice: 'edge-fw-01', event: 'Alert', evidenceId: 'ev-1' },
+        { timestamp: '2026-01-10T10:05:00Z', actorOrDevice: 'edge-fw-01', event: 'Log', evidenceId: 'ev-2' },
+        { timestamp: '2026-01-10T10:10:00Z', actorOrDevice: 'edge-fw-01', event: 'Verify', evidenceId: 'ev-3' },
+      ],
+      rootCause: {
+        summary: easyRef.expectedAnswer,
+        mechanism: 'Misordered ACL.',
+        primaryDeviceOrComponent: 'edge-fw-01',
+        exploitedOrBrokenControl: 'ACL',
+      },
+      evidenceRelationships: easyRef.evidence.map((ev) => ({
+        evidenceId: ev.id,
+        artifactType: ev.category,
+        sourceDevice: 'edge-fw-01',
+        provesWhat: `Supports ${ev.label}`,
+        correlatesWithIds: [],
+      })),
+      expectedAnswers: {
+        primaryAnswer: easyRef.expectedAnswer,
+        requiredFindings: ['Identify shadowed deny rule'],
+        acceptableAlternativeAnswers: [],
+      },
+      remediationSteps: [
+        {
+          stepOrder: 1,
+          targetDeviceOrControl: 'edge-fw-01',
+          action: 'Reorder ACL',
+          vendorCommandsOrControls: ['no permit ip any any'],
+          operationalImpactNote: 'Safe.',
+        },
+      ],
+      expectedPostRemediationBehavior: ['Blocked.'],
+    };
+
+    const mockGenerateContent = vi.fn(async (params: { config?: { responseSchema?: { required?: string[] }; abortSignal?: AbortSignal } }) => {
+      const req = params.config?.responseSchema?.required ?? [];
+      if (req.includes('technicalEnvironment')) {
+        return {
+          text: JSON.stringify(canonicalPayload),
+          usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 300 },
+        };
+      }
+      return await new Promise<never>((_, reject) => {
+        params.config?.abortSignal?.addEventListener('abort', () => reject(new Error('Aborted')), {
+          once: true,
+        });
+      });
+    });
+
+    const gateway = createGeminiGateway(config, logger, metrics, mockGenerateContent as never);
+    let caught: unknown;
+    try {
+      await gateway.generateScenario({
+        difficulty: 'Easy',
+        domain: easyRef.domain,
+        avoidTitles: [],
+      });
+    } catch (err) {
+      caught = err;
+    }
+
+    expect(caught).toBeInstanceOf(GenerationDeadlineExceededError);
+    const dlErr = caught as GenerationDeadlineExceededError;
+    expect(dlErr.lastStage).toBe('evidence_generation');
+    expect(dlErr.performanceProfile?.apiCalls).toBe(2);
+    expect(dlErr.performanceProfile?.stageDurationsMs.evidence_generation).toBeGreaterThanOrEqual(0);
+    expect(dlErr.performanceProfile?.stages.some((s) => s.stage === 'evidence_generation' && !s.ok)).toBe(true);
+  });
 });

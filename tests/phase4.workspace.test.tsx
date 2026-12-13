@@ -320,9 +320,9 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
       </AuthProvider>
     );
 
-    // Landing page presents only the 2 primary modes
+    // Landing page presents the 3 primary modes (Training Academy, Dynamic Challenge Mode, Campaign Mode)
     const modesSection = screen.getByRole('region', { name: 'Game Modes' });
-    expect(within(modesSection).getAllByRole('button')).toHaveLength(2);
+    expect(within(modesSection).getAllByRole('button')).toHaveLength(3);
 
     // Campaign Mode runs in unified untimed mode -> no mode toggles and no visible room elapsed timer
     fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));

@@ -388,7 +388,11 @@ export function AskGeminiPanel({
                 ...(completionProof ? { completionProof } : {}),
                 ...(clientSnapshot ? { clientSnapshot } : {}),
               }
-            : { roomId }),
+            : challengeType === 'academy'
+              ? {
+                  ...(challengeId ? { challengeId } : {}),
+                }
+              : { roomId }),
           question: trimmed,
           history: historySnapshot,
           ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),

@@ -129,7 +129,7 @@ service cloud.firestore {
         && data.threadKey is string
         && data.threadKey.size() >= 1
         && data.threadKey.size() <= 160
-        && data.challengeType in ['dynamic', 'campaign']
+        && data.challengeType in ['dynamic', 'campaign', 'academy']
         && data.challengeTitle is string
         && data.challengeTitle.size() >= 1
         && data.challengeTitle.size() <= 160
@@ -271,6 +271,70 @@ service cloud.firestore {
         && data.deletedIds is list
         && data.deletedIds.size() <= 250
         && (data.deletedIds.size() == 0 || (data.deletedIds[0] is string && data.deletedIds[0].size() <= 64))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAcademyProgress(data, userId, challengeId) {
+      return isValidId(challengeId)
+        && challengeId.size() <= 64
+        && data.keys().hasAll([
+          'uid', 'challengeId', 'topicSlug', 'status', 'completed', 'completionType',
+          'solutionViewed', 'favorite', 'attemptsCount', 'bestScorePercent',
+          'revealedHintIndexes', 'revealedHints', 'draft', 'lastPlayedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'challengeId', 'topicSlug', 'status', 'completed', 'completionType',
+          'solutionViewed', 'favorite', 'attemptsCount', 'bestScorePercent',
+          'firstAttempt', 'bestAttempt', 'latestAttempt', 'revealedHintIndexes',
+          'revealedHints', 'draft', 'lastPlayedAt', 'firstCompletedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 4
+        && data.uid.size() <= 128
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.challengeId is string
+        && data.challengeId == challengeId
+        && data.topicSlug in [
+          'aaa-tacacs-radius',
+          'network-device-hardening',
+          'firewall-acl-security',
+          'vlan-vrf-layer2-security',
+          'routing-bgp-security',
+          'dns-tls-pki',
+          'vulnerability-patch-management',
+          'syslog-siem-ir',
+          'cloud-iam-zero-trust',
+          'kubernetes-container-security'
+        ]
+        && data.status in ['not_started', 'in_progress', 'completed']
+        && data.completed is bool
+        && data.completionType in ['none', 'independent', 'solution_assisted']
+        && data.solutionViewed is bool
+        && data.favorite is bool
+        && data.attemptsCount is int
+        && data.attemptsCount >= 0
+        && data.attemptsCount <= 5000
+        && data.bestScorePercent is int
+        && data.bestScorePercent >= 0
+        && data.bestScorePercent <= 100
+        && (!('firstAttempt' in data) || data.firstAttempt == null || data.firstAttempt is map)
+        && (!('bestAttempt' in data) || data.bestAttempt == null || data.bestAttempt is map)
+        && (!('latestAttempt' in data) || data.latestAttempt == null || data.latestAttempt is map)
+        && data.revealedHintIndexes is list
+        && data.revealedHintIndexes.size() <= 3
+        && (data.revealedHintIndexes.size() == 0 || (data.revealedHintIndexes[0] is int && data.revealedHintIndexes[0] >= 0 && data.revealedHintIndexes[0] <= 2))
+        && data.revealedHints is list
+        && data.revealedHints.size() <= 3
+        && (data.revealedHints.size() == 0 || (data.revealedHints[0] is string && data.revealedHints[0].size() <= 1000))
+        && data.draft is map
+        && data.lastPlayedAt is string
+        && data.lastPlayedAt.size() >= 1
+        && data.lastPlayedAt.size() <= 64
+        && (!('firstCompletedAt' in data) || data.firstCompletedAt == null || (data.firstCompletedAt is string && data.firstCompletedAt.size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -446,6 +510,38 @@ service cloud.firestore {
               && (!('completionProof' in incoming().diff(existing()).affectedKeys()) || !('completionProof' in existing()) || existing().completionProof == null)
             )
           );
+        allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
+      }
+
+      match /academyProgress/{challengeId} {
+        allow get: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
+        allow list: if isValidId(userId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+        allow create: if isValidId(userId)
+          && isValidId(challengeId)
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidAcademyProgress(incoming(), userId, challengeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(challengeId)
+          && isOwner(userId)
+          && isVerifiedUser()
+          && isValidAcademyProgress(incoming(), userId, challengeId)
+          && incoming().uid == existing().uid
+          && incoming().challengeId == existing().challengeId
+          && incoming().topicSlug == existing().topicSlug
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (!('firstAttempt' in existing()) || existing().firstAttempt == null || incoming().firstAttempt == existing().firstAttempt)
+          && incoming().bestScorePercent >= existing().bestScorePercent
+          && (existing().completionType != 'independent' || incoming().completionType == 'independent')
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'completed', 'completionType', 'solutionViewed', 'favorite',
+            'attemptsCount', 'bestScorePercent', 'firstAttempt', 'bestAttempt',
+            'latestAttempt', 'revealedHintIndexes', 'revealedHints', 'draft',
+            'lastPlayedAt', 'firstCompletedAt', 'updatedAt'
+          ]);
         allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
       }
     }

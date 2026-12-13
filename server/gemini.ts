@@ -206,7 +206,7 @@ export interface TutorSelectedEvidenceContext {
 }
 
 export interface TutorQuestionParams {
-  challengeType: 'dynamic' | 'campaign';
+  challengeType: 'dynamic' | 'campaign' | 'academy';
   challengeTitle: string;
   domain: string;
   difficulty: ChallengeDifficulty;
@@ -314,7 +314,7 @@ export class GenerationDeadlineExceededError extends Error {
   public readonly elapsedMs: number;
   public readonly deadlineMs: number;
   public readonly lastStage: GenerationStageName | string;
-  public readonly performanceProfile?: GenerationPerformanceProfile;
+  public performanceProfile?: GenerationPerformanceProfile;
 
   constructor(params: {
     elapsedMs: number;
@@ -2056,11 +2056,11 @@ export function createGeminiGateway(
             typeof opts.stageBudgetRatio === 'number'
           ) {
             // Even when only one model is healthy, cap the first attempt when plenty of budget remains
-            // so a hung upstream socket retries cleanly instead of consuming the entire 40s deadline.
+            // so a hung upstream socket retries cleanly with ~16s+ left instead of consuming the 40s deadline.
             attemptTimeoutMs =
               typeof opts.maxAttemptTimeoutMs === 'number' && opts.maxAttemptTimeoutMs > 0
                 ? Math.min(remainingMs, Math.max(12_000, opts.maxAttemptTimeoutMs))
-                : Math.max(20_000, Math.floor(remainingMs * 0.68));
+                : Math.min(18_500, Math.floor(remainingMs * 0.54));
           }
         }
         telemetry.model = activeModel;
@@ -3155,6 +3155,9 @@ export function createGeminiGateway(
             qcAttempt,
             correctionRound,
           });
+          if (err instanceof GenerationDeadlineExceededError) {
+            err.performanceProfile = buildProfile(false, false);
+          }
           throw err;
         }
       };
@@ -3407,20 +3410,20 @@ export function createGeminiGateway(
               let interChunkTimer: ReturnType<typeof setTimeout> | undefined;
               const resetInterChunkTimer = () => {
                 if (interChunkTimer) clearTimeout(interChunkTimer);
-                if (remainingBudgetMs === undefined || remainingBudgetMs >= 16_000) {
+                if (remainingBudgetMs === undefined || remainingBudgetMs >= 14_000) {
                   interChunkTimer = setTimeout(() => {
                     stalledReason = 'inter_chunk';
                     streamController.abort();
-                  }, 12_000);
+                  }, 8_000);
                 }
               };
-              if (remainingBudgetMs === undefined || remainingBudgetMs >= 20_000) {
+              if (remainingBudgetMs === undefined || remainingBudgetMs >= 18_000) {
                 firstTokenTimer = setTimeout(() => {
                   if (!receivedFirstChunk) {
                     stalledReason = 'first_token';
                     streamController.abort();
                   }
-                }, 10_000);
+                }, 8_000);
               }
 
               const maxStreamChars = Math.min(config.maxGeminiOutputChars, 36_000);

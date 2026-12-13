@@ -10,7 +10,7 @@ import {
 
 export interface FeedbackContextInfo {
   currentPage: string;
-  mode: 'Home' | 'Campaign Mode' | 'Dynamic Challenge Mode';
+  mode: 'Home' | 'Campaign Mode' | 'Training Academy' | 'Dynamic Challenge Mode';
   roomOrChallengeId: string;
 }
 

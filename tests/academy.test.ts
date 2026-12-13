@@ -1,0 +1,403 @@
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import request from 'supertest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ACADEMY_DIFFICULTY_ARTIFACT_LIMITS,
+  ACADEMY_PASSING_SCORE_PERCENT,
+  ACADEMY_TOPICS,
+  ACADEMY_TOTAL_CHALLENGES,
+  createEmptyAcademyProgress,
+} from '../shared/academy';
+import {
+  buildAcademyCatalogResponse,
+  getAcademyChallengeById,
+  getAllAcademyChallenges,
+} from '../server/academy';
+import {
+  gradeAcademySubmission,
+  normalizeAclRule,
+  normalizeConfigCommand,
+  normalizeDeviceInterface,
+  normalizeEvidenceRef,
+  normalizeIpOrCidr,
+  normalizePortProtocol,
+} from '../server/academy/grader';
+import { validateAcademyChallenges } from '../server/academy/validator';
+import { createApp } from '../server/app';
+import { loadServerConfig } from '../server/config';
+import type { GeminiGateway, TutorQuestionParams } from '../server/gemini';
+import { MetricsRegistry, StructuredLogger } from '../server/logger';
+import { LocalAtomicStore } from '../server/store';
+import {
+  applyAcademyHintReveal,
+  applyAcademySolutionReveal,
+  applyAcademySubmissionResult,
+  mergeAcademyProgress,
+} from '../src/utils/academyStorage';
+
+function makeAcademyTutorOnlyGateway(
+  spies: {
+    generateCalls: number;
+    evaluateCalls: number;
+    tutorParams: TutorQuestionParams[];
+  }
+): GeminiGateway {
+  return {
+    async generateScenario() {
+      spies.generateCalls += 1;
+      throw new Error('Academy must never call Gemini generateScenario');
+    },
+    async evaluateSubmission() {
+      spies.evaluateCalls += 1;
+      throw new Error('Academy must never call Gemini evaluateSubmission');
+    },
+    async askTutorStream(params, onDelta) {
+      spies.tutorParams.push(params);
+      const reply =
+        params.mode === 'post_completion'
+          ? 'Post-completion Academy walkthrough unlocked.'
+          : 'Inspect [ev-1:L1] carefully without revealing answers.';
+      onDelta?.(reply);
+      return {
+        reply,
+        model: 'gemini-3.1-flash-lite-preview',
+        tokensUsed: 35,
+        promptTokens: 25,
+        candidateTokens: 10,
+      };
+    },
+  };
+}
+
+describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
+  const dirs: string[] = [];
+
+  afterEach(() => {
+    for (const d of dirs.splice(0)) {
+      fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('validates all 100 Academy challenges with strict 10x10 distribution, artifact bounds, topology neutrality, and zero errors/warnings', () => {
+    const all = getAllAcademyChallenges();
+    expect(all).toHaveLength(ACADEMY_TOTAL_CHALLENGES);
+
+    const report = validateAcademyChallenges(all, { enforceFullCatalogCount: true });
+    expect(report.valid).toBe(true);
+    expect(report.errors).toEqual([]);
+    expect(report.warnings).toEqual([]);
+    expect(report.totalChallenges).toBe(100);
+    expect(report.difficultyCounts).toEqual({
+      Easy: 30,
+      Medium: 30,
+      Hard: 30,
+      Expert: 10,
+    });
+
+    for (const topic of ACADEMY_TOPICS) {
+      expect(report.topicCounts[topic.slug]).toBe(10);
+      const topicChallenges = all.filter((c) => c.topicSlug === topic.slug);
+      expect(topicChallenges.filter((c) => c.difficulty === 'Easy')).toHaveLength(3);
+      expect(topicChallenges.filter((c) => c.difficulty === 'Medium')).toHaveLength(3);
+      expect(topicChallenges.filter((c) => c.difficulty === 'Hard')).toHaveLength(3);
+      expect(topicChallenges.filter((c) => c.difficulty === 'Expert')).toHaveLength(1);
+    }
+
+    for (const ch of all) {
+      const limits = ACADEMY_DIFFICULTY_ARTIFACT_LIMITS[ch.difficulty];
+      expect(ch.evidence.length).toBeGreaterThanOrEqual(limits.min);
+      expect(ch.evidence.length).toBeLessThanOrEqual(limits.max);
+
+      if (ch.difficulty === 'Easy') {
+        expect(ch.topology).toBeNull();
+      } else {
+        expect(ch.topology).not.toBeNull();
+        expect(ch.topology!.nodes.length).toBeGreaterThanOrEqual(2);
+      }
+
+      // Canonical solve must pass at 100%, empty submission must score 0%
+      const canonicalEval = gradeAcademySubmission(ch, ch.solution.canonicalAnswersByField, {
+        revealSolution: true,
+      });
+      expect(canonicalEval.correct).toBe(true);
+      expect(canonicalEval.scorePercent).toBeGreaterThanOrEqual(ACADEMY_PASSING_SCORE_PERCENT);
+      expect(canonicalEval.scorePercent).toBe(100);
+
+      const emptyEval = gradeAcademySubmission(ch, {});
+      expect(emptyEval.correct).toBe(false);
+      expect(emptyEval.scorePercent).toBe(0);
+      expect(emptyEval.solutionBreakdown).toBeNull();
+    }
+  });
+
+  it('normalizes technical formats accurately (IP/CIDR/wildcard, ports/services, device interfaces, ACL rules, evidence refs, multi-select)', () => {
+    expect(normalizeIpOrCidr('10.20.30.0 255.255.255.0')).toBe('10.20.30.0/24');
+    expect(normalizeIpOrCidr('10.20.30.0 0.0.0.255')).toBe('10.20.30.0/24');
+    expect(normalizeIpOrCidr('host 192.168.10.5')).toBe('192.168.10.5');
+    expect(normalizeIpOrCidr('192.168.10.5/32')).toBe('192.168.10.5');
+
+    expect(normalizePortProtocol('HTTPS')).toBe('tcp/443');
+    expect(normalizePortProtocol('443/tcp')).toBe('tcp/443');
+    expect(normalizePortProtocol('TACACS+')).toBe('tcp/49');
+
+    expect(normalizeDeviceInterface('GigabitEthernet0/1')).toBe('gi0/1');
+    expect(normalizeDeviceInterface('fw-01:GigabitEthernet0/1')).toBe('fw-01:gi0/1');
+    expect(normalizeAclRule('seq 25')).toBe('25');
+    expect(normalizeConfigCommand('interface GigabitEthernet 0/1;')).toBe('int gi0/1');
+    expect(normalizeEvidenceRef('[ev-2:L14]')).toBe('ev-2');
+
+    // Verify accepted alternative & partial grading on an actual challenge
+    const ch = getAcademyChallengeById('aaa-01');
+    expect(ch).toBeDefined();
+
+    // Test partial grading on missing/wrong protocol or IP prefix via synthetic definition reusing first challenge
+    const firstField = ch!.investigationFields[0];
+    expect(firstField).toBeDefined();
+    const partialRes = gradeAcademySubmission(ch!, {
+      [firstField.id]: ch!.solution.canonicalAnswersByField[firstField.id],
+    });
+    expect(partialRes.scorePercent).toBeGreaterThan(0);
+    expect(partialRes.scorePercent).toBeLessThan(100);
+    expect(partialRes.whatYouGotRight.length).toBeGreaterThanOrEqual(1);
+    expect(partialRes.whatYouMissed.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('serves Academy endpoints cleanly with zero solution leakage and zero Gemini quota consumption', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-academy-api-'));
+    dirs.push(dataDir);
+    const spies = {
+      generateCalls: 0,
+      evaluateCalls: 0,
+      tutorParams: [] as TutorQuestionParams[],
+    };
+    const config = loadServerConfig({
+      dataDir,
+      quotaGuestDaily: 0, // Zero Gemini quota available -> Academy must still work 100%!
+      quotaTutorGuestDaily: 5,
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      gemini: makeAcademyTutorOnlyGateway(spies),
+      logger: new StructuredLogger(true),
+      metrics: new MetricsRegistry(),
+      enableFrontendMiddleware: false,
+    });
+
+    // 1. Catalog endpoint
+    const catalogRes = await request(app).get('/api/academy/catalog');
+    expect(catalogRes.status).toBe(200);
+    expect(catalogRes.body.totalChallenges).toBe(100);
+    expect(catalogRes.body.topics).toHaveLength(10);
+    expect(catalogRes.body.challenges).toHaveLength(100);
+
+    const catalogJson = JSON.stringify(catalogRes.body);
+    expect(catalogJson).not.toContain('canonicalAnswersByField');
+    expect(catalogJson).not.toContain('gradingRules');
+    expect(catalogJson).not.toContain('solutionBreakdown');
+    expect(catalogJson).not.toContain('acceptedAlternatives');
+
+    // 2. Fetch single challenge public view (never leaks answers, hints, or grading rules)
+    const sample = getAcademyChallengeById('fw-04')!;
+    const chalRes = await request(app).get(`/api/academy/challenges/${sample.challengeId}`);
+    expect(chalRes.status).toBe(200);
+    expect(chalRes.body.challengeId).toBe(sample.challengeId);
+    expect(chalRes.body.hintsTotal).toBe(3);
+    expect(chalRes.body.hints).toBeUndefined();
+    expect(chalRes.body.gradingRules).toBeUndefined();
+    expect(chalRes.body.solution).toBeUndefined();
+
+    const chalJson = JSON.stringify(chalRes.body);
+    expect(chalJson).not.toContain('canonicalAnswersByField');
+    expect(chalJson).not.toContain('gradingRules');
+    expect(chalJson).not.toContain(sample.hints[0]);
+    expect(chalJson).not.toContain(sample.solution.rootCause);
+
+    // Invalid IDs return 400 / 404
+    const badRes = await request(app).get('/api/academy/challenges/invalid_id!');
+    expect(badRes.status).toBe(400);
+    const notFoundRes = await request(app).get('/api/academy/challenges/unknown-99');
+    expect(notFoundRes.status).toBe(404);
+
+    // 3. Progressive hints endpoint
+    const hint0Res = await request(app)
+      .post(`/api/academy/challenges/${sample.challengeId}/hints`)
+      .send({ hintIndex: 0 });
+    expect(hint0Res.status).toBe(200);
+    expect(hint0Res.body.hintIndex).toBe(0);
+    expect(hint0Res.body.hintText).toBe(sample.hints[0]);
+
+    const hintBadRes = await request(app)
+      .post(`/api/academy/challenges/${sample.challengeId}/hints`)
+      .send({ hintIndex: 5 });
+    expect(hintBadRes.status).toBe(400);
+
+    // 4. Submit empty / failing submission -> 0%, no solution breakdown leaked
+    const failSubmitRes = await request(app)
+      .post(`/api/academy/challenges/${sample.challengeId}/submit`)
+      .send({ answers: {} });
+    expect(failSubmitRes.status).toBe(200);
+    expect(failSubmitRes.body.correct).toBe(false);
+    expect(failSubmitRes.body.scorePercent).toBe(0);
+    expect(failSubmitRes.body.solutionBreakdown).toBeNull();
+
+    // 5. Submit canonical solve -> 100%, returns solutionBreakdown
+    const passSubmitRes = await request(app)
+      .post(`/api/academy/challenges/${sample.challengeId}/submit`)
+      .send({ answers: sample.solution.canonicalAnswersByField });
+    expect(passSubmitRes.status).toBe(200);
+    expect(passSubmitRes.body.correct).toBe(true);
+    expect(passSubmitRes.body.scorePercent).toBe(100);
+    expect(passSubmitRes.body.solutionBreakdown.rootCause).toBe(sample.solution.rootCause);
+
+    // 6. Voluntary reveal-solution endpoint
+    const revealRes = await request(app)
+      .post(`/api/academy/challenges/${sample.challengeId}/reveal-solution`)
+      .send({});
+    expect(revealRes.status).toBe(200);
+    expect(revealRes.body.solutionBreakdown.canonicalAnswersByField).toEqual(
+      sample.solution.canonicalAnswersByField
+    );
+
+    // Confirm ZERO Gemini generation or evaluation calls were triggered
+    expect(spies.generateCalls).toBe(0);
+    expect(spies.evaluateCalls).toBe(0);
+
+    // 7. Ask Gemini Tutor with challengeType='academy' (active_learning vs post_completion)
+    const activeTutorRes = await request(app)
+      .post('/api/tutor/chat')
+      .send({
+        challengeType: 'academy',
+        challengeId: sample.challengeId,
+        question: 'Which artifact should I check first?',
+        history: [],
+        stream: false,
+      });
+    expect(activeTutorRes.status).toBe(200);
+    expect(activeTutorRes.body.mode).toBe('active_learning');
+    expect(spies.tutorParams[0].postCompletionSolution).toBeUndefined();
+    expect(spies.tutorParams[0].revealedHints).toEqual([]);
+
+    const debriefTutorRes = await request(app)
+      .post('/api/tutor/chat')
+      .send({
+        challengeType: 'academy',
+        challengeId: sample.challengeId,
+        question: 'Walk me through the official fix.',
+        solvedProof: { academyCompleted: true },
+        revealedHintsCount: 2,
+        history: [],
+        stream: false,
+      });
+    expect(debriefTutorRes.status).toBe(200);
+    expect(debriefTutorRes.body.mode).toBe('post_completion');
+    expect(spies.tutorParams[1].postCompletionSolution).toBe(sample.solution.rootCause);
+    expect(spies.tutorParams[1].revealedHints).toHaveLength(2);
+  });
+
+  it('preserves firstAttempt, bestScorePercent, independent vs solution_assisted status, and offline practice merges in academyStorage', () => {
+    const chId = 'k8s-01';
+    const topicSlug = 'kubernetes-container-security';
+
+    // 1. Initial failed attempt (50%) -> records firstAttempt = 50%
+    const partialResp = {
+      challengeId: chId,
+      correct: false,
+      scorePercent: 50,
+      passingScorePercent: 80,
+      feedbackSummary: 'Partial credit',
+      fieldResults: [],
+      whatYouGotRight: [],
+      whatYouMissed: [],
+      recommendedNextSteps: [],
+      solutionBreakdown: null,
+      evaluatedAt: '2026-12-13T01:00:00.000Z',
+    };
+    const afterAttempt1 = applyAcademySubmissionResult(
+      undefined,
+      chId,
+      topicSlug,
+      { f1: 'wrong' },
+      partialResp
+    );
+    expect(afterAttempt1.attemptsCount).toBe(1);
+    expect(afterAttempt1.completed).toBe(false);
+    expect(afterAttempt1.status).toBe('in_progress');
+    expect(afterAttempt1.firstAttempt?.scorePercent).toBe(50);
+    expect(afterAttempt1.bestScorePercent).toBe(50);
+
+    // 2. Hint reveal does not reset progress
+    const afterHint = applyAcademyHintReveal(afterAttempt1, chId, topicSlug, 0, 'First hint');
+    expect(afterHint.revealedHintIndexes).toEqual([0]);
+    expect(afterHint.revealedHints).toEqual(['First hint']);
+
+    // 3. Independent solve (100%) preserves firstAttempt=50% and updates bestScore=100%
+    const passResp = {
+      ...partialResp,
+      correct: true,
+      scorePercent: 100,
+      evaluatedAt: '2026-12-13T01:05:00.000Z',
+    };
+    const afterSolve = applyAcademySubmissionResult(
+      afterHint,
+      chId,
+      topicSlug,
+      { f1: 'right' },
+      passResp
+    );
+    expect(afterSolve.completed).toBe(true);
+    expect(afterSolve.completionType).toBe('independent');
+    expect(afterSolve.firstAttempt?.scorePercent).toBe(50);
+    expect(afterSolve.bestScorePercent).toBe(100);
+
+    // 4. Viewing solution afterwards never downgrades an independent completion
+    const afterPostView = applyAcademySolutionReveal(afterSolve, chId, topicSlug);
+    expect(afterPostView.completionType).toBe('independent');
+    expect(afterPostView.solutionViewed).toBe(true);
+
+    // 5. Practice Again with lower score (40%) preserves firstAttempt (50%) and bestScorePercent (100%)
+    const practiceLow = applyAcademySubmissionResult(
+      afterPostView,
+      chId,
+      topicSlug,
+      { f1: 'practice' },
+      { ...partialResp, scorePercent: 40, evaluatedAt: '2026-12-13T01:10:00.000Z' },
+      { practiceMode: true }
+    );
+    expect(practiceLow.attemptsCount).toBe(3);
+    expect(practiceLow.firstAttempt?.scorePercent).toBe(50);
+    expect(practiceLow.bestScorePercent).toBe(100);
+    expect(practiceLow.latestAttempt?.practiceMode).toBe(true);
+
+    // 6. Solution reveal before solving yields solution_assisted
+    const freshAssisted = applyAcademySolutionReveal(
+      createEmptyAcademyProgress('pki-01', 'dns-tls-pki'),
+      'pki-01',
+      'dns-tls-pki'
+    );
+    expect(freshAssisted.completed).toBe(true);
+    expect(freshAssisted.completionType).toBe('solution_assisted');
+
+    // 7. Merge combines independent completion, earliest firstAttempt, and monotonic bestScore
+    const remoteOlder = {
+      ...createEmptyAcademyProgress(chId, topicSlug),
+      attemptsCount: 1,
+      bestScorePercent: 50,
+      firstAttempt: afterAttempt1.firstAttempt,
+      bestAttempt: afterAttempt1.bestAttempt,
+      latestAttempt: afterAttempt1.latestAttempt,
+      completed: true,
+      completionType: 'solution_assisted' as const,
+      updatedAt: '2026-12-13T01:02:00.000Z',
+    };
+    const merged = mergeAcademyProgress(remoteOlder, practiceLow);
+    expect(merged.completionType).toBe('independent');
+    expect(merged.bestScorePercent).toBe(100);
+    expect(merged.firstAttempt?.scorePercent).toBe(50);
+    expect(merged.attemptsCount).toBe(3);
+    expect(buildAcademyCatalogResponse().totalChallenges).toBe(100);
+  });
+});

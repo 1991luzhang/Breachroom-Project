@@ -1,0 +1,2405 @@
+{
+  "generatedAt": "2026-12-13T17:57:38.710Z",
+  "valid": true,
+  "totalChallenges": 100,
+  "topicCounts": {
+    "aaa-tacacs-radius": 10,
+    "network-device-hardening": 10,
+    "firewall-acl-security": 10,
+    "vlan-vrf-layer2-security": 10,
+    "routing-bgp-security": 10,
+    "dns-tls-pki": 10,
+    "vulnerability-patch-management": 10,
+    "syslog-siem-ir": 10,
+    "cloud-iam-zero-trust": 10,
+    "kubernetes-container-security": 10
+  },
+  "difficultyCounts": {
+    "Easy": 30,
+    "Medium": 30,
+    "Hard": 30,
+    "Expert": 10
+  },
+  "errors": [],
+  "warnings": [],
+  "challenges": [
+    {
+      "challengeId": "aaa-01",
+      "incidentId": "INC-ACA-AAA-01",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 1,
+      "title": "AAA Method-List Fallback to \"none\" During TACACS+ Outage",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1078 - Valid Accounts",
+        "T1556 - Modify Authentication Process"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE AAA Security Configuration — Method Lists",
+          "identifier": "CISCO-AAA-METHODS"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-02",
+      "incidentId": "INC-ACA-AAA-02",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 2,
+      "title": "Cleartext RADIUS PAP & Weak Shared Secret Exposure",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1040 - Network Sniffing",
+        "T1110 - Brute Force"
+      ],
+      "references": [
+        {
+          "title": "RFC 6614 — Transport Layer Security (TLS) Encryption for RADIUS (RadSec)",
+          "identifier": "RFC-6614"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-03",
+      "incidentId": "INC-ACA-AAA-03",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 3,
+      "title": "Shared Enable Secret Bypassed Missing Exec Authorization",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1078 - Valid Accounts",
+        "T1548 - Abuse Elevation Control Mechanism"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-53 AC-3 / AC-6 — Least Privilege & Central Authorization",
+          "identifier": "NIST-AC-6"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-04",
+      "incidentId": "INC-ACA-AAA-04",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 4,
+      "title": "TACACS+ Source-Interface Drift Triggering Break-Glass Local Login",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1078.003 - Valid Accounts: Local Accounts"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE ip tacacs source-interface Command Reference",
+          "identifier": "CISCO-TACACS-SRC"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-05",
+      "incidentId": "INC-ACA-AAA-05",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 5,
+      "title": "Unauthorized RADIUS CoA Dynamic-Author Endpoint Spoofing",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1556 - Modify Authentication Process",
+        "T1562 - Impair Defenses"
+      ],
+      "references": [
+        {
+          "title": "RFC 5176 — Dynamic Authorization Extensions to RADIUS",
+          "identifier": "RFC-5176"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-06",
+      "incidentId": "INC-ACA-AAA-06",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 6,
+      "title": "TACACS+ Command Set Ordering Leak & Unmatched Global Wildcard",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1078 - Valid Accounts",
+        "T1098 - Account Manipulation"
+      ],
+      "references": [
+        {
+          "title": "Cisco ISE TACACS+ Command Sets Configuration Guide",
+          "identifier": "ISE-CMD-SET"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-07",
+      "incidentId": "INC-ACA-AAA-07",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 7,
+      "title": "RADIUS vs TACACS+ Device Admin Gap & Overbroad AD Group Mapping",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1078 - Valid Accounts",
+        "T1562 - Impair Defenses"
+      ],
+      "references": [
+        {
+          "title": "RFC 8907 — Terminal Access Controller Access-Control System Plus (TACACS+)",
+          "identifier": "RFC-8907"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-08",
+      "incidentId": "INC-ACA-AAA-08",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 8,
+      "title": "BlastRADIUS MITM: Missing Message-Authenticator on Legacy UDP RADIUS",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 6,
+      "fieldCount": 5,
+      "estimatedMinutes": 25,
+      "mitreTechniques": [
+        "T1557.002 - Adversary-in-the-Middle: ARP Cache Poisoning",
+        "T1556 - Modify Authentication Process"
+      ],
+      "references": [
+        {
+          "title": "CVE-2024-3596 (BlastRADIUS) Security Advisory & RFC Errata",
+          "identifier": "CVE-2024-3596"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-09",
+      "incidentId": "INC-ACA-AAA-09",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 9,
+      "title": "TACACS+ \"if-authenticated\" Fail-Open Abuse Under Control-Plane Flood",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 5,
+      "estimatedMinutes": 25,
+      "mitreTechniques": [
+        "T1498 - Network Denial of Service",
+        "T1548 - Abuse Elevation Control Mechanism"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE AAA Authorization Command Authorization Failover",
+          "identifier": "CISCO-AAA-IFAUTH"
+        }
+      ]
+    },
+    {
+      "challengeId": "aaa-10",
+      "incidentId": "INC-ACA-AAA-10",
+      "topicSlug": "aaa-tacacs-radius",
+      "topicTitle": "AAA, TACACS+ and RADIUS",
+      "orderInTopic": 10,
+      "title": "Multi-Stage Enterprise AAA Compromise: RadSec Downgrade, CoA Hijack & Local Secret Leak",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 8,
+      "fieldCount": 5,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1552.001 - Credentials In Files",
+        "T1556 - Modify Authentication Process",
+        "T1078.003 - Local Accounts"
+      ],
+      "references": [
+        {
+          "title": "RFC 6614 — RadSec Security & Failover Guidelines",
+          "identifier": "RFC-6614"
+        },
+        {
+          "title": "Cisco IOS Password Encryption Types (Type 7 vs Type 8/9)",
+          "identifier": "CISCO-PWD-TYPES"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-01",
+      "incidentId": "INC-ACA-NDH-01",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 1,
+      "title": "Cleartext Telnet Enabled on Unfiltered VTY Management Lines",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1021 - Remote Services",
+        "T1110 - Brute Force"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — VTY Line Restrictions",
+          "identifier": "CIS-IOS-VTY"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-02",
+      "incidentId": "INC-ACA-NDH-02",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 2,
+      "title": "Exposed Cisco IOS-XE HTTP Management Web UI on WAN Interface",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE Web UI Hardening Advisory (CVE-2023-20198 Guidance)",
+          "identifier": "CISCO-IOSXE-WEBUI"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-03",
+      "incidentId": "INC-ACA-NDH-03",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 3,
+      "title": "SNMPv2c Read-Write Community Permitting Remote Config Exfiltration",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1602.001 - Data from Configuration Repository: SNMP MIB Dump"
+      ],
+      "references": [
+        {
+          "title": "RFC 3414 / CIS Cisco IOS Benchmark — SNMPv3 authPriv",
+          "identifier": "CIS-IOS-SNMP"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-04",
+      "incidentId": "INC-ACA-NDH-04",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 4,
+      "title": "Deprecated SSHv1 / Weak Cipher Suite & Missing VTY Crypto Policy",
+      "difficulty": "Medium",
+      "severity": "Medium",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1040 - Network Sniffing",
+        "T1557 - Adversary-in-the-Middle"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-131A Rev. 2 — Cryptographic Algorithm Transitions",
+          "identifier": "NIST-800-131Ar2"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-05",
+      "incidentId": "INC-ACA-NDH-05",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 5,
+      "title": "Startup Config Backup Exposure: Type-7 Secrets, Unguarded AUX & Password Recovery",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1552.001 - Unsecured Credentials: Credentials In Files"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — Passwords, AUX & Console Timeout",
+          "identifier": "CIS-IOS-HARDENING"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-06",
+      "incidentId": "INC-ACA-NDH-06",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 6,
+      "title": "CDP & LLDP Discovery Protocol Leakage on Untrusted Access Ports",
+      "difficulty": "Medium",
+      "severity": "Medium",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1040 - Network Sniffing",
+        "T1592 - Gather Victim Host Information"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — Disable CDP/LLDP on Untrusted Interfaces",
+          "identifier": "CIS-IOS-CDP"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-07",
+      "incidentId": "INC-ACA-NDH-07",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 7,
+      "title": "Missing Control-Plane Policing (CoPP) Enabling BGP & SSH CPU Starvation",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 5,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1498 - Network Denial of Service"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE Control Plane Policing (CoPP) Implementation Guide",
+          "identifier": "CISCO-COPP"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-08",
+      "incidentId": "INC-ACA-NDH-08",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 8,
+      "title": "Unauthorized Boot Variable & EEM Persistence After Device Compromise",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 5,
+      "estimatedMinutes": 25,
+      "mitreTechniques": [
+        "T1542 - Pre-OS Boot",
+        "T1136.001 - Create Account: Local Account"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE Software Image Signature Verification & Trust Anchor",
+          "identifier": "CISCO-IMAGE-SIG"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-09",
+      "incidentId": "INC-ACA-NDH-09",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 9,
+      "title": "IP Directed Broadcast & Missing uRPF Enabling Campus Smurf Reflection",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1498.002 - Network Denial of Service: Reflection Amplification"
+      ],
+      "references": [
+        {
+          "title": "RFC 2644 / BCP 38 — Changing the Default for Directed Broadcasts & Ingress Filtering",
+          "identifier": "RFC-2644"
+        }
+      ]
+    },
+    {
+      "challengeId": "ndh-10",
+      "incidentId": "INC-ACA-NDH-10",
+      "topicSlug": "network-device-hardening",
+      "topicTitle": "Network Device Hardening",
+      "orderInTopic": 10,
+      "title": "Multi-Plane Switch Compromise: Guestshell Tunnel, SNMPv3 Downgrade & EEM Backdoor",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 8,
+      "fieldCount": 5,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1021 - Remote Services",
+        "T1572 - Protocol Tunneling",
+        "T1546 - Event Triggered Execution"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE App-Hosting (IOx/Guestshell) & VTY Security Best Practices",
+          "identifier": "CISCO-IOX-SEC"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-01",
+      "incidentId": "INC-ACA-FW-01",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 1,
+      "title": "Shadowed ACL Entry Exposing Internal RDP",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1133 - External Remote Services",
+        "T1021.001 - Remote Desktop Protocol"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-41 Rev. 1 — Guidelines on Firewalls and Firewall Policy",
+          "identifier": "NIST-800-41r1"
+        },
+        {
+          "title": "Cisco IOS-XE Security Configuration Guide — IP Access Lists",
+          "identifier": "CISCO-ACL-OO"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-02",
+      "incidentId": "INC-ACA-FW-02",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 2,
+      "title": "Direct External DNS Egress Bypassing Internal Resolvers",
+      "difficulty": "Easy",
+      "severity": "Medium",
+      "artifactCount": 2,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1048.003 - Exfiltration Over Alternative Protocol: DNS",
+        "T1071.004 - Application Layer Protocol: DNS"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-41 Rev. 1 — Egress Filtering Controls",
+          "identifier": "NIST-800-41r1"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-03",
+      "incidentId": "INC-ACA-FW-03",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 3,
+      "title": "Cloud Security Group Exposing PostgreSQL to the Internet",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application",
+        "T1110 - Brute Force"
+      ],
+      "references": [
+        {
+          "title": "CIS AWS Foundations Benchmark — VPC Networking Controls",
+          "identifier": "CIS-AWS-VPC"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-04",
+      "incidentId": "INC-ACA-FW-04",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 4,
+      "title": "NAT vs Input ACL Order-of-Operations SSH Bypass",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1021.004 - Remote Services: SSH",
+        "T1562.004 - Disable or Modify System Firewall"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE NAT Order of Operation",
+          "identifier": "CISCO-NAT-ORDER"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-05",
+      "incidentId": "INC-ACA-FW-05",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 5,
+      "title": "Stateless \"established\" ACL Rule Permitting ACK Scans",
+      "difficulty": "Medium",
+      "severity": "Medium",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1046 - Network Service Discovery"
+      ],
+      "references": [
+        {
+          "title": "RFC 2827 / NIST SP 800-41 — Stateful vs Stateless Filtering",
+          "identifier": "NIST-800-41r1"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-06",
+      "incidentId": "INC-ACA-FW-06",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 6,
+      "title": "DMZ-to-Internal Zone Policy Leakage Over SMB",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1021.002 - SMB/Windows Admin Shares",
+        "T1562.004 - Impair Defenses: Firewall"
+      ],
+      "references": [
+        {
+          "title": "Juniper Junos Security Policy & Logging Best Practices",
+          "identifier": "JUNOS-SECPOL-LOG"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-07",
+      "incidentId": "INC-ACA-FW-07",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 7,
+      "title": "Asymmetric Routing & State-Check Bypass Exposing Payment API",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 5,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1562.004 - Disable or Modify System Firewall",
+        "T1205 - Traffic Signaling"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-41 Rev. 1 — Stateful Firewall Architecture & Routing Symmetry",
+          "identifier": "NIST-800-41r1"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-08",
+      "incidentId": "INC-ACA-FW-08",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 8,
+      "title": "IP Fragmentation ACL Rule Bypassing SNMP Management Block",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 5,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1046 - Network Service Discovery",
+        "T1562.004 - Firewall Evasion"
+      ],
+      "references": [
+        {
+          "title": "RFC 1858 / RFC 3128 — IP Fragment Filtering Security Considerations",
+          "identifier": "RFC-1858"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-09",
+      "incidentId": "INC-ACA-FW-09",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 9,
+      "title": "PAN-OS Application-Override Policy Bypassing Threat Inspection",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 5,
+      "estimatedMinutes": 25,
+      "mitreTechniques": [
+        "T1572 - Protocol Tunneling",
+        "T1090 - Proxy"
+      ],
+      "references": [
+        {
+          "title": "Palo Alto Networks — Security Risks of Broad Application Override Policies",
+          "identifier": "PAN-APP-OVERRIDE"
+        }
+      ]
+    },
+    {
+      "challengeId": "fw-10",
+      "incidentId": "INC-ACA-FW-10",
+      "topicSlug": "firewall-acl-security",
+      "topicTitle": "Firewall and ACL Security",
+      "orderInTopic": 10,
+      "title": "Multi-Tier Perimeter Breach via Object-Group Drift & Inter-Zone Hairpin",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 8,
+      "fieldCount": 5,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1133 - External Remote Services",
+        "T1021.004 - SSH Lateral Movement",
+        "T1048 - Exfiltration Over Alternative Protocol"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-41 Rev. 1 — Multi-Layer Firewall Architecture",
+          "identifier": "NIST-800-41r1"
+        },
+        {
+          "title": "Cisco ASA Security Level & Same-Security-Traffic Reference",
+          "identifier": "CISCO-ASA-SECLVL"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-01",
+      "incidentId": "INC-ACA-L2-01",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 1,
+      "title": "DTP Trunk Negotiation Enabling Unauthorized VLAN Hopping",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1200 - Hardware Additions",
+        "T1557 - Adversary-in-the-Middle"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Switch Benchmark — Disable DTP & Access Mode Enforcement",
+          "identifier": "CIS-IOS-DTP"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-02",
+      "incidentId": "INC-ACA-L2-02",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 2,
+      "title": "Native VLAN Double-Tagging Frame Injection into Finance Segment",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1557 - Adversary-in-the-Middle"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — Unused Native VLAN & Tagging",
+          "identifier": "CIS-IOS-NATIVE-VLAN"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-03",
+      "incidentId": "INC-ACA-L2-03",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 3,
+      "title": "Rogue DHCP Server Hijacking Default Gateway Without DHCP Snooping",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1557.003 - Adversary-in-the-Middle: DHCP Spoofing"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — DHCP Snooping Configuration",
+          "identifier": "CIS-IOS-DHCPSNOOP"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-04",
+      "incidentId": "INC-ACA-L2-04",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 4,
+      "title": "ARP Poisoning Bypassing Unconfigured Dynamic ARP Inspection (DAI)",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1557.002 - Adversary-in-the-Middle: ARP Cache Poisoning"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — Dynamic ARP Inspection",
+          "identifier": "CIS-IOS-DAI"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-05",
+      "incidentId": "INC-ACA-L2-05",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 5,
+      "title": "Spanning-Tree Root Bridge Hijack via PortFast Access Port",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1557 - Adversary-in-the-Middle",
+        "T1498 - Network Denial of Service"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — BPDU Guard & Root Guard",
+          "identifier": "CIS-IOS-STP"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-06",
+      "incidentId": "INC-ACA-L2-06",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 6,
+      "title": "CAM Table Exhaustion Forcing Switch Fail-Open Unicast Flooding",
+      "difficulty": "Medium",
+      "severity": "Medium",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1040 - Network Sniffing",
+        "T1498 - Network Denial of Service"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — Port Security Configuration",
+          "identifier": "CIS-IOS-PORTSEC"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-07",
+      "incidentId": "INC-ACA-L2-07",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 7,
+      "title": "VRF Route-Target Cross-Import Leaking Guest Segment into Payments VRF",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application",
+        "T1562 - Impair Defenses"
+      ],
+      "references": [
+        {
+          "title": "RFC 4364 — BGP/MPLS IP Virtual Private Networks Route-Target Filtering",
+          "identifier": "RFC-4364"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-08",
+      "incidentId": "INC-ACA-L2-08",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 8,
+      "title": "Private VLAN Community-Mode Misassignment Allowing Lateral DMZ Pivot",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 6,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1021.002 - SMB/Windows Admin Shares",
+        "T1562 - Impair Defenses"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS Private VLAN Configuration Guide (Primary, Isolated, Community)",
+          "identifier": "CISCO-PVLAN"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-09",
+      "incidentId": "INC-ACA-L2-09",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 9,
+      "title": "SVI Missing `vrf forwarding` & Global Table Route-Leak Between Tenant VRFs",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 6,
+      "fieldCount": 5,
+      "estimatedMinutes": 25,
+      "mitreTechniques": [
+        "T1046 - Network Service Discovery",
+        "T1562 - Impair Defenses"
+      ],
+      "references": [
+        {
+          "title": "Cisco IOS-XE VRF-Lite & Global Route Leaking Caveats",
+          "identifier": "CISCO-VRF-LITE"
+        }
+      ]
+    },
+    {
+      "challengeId": "l2-10",
+      "incidentId": "INC-ACA-L2-10",
+      "topicSlug": "vlan-vrf-layer2-security",
+      "topicTitle": "VLAN, VRF and Layer 2 Security",
+      "orderInTopic": 10,
+      "title": "Multi-Layer Campus Intrusion: DTP Trunk, STP Detour, DAI Gap & VRF Route-Target Leak",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 8,
+      "fieldCount": 5,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1557 - Adversary-in-the-Middle",
+        "T1021.002 - SMB/Windows Admin Shares",
+        "T1041 - Exfiltration Over C2 Channel"
+      ],
+      "references": [
+        {
+          "title": "CIS Cisco IOS Benchmark — Complete Layer 2 & VRF Hardening",
+          "identifier": "CIS-IOS-L2-VRF"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-01",
+      "incidentId": "INC-ACA-BGP-01",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 1,
+      "title": "Unauthenticated eBGP Peer Injecting More-Specific Internal Prefix",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1599.001 - Network Boundary Bridging",
+        "T1557 - Adversary-in-the-Middle"
+      ],
+      "references": [
+        {
+          "title": "RFC 7454 - BGP Operations and Security",
+          "identifier": "RFC 7454"
+        },
+        {
+          "title": "NIST SP 800-53 SC-7 Boundary Protection",
+          "identifier": "NIST SC-7"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-02",
+      "incidentId": "INC-ACA-BGP-02",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 2,
+      "title": "OSPF Plaintext Area Authentication Allowing Rogue Default Route",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1557 - Adversary-in-the-Middle",
+        "T1040 - Network Sniffing"
+      ],
+      "references": [
+        {
+          "title": "RFC 5709 - OSPFv2 HMAC-SHA Cryptographic Authentication",
+          "identifier": "RFC 5709"
+        },
+        {
+          "title": "CIS Cisco IOS-XE Benchmark - OSPF Auth",
+          "identifier": "CIS IOS-XE"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-03",
+      "incidentId": "INC-ACA-BGP-03",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 3,
+      "title": "Unbounded BGP Prefix Flood Exhausting Route Reflector Memory",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1499.004 - Application or System Exploitation",
+        "T1498 - Network Denial of Service"
+      ],
+      "references": [
+        {
+          "title": "RFC 7454 Section 8 - Maximum Prefix Limits",
+          "identifier": "RFC 7454"
+        },
+        {
+          "title": "MANRS Routing Security Action 1",
+          "identifier": "MANRS-1"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-04",
+      "incidentId": "INC-ACA-BGP-04",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 4,
+      "title": "Dual-Homed Edge Turning Into Unintended Transit Autonomous System",
+      "difficulty": "Medium",
+      "severity": "Critical",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1498 - Network Denial of Service",
+        "T1599 - Network Boundary Bridging"
+      ],
+      "references": [
+        {
+          "title": "RFC 7908 - Problem Definition of Route Leaks",
+          "identifier": "RFC 7908"
+        },
+        {
+          "title": "RFC 9234 - Route Leak Prevention Using Roles in UPDATEs",
+          "identifier": "RFC 9234"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-05",
+      "incidentId": "INC-ACA-BGP-05",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 5,
+      "title": "RPKI Invalid Sub-Prefix Hijack Still Installed in BGP RIB",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1599 - Network Boundary Bridging",
+        "T1557 - Adversary-in-the-Middle"
+      ],
+      "references": [
+        {
+          "title": "RFC 6811 - BGP Prefix Origin Validation",
+          "identifier": "RFC 6811"
+        },
+        {
+          "title": "RFC 8210 - RPKI to Router Protocol (RTR)",
+          "identifier": "RFC 8210"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-06",
+      "incidentId": "INC-ACA-BGP-06",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 6,
+      "title": "eBGP Session Flapping From Off-Path TCP Reset Lacking GTSM Protection",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1498 - Network Denial of Service",
+        "T1557 - Adversary-in-the-Middle"
+      ],
+      "references": [
+        {
+          "title": "RFC 5082 - The Generalized TTL Security Mechanism (GTSM)",
+          "identifier": "RFC 5082"
+        },
+        {
+          "title": "RFC 7454 - BGP Session Protection",
+          "identifier": "RFC 7454"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-07",
+      "incidentId": "INC-ACA-BGP-07",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 7,
+      "title": "Untrusted BGP Community Tag Poisoning Elevating Local-Preference to 250",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1557 - Adversary-in-the-Middle",
+        "T1599 - Network Boundary Bridging"
+      ],
+      "references": [
+        {
+          "title": "RFC 7454 Section 11 - BGP Community Scrubbing",
+          "identifier": "RFC 7454"
+        },
+        {
+          "title": "Blackholing & Community Hijack Advisories",
+          "identifier": "RFC 7999"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-08",
+      "incidentId": "INC-ACA-BGP-08",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 8,
+      "title": "Mutual OSPF-BGP Redistribution Loop Creating Sub-Optimal Route Feedback",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 3,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1498 - Network Denial of Service"
+      ],
+      "references": [
+        {
+          "title": "Cisco Route Redistribution Loop Prevention Guide",
+          "identifier": "Cisco IOS-XE"
+        },
+        {
+          "title": "RFC 7454 - BGP Routing Stability",
+          "identifier": "RFC 7454"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-09",
+      "incidentId": "INC-ACA-BGP-09",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 9,
+      "title": "Missing Strict uRPF & Asymmetric BGP Filter Enabling Spoofed Amplification",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1498.002 - Reflection Amplification"
+      ],
+      "references": [
+        {
+          "title": "RFC 2827 / BCP 38 - Network Ingress Filtering",
+          "identifier": "BCP 38"
+        },
+        {
+          "title": "RFC 3704 / BCP 84 - Ingress Filtering for Multihomed Networks",
+          "identifier": "BCP 84"
+        }
+      ]
+    },
+    {
+      "challengeId": "bgp-10",
+      "incidentId": "INC-ACA-BGP-10",
+      "topicSlug": "routing-bgp-security",
+      "topicTitle": "Routing and BGP Security",
+      "orderInTopic": 10,
+      "title": "Multi-Stage BGP RTBH Community Poisoning, RPKI Bypass, and OSPF Leak",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 6,
+      "fieldCount": 4,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1498 - Network Denial of Service",
+        "T1557 - Adversary-in-the-Middle",
+        "T1599 - Network Boundary Bridging"
+      ],
+      "references": [
+        {
+          "title": "RFC 7999 - BLACKHOLE Community Considerations",
+          "identifier": "RFC 7999"
+        },
+        {
+          "title": "RFC 7454 - BGP Operations and Security",
+          "identifier": "RFC 7454"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-01",
+      "incidentId": "INC-ACA-PKI-01",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 1,
+      "title": "Unrestricted DNS AXFR Zone Transfer Exposing Internal Hosts",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1590.002 - Gather Victim Network Information: DNS"
+      ],
+      "references": [
+        {
+          "title": "RFC 8945 - Secret Key Transaction Authentication for DNS (TSIG)",
+          "identifier": "RFC 8945"
+        },
+        {
+          "title": "CIS BIND DNS Benchmark",
+          "identifier": "CIS BIND"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-02",
+      "incidentId": "INC-ACA-PKI-02",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 2,
+      "title": "Deprecated TLS 1.0 and RC4/3DES Ciphers Active on Payment Ingress",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1040 - Network Sniffing",
+        "T1557 - Adversary-in-the-Middle"
+      ],
+      "references": [
+        {
+          "title": "RFC 8996 - Deprecating TLS 1.0 and TLS 1.1",
+          "identifier": "RFC 8996"
+        },
+        {
+          "title": "NIST SP 800-52 Rev. 2 - TLS Guidelines",
+          "identifier": "NIST SP 800-52r2"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-03",
+      "incidentId": "INC-ACA-PKI-03",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 3,
+      "title": "Expired Intermediate CA Chain Breaking Microservice TLS Handshakes",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1499 - Endpoint Denial of Service"
+      ],
+      "references": [
+        {
+          "title": "RFC 5280 - X.509 PKI Certificate Path Validation",
+          "identifier": "RFC 5280"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-04",
+      "incidentId": "INC-ACA-PKI-04",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 4,
+      "title": "Covert DNS TXT Tunneling Exfiltrating Data Past Egress Firewall",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1071.004 - Application Layer Protocol: DNS",
+        "T1048.003 - Exfiltration Over Unencrypted Non-C2 Protocol"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-81-2 - Secure Domain Name System Deployment Guide",
+          "identifier": "NIST SP 800-81-2"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-05",
+      "incidentId": "INC-ACA-PKI-05",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 5,
+      "title": "Disabled DNSSEC Validation Allowing Forged Upstream DNS Cache Poisoning",
+      "difficulty": "Medium",
+      "severity": "Critical",
+      "artifactCount": 4,
+      "fieldCount": 3,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1557.004 - Adversary-in-the-Middle: DNS Spoofing"
+      ],
+      "references": [
+        {
+          "title": "RFC 4035 - Protocol Modifications for DNS Security Extensions",
+          "identifier": "RFC 4035"
+        },
+        {
+          "title": "NLnet Labs Unbound Hardening Guide",
+          "identifier": "Unbound Docs"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-06",
+      "incidentId": "INC-ACA-PKI-06",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 6,
+      "title": "mTLS Admin Gateway Trusting Any Public CA Bundle Instead of Internal Device CA",
+      "difficulty": "Medium",
+      "severity": "Critical",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1078 - Valid Accounts",
+        "T1552.004 - Private Keys"
+      ],
+      "references": [
+        {
+          "title": "RFC 8446 / TLS 1.3 Client Authentication Best Practices",
+          "identifier": "RFC 8446"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-07",
+      "incidentId": "INC-ACA-PKI-07",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 7,
+      "title": "Revoked Leaked Client Certificate Still Accepted Due to Missing CRL Check",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1552.004 - Unsecured Credentials: Private Keys",
+        "T1078 - Valid Accounts"
+      ],
+      "references": [
+        {
+          "title": "RFC 5280 Section 6.3 - CRL Processing",
+          "identifier": "RFC 5280"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-08",
+      "incidentId": "INC-ACA-PKI-08",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 8,
+      "title": "Split-Horizon BIND View Ordering Leaking Internal Topology Externally",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1590.002 - Gather Victim Network Information: DNS"
+      ],
+      "references": [
+        {
+          "title": "ISC BIND 9 Administrator Reference Manual - Views",
+          "identifier": "BIND9 ARM"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-09",
+      "incidentId": "INC-ACA-PKI-09",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 9,
+      "title": "Dangling DNS CNAME & Missing CAA Permitting Rogue ACME Certificate Issuance",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1584.001 - Compromise Infrastructure: Domains",
+        "T1588.004 - Obtain Capabilities: Digital Certificates"
+      ],
+      "references": [
+        {
+          "title": "RFC 8659 - DNS Certification Authority Authorization (CAA)",
+          "identifier": "RFC 8659"
+        },
+        {
+          "title": "RFC 8555 - ACME Protocol",
+          "identifier": "RFC 8555"
+        }
+      ]
+    },
+    {
+      "challengeId": "pki-10",
+      "incidentId": "INC-ACA-PKI-10",
+      "topicSlug": "dns-tls-pki",
+      "topicTitle": "DNS, TLS and PKI",
+      "orderInTopic": 10,
+      "title": "Multi-Stage DNS Rebinding, Unconstrained Partner Sub-CA, and TLS Hostname Bypass",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 6,
+      "fieldCount": 4,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1557 - Adversary-in-the-Middle",
+        "T1588.004 - Obtain Capabilities: Digital Certificates"
+      ],
+      "references": [
+        {
+          "title": "RFC 5280 Section 4.2.1.10 - Name Constraints",
+          "identifier": "RFC 5280"
+        },
+        {
+          "title": "RFC 6125 - Verification of Server Identity in TLS",
+          "identifier": "RFC 6125"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-01",
+      "incidentId": "INC-ACA-VPM-01",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 1,
+      "title": "Risk-Based Vulnerability Triage: CVSS Score vs CISA KEV & Internet Exposure",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application"
+      ],
+      "references": [
+        {
+          "title": "CISA Known Exploited Vulnerabilities Catalog",
+          "identifier": "CISA KEV"
+        },
+        {
+          "title": "FIRST EPSS Model Specification",
+          "identifier": "EPSS"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-02",
+      "incidentId": "INC-ACA-VPM-02",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 2,
+      "title": "Shadow Source-Compiled Daemon Evading OS Package Patch Audits",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-40r4 - Enterprise Patch Management",
+          "identifier": "NIST SP 800-40r4"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-03",
+      "incidentId": "INC-ACA-VPM-03",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 3,
+      "title": "Stale Running Kernel Remaining Vulnerable Despite Installed Kernel Upgrade",
+      "difficulty": "Easy",
+      "severity": "Medium",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1068 - Exploitation for Privilege Escalation"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-40r4 - Verification & Reboot Tracking",
+          "identifier": "NIST SP 800-40r4"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-04",
+      "incidentId": "INC-ACA-VPM-04",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 4,
+      "title": "False-Clean Authenticated Vulnerability Scan Masking Critical Application Jar",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-40r4 - Authenticated Scanning Guidance",
+          "identifier": "NIST SP 800-40r4"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-05",
+      "incidentId": "INC-ACA-VPM-05",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 5,
+      "title": "WAF Virtual Patch Bypassed via URI Path Normalization & Case Sensitivity",
+      "difficulty": "Medium",
+      "severity": "Critical",
+      "artifactCount": 4,
+      "fieldCount": 3,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application",
+        "T1059.004 - Unix Shell"
+      ],
+      "references": [
+        {
+          "title": "OWASP Virtual Patching Best Practices",
+          "identifier": "OWASP VP"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-06",
+      "incidentId": "INC-ACA-VPM-06",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 6,
+      "title": "Supply-Chain Dependency Confusion Pulls Malicious External PyPI Package",
+      "difficulty": "Medium",
+      "severity": "Critical",
+      "artifactCount": 4,
+      "fieldCount": 3,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1195.001 - Compromise Software Dependencies and Development Tools"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-161r1 - Cybersecurity Supply Chain Risk Management",
+          "identifier": "NIST 800-161r1"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-07",
+      "incidentId": "INC-ACA-VPM-07",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 7,
+      "title": "Silent Patch Pipeline Drift Caused by Forgotten APT Pin-Priority Hold",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application"
+      ],
+      "references": [
+        {
+          "title": "Debian/Ubuntu APT Preferences Pinning Documentation",
+          "identifier": "apt_preferences(5)"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-08",
+      "incidentId": "INC-ACA-VPM-08",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 8,
+      "title": "EOL Edge SSL-VPN Appliance Exploited After Vendor Firmware Discontinuation",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application",
+        "T1078 - Valid Accounts"
+      ],
+      "references": [
+        {
+          "title": "CISA Guidance on End-of-Life Edge Devices",
+          "identifier": "CISA EOL"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-09",
+      "incidentId": "INC-ACA-VPM-09",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 9,
+      "title": "Mutable `:latest` Container Tag Drift Bypassing CI Image Vulnerability Gate",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1525 - Implant Internal Image",
+        "T1195.002 - Compromise Software Supply Chain"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-190 - Application Container Security Guide",
+          "identifier": "NIST SP 800-190"
+        }
+      ]
+    },
+    {
+      "challengeId": "vpm-10",
+      "incidentId": "INC-ACA-VPM-10",
+      "topicSlug": "vulnerability-patch-management",
+      "topicTitle": "Vulnerability and Patch Management",
+      "orderInTopic": 10,
+      "title": "Multi-Stage Vulnerability Governance Failure Across DMZ Server dmz-app-04",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 6,
+      "fieldCount": 4,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application",
+        "T1195.001 - Compromise Software Dependencies",
+        "T1068 - Exploitation for Privilege Escalation"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-40r4 - Enterprise Patch Management",
+          "identifier": "NIST SP 800-40r4"
+        },
+        {
+          "title": "OWASP Top 10 A06/A08 - Vulnerable Components & Integrity Failures",
+          "identifier": "OWASP A06/A08"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-01",
+      "incidentId": "INC-ACA-IR-01",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 1,
+      "title": "Unauthenticated UDP/514 Syslog Injection Spoofing Firewall Telemetry",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1070 - Indicator Removal",
+        "T1565 - Data Manipulation"
+      ],
+      "references": [
+        {
+          "title": "RFC 5425 - Transport Layer Security (TLS) Transport Mapping for Syslog",
+          "identifier": "RFC 5425"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-02",
+      "incidentId": "INC-ACA-IR-02",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 2,
+      "title": "Multi-Timezone Log Skew Masking True Sequence of Initial Compromise",
+      "difficulty": "Easy",
+      "severity": "Medium",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application",
+        "T1059.004 - Unix Shell"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-92 - Guide to Computer Security Log Management",
+          "identifier": "NIST SP 800-92"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-03",
+      "incidentId": "INC-ACA-IR-03",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 3,
+      "title": "Broken SIEM Parser Schema Causing Silent Detection Blindness After Firmware Upgrade",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1110.003 - Password Spraying",
+        "T1562.002 - Impair Defenses: Disable Windows Event Logging"
+      ],
+      "references": [
+        {
+          "title": "MITRE ATT&CK Detection Engineering & Pipeline Health",
+          "identifier": "MITRE D3FEND"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-04",
+      "incidentId": "INC-ACA-IR-04",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 4,
+      "title": "Detecting Evasive Linux Shell Activity Despite HISTFILE Suppression & Tampered Rsyslog",
+      "difficulty": "Medium",
+      "severity": "Critical",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1070.003 - Clear Command History",
+        "T1562.002 - Impair Defenses",
+        "T1059.006 - Python"
+      ],
+      "references": [
+        {
+          "title": "Linux Auditd Hardening & Immutable Rules (-e 2)",
+          "identifier": "auditctl(8)"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-05",
+      "incidentId": "INC-ACA-IR-05",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 5,
+      "title": "High-Volume Exfiltration Masked by UDP Syslog Kernel Receive Buffer Drops",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1041 - Exfiltration Over C2 Channel",
+        "T1562 - Impair Defenses"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-92 - Reliable Log Transport & Buffering",
+          "identifier": "NIST SP 800-92"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-06",
+      "incidentId": "INC-ACA-IR-06",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 6,
+      "title": "Low-and-Slow Password Spraying Evading Per-Username SIEM Thresholds",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1110.003 - Brute Force: Password Spraying",
+        "T1078 - Valid Accounts"
+      ],
+      "references": [
+        {
+          "title": "MITRE ATT&CK T1110.003 Password Spraying Detection",
+          "identifier": "T1110.003"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-07",
+      "incidentId": "INC-ACA-IR-07",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 7,
+      "title": "Lateral Movement Reconstruction: Phished Workstation to Kerberoasting & SMB Pivot",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1558.003 - Kerberoasting",
+        "T1021.002 - SMB/Windows Admin Shares",
+        "T1003.001 - LSASS Memory"
+      ],
+      "references": [
+        {
+          "title": "MITRE ATT&CK T1558.003 Kerberoasting",
+          "identifier": "T1558.003"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-08",
+      "incidentId": "INC-ACA-IR-08",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 8,
+      "title": "Uncovering Linux Timestomping & Systemd Persistence After Incomplete Cleanup",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1543.002 - Create or Modify System Process: Systemd Service",
+        "T1070.006 - Timestomp"
+      ],
+      "references": [
+        {
+          "title": "MITRE ATT&CK T1070.006 Timestomp & T1543.002 Systemd",
+          "identifier": "T1070.006"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-09",
+      "incidentId": "INC-ACA-IR-09",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 9,
+      "title": "Attributing Internal Source IP Behind Shared PAT NAT & Expired DHCP Leases",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1090 - Proxy",
+        "T1078 - Valid Accounts"
+      ],
+      "references": [
+        {
+          "title": "RFC 6269 - Issues with IP Address Sharing / PAT Logging",
+          "identifier": "RFC 6269"
+        }
+      ]
+    },
+    {
+      "challengeId": "ir-10",
+      "incidentId": "INC-ACA-IR-10",
+      "topicSlug": "syslog-siem-ir",
+      "topicTitle": "Syslog, SIEM and Incident Response",
+      "orderInTopic": 10,
+      "title": "Full Kill-Chain IR: Timezone Skew, Spray Evasion, Silenced Syslog & Staged Exfiltration",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 6,
+      "fieldCount": 4,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1110.003 - Password Spraying",
+        "T1562.002 - Impair Defenses",
+        "T1074.001 - Local Data Staging",
+        "T1041 - Exfiltration Over C2 Channel"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-61r2 - Computer Security Incident Handling Guide",
+          "identifier": "NIST SP 800-61r2"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-01",
+      "incidentId": "INC-ACA-CLD-01",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 1,
+      "title": "Public Cloud Storage Bucket Exposure via Wildcard Principal & Disabled BPA",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1530 - Data from Cloud Storage"
+      ],
+      "references": [
+        {
+          "title": "AWS S3 Security Best Practices & Block Public Access",
+          "identifier": "AWS S3 BPA"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-02",
+      "incidentId": "INC-ACA-CLD-02",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 2,
+      "title": "SSRF Against EC2 IMDSv1 Exposing Instance Profile STS Credentials",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1552.005 - Cloud Instance Metadata API"
+      ],
+      "references": [
+        {
+          "title": "AWS EC2 IMDSv2 Security Best Practices",
+          "identifier": "AWS IMDSv2"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-03",
+      "incidentId": "INC-ACA-CLD-03",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 3,
+      "title": "Cross-Account IAM Confused Deputy Exposure Lacking `sts:ExternalId`",
+      "difficulty": "Easy",
+      "severity": "High",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1078.004 - Valid Accounts: Cloud Accounts",
+        "T1199 - Trusted Relationship"
+      ],
+      "references": [
+        {
+          "title": "AWS IAM User Guide - The Confused Deputy Problem",
+          "identifier": "AWS Confused Deputy"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-04",
+      "incidentId": "INC-ACA-CLD-04",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 4,
+      "title": "IAM Privilege Escalation via Wildcard `iam:PassRole` + `lambda:CreateFunction`",
+      "difficulty": "Medium",
+      "severity": "Critical",
+      "artifactCount": 3,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1098 - Account Manipulation",
+        "T1548 - Abuse Elevation Control Mechanism"
+      ],
+      "references": [
+        {
+          "title": "AWS IAM Best Practices - Controlling iam:PassRole",
+          "identifier": "AWS IAM PassRole"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-05",
+      "incidentId": "INC-ACA-CLD-05",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 5,
+      "title": "Zero Trust Header Spoofing Bypassing Identity-Aware Proxy Directly Over VPC",
+      "difficulty": "Medium",
+      "severity": "Critical",
+      "artifactCount": 4,
+      "fieldCount": 3,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1550 - Use Alternate Authentication Material",
+        "T1078 - Valid Accounts"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-207 - Zero Trust Architecture",
+          "identifier": "NIST SP 800-207"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-06",
+      "incidentId": "INC-ACA-CLD-06",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 6,
+      "title": "Excessive KMS Key Policy Root Delegation Enabling Unintended PII Decryption",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 3,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1530 - Data from Cloud Storage"
+      ],
+      "references": [
+        {
+          "title": "AWS KMS Best Practices - Key Policies & Least Privilege",
+          "identifier": "AWS KMS Policy"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-07",
+      "incidentId": "INC-ACA-CLD-07",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 7,
+      "title": "GitHub Actions OIDC Federation Trusting Wildcard `sub: repo:*` Claim",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1078.004 - Cloud Accounts",
+        "T1199 - Trusted Relationship"
+      ],
+      "references": [
+        {
+          "title": "GitHub Docs - Configuring OIDC in AWS",
+          "identifier": "GitHub OIDC AWS"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-08",
+      "incidentId": "INC-ACA-CLD-08",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 8,
+      "title": "AWS Organization SCP Scope & Principal Exclusion Gap Allowing CloudTrail Tampering",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 3,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1562.008 - Impair Defenses: Disable Cloud Logs"
+      ],
+      "references": [
+        {
+          "title": "AWS Organizations Security Best Practices - SCPs & Organization Trails",
+          "identifier": "AWS Org SRA"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-09",
+      "incidentId": "INC-ACA-CLD-09",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 9,
+      "title": "Zero Trust Device Attestation Bypassed via Stolen Refresh Token on Unmanaged Host",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 3,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1528 - Steal Application Access Token",
+        "T1550.001 - Use Alternate Auth Material: Application Access Token"
+      ],
+      "references": [
+        {
+          "title": "NIST SP 800-207 - Continuous Diagnostics & Device Attestation",
+          "identifier": "NIST SP 800-207"
+        },
+        {
+          "title": "RFC 9449 - OAuth 2.0 Demonstrating Proof of Possession (DPoP)",
+          "identifier": "RFC 9449"
+        }
+      ]
+    },
+    {
+      "challengeId": "cld-10",
+      "incidentId": "INC-ACA-CLD-10",
+      "topicSlug": "cloud-iam-zero-trust",
+      "topicTitle": "Cloud, IAM and Zero Trust",
+      "orderInTopic": 10,
+      "title": "Multi-Stage Cloud Kill Chain: IMDSv1 SSRF, PassRole Escalation, KMS Leak & Trail Stop",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 6,
+      "fieldCount": 4,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1552.005 - Cloud Instance Metadata API",
+        "T1548 - Abuse Elevation Control Mechanism",
+        "T1562.008 - Disable Cloud Logs",
+        "T1530 - Data from Cloud Storage"
+      ],
+      "references": [
+        {
+          "title": "AWS Security Reference Architecture (AWS SRA)",
+          "identifier": "AWS SRA"
+        },
+        {
+          "title": "NIST SP 800-207 - Zero Trust Architecture",
+          "identifier": "NIST SP 800-207"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-01",
+      "incidentId": "INC-ACA-K8S-01",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 1,
+      "title": "Privileged Pod With Root `hostPath: /` Mount Enabling Worker Node Escape",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1611 - Escape to Host"
+      ],
+      "references": [
+        {
+          "title": "Kubernetes Pod Security Standards (Restricted)",
+          "identifier": "K8s PSS"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-02",
+      "incidentId": "INC-ACA-K8S-02",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 2,
+      "title": "Over-Privileged RBAC `ClusterRoleBinding` Granting `cluster-admin` to Web Pod",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1552.007 - Container API",
+        "T1078 - Valid Accounts"
+      ],
+      "references": [
+        {
+          "title": "Kubernetes RBAC Good Practices",
+          "identifier": "K8s RBAC"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-03",
+      "incidentId": "INC-ACA-K8S-03",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 3,
+      "title": "Exposed Kubelet API Port 10250 With Anonymous Auth & AlwaysAllow Mode",
+      "difficulty": "Easy",
+      "severity": "Critical",
+      "artifactCount": 2,
+      "fieldCount": 3,
+      "estimatedMinutes": 10,
+      "mitreTechniques": [
+        "T1609 - Container Administration Command"
+      ],
+      "references": [
+        {
+          "title": "CIS Kubernetes Benchmark - Section 4.2 Kubelet",
+          "identifier": "CIS K8s 4.2"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-04",
+      "incidentId": "INC-ACA-K8S-04",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 4,
+      "title": "Missing Kubernetes `NetworkPolicy` Allowing Web Pod Lateral Pivot to Redis & IMDS",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 3,
+      "fieldCount": 3,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1021 - Remote Services",
+        "T1552.005 - Cloud Instance Metadata API"
+      ],
+      "references": [
+        {
+          "title": "Kubernetes Documentation - Network Policies",
+          "identifier": "K8s NetworkPolicy"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-05",
+      "incidentId": "INC-ACA-K8S-05",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 5,
+      "title": "Automounted ServiceAccount Token & Broad Secret-List RBAC Allowing Credential Dump",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 3,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1552.007 - Unsecured Credentials: Container API",
+        "T1190 - Exploit Public-Facing Application"
+      ],
+      "references": [
+        {
+          "title": "CIS Kubernetes Benchmark 5.1.6 - Automount ServiceAccount Tokens",
+          "identifier": "CIS K8s 5.1.6"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-06",
+      "incidentId": "INC-ACA-K8S-06",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 6,
+      "title": "Dangerous Linux Capabilities (`CAP_SYS_ADMIN`, `NET_RAW`) & `hostNetwork` Sniffing",
+      "difficulty": "Medium",
+      "severity": "High",
+      "artifactCount": 4,
+      "fieldCount": 4,
+      "estimatedMinutes": 15,
+      "mitreTechniques": [
+        "T1040 - Network Sniffing",
+        "T1611 - Escape to Host"
+      ],
+      "references": [
+        {
+          "title": "Kubernetes Pod Security Standards (Restricted)",
+          "identifier": "K8s PSS"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-07",
+      "incidentId": "INC-ACA-K8S-07",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 7,
+      "title": "RBAC Privilege Escalation via `pods/create` Mounting Privileged ServiceAccount & Secrets",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1609 - Container Administration Command",
+        "T1552.007 - Container API"
+      ],
+      "references": [
+        {
+          "title": "Kubernetes Security - RBAC Privilege Escalation Paths",
+          "identifier": "K8s RBAC Esc"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-08",
+      "incidentId": "INC-ACA-K8S-08",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 8,
+      "title": "Ingress-NGINX Snippet Annotation Injection Exposing Controller ServiceAccount & TLS Keys",
+      "difficulty": "Hard",
+      "severity": "Critical",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1190 - Exploit Public-Facing Application",
+        "T1552.007 - Container API"
+      ],
+      "references": [
+        {
+          "title": "Kubernetes Ingress-NGINX CVE-2021-25742 / Annotation Security",
+          "identifier": "Ingress-NGINX Security"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-09",
+      "incidentId": "INC-ACA-K8S-09",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 9,
+      "title": "Fail-Open Admission Webhook Allowing Unsigned Crypto-Miner Image Deployment",
+      "difficulty": "Hard",
+      "severity": "High",
+      "artifactCount": 5,
+      "fieldCount": 4,
+      "estimatedMinutes": 20,
+      "mitreTechniques": [
+        "T1525 - Implant Internal Image",
+        "T1496 - Resource Hijacking"
+      ],
+      "references": [
+        {
+          "title": "Kubernetes Dynamic Admission Control Best Practices",
+          "identifier": "K8s Admission"
+        }
+      ]
+    },
+    {
+      "challengeId": "k8s-10",
+      "incidentId": "INC-ACA-K8S-10",
+      "topicSlug": "kubernetes-container-security",
+      "topicTitle": "Kubernetes and Container Security",
+      "orderInTopic": 10,
+      "title": "End-to-End Kubernetes Cluster Breakout: Ingress Pivot, RBAC Pods/Exec, HostPath & Kubelet",
+      "difficulty": "Expert",
+      "severity": "Critical",
+      "artifactCount": 6,
+      "fieldCount": 4,
+      "estimatedMinutes": 30,
+      "mitreTechniques": [
+        "T1611 - Escape to Host",
+        "T1552.007 - Container API",
+        "T1021 - Remote Services",
+        "T1041 - Exfiltration Over C2 Channel"
+      ],
+      "references": [
+        {
+          "title": "NSA & CISA Kubernetes Hardening Guide",
+          "identifier": "NSA-CISA K8s"
+        },
+        {
+          "title": "CIS Kubernetes Benchmark",
+          "identifier": "CIS K8s"
+        }
+      ]
+    }
+  ]
+}

@@ -25,7 +25,7 @@ export class TutorClientError extends Error {
 export interface TutorStreamDonePayload {
   mode: TutorConversationMode;
   challengeTitle: string;
-  challengeType: 'dynamic' | 'campaign';
+  challengeType: 'dynamic' | 'campaign' | 'academy';
   threadKey: string;
   reply: string;
   model?: string;
@@ -37,7 +37,7 @@ export interface StreamTutorCallbacks {
   onMeta?: (meta: {
     mode: TutorConversationMode;
     challengeTitle: string;
-    challengeType: 'dynamic' | 'campaign';
+    challengeType: 'dynamic' | 'campaign' | 'academy';
     quota?: TutorQuotaSummary;
   }) => void;
   onDelta?: (delta: string) => void;
@@ -90,7 +90,7 @@ export async function streamTutorQuestion(
     const json = (await res.json()) as {
       mode: TutorConversationMode;
       challengeTitle: string;
-      challengeType: 'dynamic' | 'campaign';
+      challengeType: 'dynamic' | 'campaign' | 'academy';
       threadKey: string;
       reply?: string;
       answer?: string;
@@ -126,12 +126,20 @@ export async function streamTutorQuestion(
   type MetaSnapshot = {
     mode: TutorConversationMode;
     challengeTitle: string;
-    challengeType: 'dynamic' | 'campaign';
+    challengeType: 'dynamic' | 'campaign' | 'academy';
     threadKey?: string;
     quota?: TutorQuotaSummary;
   };
   let lastMeta: MetaSnapshot | null = null;
   const getLastMeta = (): MetaSnapshot | null => lastMeta;
+
+  const normalizeChallengeType = (
+    raw: unknown,
+    fallback: 'dynamic' | 'campaign' | 'academy' = 'dynamic'
+  ): 'dynamic' | 'campaign' | 'academy' => {
+    if (raw === 'campaign' || raw === 'academy' || raw === 'dynamic') return raw;
+    return fallback;
+  };
 
   const processEvent = (eventName: string, rawData: string) => {
     if (!rawData) return;
@@ -148,9 +156,7 @@ export async function streamTutorQuestion(
           ? 'post_completion'
           : 'active_learning') as TutorConversationMode,
         challengeTitle: typeof parsed.challengeTitle === 'string' ? parsed.challengeTitle : '',
-        challengeType: (parsed.challengeType === 'campaign' ? 'campaign' : 'dynamic') as
-          | 'dynamic'
-          | 'campaign',
+        challengeType: normalizeChallengeType(parsed.challengeType, request.challengeType),
         threadKey: typeof parsed.threadKey === 'string' ? parsed.threadKey : '',
         quota: parsed.quota as TutorQuotaSummary | undefined,
       };
@@ -178,9 +184,10 @@ export async function streamTutorQuestion(
           typeof parsed.challengeTitle === 'string'
             ? parsed.challengeTitle
             : metaSnap?.challengeTitle ?? '',
-        challengeType: (parsed.challengeType === 'campaign'
-          ? 'campaign'
-          : metaSnap?.challengeType ?? 'dynamic') as 'dynamic' | 'campaign',
+        challengeType: normalizeChallengeType(
+          parsed.challengeType,
+          metaSnap?.challengeType ?? request.challengeType
+        ),
         threadKey:
           typeof parsed.threadKey === 'string'
             ? parsed.threadKey

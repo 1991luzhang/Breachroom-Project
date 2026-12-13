@@ -45,6 +45,8 @@ export interface UnifiedSolutionAnalysis {
   recovery?: string[];
   verification: string[];
   keyTakeaways: string[];
+  mitreTechniques?: string[];
+  references?: Array<{ title: string; identifier: string }>;
   legacyReferenceSolution?: string | null;
   legacyDataNotice?: string | null;
 }
@@ -551,7 +553,7 @@ export interface AccountEntitlement {
   currentPeriodEnd: string | null;
 }
 
-export type TutorChallengeType = 'dynamic' | 'campaign';
+export type TutorChallengeType = 'dynamic' | 'campaign' | 'academy';
 export type TutorConversationMode = 'active_learning' | 'post_completion';
 
 export interface TutorSelectedEvidence {

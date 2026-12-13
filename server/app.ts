@@ -3,6 +3,9 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import path from 'path';
 import { createAuthMiddleware, createFirebaseTokenVerifier, type TokenVerifier } from './auth';
+import { createAcademyRouter } from './academyRoutes';
+import { getAcademyChallengeById } from './academy';
+import { ACADEMY_TOPIC_BY_SLUG } from '../shared/academy';
 import {
   CAMPAIGN_ROOM_SPECS,
   type CampaignRoomOutcome,
@@ -423,6 +426,7 @@ export async function createApp(deps: AppDependencies = {}) {
   app.use('/api/dynamic-challenges/library', rehydrationJsonParser);
   app.use('/api/tutor/chat', rehydrationJsonParser);
   app.use(express.json({ limit: config.maxJsonBodySize }));
+  app.use('/api/academy', createAcademyRouter(asyncHandler));
 
   // Minimal public readiness check (no internal metrics or topology details)
   app.get(
@@ -3681,8 +3685,14 @@ export async function createApp(deps: AppDependencies = {}) {
       const body = (req.body ?? {}) as Record<string, unknown>;
 
       const challengeType = body.challengeType;
-      if (challengeType !== 'dynamic' && challengeType !== 'campaign') {
-        res.status(400).json({ error: 'Invalid challengeType. Must be "dynamic" or "campaign".' });
+      if (
+        challengeType !== 'dynamic' &&
+        challengeType !== 'campaign' &&
+        challengeType !== 'academy'
+      ) {
+        res
+          .status(400)
+          .json({ error: 'Invalid challengeType. Must be "dynamic", "campaign", or "academy".' });
         return;
       }
 
@@ -3947,7 +3957,69 @@ export async function createApp(deps: AppDependencies = {}) {
           }
           threadKey = `dynamic:${savedScenario.challengeId}`;
         }
-      } else {
+        } else if (challengeType === 'academy') {
+          const academyChallengeId = sanitizeText(body.challengeId, 64);
+          if (!academyChallengeId || !/^[a-z0-9-]{2,64}$/.test(academyChallengeId)) {
+            res.status(400).json({ error: 'Invalid Academy challengeId.' });
+            return;
+          }
+          const academyChallenge = getAcademyChallengeById(academyChallengeId);
+          if (!academyChallenge) {
+            res.status(404).json({ error: 'Training Academy challenge not found.' });
+            return;
+          }
+          const topicMeta = ACADEMY_TOPIC_BY_SLUG[academyChallenge.topicSlug];
+          const rawProof =
+            (body.solvedProof && typeof body.solvedProof === 'object'
+              ? (body.solvedProof as Record<string, unknown>)
+              : null) ??
+            (clientProgress.solvedProof && typeof clientProgress.solvedProof === 'object'
+              ? (clientProgress.solvedProof as Record<string, unknown>)
+              : null);
+          isCompleted = Boolean(rawProof?.academyCompleted === true);
+
+          challengeTitle = academyChallenge.title;
+          domain = topicMeta?.title ?? academyChallenge.topicSlug;
+          difficulty = academyChallenge.difficulty;
+          severity = academyChallenge.severity;
+          briefing = academyChallenge.briefing;
+          objective = academyChallenge.objective;
+          evidence = academyChallenge.evidence.map((e) => ({
+            id: e.id,
+            label: e.label,
+            category: e.category,
+            formatHint: e.formatHint,
+            content: e.content,
+          }));
+          topologySummary = academyChallenge.topology?.summary
+            ? academyChallenge.topology.summary
+            : academyChallenge.topology?.nodes?.length
+              ? academyChallenge.topology.nodes
+                  .map((n) => `${n.label} (${n.role ?? n.zone ?? n.id})`)
+                  .join(' -> ')
+              : null;
+          const hintsCountRaw = Number(
+            clientProgress.revealedHintsCount ?? body.revealedHintsCount ?? 0
+          );
+          const hintsCount = Number.isInteger(hintsCountRaw)
+            ? Math.min(3, Math.max(0, hintsCountRaw))
+            : 0;
+          revealedHints = academyChallenge.hints.slice(0, hintsCount);
+          const attemptsRaw = Number(clientProgress.attemptsUsed ?? body.attemptsUsed ?? 0);
+          attemptsUsed = Number.isInteger(attemptsRaw) && attemptsRaw >= 0 ? attemptsRaw : undefined;
+          privateExpectedAnswer = Object.values(
+            academyChallenge.solution.canonicalAnswersByField
+          )
+            .map((v) => (Array.isArray(v) ? v.join(', ') : v))
+            .join(' | ');
+          privateEvaluationCriteria = academyChallenge.investigationFields.map((f) => f.label);
+          if (isCompleted) {
+            postCompletionSolution = academyChallenge.solution.rootCause;
+            postCompletionSteps = academyChallenge.solution.stepByStepWalkthrough;
+            postCompletionRecommendations = academyChallenge.solution.remediationSteps;
+          }
+          threadKey = `academy:${academyChallenge.challengeId}`;
+        } else {
         const roomId = Number(body.roomId);
         if (!Number.isInteger(roomId) || !CAMPAIGN_TUTOR_SPECS[roomId]) {
           res.status(400).json({ error: 'Invalid campaign roomId (expected integer 1-10).' });

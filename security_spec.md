@@ -31,3 +31,5 @@
 12. **Client Timestamp Manipulation**: User A creates `/users/userA` with backdated `createdAt` not equal to `request.time` -> **PERMISSION_DENIED**.
 13. **Cross-User Saved Challenge Read/List**: User B attempts `get` or `list` on `/users/userA/savedChallenges` -> **PERMISSION_DENIED**.
 14. **Completed Saved Challenge Tampering**: User A attempts to alter `status`, `bestScore`, or `solved` on a completed `/users/userA/savedChallenges/{challengeId}` -> **PERMISSION_DENIED**.
+15. **Academy Progress Tampering & Cross-User Access**: User B reads/lists `/users/userA/academyProgress` OR User A attempts to overwrite `firstAttempt`, lower `bestScorePercent`, or downgrade `'independent'` `completionType` -> **PERMISSION_DENIED**.
+

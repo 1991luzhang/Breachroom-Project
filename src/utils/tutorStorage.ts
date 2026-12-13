@@ -17,6 +17,10 @@ export function buildCampaignTutorThreadKey(roomId: number): string {
   return `campaign:room-${roomId}`;
 }
 
+export function buildAcademyTutorThreadKey(challengeId: string): string {
+  return `academy:${challengeId}`;
+}
+
 function getStorageKey(scopeUid?: string | null): string {
   const scope = scopeUid && scopeUid.trim() ? scopeUid.trim() : 'guest';
   return `${STORAGE_KEY_PREFIX}:${scope}`;

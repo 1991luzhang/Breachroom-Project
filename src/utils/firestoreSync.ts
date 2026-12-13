@@ -405,7 +405,12 @@ export async function loadTutorThreadFromFirestore(
     const data = snap.data() as Record<string, unknown>;
     thread = {
       threadKey: typeof data.threadKey === 'string' ? data.threadKey : threadKey,
-      challengeType: data.challengeType === 'campaign' ? 'campaign' : 'dynamic',
+      challengeType:
+        data.challengeType === 'campaign'
+          ? 'campaign'
+          : data.challengeType === 'academy'
+            ? 'academy'
+            : 'dynamic',
       challengeTitle: typeof data.challengeTitle === 'string' ? data.challengeTitle : 'Challenge',
       domain: typeof data.domain === 'string' ? data.domain : '',
       lastMode: data.lastMode === 'post_completion' ? 'post_completion' : 'active_learning',
