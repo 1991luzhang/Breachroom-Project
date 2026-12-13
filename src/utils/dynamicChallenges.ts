@@ -20,6 +20,10 @@ import type {
   SavedInvestigationDraft,
   SubmitDynamicChallengeRequest,
 } from '../types/game';
+import { fetchWithTimeout } from './fetchWithTimeout';
+
+const DYNAMIC_MUTATION_TIMEOUT_MS = 45_000;
+const DYNAMIC_HINT_TIMEOUT_MS = 20_000;
 
 function buildHeaders(idToken?: string | null): Record<string, string> {
   const headers: Record<string, string> = {
@@ -646,13 +650,19 @@ export async function generateDynamicChallengeStream(
 
 export async function revealDynamicChallengeHint(
   sessionId: string,
-  idToken?: string | null
+  idToken?: string | null,
+  signal?: AbortSignal
 ): Promise<DynamicHintRevealResponse> {
-  const response = await fetch(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/hints`, {
-    method: 'POST',
-    headers: buildHeaders(idToken),
-    body: JSON.stringify({}),
-  });
+  const response = await fetchWithTimeout(
+    `/api/dynamic-challenges/${encodeURIComponent(sessionId)}/hints`,
+    {
+      method: 'POST',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify({}),
+      signal,
+      timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
+    }
+  );
 
   const data = (await response.json().catch(() => ({}))) as DynamicHintRevealResponse & {
     error?: string;
@@ -685,13 +695,19 @@ export async function revealDynamicChallengeHint(
 export async function submitDynamicChallengeAnswer(
   sessionId: string,
   payload: SubmitDynamicChallengeRequest,
-  idToken?: string | null
+  idToken?: string | null,
+  signal?: AbortSignal
 ): Promise<DynamicChallengeEvaluation> {
-  const response = await fetch(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/submit`, {
-    method: 'POST',
-    headers: buildHeaders(idToken),
-    body: JSON.stringify({ answer: payload.answer }),
-  });
+  const response = await fetchWithTimeout(
+    `/api/dynamic-challenges/${encodeURIComponent(sessionId)}/submit`,
+    {
+      method: 'POST',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify({ answer: payload.answer }),
+      signal,
+      timeoutMs: DYNAMIC_MUTATION_TIMEOUT_MS,
+    }
+  );
 
   const data = (await response.json().catch(() => ({}))) as DynamicChallengeEvaluation & {
     error?: string;
@@ -717,13 +733,19 @@ export async function submitDynamicChallengeAnswer(
 
 export async function giveUpDynamicChallenge(
   sessionId: string,
-  idToken?: string | null
+  idToken?: string | null,
+  signal?: AbortSignal
 ): Promise<DynamicChallengeEvaluation> {
-  const response = await fetch(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/give-up`, {
-    method: 'POST',
-    headers: buildHeaders(idToken),
-    body: JSON.stringify({}),
-  });
+  const response = await fetchWithTimeout(
+    `/api/dynamic-challenges/${encodeURIComponent(sessionId)}/give-up`,
+    {
+      method: 'POST',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify({}),
+      signal,
+      timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
+    }
+  );
 
   const data = (await response.json().catch(() => ({}))) as DynamicChallengeEvaluation & {
     error?: string;

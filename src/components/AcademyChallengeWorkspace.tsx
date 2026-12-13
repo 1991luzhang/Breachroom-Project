@@ -160,6 +160,8 @@ export function AcademyChallengeWorkspace({
   currentProgressRef.current = currentProgress;
   const answersRef = useRef<Record<string, string | string[]>>(answers);
   const submittingRef = useRef(false);
+  const revealingHintRef = useRef(false);
+  const revealingSolutionRef = useRef(false);
 
   const cancelPendingDraftFlush = useCallback(() => {
     if (draftFlushTimerRef.current !== null) {
@@ -173,7 +175,11 @@ export function AcademyChallengeWorkspace({
     const controller = new AbortController();
     cancelPendingDraftFlush();
     submittingRef.current = false;
+    revealingHintRef.current = false;
+    revealingSolutionRef.current = false;
     setSubmitting(false);
+    setRevealingHint(false);
+    setRevealingSolution(false);
     setLoading(true);
     setLoadError(null);
     setEvaluation(null);
@@ -207,7 +213,7 @@ export function AcademyChallengeWorkspace({
         setLoading(false);
 
         if (latestProg.completed || latestProg.solutionViewed) {
-          void revealAcademySolution(challengeSummary.challengeId)
+          void revealAcademySolution(challengeSummary.challengeId, controller.signal)
             .then((solRes) => {
               if (!controller.signal.aborted) {
                 setUnlockedSolution(solRes.solutionBreakdown);
@@ -335,7 +341,7 @@ export function AcademyChallengeWorkspace({
   };
 
   const handleRevealNextHint = async () => {
-    if (!challenge || revealingHint) return;
+    if (!challenge || revealingHintRef.current || revealingHint) return;
     const targetChallengeId = challenge.challengeId;
     const latestProgress = currentProgressRef.current;
     const nextIndex = [0, 1, 2].find(
@@ -344,6 +350,7 @@ export function AcademyChallengeWorkspace({
     if (nextIndex === undefined) return;
 
     soundFX.click();
+    revealingHintRef.current = true;
     setRevealingHint(true);
     setHintError(null);
     try {
@@ -364,6 +371,7 @@ export function AcademyChallengeWorkspace({
       soundFX.error();
       setHintError(err instanceof Error ? err.message : 'Unable to reveal hint.');
     } finally {
+      revealingHintRef.current = false;
       if (activeChallengeIdRef.current === targetChallengeId) {
         setRevealingHint(false);
       }
@@ -439,9 +447,10 @@ export function AcademyChallengeWorkspace({
   };
 
   const handleConfirmViewSolution = async () => {
-    if (!challenge || revealingSolution) return;
+    if (!challenge || revealingSolutionRef.current || revealingSolution) return;
     const targetChallengeId = challenge.challengeId;
     soundFX.click();
+    revealingSolutionRef.current = true;
     setRevealingSolution(true);
     setSubmitError(null);
     try {
@@ -461,6 +470,7 @@ export function AcademyChallengeWorkspace({
       soundFX.error();
       setSubmitError(err instanceof Error ? err.message : 'Unable to unlock solution.');
     } finally {
+      revealingSolutionRef.current = false;
       if (activeChallengeIdRef.current === targetChallengeId) {
         setRevealingSolution(false);
       }

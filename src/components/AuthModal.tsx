@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Lock, Mail, Shield, X } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { soundFX } from '../utils/sound';
@@ -16,6 +16,17 @@ export function AuthModal({ open, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [open, busy, onClose]);
 
   if (!open) return null;
 
@@ -68,6 +79,11 @@ export function AuthModal({ open, onClose }: Props) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !busy) {
+          onClose();
+        }
+      }}
     >
       <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">

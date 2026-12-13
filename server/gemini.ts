@@ -613,7 +613,9 @@ function isTransientUpstreamUnavailable(err: unknown): boolean {
   return (
     statusCandidate === 503 ||
     statusCandidate === 500 ||
-    /\b503\b|\bUNAVAILABLE\b|high demand|overloaded|temporarily unavailable/i.test(rawMessage)
+    /\b503\b|\bUNAVAILABLE\b|bad gateway|high demand|overloaded|temporarily unavailable/i.test(
+      rawMessage
+    )
   );
 }
 
@@ -1300,7 +1302,7 @@ export function classifyGeminiError(
     }
 
     const isTokenLimit =
-      /TokensPerMinute|input_token|output_token|\bTPM\b|token(?:s)?\s+(?:per\s+minute|limit|quota|count)/i.test(
+      /Tokens(?:PerModel)?PerMinute|InputTokens|OutputTokens|input_token|output_token|\bTPM\b|token(?:s)?\s+(?:per\s+minute|limit|quota|count)/i.test(
         combinedQuotaText
       );
     const shortRetryWindow =

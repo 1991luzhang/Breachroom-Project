@@ -7,6 +7,7 @@ import {
   type FeedbackSubmitErrorResponse,
   type FeedbackSubmitSuccessResponse,
 } from '../../shared/feedback';
+import { fetchWithTimeout } from './fetchWithTimeout';
 
 export interface FeedbackContextInfo {
   currentPage: string;
@@ -73,9 +74,10 @@ export function collectFeedbackDiagnostics(context: FeedbackContextInfo): Feedba
 
 export async function fetchFeedbackStatus(): Promise<FeedbackStatusResponse> {
   try {
-    const res = await fetch('/api/feedback/status', {
+    const res = await fetchWithTimeout('/api/feedback/status', {
       method: 'GET',
       headers: { Accept: 'application/json' },
+      timeoutMs: 12_000,
     });
     if (!res.ok) {
       return {
@@ -116,10 +118,11 @@ export async function submitFeedback(
       headers.Authorization = `Bearer ${idToken}`;
     }
 
-    const res = await fetch('/api/feedback', {
+    const res = await fetchWithTimeout('/api/feedback', {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
+      timeoutMs: 20_000,
     });
 
     const data = (await res.json().catch(() => ({}))) as {

@@ -213,32 +213,44 @@ export async function streamTutorQuestion(
     }
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  const processRawLine = (rawLine: string) => {
+    if (rawLine === '') {
+      if (currentDataLines.length > 0) {
+        processEvent(currentEvent, currentDataLines.join('\n'));
+      }
+      currentEvent = 'message';
+      currentDataLines = [];
+    } else if (rawLine.startsWith('event:')) {
+      currentEvent = rawLine.slice(6).trim() || 'message';
+    } else if (rawLine.startsWith('data:')) {
+      currentDataLines.push(rawLine.slice(5).trimStart());
+    }
+  };
 
-    let newlineIndex: number;
-    while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
-      const rawLine = buffer.slice(0, newlineIndex).replace(/\r$/, '');
-      buffer = buffer.slice(newlineIndex + 1);
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-      if (rawLine === '') {
-        if (currentDataLines.length > 0) {
-          processEvent(currentEvent, currentDataLines.join('\n'));
-        }
-        currentEvent = 'message';
-        currentDataLines = [];
-      } else if (rawLine.startsWith('event:')) {
-        currentEvent = rawLine.slice(6).trim() || 'message';
-      } else if (rawLine.startsWith('data:')) {
-        currentDataLines.push(rawLine.slice(5).trimStart());
+      let newlineIndex: number;
+      while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
+        const rawLine = buffer.slice(0, newlineIndex).replace(/\r$/, '');
+        buffer = buffer.slice(newlineIndex + 1);
+        processRawLine(rawLine);
       }
     }
-  }
 
-  if (currentDataLines.length > 0) {
-    processEvent(currentEvent, currentDataLines.join('\n'));
+    const tail = (buffer + decoder.decode()).replace(/\r$/, '');
+    if (tail.length > 0) {
+      processRawLine(tail);
+    }
+
+    if (currentDataLines.length > 0) {
+      processEvent(currentEvent, currentDataLines.join('\n'));
+    }
+  } finally {
+    reader.releaseLock?.();
   }
 
   if (donePayload) {

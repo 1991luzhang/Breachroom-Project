@@ -165,6 +165,7 @@ export function RoomWorkspace({
   const attemptsUsedRef = useRef(attemptsUsed);
   attemptsUsedRef.current = attemptsUsed;
   const finalizedGuardRef = useRef(false);
+  const forfeitingRef = useRef(false);
   const completedInCurrentMountRef = useRef<Record<number, boolean>>({});
 
   const verifiedResultRef = useRef<{
@@ -206,6 +207,7 @@ export function RoomWorkspace({
     setShowTutor(false);
     verifiedResultRef.current = null;
     finalizedGuardRef.current = false;
+    forfeitingRef.current = false;
 
     if (!user) return;
     let cancelled = false;
@@ -397,11 +399,12 @@ export function RoomWorkspace({
   };
 
   const handleRevealHint = () => {
-    if (hintsRevealed >= 3) return;
+    if (hintsRevealedRef.current >= 3) return;
     const scopeAtStart = uidScopeRef.current;
     const epochAtStart = authEpochRef.current;
     soundFX.hint();
-    const nextHints = hintsRevealed + 1;
+    const nextHints = Math.min(3, hintsRevealedRef.current + 1);
+    hintsRevealedRef.current = nextHints;
     setHintsRevealed(nextHints);
     if (!isReplaySession && !hasPriorCompletion) {
       saveLocalActiveCampaignRoomState(room.id, { hintsRevealed: nextHints }, scopeAtStart);
@@ -519,7 +522,7 @@ export function RoomWorkspace({
   };
 
   const handleConfirmViewSolution = async () => {
-    if (forfeiting || finalizedGuardRef.current) return;
+    if (forfeitingRef.current || forfeiting || finalizedGuardRef.current) return;
     const scopeAtStart = uidScopeRef.current;
     const epochAtStart = authEpochRef.current;
     soundFX.click();
@@ -532,13 +535,13 @@ export function RoomWorkspace({
     }
 
     if (user) {
+      forfeitingRef.current = true;
       setForfeiting(true);
       try {
         const token = await getFreshTokenRef.current();
         if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
         if (!token) {
           setForfeitError('Authentication session expired. Please sign in again to finalize this official room.');
-          setForfeiting(false);
           return;
         }
         const res = await forfeitServerCampaignRoom(
@@ -564,6 +567,7 @@ export function RoomWorkspace({
           err instanceof Error ? err.message : 'Unable to finalize solution reveal right now.'
         );
       } finally {
+        forfeitingRef.current = false;
         if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
           setForfeiting(false);
         }

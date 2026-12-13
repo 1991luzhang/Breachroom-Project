@@ -389,10 +389,37 @@ export function DynamicChallengeWorkspace({
   const [entitlement, setEntitlement] = useState<AccountEntitlement | null>(null);
 
   const generatingRef = useRef(false);
+  const submittingRef = useRef(false);
+  const revealingHintRef = useRef(false);
+  const viewingSolutionRef = useRef(false);
+  const isMountedRef = useRef(true);
+  const activeSessionIdRef = useRef<string | null>(challenge?.sessionId ?? null);
+  activeSessionIdRef.current = challenge?.sessionId ?? null;
+  const activeChallengeIdRef = useRef<string | null>(challenge?.challengeId ?? null);
+  activeChallengeIdRef.current = challenge?.challengeId ?? null;
   const evaluationRef = useRef<HTMLDivElement | null>(null);
   const evidenceSectionRef = useRef<HTMLDivElement | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const savedScrollYRef = useRef<number>(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      genAbortRef.current?.abort();
+      genAbortRef.current = null;
+      metadataAbortRef.current?.abort();
+      metadataAbortRef.current = null;
+      libraryAbortRef.current?.abort();
+      libraryAbortRef.current = null;
+      poolAbortRef.current?.abort();
+      poolAbortRef.current = null;
+      generatingRef.current = false;
+      submittingRef.current = false;
+      revealingHintRef.current = false;
+      viewingSolutionRef.current = false;
+    };
+  }, []);
 
   const isCompleted = Boolean(
     isReviewMode ||
@@ -1078,8 +1105,17 @@ export function DynamicChallengeWorkspace({
     }
     const scopeAtEffect = uidScope;
     const epochAtEffect = authEpochRef.current;
+    const sessionIdAtEffect = challenge.sessionId;
+    const challengeIdAtEffect = challenge.challengeId ?? null;
     const timer = window.setTimeout(() => {
-      if (authEpochRef.current !== epochAtEffect || uidScopeRef.current !== scopeAtEffect) return;
+      if (
+        !isMountedRef.current ||
+        authEpochRef.current !== epochAtEffect ||
+        uidScopeRef.current !== scopeAtEffect ||
+        activeSessionIdRef.current !== sessionIdAtEffect
+      ) {
+        return;
+      }
       const payload = {
         answer,
         answerFormat,
@@ -1088,10 +1124,10 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds,
         markedLines,
       };
-      if (scopeAtEffect && challenge.challengeId && challenge.savedToLibrary) {
+      if (scopeAtEffect && challengeIdAtEffect && challenge.savedToLibrary) {
         setDraftSyncState('saving');
         const opUser = user;
-        const targetChallengeId = challenge.challengeId;
+        const targetChallengeId = challengeIdAtEffect;
         void (async () => {
           let firestoreOk = false;
           if (opUser && opUser.emailVerified) {
@@ -1104,19 +1140,30 @@ export function DynamicChallengeWorkspace({
           let serverOk = false;
           try {
             const token = await getFreshToken();
-            if (token && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
+            if (
+              token &&
+              isMountedRef.current &&
+              authEpochRef.current === epochAtEffect &&
+              uidScopeRef.current === scopeAtEffect &&
+              activeChallengeIdRef.current === targetChallengeId
+            ) {
               await saveChallengeDraftToServer(targetChallengeId, payload, token);
               serverOk = true;
             }
           } catch {
             // Backend draft cache may be absent on another environment; Firestore is authoritative
           }
-          if (authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
+          if (
+            isMountedRef.current &&
+            authEpochRef.current === epochAtEffect &&
+            uidScopeRef.current === scopeAtEffect &&
+            activeSessionIdRef.current === sessionIdAtEffect
+          ) {
             setDraftSyncState(firestoreOk || serverOk ? 'saved' : 'idle');
           }
         })();
       } else if (!scopeAtEffect) {
-        const localId = challenge.challengeId || challenge.sessionId;
+        const localId = challengeIdAtEffect || sessionIdAtEffect;
         updateGuestChallengeDraft(localId, payload);
         setDraftSyncState('saved');
       }
@@ -1206,6 +1253,19 @@ export function DynamicChallengeWorkspace({
       fallbackAvailable: false,
       errorCode: null,
     };
+  };
+
+  const handleCancelGeneration = () => {
+    soundFX.click();
+    genAbortRef.current?.abort();
+    genAbortRef.current = null;
+    generatingRef.current = false;
+    setGenerating(false);
+    setGenProgressCurrent(null);
+    setGenProgressHistory([]);
+    setGenError(null);
+    setGenErrorCode(null);
+    setGenErrorFallbackAvailable(false);
   };
 
   const handleGenerate = async (options?: {
@@ -1368,6 +1428,7 @@ export function DynamicChallengeWorkspace({
       }
     } catch (err) {
       if (
+        !isMountedRef.current ||
         controller.signal.aborted ||
         authEpochRef.current !== epochAtStart ||
         uidScopeRef.current !== scopeAtStart
@@ -1376,6 +1437,11 @@ export function DynamicChallengeWorkspace({
       }
       soundFX.error();
       if (err instanceof GenerateChallengeError && err.status === 409) {
+        setGenError(
+          err.message || 'A challenge generation request is already in progress. Please wait a moment and try again.'
+        );
+        setGenErrorCode(err.errorCode ?? 'generation_in_progress');
+        setGenErrorFallbackAvailable(false);
         return;
       }
       const formatted = formatCustomerGenerationError(err);
@@ -1386,7 +1452,11 @@ export function DynamicChallengeWorkspace({
       if (genAbortRef.current === controller) {
         genAbortRef.current = null;
       }
-      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+      if (
+        isMountedRef.current &&
+        authEpochRef.current === epochAtStart &&
+        uidScopeRef.current === scopeAtStart
+      ) {
         generatingRef.current = false;
         setGenerating(false);
       }
@@ -1526,37 +1596,57 @@ export function DynamicChallengeWorkspace({
     if (
       !challenge ||
       challenge.hintsRevealed >= challenge.hintsTotal ||
+      revealingHintRef.current ||
       revealingHint ||
+      submittingRef.current ||
+      viewingSolutionRef.current ||
       isCompleted
     ) {
       return;
     }
     const epochAtStart = authEpochRef.current;
     const scopeAtStart = uidScopeRef.current;
+    let expectedSessionId = challenge.sessionId;
+    const isStale = () =>
+      !isMountedRef.current ||
+      authEpochRef.current !== epochAtStart ||
+      uidScopeRef.current !== scopeAtStart ||
+      activeSessionIdRef.current !== expectedSessionId;
+
     soundFX.click();
+    revealingHintRef.current = true;
     setRevealingHint(true);
     setHintError(null);
     try {
       const token = scopeAtStart ? await getFreshToken() : null;
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      if (isStale()) return;
       let res;
       try {
-        res = await revealDynamicChallengeHint(challenge.sessionId, token);
+        res = await revealDynamicChallengeHint(expectedSessionId, token);
       } catch (err) {
         if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
+          if (isStale()) return;
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
-          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+          expectedSessionId = freshSessionId;
+          activeSessionIdRef.current = freshSessionId;
+          if (
+            !isMountedRef.current ||
+            authEpochRef.current !== epochAtStart ||
+            uidScopeRef.current !== scopeAtStart
+          ) {
+            return;
+          }
           res = await revealDynamicChallengeHint(freshSessionId, token);
         } else {
           throw err;
         }
       }
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      if (isStale()) return;
       soundFX.hint();
       if (!scopeAtStart) {
         updateGuestChallengeHints(
-          challenge.challengeId || challenge.sessionId,
+          challenge.challengeId || expectedSessionId,
           res.hintsRevealed,
           res.revealedHints
         );
@@ -1584,7 +1674,7 @@ export function DynamicChallengeWorkspace({
         );
       }
       setActiveDraft((prev) =>
-        prev.challenge
+        prev.challenge && prev.challenge.sessionId === expectedSessionId
           ? {
               ...prev,
               challenge: {
@@ -1596,11 +1686,16 @@ export function DynamicChallengeWorkspace({
           : prev
       );
     } catch (err) {
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      if (isStale()) return;
       soundFX.error();
       setHintError(err instanceof Error ? err.message : 'Unable to reveal hint.');
     } finally {
-      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+      revealingHintRef.current = false;
+      if (
+        isMountedRef.current &&
+        authEpochRef.current === epochAtStart &&
+        uidScopeRef.current === scopeAtStart
+      ) {
         setRevealingHint(false);
       }
     }
@@ -1612,7 +1707,17 @@ export function DynamicChallengeWorkspace({
       : answer.trim();
 
   const performSubmit = async () => {
-    if (!challenge || isCompleted || submitting || viewingSolution) return;
+    if (
+      !challenge ||
+      isCompleted ||
+      submittingRef.current ||
+      submitting ||
+      viewingSolutionRef.current ||
+      viewingSolution ||
+      revealingHintRef.current
+    ) {
+      return;
+    }
     const trimmed = getEffectiveSubmissionAnswer();
     if (!trimmed) {
       soundFX.error();
@@ -1622,26 +1727,43 @@ export function DynamicChallengeWorkspace({
 
     const epochAtStart = authEpochRef.current;
     const scopeAtStart = uidScopeRef.current;
+    let expectedSessionId = challenge.sessionId;
+    const isStale = () =>
+      !isMountedRef.current ||
+      authEpochRef.current !== epochAtStart ||
+      uidScopeRef.current !== scopeAtStart ||
+      activeSessionIdRef.current !== expectedSessionId;
+
     soundFX.click();
+    submittingRef.current = true;
     setSubmitting(true);
     setSubmitError(null);
     setConfirmViewSolution(false);
 
     try {
       const token = scopeAtStart ? await getFreshToken() : null;
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      if (isStale()) return;
       let result: DynamicChallengeEvaluation;
       try {
         result = await submitDynamicChallengeAnswer(
-          challenge.sessionId,
+          expectedSessionId,
           { answer: trimmed },
           token
         );
       } catch (err) {
         if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
+          if (isStale()) return;
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
-          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+          expectedSessionId = freshSessionId;
+          activeSessionIdRef.current = freshSessionId;
+          if (
+            !isMountedRef.current ||
+            authEpochRef.current !== epochAtStart ||
+            uidScopeRef.current !== scopeAtStart
+          ) {
+            return;
+          }
           result = await submitDynamicChallengeAnswer(
             freshSessionId,
             { answer: trimmed },
@@ -1651,19 +1773,21 @@ export function DynamicChallengeWorkspace({
           throw err;
         }
       }
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
-      setActiveDraft((prev) => ({
-        ...prev,
-        evaluation: result,
-        challenge: prev.challenge
+      if (isStale()) return;
+      setActiveDraft((prev) =>
+        prev.challenge && prev.challenge.sessionId === expectedSessionId
           ? {
-              ...prev.challenge,
-              attemptsUsed: result.attemptsUsed ?? (prev.challenge.attemptsUsed ?? 0) + 1,
-              maxAttempts: result.maxAttempts ?? prev.challenge.maxAttempts ?? 3,
-              attemptsRemaining: result.attemptsRemaining ?? 0,
+              ...prev,
+              evaluation: result,
+              challenge: {
+                ...prev.challenge,
+                attemptsUsed: result.attemptsUsed ?? (prev.challenge.attemptsUsed ?? 0) + 1,
+                maxAttempts: result.maxAttempts ?? prev.challenge.maxAttempts ?? 3,
+                attemptsRemaining: result.attemptsRemaining ?? 0,
+              },
             }
-          : prev.challenge,
-      }));
+          : prev
+      );
 
       if (!scopeAtStart) {
         recordGuestChallengeEvaluation(
@@ -1766,7 +1890,7 @@ export function DynamicChallengeWorkspace({
       }
       scrollToEvaluation();
     } catch (err) {
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      if (isStale()) return;
       soundFX.error();
       const rawMessage = err instanceof Error ? err.message : '';
       const alreadyMentionsPreserved = /preserved|saved/i.test(rawMessage);
@@ -1778,7 +1902,12 @@ export function DynamicChallengeWorkspace({
           : 'Unable to evaluate your answer right now. Your answer has been preserved so you can retry without losing an attempt.'
       );
     } finally {
-      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+      submittingRef.current = false;
+      if (
+        isMountedRef.current &&
+        authEpochRef.current === epochAtStart &&
+        uidScopeRef.current === scopeAtStart
+      ) {
         setSubmitting(false);
       }
     }
@@ -1790,43 +1919,72 @@ export function DynamicChallengeWorkspace({
   };
 
   const handleConfirmViewSolution = async () => {
-    if (!challenge || isCompleted || submitting || viewingSolution) return;
+    if (
+      !challenge ||
+      isCompleted ||
+      submittingRef.current ||
+      submitting ||
+      viewingSolutionRef.current ||
+      viewingSolution ||
+      revealingHintRef.current
+    ) {
+      return;
+    }
     const epochAtStart = authEpochRef.current;
     const scopeAtStart = uidScopeRef.current;
+    let expectedSessionId = challenge.sessionId;
+    const isStale = () =>
+      !isMountedRef.current ||
+      authEpochRef.current !== epochAtStart ||
+      uidScopeRef.current !== scopeAtStart ||
+      activeSessionIdRef.current !== expectedSessionId;
+
     soundFX.click();
+    viewingSolutionRef.current = true;
     setConfirmViewSolution(false);
     setViewingSolution(true);
     setSubmitError(null);
 
     try {
       const token = scopeAtStart ? await getFreshToken() : null;
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      if (isStale()) return;
       let result: DynamicChallengeEvaluation;
       try {
-        result = await giveUpDynamicChallenge(challenge.sessionId, token);
+        result = await giveUpDynamicChallenge(expectedSessionId, token);
       } catch (err) {
         if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
+          if (isStale()) return;
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
-          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+          expectedSessionId = freshSessionId;
+          activeSessionIdRef.current = freshSessionId;
+          if (
+            !isMountedRef.current ||
+            authEpochRef.current !== epochAtStart ||
+            uidScopeRef.current !== scopeAtStart
+          ) {
+            return;
+          }
           result = await giveUpDynamicChallenge(freshSessionId, token);
         } else {
           throw err;
         }
       }
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
-      setActiveDraft((prev) => ({
-        ...prev,
-        evaluation: result,
-        challenge: prev.challenge
+      if (isStale()) return;
+      setActiveDraft((prev) =>
+        prev.challenge && prev.challenge.sessionId === expectedSessionId
           ? {
-              ...prev.challenge,
-              attemptsUsed: result.attemptsUsed ?? prev.challenge.attemptsUsed ?? 0,
-              maxAttempts: result.maxAttempts ?? prev.challenge.maxAttempts ?? 3,
-              attemptsRemaining: 0,
+              ...prev,
+              evaluation: result,
+              challenge: {
+                ...prev.challenge,
+                attemptsUsed: result.attemptsUsed ?? prev.challenge.attemptsUsed ?? 0,
+                maxAttempts: result.maxAttempts ?? prev.challenge.maxAttempts ?? 3,
+                attemptsRemaining: 0,
+              },
             }
-          : prev.challenge,
-      }));
+          : prev
+      );
 
       if (!scopeAtStart) {
         recordGuestChallengeEvaluation(
@@ -1905,7 +2063,7 @@ export function DynamicChallengeWorkspace({
       }
       scrollToEvaluation();
     } catch (err) {
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      if (isStale()) return;
       soundFX.error();
       setSubmitError(
         err instanceof Error
@@ -1913,7 +2071,12 @@ export function DynamicChallengeWorkspace({
           : 'Unable to load the technical solution right now. Please try again.'
       );
     } finally {
-      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+      viewingSolutionRef.current = false;
+      if (
+        isMountedRef.current &&
+        authEpochRef.current === epochAtStart &&
+        uidScopeRef.current === scopeAtStart
+      ) {
         setViewingSolution(false);
       }
     }
@@ -3338,9 +3501,18 @@ export function DynamicChallengeWorkspace({
                     </p>
                   </div>
                 </div>
-                <span className="text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
-                  {genElapsedSec}s
-                </span>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  <span className="text-[11px] font-mono text-slate-400 tabular-nums">
+                    {genElapsedSec}s
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCancelGeneration}
+                    className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-slate-950 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-white rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Cancel
+                  </button>
+                </div>
               </div>
               {genProgressHistory.length > 0 && (
                 <ol className="grid grid-cols-1 sm:grid-cols-2 gap-2">

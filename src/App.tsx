@@ -114,6 +114,8 @@ export default function App() {
     useState<AcademyChallengeSummary | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
+  const [academyResetNonce, setAcademyResetNonce] = useState(0);
+  const [accountSyncNonce, setAccountSyncNonce] = useState(0);
   const [initializingAccount, setInitializingAccount] = useState(false);
   const [migrationError, setMigrationError] = useState<string | null>(null);
   const [migrationNotice, setMigrationNotice] = useState<string | null>(null);
@@ -126,6 +128,72 @@ export default function App() {
   const syncAbortRef = useRef<AbortController | null>(null);
   const getFreshTokenRef = useRef(getFreshToken);
   getFreshTokenRef.current = getFreshToken;
+  const applyingPopStateRef = useRef(false);
+  const historyInitializedRef = useRef(false);
+
+  const openAuthModal = () => {
+    setFeedbackModalKind(null);
+    setAuthModalOpen(true);
+  };
+
+  const openFeedbackModal = (kind: FeedbackKind) => {
+    setAuthModalOpen(false);
+    setFeedbackModalKind(kind);
+  };
+
+  // Keep top-level view and campaign room synchronized with Browser Back/Forward history
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history) return;
+    const handlePopState = (event: PopStateEvent) => {
+      const state = event.state as
+        | { view?: AppView; campaignSubView?: CampaignSubView; roomId?: number | null }
+        | null;
+      applyingPopStateRef.current = true;
+      if (state && typeof state.view === 'string') {
+        setActiveView(state.view);
+        setCampaignSubView(state.campaignSubView === 'leaderboard' ? 'leaderboard' : 'rooms');
+        setActiveRoomId(typeof state.roomId === 'number' ? state.roomId : null);
+        if (state.view !== 'academy') {
+          setActiveAcademyChallenge(null);
+        }
+      } else {
+        setActiveView('home');
+        setCampaignSubView('rooms');
+        setActiveRoomId(null);
+        setActiveAcademyChallenge(null);
+      }
+      window.setTimeout(() => {
+        applyingPopStateRef.current = false;
+      }, 0);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.history) return;
+    const nextState = {
+      view: activeView,
+      campaignSubView,
+      roomId: activeRoomId,
+    };
+    if (!historyInitializedRef.current) {
+      historyInitializedRef.current = true;
+      window.history.replaceState(nextState, '');
+      return;
+    }
+    if (applyingPopStateRef.current) return;
+    const cur = window.history.state as typeof nextState | null;
+    if (
+      cur &&
+      cur.view === nextState.view &&
+      cur.campaignSubView === nextState.campaignSubView &&
+      cur.roomId === nextState.roomId
+    ) {
+      return;
+    }
+    window.history.pushState(nextState, '');
+  }, [activeView, campaignSubView, activeRoomId]);
 
   const updateScopedProgress = (
     targetScope: string,
@@ -297,7 +365,7 @@ export default function App() {
     return () => {
       controller.abort();
     };
-  }, [authReady, user?.uid]);
+  }, [authReady, user?.uid, accountSyncNonce]);
 
   const handleApproveGuestMigration = async () => {
     if (!user || !pendingGuestMigration || migratingGuest) return;
@@ -647,6 +715,7 @@ export default function App() {
               soundFX.click();
               setActiveView('home');
               setActiveRoomId(null);
+              setActiveAcademyChallenge(null);
             }}
             className="inline-flex items-center gap-2 text-lg sm:text-xl font-bold font-display tracking-tight text-slate-100 hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
           >
@@ -677,6 +746,8 @@ export default function App() {
               onClick={() => {
                 soundFX.click();
                 setActiveRoomId(null);
+                setActiveAcademyChallenge(null);
+                setAcademyResetNonce((n) => n + 1);
                 setActiveView('academy');
               }}
               className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
@@ -743,6 +814,7 @@ export default function App() {
                   soundFX.click();
                   setActiveView('home');
                   setActiveRoomId(null);
+                  setActiveAcademyChallenge(null);
                 }}
                 className="md:hidden px-3 py-1.5 min-h-[38px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900/90 hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
@@ -771,7 +843,7 @@ export default function App() {
                 type="button"
                 onClick={() => {
                   soundFX.click();
-                  setAuthModalOpen(true);
+                  openAuthModal();
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
@@ -790,13 +862,28 @@ export default function App() {
               <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
               <span className="min-w-0">{migrationError}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setMigrationError(null)}
-              className="text-amber-300 hover:text-amber-100 font-semibold shrink-0"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-3 shrink-0">
+              {user && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setMigrationError(null);
+                    setAccountSyncNonce((n) => n + 1);
+                  }}
+                  className="text-sky-300 hover:text-sky-200 font-semibold shrink-0"
+                >
+                  Retry
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setMigrationError(null)}
+                className="text-amber-300 hover:text-amber-100 font-semibold shrink-0"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
@@ -899,7 +986,7 @@ export default function App() {
             }}
             existingCompletion={progress.completedRooms[activeRoom.id] ?? null}
             isRoomCompletedPreviously={Boolean(progress.completedRooms[activeRoom.id])}
-            onRequestSignIn={() => setAuthModalOpen(true)}
+            onRequestSignIn={openAuthModal}
           />
         ) : activeView === 'campaign' ? (
           <CampaignModeView
@@ -926,7 +1013,7 @@ export default function App() {
               setActiveRoomId(null);
               setActiveView('dynamic');
             }}
-            onRequestSignIn={() => setAuthModalOpen(true)}
+            onRequestSignIn={openAuthModal}
           />
         ) : activeView === 'academy' ? (
           <AcademyHubView
@@ -947,8 +1034,9 @@ export default function App() {
               setActiveRoomId(null);
               setActiveView('dynamic');
             }}
-            onRequestSignIn={() => setAuthModalOpen(true)}
+            onRequestSignIn={openAuthModal}
             onActiveChallengeChange={setActiveAcademyChallenge}
+            resetHubNonce={academyResetNonce}
           />
         ) : activeView === 'dynamic' ? (
           <DynamicChallengeWorkspace
@@ -966,7 +1054,7 @@ export default function App() {
               setCampaignSubView('rooms');
               setActiveView('campaign');
             }}
-            onRequestSignIn={() => setAuthModalOpen(true)}
+            onRequestSignIn={openAuthModal}
             draft={dynamicDraft}
             onDraftChange={setDynamicDraft}
             stats={dynamicStats}
@@ -1141,11 +1229,11 @@ export default function App() {
       <GlobalFooter
         onReportBug={() => {
           soundFX.click();
-          setFeedbackModalKind('bug');
+          openFeedbackModal('bug');
         }}
         onRequestFeature={() => {
           soundFX.click();
-          setFeedbackModalKind('feature');
+          openFeedbackModal('feature');
         }}
         hasMobileBottomBar={Boolean(activeRoom || (activeView === 'dynamic' && dynamicDraft.challenge))}
       />

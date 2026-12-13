@@ -46,6 +46,7 @@ interface AcademyHubViewProps {
   onSwitchToDynamic: () => void;
   onRequestSignIn: () => void;
   onActiveChallengeChange?: (challenge: AcademyChallengeSummary | null) => void;
+  resetHubNonce?: number;
 }
 
 const DIFFICULTIES: Array<'All' | Difficulty> = ['All', 'Easy', 'Medium', 'Hard', 'Expert'];
@@ -70,6 +71,7 @@ export function AcademyHubView({
   onSwitchToDynamic,
   onRequestSignIn,
   onActiveChallengeChange,
+  resetHubNonce = 0,
 }: AcademyHubViewProps) {
   const { authReady, user } = useAuth();
   const scopeUid = user?.uid ?? null;
@@ -94,6 +96,13 @@ export function AcademyHubView({
   const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [activeChallengeId, setActiveChallengeId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (resetHubNonce > 0) {
+      setActiveChallengeId(null);
+      onActiveChallengeChange?.(null);
+    }
+  }, [resetHubNonce, onActiveChallengeChange]);
 
   // Fetch static curriculum catalog from server (works offline without Gemini)
   const loadCatalog = useCallback(async () => {
