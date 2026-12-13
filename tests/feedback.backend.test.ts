@@ -7,14 +7,18 @@ import {
   BUG_REPORT_SUBJECT_PREFIX,
   FEATURE_REQUEST_SUBJECT_PREFIX,
   FEEDBACK_CONTACT_EMAIL,
+  FEEDBACK_DAILY_LIMIT_MESSAGE,
 } from '../shared/feedback';
 import { createApp } from '../server/app';
+import type { TokenVerifier } from '../server/auth';
 import { loadServerConfig, validateStartupConfig } from '../server/config';
 import {
   createFeedbackMailer,
   FEEDBACK_RECIPIENT_EMAIL,
+  FeedbackDeliveryError,
   type FeedbackEmailMessage,
   type FeedbackMailer,
+  isDefinitiveFeedbackDeliveryFailure,
 } from '../server/feedback';
 import type { GeminiGateway } from '../server/gemini';
 import { LocalAtomicStore } from '../server/store';
@@ -74,6 +78,8 @@ const VALID_FEATURE_PAYLOAD = {
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.useRealTimers();
+  delete process.env.FEEDBACK_GLOBAL_DAILY_LIMIT;
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop();
     if (dir) fs.rmSync(dir, { recursive: true, force: true });
@@ -99,6 +105,7 @@ describe('Global Feedback & Email Delivery Backend', () => {
     expect(statusRes.status).toBe(200);
     expect(statusRes.body).toEqual({
       directDeliveryEnabled: false,
+      dailyLimitReached: false,
       contactEmail: FEEDBACK_CONTACT_EMAIL,
     });
 
@@ -176,7 +183,7 @@ describe('Global Feedback & Email Delivery Backend', () => {
     expect(usage.dailyTokens).toBe(0);
   });
 
-  it('never reports success when email provider rejects delivery and allows clean retry', async () => {
+  it('never reports success when email provider rejects delivery definitively and allows clean retry without consuming extra quota', async () => {
     const dataDir = createTempDataDir();
     tempDirs.push(dataDir);
     let attempt = 0;
@@ -185,7 +192,10 @@ describe('Global Feedback & Email Delivery Backend', () => {
       send: async () => {
         attempt += 1;
         if (attempt === 1) {
-          throw new Error('Upstream SMTP/API 500');
+          throw new FeedbackDeliveryError('Upstream SMTP rejected recipient', {
+            provider: 'smtp',
+            definitiveFailure: true,
+          });
         }
         return { accepted: true, provider: 'resend', messageId: 'msg_retry_ok' };
       },
@@ -529,17 +539,27 @@ describe('Global Feedback & Email Delivery Backend', () => {
     expect(statusRes.status).toBe(200);
     expect(statusRes.body).toEqual({
       directDeliveryEnabled: true,
+      dailyLimitReached: false,
       contactEmail: FEEDBACK_CONTACT_EMAIL,
     });
+
+    const unauthMetrics = await request(app).get('/api/metrics');
+    expect(unauthMetrics.status).toBe(401);
 
     const metricsRes = await request(app)
       .get('/api/metrics')
       .set('x-metrics-token', 'test-metrics-secret');
     expect(metricsRes.status).toBe(200);
-    expect(metricsRes.body.feedbackDelivery).toEqual({
+    expect(metricsRes.body.feedbackDelivery).toMatchObject({
       configured: true,
       provider: 'smtp',
+      dailyUsed: 0,
+      dailyLimit: 50,
+      dailyRemaining: 50,
+      dailyExhausted: false,
     });
+    expect(typeof metricsRes.body.feedbackDelivery.dailyDate).toBe('string');
+    expect(typeof metricsRes.body.feedbackDelivery.resetsAtUtc).toBe('string');
 
     const postRes = await request(app).post('/api/feedback').send(VALID_BUG_PAYLOAD);
     expect(postRes.status).toBe(200);
@@ -548,5 +568,595 @@ describe('Global Feedback & Email Delivery Backend', () => {
       delivered: true,
       messageId: '<smtp-msg-1@breachroom.local>',
     });
+
+    const metricsAfter = await request(app)
+      .get('/api/metrics')
+      .set('x-metrics-token', 'test-metrics-secret');
+    expect(metricsAfter.status).toBe(200);
+    expect(metricsAfter.body.feedbackDelivery).toMatchObject({
+      dailyUsed: 1,
+      dailyLimit: 50,
+      dailyRemaining: 49,
+      dailyExhausted: false,
+    });
+  });
+
+  it('defaults FEEDBACK_GLOBAL_DAILY_LIMIT to 50 and reads optional positive integer overrides', () => {
+    delete process.env.FEEDBACK_GLOBAL_DAILY_LIMIT;
+    const defaultCfg = loadServerConfig();
+    expect(defaultCfg.feedbackGlobalDailyLimit).toBe(50);
+
+    process.env.FEEDBACK_GLOBAL_DAILY_LIMIT = '25';
+    expect(loadServerConfig().feedbackGlobalDailyLimit).toBe(25);
+
+    process.env.FEEDBACK_GLOBAL_DAILY_LIMIT = 'invalid';
+    expect(loadServerConfig().feedbackGlobalDailyLimit).toBe(50);
+  });
+
+  it('enforces a shared 50/day global quota across Bug Reports, Feature Requests, guests, admins, and developers with no bypasses, rejecting the 51st request', async () => {
+    const dataDir = createTempDataDir();
+    tempDirs.push(dataDir);
+    const sentMessages: FeedbackEmailMessage[] = [];
+    const mockMailer: FeedbackMailer = {
+      providerName: 'smtp',
+      isConfigured: () => true,
+      send: async (msg) => {
+        sentMessages.push(msg);
+        return { accepted: true, provider: 'smtp', messageId: `msg_${sentMessages.length}` };
+      },
+    };
+
+    const verifier: TokenVerifier = async (token) => {
+      if (token === 'admin-token') {
+        return {
+          uid: 'admin-uid',
+          email: 'admin@breachroom.dev',
+          emailVerified: true,
+          name: 'Admin',
+        };
+      }
+      if (token === 'dev-token') {
+        return {
+          uid: 'dev-uid',
+          email: 'dev@breachroom.dev',
+          emailVerified: true,
+          name: 'Developer',
+        };
+      }
+      if (token.startsWith('user-token-')) {
+        return {
+          uid: token,
+          email: `${token}@example.com`,
+          emailVerified: true,
+          name: 'User',
+        };
+      }
+      throw new Error('Unauthorized');
+    };
+
+    const config = loadServerConfig({
+      dataDir,
+      feedbackMinDwellMs: 0,
+      adminEmails: ['admin@breachroom.dev'],
+      developerEmails: ['dev@breachroom.dev'],
+      metricsToken: 'metrics-secret',
+    });
+    expect(config.feedbackGlobalDailyLimit).toBe(50);
+    expect(config.rateLimitFeedbackPerMin).toBe(5);
+
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      tokenVerifier: verifier,
+      feedbackMailer: mockMailer,
+      enableFrontendMiddleware: false,
+    });
+
+    // Submit 49 alternating bug reports & feature requests from distinct authenticated users/guests
+    for (let i = 1; i <= 49; i += 1) {
+      const payload =
+        i % 2 === 0
+          ? {
+              ...VALID_BUG_PAYLOAD,
+              title: `Shared quota bug report #${i}`,
+              description: `Detailed bug report number ${i} consuming global feedback slot.`,
+            }
+          : {
+              ...VALID_FEATURE_PAYLOAD,
+              title: `Shared quota feature request #${i}`,
+              description: `Detailed feature suggestion number ${i} consuming global feedback slot.`,
+            };
+      const res = await request(app)
+        .post('/api/feedback')
+        .set('Authorization', `Bearer user-token-${i}`)
+        .send(payload);
+      expect(res.status).toBe(200);
+      expect(res.body.delivered).toBe(true);
+    }
+
+    // 50th submission by an authenticated user succeeds
+    const res50 = await request(app)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer user-token-50')
+      .send({
+        ...VALID_FEATURE_PAYLOAD,
+        title: 'Shared quota final 50th submission',
+      });
+    expect(res50.status).toBe(200);
+    expect(res50.body.delivered).toBe(true);
+    expect(sentMessages).toHaveLength(50);
+
+    // 51st submission as guest is rejected with exact daily limit message and mailto fallback
+    const res51Guest = await request(app)
+      .post('/api/feedback')
+      .set('x-forwarded-for', '198.51.100.77')
+      .send({
+        ...VALID_BUG_PAYLOAD,
+        title: '51st guest submission should be blocked',
+      });
+    expect(res51Guest.status).toBe(429);
+    expect(res51Guest.headers['retry-after']).toBeDefined();
+    expect(res51Guest.body).toMatchObject({
+      delivered: false,
+      dailyLimitReached: true,
+      fallbackMode: 'mailto',
+      error: FEEDBACK_DAILY_LIMIT_MESSAGE,
+    });
+
+    // Admins and developers CANNOT bypass the 50/day global limit
+    const res51Admin = await request(app)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer admin-token')
+      .send({
+        ...VALID_FEATURE_PAYLOAD,
+        title: '51st admin bypass attempt must fail',
+      });
+    expect(res51Admin.status).toBe(429);
+    expect(res51Admin.body.dailyLimitReached).toBe(true);
+    expect(res51Admin.body.error).toBe(FEEDBACK_DAILY_LIMIT_MESSAGE);
+
+    const res51Dev = await request(app)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer dev-token')
+      .send({
+        ...VALID_BUG_PAYLOAD,
+        title: '51st developer bypass attempt must fail',
+      });
+    expect(res51Dev.status).toBe(429);
+    expect(res51Dev.body.dailyLimitReached).toBe(true);
+
+    expect(sentMessages).toHaveLength(50);
+
+    // Public status reflects exhaustion without exposing internal counts
+    const statusRes = await request(app).get('/api/feedback/status');
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body).toEqual({
+      directDeliveryEnabled: true,
+      dailyLimitReached: true,
+      contactEmail: FEEDBACK_CONTACT_EMAIL,
+    });
+
+    // Protected /api/metrics exposes exact usage telemetry
+    const metricsRes = await request(app)
+      .get('/api/metrics')
+      .set('x-metrics-token', 'metrics-secret');
+    expect(metricsRes.status).toBe(200);
+    expect(metricsRes.body.feedbackDelivery).toMatchObject({
+      configured: true,
+      provider: 'smtp',
+      dailyUsed: 50,
+      dailyLimit: 50,
+      dailyRemaining: 0,
+      dailyExhausted: true,
+    });
+
+    // Server restart simulation: reload fresh LocalAtomicStore + createApp against same dataDir
+    await store.flush();
+    const restartedStore = new LocalAtomicStore(config);
+    const { app: restartedApp } = await createApp({
+      config,
+      store: restartedStore,
+      tokenVerifier: verifier,
+      feedbackMailer: mockMailer,
+      enableFrontendMiddleware: false,
+    });
+
+    const restartedStatus = await request(restartedApp).get('/api/feedback/status');
+    expect(restartedStatus.body.dailyLimitReached).toBe(true);
+
+    const afterRestart51 = await request(restartedApp)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer user-token-after-restart')
+      .send({
+        ...VALID_FEATURE_PAYLOAD,
+        title: 'After restart 51st attempt',
+      });
+    expect(afterRestart51.status).toBe(429);
+    expect(afterRestart51.body.dailyLimitReached).toBe(true);
+    expect(afterRestart51.body.error).toBe(FEEDBACK_DAILY_LIMIT_MESSAGE);
+    expect(sentMessages).toHaveLength(50);
+  });
+
+  it('prevents concurrent submission bursts from exceeding the 50/day global quota', async () => {
+    const dataDir = createTempDataDir();
+    tempDirs.push(dataDir);
+    let deliveredCount = 0;
+    const slowMailer: FeedbackMailer = {
+      providerName: 'resend',
+      isConfigured: () => true,
+      send: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        deliveredCount += 1;
+        return { accepted: true, provider: 'resend', messageId: `concurrent_${deliveredCount}` };
+      },
+    };
+
+    const verifier: TokenVerifier = async (token) => ({
+      uid: token,
+      email: `${token}@example.com`,
+      emailVerified: true,
+      name: token,
+    });
+
+    const config = loadServerConfig({
+      dataDir,
+      feedbackMinDwellMs: 0,
+      metricsToken: 'metrics-secret',
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      tokenVerifier: verifier,
+      feedbackMailer: slowMailer,
+      enableFrontendMiddleware: false,
+    });
+
+    const totalConcurrent = 65;
+    const responses = await Promise.all(
+      Array.from({ length: totalConcurrent }, (_, idx) =>
+        request(app)
+          .post('/api/feedback')
+          .set('Authorization', `Bearer burst-user-${idx}`)
+          .send({
+            ...VALID_BUG_PAYLOAD,
+            title: `Concurrent burst item ${idx + 1}`,
+            description: `Concurrent load verification message number ${idx + 1}.`,
+          })
+      )
+    );
+
+    const okCount = responses.filter((r) => r.status === 200).length;
+    const limitBlockedCount = responses.filter(
+      (r) => r.status === 429 && r.body.dailyLimitReached === true
+    ).length;
+
+    expect(okCount).toBe(50);
+    expect(limitBlockedCount).toBe(15);
+    expect(deliveredCount).toBe(50);
+
+    const metricsRes = await request(app)
+      .get('/api/metrics')
+      .set('x-metrics-token', 'metrics-secret');
+    expect(metricsRes.body.feedbackDelivery).toMatchObject({
+      dailyUsed: 50,
+      dailyLimit: 50,
+      dailyRemaining: 0,
+      dailyExhausted: true,
+    });
+  });
+
+  it('preserves per-user 5/minute rate limit even for admin and developer accounts', async () => {
+    const dataDir = createTempDataDir();
+    tempDirs.push(dataDir);
+    const mockMailer: FeedbackMailer = {
+      providerName: 'smtp',
+      isConfigured: () => true,
+      send: async () => ({ accepted: true, provider: 'smtp', messageId: 'msg_rl_admin' }),
+    };
+
+    const verifier: TokenVerifier = async (token) => ({
+      uid: `uid-${token}`,
+      email: token === 'admin-tok' ? 'admin@breachroom.dev' : 'dev@breachroom.dev',
+      emailVerified: true,
+      name: token,
+    });
+
+    const config = loadServerConfig({
+      dataDir,
+      feedbackMinDwellMs: 0,
+      rateLimitFeedbackPerMin: 5,
+      adminEmails: ['admin@breachroom.dev'],
+      developerEmails: ['dev@breachroom.dev'],
+    });
+    const { app } = await createApp({
+      config,
+      tokenVerifier: verifier,
+      feedbackMailer: mockMailer,
+      enableFrontendMiddleware: false,
+    });
+
+    for (let i = 1; i <= 5; i += 1) {
+      const ok = await request(app)
+        .post('/api/feedback')
+        .set('Authorization', 'Bearer admin-tok')
+        .send({ ...VALID_FEATURE_PAYLOAD, title: `Admin feature #${i}` });
+      expect(ok.status).toBe(200);
+    }
+
+    const sixth = await request(app)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer admin-tok')
+      .send({ ...VALID_FEATURE_PAYLOAD, title: 'Admin feature #6 blocked by per-minute limit' });
+    expect(sixth.status).toBe(429);
+    expect(sixth.body.dailyLimitReached).not.toBe(true);
+  });
+
+  it('resets global daily feedback quota at midnight UTC and protects counter from cleanup sweeps', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-12T23:59:50.000Z'));
+
+    const dataDir = createTempDataDir();
+    tempDirs.push(dataDir);
+    let sent = 0;
+    const mockMailer: FeedbackMailer = {
+      providerName: 'smtp',
+      isConfigured: () => true,
+      send: async () => {
+        sent += 1;
+        return { accepted: true, provider: 'smtp', messageId: `utc_${sent}` };
+      },
+    };
+
+    const verifier: TokenVerifier = async (token) => ({
+      uid: token,
+      email: `${token}@example.com`,
+      emailVerified: true,
+      name: token,
+    });
+
+    const config = loadServerConfig({
+      dataDir,
+      feedbackMinDwellMs: 0,
+      feedbackGlobalDailyLimit: 2,
+      quotaRetentionDays: 1,
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      tokenVerifier: verifier,
+      feedbackMailer: mockMailer,
+      enableFrontendMiddleware: false,
+    });
+
+    // Exhaust 2/2 right before midnight UTC
+    expect(
+      (
+        await request(app)
+          .post('/api/feedback')
+          .set('Authorization', 'Bearer utc-u1')
+          .send({ ...VALID_FEATURE_PAYLOAD, title: 'Pre-midnight 1' })
+      ).status
+    ).toBe(200);
+    expect(
+      (
+        await request(app)
+          .post('/api/feedback')
+          .set('Authorization', 'Bearer utc-u2')
+          .send({ ...VALID_FEATURE_PAYLOAD, title: 'Pre-midnight 2' })
+      ).status
+    ).toBe(200);
+
+    const blockedBeforeMidnight = await request(app)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer utc-u3')
+      .send({ ...VALID_FEATURE_PAYLOAD, title: 'Pre-midnight 3 blocked' });
+    expect(blockedBeforeMidnight.status).toBe(429);
+    expect(blockedBeforeMidnight.body.dailyLimitReached).toBe(true);
+
+    // Run cleanup sweep well after retention window on a later UTC day — global feedback record stays intact and resets by UTC date
+    vi.setSystemTime(new Date('2026-12-13T00:00:02.000Z'));
+
+    const statusAfterMidnight = await request(app).get('/api/feedback/status');
+    expect(statusAfterMidnight.body.dailyLimitReached).toBe(false);
+
+    const usageAfterMidnight = await store.getGlobalFeedbackUsage(2);
+    expect(usageAfterMidnight.dailyDate).toBe('2026-12-13');
+    expect(usageAfterMidnight.used).toBe(0);
+    expect(usageAfterMidnight.remaining).toBe(2);
+
+    const okAfterMidnight = await request(app)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer utc-u3')
+      .send({ ...VALID_FEATURE_PAYLOAD, title: 'Post-midnight allowed' });
+    expect(okAfterMidnight.status).toBe(200);
+
+    // Even 40 days later, cleanupExpiredRecords must not delete the global feedback counter
+    const futureCleanup = await store.cleanupExpiredRecords({
+      nowMs: Date.parse('2027-02-01T00:00:00.000Z'),
+    });
+    expect(futureCleanup.deletedUsageQuotas).toBe(0);
+  });
+
+  it('refunds reserved quota only on definitive delivery failures and retains quota on ambiguous outcomes', async () => {
+    const dataDir = createTempDataDir();
+    tempDirs.push(dataDir);
+
+    let mode: 'definitive' | 'ambiguous' | 'ok' = 'definitive';
+    const mailer: FeedbackMailer = {
+      providerName: 'smtp',
+      isConfigured: () => true,
+      send: async () => {
+        if (mode === 'definitive') {
+          throw new FeedbackDeliveryError('Invalid SMTP credentials', {
+            provider: 'smtp',
+            definitiveFailure: true,
+            code: 'EAUTH',
+          });
+        }
+        if (mode === 'ambiguous') {
+          throw new FeedbackDeliveryError('Socket timed out after DATA', {
+            provider: 'smtp',
+            definitiveFailure: false,
+            code: 'ETIMEDOUT',
+          });
+        }
+        return { accepted: true, provider: 'smtp', messageId: 'ok_msg' };
+      },
+    };
+
+    const config = loadServerConfig({
+      dataDir,
+      feedbackMinDwellMs: 0,
+      feedbackGlobalDailyLimit: 2,
+      metricsToken: 'metrics-secret',
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      feedbackMailer: mailer,
+      enableFrontendMiddleware: false,
+    });
+
+    // 1. Definitive failure -> 502 AND quota refunded back to 0/2
+    mode = 'definitive';
+    const defFail = await request(app).post('/api/feedback').send(VALID_BUG_PAYLOAD);
+    expect(defFail.status).toBe(502);
+    let usage = await store.getGlobalFeedbackUsage(2);
+    expect(usage.used).toBe(0);
+    expect(usage.remaining).toBe(2);
+
+    // 2. Ambiguous timeout failure -> 502 AND quota RETAINED at 1/2 (fail-closed)
+    mode = 'ambiguous';
+    const ambFail = await request(app).post('/api/feedback').send(VALID_BUG_PAYLOAD);
+    expect(ambFail.status).toBe(502);
+    usage = await store.getGlobalFeedbackUsage(2);
+    expect(usage.used).toBe(1);
+    expect(usage.remaining).toBe(1);
+
+    // 3. Cross-midnight protection: refund for a past UTC date must not decrement today's count
+    const staleRefund = await store.refundGlobalFeedbackQuota('2020-01-01');
+    expect(staleRefund.refunded).toBe(false);
+    usage = await store.getGlobalFeedbackUsage(2);
+    expect(usage.used).toBe(1);
+
+    // 4. Adapter classification unit checks (Resend / SendGrid / SMTP)
+    const resendDefinitive = createFeedbackMailer(
+      { resendApiKey: 're_test', sendgridApiKey: '', feedbackFromEmail: '' },
+      (async () => ({ ok: false, status: 422, json: async () => ({}) })) as unknown as typeof fetch
+    );
+    await expect(
+      resendDefinitive.send({ to: FEEDBACK_RECIPIENT_EMAIL, subject: 's', text: 'b' })
+    ).rejects.toSatisfy((err: unknown) => isDefinitiveFeedbackDeliveryFailure(err) === true);
+
+    const resendTimeout504 = createFeedbackMailer(
+      { resendApiKey: 're_test', sendgridApiKey: '', feedbackFromEmail: '' },
+      (async () => ({ ok: false, status: 504, json: async () => ({}) })) as unknown as typeof fetch
+    );
+    await expect(
+      resendTimeout504.send({ to: FEEDBACK_RECIPIENT_EMAIL, subject: 's', text: 'b' })
+    ).rejects.toSatisfy((err: unknown) => isDefinitiveFeedbackDeliveryFailure(err) === false);
+
+    const resendMalformed200 = createFeedbackMailer(
+      { resendApiKey: 're_test', sendgridApiKey: '', feedbackFromEmail: '' },
+      (async () => ({ ok: true, status: 200, json: async () => ({}) })) as unknown as typeof fetch
+    );
+    await expect(
+      resendMalformed200.send({ to: FEEDBACK_RECIPIENT_EMAIL, subject: 's', text: 'b' })
+    ).rejects.toSatisfy((err: unknown) => isDefinitiveFeedbackDeliveryFailure(err) === false);
+
+    const sgAbortTimeout = createFeedbackMailer(
+      { resendApiKey: '', sendgridApiKey: 'SG.test', feedbackFromEmail: '' },
+      (async () => {
+        const err = new Error('The operation was aborted due to timeout');
+        err.name = 'TimeoutError';
+        throw err;
+      }) as unknown as typeof fetch
+    );
+    await expect(
+      sgAbortTimeout.send({ to: FEEDBACK_RECIPIENT_EMAIL, subject: 's', text: 'b' })
+    ).rejects.toSatisfy((err: unknown) => isDefinitiveFeedbackDeliveryFailure(err) === false);
+
+    const smtpAuthFail = createFeedbackMailer(
+      { resendApiKey: '', sendgridApiKey: '', gmailAppPassword: 'abcd', feedbackFromEmail: '' },
+      fetch,
+      () => ({
+        sendMail: async () => {
+          const err = Object.assign(new Error('535 Authentication failed'), {
+            code: 'EAUTH',
+            responseCode: 535,
+          });
+          throw err;
+        },
+      })
+    );
+    await expect(
+      smtpAuthFail.send({ to: FEEDBACK_RECIPIENT_EMAIL, subject: 's', text: 'b' })
+    ).rejects.toSatisfy((err: unknown) => isDefinitiveFeedbackDeliveryFailure(err) === true);
+
+    const smtpSocketTimeout = createFeedbackMailer(
+      { resendApiKey: '', sendgridApiKey: '', gmailAppPassword: 'abcd', feedbackFromEmail: '' },
+      fetch,
+      () => ({
+        sendMail: async () => {
+          const err = Object.assign(new Error('Connection timed out'), {
+            code: 'ETIMEDOUT',
+            command: 'DATA',
+          });
+          throw err;
+        },
+      })
+    );
+    await expect(
+      smtpSocketTimeout.send({ to: FEEDBACK_RECIPIENT_EMAIL, subject: 's', text: 'b' })
+    ).rejects.toSatisfy((err: unknown) => isDefinitiveFeedbackDeliveryFailure(err) === false);
+  });
+
+  it('prevents sequential and concurrent duplicate submissions from consuming additional daily quota', async () => {
+    const dataDir = createTempDataDir();
+    tempDirs.push(dataDir);
+    let sendCount = 0;
+    const slowMailer: FeedbackMailer = {
+      providerName: 'smtp',
+      isConfigured: () => true,
+      send: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        sendCount += 1;
+        return { accepted: true, provider: 'smtp', messageId: `dup_${sendCount}` };
+      },
+    };
+
+    const config = loadServerConfig({
+      dataDir,
+      feedbackMinDwellMs: 0,
+      feedbackGlobalDailyLimit: 50,
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      feedbackMailer: slowMailer,
+      enableFrontendMiddleware: false,
+    });
+
+    // Simultaneous double-click of identical payload
+    const [r1, r2] = await Promise.all([
+      request(app).post('/api/feedback').send(VALID_FEATURE_PAYLOAD),
+      request(app).post('/api/feedback').send(VALID_FEATURE_PAYLOAD),
+    ]);
+    const statuses = [r1.status, r2.status].sort((a, b) => a - b);
+    expect(statuses).toEqual([200, 429]);
+
+    // Sequential repeat of identical payload also blocked without touching quota
+    const r3 = await request(app).post('/api/feedback').send(VALID_FEATURE_PAYLOAD);
+    expect(r3.status).toBe(429);
+
+    expect(sendCount).toBe(1);
+    const usage = await store.getGlobalFeedbackUsage(50);
+    expect(usage.used).toBe(1);
+    expect(usage.remaining).toBe(49);
   });
 });

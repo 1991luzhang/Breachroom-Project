@@ -150,9 +150,34 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     );
   });
 
-  test('provides functional pre-filled mailto fallback against live server when email delivery is unconfigured', async ({
+  test('provides functional pre-filled mailto fallback when email delivery is unconfigured', async ({
     page,
   }) => {
+    await page.route('**/api/feedback/status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          directDeliveryEnabled: false,
+          dailyLimitReached: false,
+          contactEmail: 'breachroom2026@gmail.com',
+        }),
+      });
+    });
+
+    await page.route('**/api/feedback', async (route) => {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          delivered: false,
+          fallbackMode: 'mailto',
+          error:
+            'Direct email delivery is not configured on this server. Use the pre-filled email option below to send your feedback.',
+        }),
+      });
+    });
+
     await page.goto('/');
     const footer = page.locator('footer[aria-label="Global contact and feedback"]');
     await footer.getByRole('button', { name: /Request a Feature/i }).click();
@@ -170,7 +195,6 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     await page.waitForTimeout(900);
     await dialog.getByRole('button', { name: /Submit Feature Request/i }).click();
 
-    // Without RESEND_API_KEY / SENDGRID_API_KEY configured, live backend returns 503 fallbackMode: mailto
     const fallbackPanel = dialog.getByTestId('feedback-mailto-fallback');
     await expect(fallbackPanel).toBeVisible();
     await expect(dialog.getByTestId('feedback-success-panel')).toBeHidden();
@@ -181,5 +205,63 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     expect(decodeURIComponent(mailtoHref!)).toContain(
       '[Breachroom Feature Request] Practice bookmark tags'
     );
+  });
+
+  test('disables direct submission, displays daily limit message, preserves form fields, and exposes mailto fallback when 50/day limit is reached', async ({
+    page,
+  }) => {
+    await page.route('**/api/feedback/status', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          directDeliveryEnabled: true,
+          dailyLimitReached: false,
+          contactEmail: 'breachroom2026@gmail.com',
+        }),
+      });
+    });
+
+    await page.route('**/api/feedback', async (route) => {
+      await route.fulfill({
+        status: 429,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          delivered: false,
+          dailyLimitReached: true,
+          fallbackMode: 'mailto',
+          error:
+            'Our daily feedback submission limit has been reached. Please try again tomorrow or contact us directly at breachroom2026@gmail.com.',
+        }),
+      });
+    });
+
+    await page.goto('/');
+    const footer = page.locator('footer[aria-label="Global contact and feedback"]');
+    await footer.getByRole('button', { name: /Report a Bug/i }).click();
+
+    const dialog = page.getByRole('dialog');
+    await dialog.getByLabel(/Bug title/i).fill('Daily limit preserved bug title');
+    await dialog
+      .getByLabel(/^Description/i)
+      .fill('User typed a full bug description before the 50/day cap was hit.');
+    await dialog.getByLabel(/Steps to reproduce/i).fill('1. Fill out form\n2. Click Submit');
+
+    await dialog.getByRole('button', { name: /Submit Bug Report/i }).click();
+
+    const banner = dialog.getByTestId('feedback-daily-limit-banner');
+    await expect(banner).toBeVisible();
+    await expect(banner).toHaveText(
+      'Our daily feedback submission limit has been reached. Please try again tomorrow or contact us directly at breachroom2026@gmail.com.'
+    );
+    await expect(dialog.getByRole('button', { name: /Submit Bug Report/i })).toBeDisabled();
+    await expect(dialog.getByLabel(/Bug title/i)).toHaveValue('Daily limit preserved bug title');
+    await expect(dialog.getByLabel(/^Description/i)).toHaveValue(
+      'User typed a full bug description before the 50/day cap was hit.'
+    );
+
+    const mailtoHref = await dialog.getByTestId('feedback-mailto-link').getAttribute('href');
+    expect(mailtoHref).toBeTruthy();
+    expect(decodeURIComponent(mailtoHref!)).toContain('Daily limit preserved bug title');
   });
 });

@@ -50,14 +50,55 @@ export class FeedbackValidationError extends Error {
   }
 }
 
+export type FeedbackProviderName = 'resend' | 'sendgrid' | 'smtp' | 'custom' | 'none';
+
+export class FeedbackDeliveryError extends Error {
+  readonly provider: FeedbackProviderName;
+  readonly definitiveFailure: boolean;
+  readonly statusCode?: number;
+  readonly code?: string;
+
+  constructor(
+    message: string,
+    options: {
+      provider: FeedbackProviderName;
+      definitiveFailure: boolean;
+      statusCode?: number;
+      code?: string;
+      cause?: unknown;
+    }
+  ) {
+    super(message, options.cause !== undefined ? { cause: options.cause } : undefined);
+    this.name = 'FeedbackDeliveryError';
+    this.provider = options.provider;
+    this.definitiveFailure = options.definitiveFailure;
+    this.statusCode = options.statusCode;
+    this.code = options.code;
+  }
+}
+
+export function isDefinitiveFeedbackDeliveryFailure(err: unknown): boolean {
+  if (err instanceof FeedbackDeliveryError) {
+    return err.definitiveFailure === true;
+  }
+  if (
+    err &&
+    typeof err === 'object' &&
+    'definitiveFailure' in err &&
+    (err as { definitiveFailure?: unknown }).definitiveFailure === true
+  ) {
+    return true;
+  }
+  // Fail-closed: treat ambiguous/unknown errors as non-refundable so daily quota cannot be exceeded.
+  return false;
+}
+
 export interface FeedbackEmailMessage {
   to: typeof FEEDBACK_RECIPIENT_EMAIL;
   subject: string;
   text: string;
   replyTo?: string;
 }
-
-export type FeedbackProviderName = 'resend' | 'sendgrid' | 'smtp' | 'custom' | 'none';
 
 export interface FeedbackDeliveryResult {
   accepted: true;
@@ -352,7 +393,8 @@ export function validateAndSanitizeFeedbackPayload(
 }
 
 export class FeedbackDuplicateGuard {
-  private readonly entries = new Map<string, number>();
+  private readonly deliveredEntries = new Map<string, number>();
+  private readonly inFlightKeys = new Set<string>();
   private readonly ttlMs: number;
 
   constructor(ttlMs = 5 * 60 * 1000) {
@@ -360,22 +402,48 @@ export class FeedbackDuplicateGuard {
   }
 
   private prune(now: number): void {
-    for (const [key, expiresAt] of this.entries.entries()) {
+    for (const [key, expiresAt] of this.deliveredEntries.entries()) {
       if (expiresAt <= now) {
-        this.entries.delete(key);
+        this.deliveredEntries.delete(key);
       }
     }
   }
 
+  private buildKey(actorKey: string, fingerprint: string): string {
+    return `${actorKey}:${fingerprint}`;
+  }
+
   isDuplicate(actorKey: string, fingerprint: string, now = Date.now()): boolean {
     this.prune(now);
-    const existing = this.entries.get(`${actorKey}:${fingerprint}`);
+    const key = this.buildKey(actorKey, fingerprint);
+    if (this.inFlightKeys.has(key)) {
+      return true;
+    }
+    const existing = this.deliveredEntries.get(key);
     return Boolean(existing && existing > now);
   }
 
-  record(actorKey: string, fingerprint: string, now = Date.now()): void {
+  tryAcquire(actorKey: string, fingerprint: string, now = Date.now()): boolean {
+    if (this.isDuplicate(actorKey, fingerprint, now)) {
+      return false;
+    }
+    this.inFlightKeys.add(this.buildKey(actorKey, fingerprint));
+    return true;
+  }
+
+  markDelivered(actorKey: string, fingerprint: string, now = Date.now()): void {
     this.prune(now);
-    this.entries.set(`${actorKey}:${fingerprint}`, now + this.ttlMs);
+    const key = this.buildKey(actorKey, fingerprint);
+    this.inFlightKeys.delete(key);
+    this.deliveredEntries.set(key, now + this.ttlMs);
+  }
+
+  releaseInFlight(actorKey: string, fingerprint: string): void {
+    this.inFlightKeys.delete(this.buildKey(actorKey, fingerprint));
+  }
+
+  record(actorKey: string, fingerprint: string, now = Date.now()): void {
+    this.markDelivered(actorKey, fingerprint, now);
   }
 }
 
@@ -447,6 +515,129 @@ export function getConfiguredFeedbackProvider(config: FeedbackMailerConfig): Fee
   return 'none';
 }
 
+const DEFINITIVE_PRECONNECT_ERROR_CODES = new Set([
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'ERR_INVALID_URL',
+]);
+
+const DEFINITIVE_SMTP_ERROR_CODES = new Set([
+  'EAUTH',
+  'ECONNREFUSED',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ENETUNREACH',
+  'EHOSTUNREACH',
+  'EENVELOPE',
+  'EMESSAGE',
+]);
+
+const AMBIGUOUS_SOCKET_OR_TIMEOUT_CODES = new Set([
+  'ETIMEDOUT',
+  'ESOCKET',
+  'ECONNRESET',
+  'EPIPE',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_SOCKET',
+]);
+
+function extractErrorDetails(err: unknown): {
+  message: string;
+  name: string;
+  code: string;
+  responseCode?: number;
+  command: string;
+} {
+  const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
+  const causeObj =
+    errObj.cause && typeof errObj.cause === 'object'
+      ? (errObj.cause as Record<string, unknown>)
+      : {};
+  const name = typeof errObj.name === 'string' ? errObj.name : '';
+  const code =
+    typeof errObj.code === 'string'
+      ? errObj.code.toUpperCase()
+      : typeof causeObj.code === 'string'
+        ? causeObj.code.toUpperCase()
+        : '';
+  const responseCode =
+    typeof errObj.responseCode === 'number' ? errObj.responseCode : undefined;
+  const command = typeof errObj.command === 'string' ? errObj.command.toUpperCase() : '';
+  const message = err instanceof Error ? err.message : 'Email provider request failed.';
+  return { message, name, code, responseCode, command };
+}
+
+function classifyHttpNetworkError(
+  provider: 'resend' | 'sendgrid',
+  err: unknown
+): FeedbackDeliveryError {
+  if (err instanceof FeedbackDeliveryError) return err;
+  const details = extractErrorDetails(err);
+  const isAmbiguousTimeoutOrAbort =
+    details.name === 'AbortError' ||
+    details.name === 'TimeoutError' ||
+    AMBIGUOUS_SOCKET_OR_TIMEOUT_CODES.has(details.code);
+  const isDefinitivePreConnect =
+    !isAmbiguousTimeoutOrAbort && DEFINITIVE_PRECONNECT_ERROR_CODES.has(details.code);
+
+  return new FeedbackDeliveryError(details.message, {
+    provider,
+    definitiveFailure: isDefinitivePreConnect,
+    code: details.code || undefined,
+    cause: err,
+  });
+}
+
+function classifySmtpError(err: unknown): FeedbackDeliveryError {
+  if (err instanceof FeedbackDeliveryError) return err;
+  const details = extractErrorDetails(err);
+
+  if (
+    details.name === 'AbortError' ||
+    details.name === 'TimeoutError' ||
+    AMBIGUOUS_SOCKET_OR_TIMEOUT_CODES.has(details.code)
+  ) {
+    return new FeedbackDeliveryError(details.message, {
+      provider: 'smtp',
+      definitiveFailure: false,
+      code: details.code || undefined,
+      cause: err,
+    });
+  }
+
+  if (DEFINITIVE_SMTP_ERROR_CODES.has(details.code)) {
+    return new FeedbackDeliveryError(details.message, {
+      provider: 'smtp',
+      definitiveFailure: true,
+      code: details.code,
+      cause: err,
+    });
+  }
+
+  if (typeof details.responseCode === 'number' && details.responseCode >= 400) {
+    const isDataPhase = details.command === 'DATA' || details.command === '.';
+    const definitiveFailure = !isDataPhase || details.responseCode >= 500;
+    return new FeedbackDeliveryError(details.message, {
+      provider: 'smtp',
+      definitiveFailure,
+      statusCode: details.responseCode,
+      code: details.code || undefined,
+      cause: err,
+    });
+  }
+
+  return new FeedbackDeliveryError(details.message, {
+    provider: 'smtp',
+    definitiveFailure: false,
+    code: details.code || undefined,
+    cause: err,
+  });
+}
+
 export function createFeedbackMailer(
   config: FeedbackMailerConfig,
   fetchImpl: typeof fetch = fetch,
@@ -463,31 +654,59 @@ export function createFeedbackMailer(
       providerName: 'resend',
       isConfigured: () => true,
       async send(message: FeedbackEmailMessage): Promise<FeedbackDeliveryResult> {
-        const res = await fetchImpl('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${resendKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            from: apiFromAddress,
-            to: [FEEDBACK_RECIPIENT_EMAIL],
-            subject: stripSingleLineControls(message.subject),
-            text: message.text,
-            ...(message.replyTo ? { reply_to: stripSingleLineControls(message.replyTo) } : {}),
-          }),
-          signal: AbortSignal.timeout(10_000),
-        });
+        let res: Response;
+        try {
+          res = await fetchImpl('https://api.resend.com/emails', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${resendKey}`,
+              'Content-Type': 'application/json',
+            },
+            body: JSON.stringify({
+              from: apiFromAddress,
+              to: [FEEDBACK_RECIPIENT_EMAIL],
+              subject: stripSingleLineControls(message.subject),
+              text: message.text,
+              ...(message.replyTo ? { reply_to: stripSingleLineControls(message.replyTo) } : {}),
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+        } catch (err) {
+          throw classifyHttpNetworkError('resend', err);
+        }
 
-        const payload = (await res.json().catch(() => ({}))) as { id?: string; message?: string };
-        if (!res.ok || !payload.id) {
-          throw new Error(`Resend API rejected feedback email (HTTP ${res.status}).`);
+        const payload = (await res.json().catch(() => null)) as
+          | { id?: string; message?: string }
+          | null;
+
+        if (!res.ok) {
+          const isAmbiguousTimeout = res.status === 408 || res.status === 504;
+          throw new FeedbackDeliveryError(
+            `Resend API rejected feedback email (HTTP ${res.status}).`,
+            {
+              provider: 'resend',
+              definitiveFailure: !isAmbiguousTimeout,
+              statusCode: res.status,
+            }
+          );
+        }
+
+        if (!payload || typeof payload.id !== 'string' || !payload.id.trim()) {
+          // 2xx HTTP response without a parseable ID is ambiguous (provider may have accepted/queued email).
+          throw new FeedbackDeliveryError(
+            'Resend API returned an unconfirmed response payload.',
+            {
+              provider: 'resend',
+              definitiveFailure: false,
+              statusCode: res.status,
+            }
+          );
         }
 
         return {
           accepted: true,
           provider: 'resend',
-          messageId: String(payload.id),
+          messageId: payload.id.trim(),
         };
       },
     };
@@ -502,33 +721,46 @@ export function createFeedbackMailer(
       providerName: 'sendgrid',
       isConfigured: () => true,
       async send(message: FeedbackEmailMessage): Promise<FeedbackDeliveryResult> {
-        const res = await fetchImpl('https://api.sendgrid.com/v3/mail/send', {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${sendgridKey}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify({
-            personalizations: [
-              {
-                to: [{ email: FEEDBACK_RECIPIENT_EMAIL }],
-              },
-            ],
-            from: {
-              email: parsedFromEmail,
-              name: parsedFromName || 'Breachroom Feedback',
+        let res: Response;
+        try {
+          res = await fetchImpl('https://api.sendgrid.com/v3/mail/send', {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${sendgridKey}`,
+              'Content-Type': 'application/json',
             },
-            subject: stripSingleLineControls(message.subject),
-            content: [{ type: 'text/plain', value: message.text }],
-            ...(message.replyTo
-              ? { reply_to: { email: stripSingleLineControls(message.replyTo) } }
-              : {}),
-          }),
-          signal: AbortSignal.timeout(10_000),
-        });
+            body: JSON.stringify({
+              personalizations: [
+                {
+                  to: [{ email: FEEDBACK_RECIPIENT_EMAIL }],
+                },
+              ],
+              from: {
+                email: parsedFromEmail,
+                name: parsedFromName || 'Breachroom Feedback',
+              },
+              subject: stripSingleLineControls(message.subject),
+              content: [{ type: 'text/plain', value: message.text }],
+              ...(message.replyTo
+                ? { reply_to: { email: stripSingleLineControls(message.replyTo) } }
+                : {}),
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+        } catch (err) {
+          throw classifyHttpNetworkError('sendgrid', err);
+        }
 
         if (!res.ok) {
-          throw new Error(`SendGrid API rejected feedback email (HTTP ${res.status}).`);
+          const isAmbiguousTimeout = res.status === 408 || res.status === 504;
+          throw new FeedbackDeliveryError(
+            `SendGrid API rejected feedback email (HTTP ${res.status}).`,
+            {
+              provider: 'sendgrid',
+              definitiveFailure: !isAmbiguousTimeout,
+              statusCode: res.status,
+            }
+          );
         }
 
         const messageId = res.headers.get('x-message-id')?.trim() || crypto.randomUUID();
@@ -565,13 +797,18 @@ export function createFeedbackMailer(
       providerName: 'smtp',
       isConfigured: () => true,
       async send(message: FeedbackEmailMessage): Promise<FeedbackDeliveryResult> {
-        const info = await transporter.sendMail({
-          from: smtp.fromAddress,
-          to: FEEDBACK_RECIPIENT_EMAIL,
-          subject: stripSingleLineControls(message.subject),
-          text: message.text,
-          ...(message.replyTo ? { replyTo: stripSingleLineControls(message.replyTo) } : {}),
-        });
+        let info: SmtpSendResult;
+        try {
+          info = await transporter.sendMail({
+            from: smtp.fromAddress,
+            to: FEEDBACK_RECIPIENT_EMAIL,
+            subject: stripSingleLineControls(message.subject),
+            text: message.text,
+            ...(message.replyTo ? { replyTo: stripSingleLineControls(message.replyTo) } : {}),
+          });
+        } catch (err) {
+          throw classifySmtpError(err);
+        }
 
         const acceptedList = Array.isArray(info.accepted)
           ? info.accepted.map((v) => String(v).toLowerCase())
@@ -584,7 +821,10 @@ export function createFeedbackMailer(
           acceptedList.length === 0 ||
           rejectedList.includes(FEEDBACK_RECIPIENT_EMAIL.toLowerCase())
         ) {
-          throw new Error('SMTP server did not accept the feedback recipient.');
+          throw new FeedbackDeliveryError('SMTP server did not accept the feedback recipient.', {
+            provider: 'smtp',
+            definitiveFailure: true,
+          });
         }
 
         return {
@@ -600,7 +840,10 @@ export function createFeedbackMailer(
     providerName: 'none',
     isConfigured: () => false,
     async send(): Promise<FeedbackDeliveryResult> {
-      throw new Error('Direct email delivery is not configured.');
+      throw new FeedbackDeliveryError('Direct email delivery is not configured.', {
+        provider: 'none',
+        definitiveFailure: true,
+      });
     },
   };
 }

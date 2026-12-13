@@ -60,6 +60,7 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
   );
   const [showDiagnostics, setShowDiagnostics] = useState(true);
   const [directDeliveryEnabled, setDirectDeliveryEnabled] = useState<boolean | null>(null);
+  const [dailyLimitReached, setDailyLimitReached] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [deliveredReceipt, setDeliveredReceipt] = useState<{
@@ -87,6 +88,7 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
     setUsefulness('');
     setReplyEmail('');
     setWebsite('');
+    setDailyLimitReached(false);
     setError(null);
     setDeliveredReceipt(null);
     setFallbackPayload(null);
@@ -98,6 +100,7 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
     void fetchFeedbackStatus().then((status) => {
       if (!cancelled) {
         setDirectDeliveryEnabled(status.directDeliveryEnabled);
+        setDailyLimitReached((prev) => prev || Boolean(status.dailyLimitReached));
       }
     });
 
@@ -125,20 +128,52 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
   const subjectPrefix =
     kind === 'bug' ? BUG_REPORT_SUBJECT_PREFIX : FEATURE_REQUEST_SUBJECT_PREFIX;
 
+  const liveFormPayload = useMemo<FeedbackSubmissionPayload>(() => {
+    const trimmedReply = replyEmail.trim();
+    if (kind === 'bug') {
+      return {
+        kind: 'bug',
+        title: title.trim(),
+        description: description.trim(),
+        stepsToReproduce: stepsToReproduce.trim(),
+        expectedBehavior: expectedBehavior.trim(),
+        actualBehavior: actualBehavior.trim(),
+        ...(trimmedReply ? { replyEmail: trimmedReply } : {}),
+        diagnostics,
+      };
+    }
+    return {
+      kind: 'feature',
+      title: title.trim(),
+      description: description.trim(),
+      usefulness: usefulness.trim(),
+      ...(trimmedReply ? { replyEmail: trimmedReply } : {}),
+    };
+  }, [
+    kind,
+    title,
+    description,
+    stepsToReproduce,
+    expectedBehavior,
+    actualBehavior,
+    usefulness,
+    replyEmail,
+    diagnostics,
+  ]);
+
+  const activeMailtoPayload = fallbackPayload ? fallbackPayload.payload : liveFormPayload;
+
   const fallbackMailtoHref = useMemo(() => {
-    if (!fallbackPayload) return '';
-    return buildFeedbackMailtoHref(fallbackPayload.payload);
-  }, [fallbackPayload]);
+    return buildFeedbackMailtoHref(activeMailtoPayload);
+  }, [activeMailtoPayload]);
 
   const fallbackPlainText = useMemo(() => {
-    if (!fallbackPayload) return '';
-    return formatFeedbackPlainText(fallbackPayload.payload);
-  }, [fallbackPayload]);
+    return formatFeedbackPlainText(activeMailtoPayload);
+  }, [activeMailtoPayload]);
 
   const fallbackSubject = useMemo(() => {
-    if (!fallbackPayload) return '';
-    return buildFeedbackSubject(fallbackPayload.payload.kind, fallbackPayload.payload.title);
-  }, [fallbackPayload]);
+    return buildFeedbackSubject(activeMailtoPayload.kind, activeMailtoPayload.title);
+  }, [activeMailtoPayload]);
 
   if (!open) return null;
 
@@ -216,6 +251,7 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
 
   const handleSubmit = async (event?: React.FormEvent) => {
     event?.preventDefault();
+    if (dailyLimitReached || submitting) return;
     setError(null);
     setFallbackPayload(null);
 
@@ -236,6 +272,15 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
           subject: result.subject || buildFeedbackSubject(payload.kind, payload.title),
           messageId: result.messageId,
         });
+        return;
+      }
+
+      if (result.dailyLimitReached) {
+        // Keep the user's completed form mounted and switch submission controls to mailto fallback.
+        setDailyLimitReached(true);
+        setDirectDeliveryEnabled(true);
+        setFallbackPayload(null);
+        setError(null);
         return;
       }
 
@@ -439,12 +484,33 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
                 />
               </div>
 
-              {directDeliveryEnabled === false && (
-                <div className="rounded-lg border border-slate-700/80 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300 leading-relaxed">
-                  Direct email delivery is not configured on this server. Submitting this form will
-                  prepare a pre-filled email addressed to{' '}
-                  <span className="font-mono text-slate-200">{FEEDBACK_CONTACT_EMAIL}</span>.
+              {dailyLimitReached ? (
+                <div
+                  role="status"
+                  data-testid="feedback-daily-limit-banner"
+                  className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3.5 py-3 text-xs text-amber-100 flex items-start gap-2.5"
+                >
+                  <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />
+                  <p className="leading-relaxed">
+                    Our daily feedback submission limit has been reached. Please try again tomorrow
+                    or contact us directly at{' '}
+                    <a
+                      href={`mailto:${FEEDBACK_CONTACT_EMAIL}`}
+                      className="underline font-medium text-amber-200 hover:text-white"
+                    >
+                      {FEEDBACK_CONTACT_EMAIL}
+                    </a>
+                    .
+                  </p>
                 </div>
+              ) : (
+                directDeliveryEnabled === false && (
+                  <div className="rounded-lg border border-slate-700/80 bg-slate-950/60 px-3.5 py-2.5 text-xs text-slate-300 leading-relaxed">
+                    Direct email delivery is not configured on this server. Submitting this form
+                    will prepare a pre-filled email addressed to{' '}
+                    <span className="font-mono text-slate-200">{FEEDBACK_CONTACT_EMAIL}</span>.
+                  </div>
+                )
               )}
 
               {error && (
@@ -681,32 +747,68 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
               )}
 
               {/* Actions */}
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-800">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  disabled={submitting}
-                  className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-slate-200 text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={submitting}
-                  className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-60"
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                      Sending...
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-3.5 h-3.5" aria-hidden="true" />
-                      {kind === 'bug' ? 'Submit Bug Report' : 'Submit Feature Request'}
-                    </>
-                  )}
-                </button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                {dailyLimitReached ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyFallback()}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-slate-700 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-medium transition-colors whitespace-nowrap"
+                    >
+                      {copiedReport ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                          Copied
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                          Copy Report
+                        </>
+                      )}
+                    </button>
+
+                    <a
+                      href={fallbackMailtoHref}
+                      data-testid="feedback-mailto-link"
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap"
+                    >
+                      <Mail className="w-3.5 h-3.5" aria-hidden="true" />
+                      Open in Email App
+                    </a>
+                  </div>
+                ) : (
+                  <div />
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    disabled={submitting}
+                    className="min-h-[40px] px-4 py-2 rounded-lg border border-slate-700 bg-slate-800/80 hover:bg-slate-800 text-slate-200 text-xs font-medium transition-colors whitespace-nowrap disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting || dailyLimitReached}
+                    aria-disabled={submitting || dailyLimitReached}
+                    className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 text-xs font-semibold transition-colors whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-sky-500"
+                  >
+                    {submitting ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                        Sending...
+                      </>
+                    ) : (
+                      <>
+                        <Send className="w-3.5 h-3.5" aria-hidden="true" />
+                        {kind === 'bug' ? 'Submit Bug Report' : 'Submit Feature Request'}
+                      </>
+                    )}
+                  </button>
+                </div>
               </div>
             </form>
           )}

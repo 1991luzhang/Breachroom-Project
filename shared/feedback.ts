@@ -3,6 +3,8 @@ export const APP_VERSION = '1.0.0';
 
 export const BUG_REPORT_SUBJECT_PREFIX = '[Breachroom Bug Report]';
 export const FEATURE_REQUEST_SUBJECT_PREFIX = '[Breachroom Feature Request]';
+export const FEEDBACK_DAILY_LIMIT_MESSAGE =
+  'Our daily feedback submission limit has been reached. Please try again tomorrow or contact us directly at breachroom2026@gmail.com.';
 
 export type FeedbackKind = 'bug' | 'feature';
 
@@ -43,6 +45,7 @@ export type FeedbackSubmissionPayload = BugReportSubmission | FeatureRequestSubm
 
 export interface FeedbackStatusResponse {
   directDeliveryEnabled: boolean;
+  dailyLimitReached?: boolean;
   contactEmail: string;
 }
 
@@ -56,6 +59,7 @@ export interface FeedbackSubmitSuccessResponse {
 export interface FeedbackSubmitErrorResponse {
   ok?: false;
   delivered: false;
+  dailyLimitReached?: boolean;
   fallbackMode?: 'mailto';
   error: string;
   retryAfterSeconds?: number;

@@ -524,6 +524,31 @@ export interface GlobalBudgetReservationResult {
   monthlyTokens: number;
 }
 
+export interface GlobalFeedbackReservationResult {
+  allowed: boolean;
+  dailyDate: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  resetAtUtc: string;
+  retryAfterSeconds: number;
+}
+
+export interface GlobalFeedbackUsageSnapshot {
+  dailyDate: string;
+  used: number;
+  limit: number;
+  remaining: number;
+  exhausted: boolean;
+  resetAtUtc: string;
+}
+
+export interface GlobalFeedbackRefundResult {
+  refunded: boolean;
+  dailyDate: string;
+  used: number;
+}
+
 export interface RateLimitResult {
   allowed: boolean;
   retryAfterSeconds: number;
@@ -632,6 +657,18 @@ export interface PersistenceStore {
     reservedMonthlyTokens: number;
     totalTokens: number;
   }>;
+  reserveGlobalFeedbackQuota(
+    dailyLimit: number,
+    nowMs?: number
+  ): Promise<GlobalFeedbackReservationResult>;
+  refundGlobalFeedbackQuota(
+    expectedDailyDate?: string,
+    nowMs?: number
+  ): Promise<GlobalFeedbackRefundResult>;
+  getGlobalFeedbackUsage(
+    dailyLimit: number,
+    nowMs?: number
+  ): Promise<GlobalFeedbackUsageSnapshot>;
   getEntitlement(uid: string): Promise<SubscriptionEntitlementRecord | null>;
   getDynamicStats(subjectKey: string): Promise<DynamicChallengeStats>;
   createDynamicSession(session: DynamicChallengeSession): Promise<void>;
@@ -812,6 +849,7 @@ export interface PersistenceStore {
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
 const GLOBAL_GEMINI_KEY = '__global_gemini__';
+const GLOBAL_FEEDBACK_KEY = '__global_feedback__';
 
 export function isValidCallsign(raw: string): boolean {
   return CALLSIGN_REGEX.test(raw.trim());
@@ -822,6 +860,23 @@ function getDateKeys(now = new Date()): { dailyDate: string; monthlyDate: string
   return {
     dailyDate: iso.slice(0, 10),
     monthlyDate: iso.slice(0, 7),
+  };
+}
+
+function getNextUtcMidnightInfo(nowMs: number): { resetAtUtc: string; retryAfterSeconds: number } {
+  const d = new Date(nowMs);
+  const nextMidnightMs = Date.UTC(
+    d.getUTCFullYear(),
+    d.getUTCMonth(),
+    d.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  return {
+    resetAtUtc: new Date(nextMidnightMs).toISOString(),
+    retryAfterSeconds: Math.max(1, Math.ceil((nextMidnightMs - nowMs) / 1000)),
   };
 }
 
@@ -2427,6 +2482,116 @@ export class LocalAtomicStore implements PersistenceStore {
       reservedDailyTokens: rec.reservedDailyTokens ?? 0,
       reservedMonthlyTokens: rec.reservedMonthlyTokens ?? 0,
       totalTokens: rec.totalTokens,
+    };
+  }
+
+  async reserveGlobalFeedbackQuota(
+    dailyLimit: number,
+    nowMs?: number
+  ): Promise<GlobalFeedbackReservationResult> {
+    const limit = Number.isFinite(dailyLimit) ? Math.max(0, Math.round(dailyLimit)) : 50;
+    return this.runWithLock(`quota:${GLOBAL_FEEDBACK_KEY}`, () => {
+      const now = nowMs ?? Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+      const { resetAtUtc, retryAfterSeconds } = getNextUtcMidnightInfo(now);
+      const prev = this.quotas.get(GLOBAL_FEEDBACK_KEY);
+      const currentUsed = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
+      const monthlyUsed = prev && prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0;
+
+      if (currentUsed >= limit) {
+        return {
+          allowed: false,
+          dailyDate,
+          used: currentUsed,
+          limit,
+          remaining: 0,
+          resetAtUtc,
+          retryAfterSeconds,
+        };
+      }
+
+      const next: UsageQuotaRecord = {
+        subjectKey: GLOBAL_FEEDBACK_KEY,
+        dailyDate,
+        dailyCount: currentUsed + 1,
+        dailyFailedCount: 0,
+        monthlyDate,
+        monthlyCount: monthlyUsed + 1,
+        totalTokens: prev?.totalTokens ?? 0,
+        updatedAt: new Date(now).toISOString(),
+      };
+      this.quotas.set(GLOBAL_FEEDBACK_KEY, next);
+      this.persistQuotas();
+
+      return {
+        allowed: true,
+        dailyDate,
+        used: next.dailyCount,
+        limit,
+        remaining: Math.max(0, limit - next.dailyCount),
+        resetAtUtc,
+        retryAfterSeconds,
+      };
+    });
+  }
+
+  async refundGlobalFeedbackQuota(
+    expectedDailyDate?: string,
+    nowMs?: number
+  ): Promise<GlobalFeedbackRefundResult> {
+    return this.runWithLock(`quota:${GLOBAL_FEEDBACK_KEY}`, () => {
+      const now = nowMs ?? Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+      const prev = this.quotas.get(GLOBAL_FEEDBACK_KEY);
+      if (
+        !prev ||
+        prev.dailyDate !== dailyDate ||
+        (expectedDailyDate && expectedDailyDate !== dailyDate) ||
+        prev.dailyCount <= 0
+      ) {
+        return {
+          refunded: false,
+          dailyDate,
+          used: prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0,
+        };
+      }
+
+      const next: UsageQuotaRecord = {
+        ...prev,
+        dailyDate,
+        dailyCount: Math.max(0, prev.dailyCount - 1),
+        monthlyDate,
+        monthlyCount:
+          prev.monthlyDate === monthlyDate ? Math.max(0, prev.monthlyCount - 1) : 0,
+        updatedAt: new Date(now).toISOString(),
+      };
+      this.quotas.set(GLOBAL_FEEDBACK_KEY, next);
+      this.persistQuotas();
+      return {
+        refunded: true,
+        dailyDate,
+        used: next.dailyCount,
+      };
+    });
+  }
+
+  async getGlobalFeedbackUsage(
+    dailyLimit: number,
+    nowMs?: number
+  ): Promise<GlobalFeedbackUsageSnapshot> {
+    const limit = Number.isFinite(dailyLimit) ? Math.max(0, Math.round(dailyLimit)) : 50;
+    const now = nowMs ?? Date.now();
+    const { dailyDate } = getDateKeys(new Date(now));
+    const { resetAtUtc } = getNextUtcMidnightInfo(now);
+    const prev = this.quotas.get(GLOBAL_FEEDBACK_KEY);
+    const used = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
+    return {
+      dailyDate,
+      used,
+      limit,
+      remaining: Math.max(0, limit - used),
+      exhausted: used >= limit,
+      resetAtUtc,
     };
   }
 
@@ -4165,7 +4330,7 @@ export class LocalAtomicStore implements PersistenceStore {
     await this.runWithLock('quotas:cleanup', () => {
       const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
       for (const [key, quota] of this.quotas.entries()) {
-        if (key === GLOBAL_GEMINI_KEY) continue;
+        if (key === GLOBAL_GEMINI_KEY || key === GLOBAL_FEEDBACK_KEY) continue;
         const expiredByTimestamp = typeof quota.expiresAt === 'number' && quota.expiresAt <= now;
         const updatedAtMs = Date.parse(quota.updatedAt);
         const obsoleteByAge =
@@ -4228,14 +4393,15 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
   const deleteByQuery = async (
     query: FirebaseFirestore.Query,
     maxBatch: number,
-    skipDocId?: string
+    skipDocIds?: string | Set<string>
   ): Promise<number> => {
     const snap = await query.limit(maxBatch).get();
     if (snap.empty) return 0;
     const batch = db.batch();
     let count = 0;
     for (const doc of snap.docs) {
-      if (skipDocId && doc.id === skipDocId) continue;
+      if (typeof skipDocIds === 'string' && doc.id === skipDocIds) continue;
+      if (skipDocIds instanceof Set && skipDocIds.has(doc.id)) continue;
       batch.delete(doc.ref);
       count += 1;
     }
@@ -4246,6 +4412,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
   };
 
   const globalDocId = crypto.createHash('sha256').update(GLOBAL_GEMINI_KEY).digest('hex');
+  const globalFeedbackDocId = crypto.createHash('sha256').update(GLOBAL_FEEDBACK_KEY).digest('hex');
 
   const firestoreStore: PersistenceStore = {
     mode: 'firestore-admin',
@@ -4668,6 +4835,108 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         reservedDailyTokens: rec.reservedDailyTokens ?? 0,
         reservedMonthlyTokens: rec.reservedMonthlyTokens ?? 0,
         totalTokens: rec.totalTokens,
+      };
+    },
+    async reserveGlobalFeedbackQuota(dailyLimit, nowMs) {
+      const limit = Number.isFinite(dailyLimit) ? Math.max(0, Math.round(dailyLimit)) : 50;
+      const ref = db.collection('usageQuotas').doc(globalFeedbackDocId);
+      return db.runTransaction(async (tx) => {
+        const now = nowMs ?? Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+        const { resetAtUtc, retryAfterSeconds } = getNextUtcMidnightInfo(now);
+        const snap = await tx.get(ref);
+        const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
+        const currentUsed = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
+        const monthlyUsed = prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0;
+
+        if (currentUsed >= limit) {
+          return {
+            allowed: false,
+            dailyDate,
+            used: currentUsed,
+            limit,
+            remaining: 0,
+            resetAtUtc,
+            retryAfterSeconds,
+          };
+        }
+
+        const nextUsed = currentUsed + 1;
+        tx.set(ref, {
+          subjectKey: GLOBAL_FEEDBACK_KEY,
+          dailyDate,
+          dailyCount: nextUsed,
+          dailyFailedCount: 0,
+          monthlyDate,
+          monthlyCount: monthlyUsed + 1,
+          totalTokens: prev?.totalTokens ?? 0,
+          updatedAt: new Date(now).toISOString(),
+        });
+
+        return {
+          allowed: true,
+          dailyDate,
+          used: nextUsed,
+          limit,
+          remaining: Math.max(0, limit - nextUsed),
+          resetAtUtc,
+          retryAfterSeconds,
+        };
+      });
+    },
+    async refundGlobalFeedbackQuota(expectedDailyDate, nowMs) {
+      const ref = db.collection('usageQuotas').doc(globalFeedbackDocId);
+      return db.runTransaction(async (tx) => {
+        const now = nowMs ?? Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+        const snap = await tx.get(ref);
+        if (!snap.exists) {
+          return { refunded: false, dailyDate, used: 0 };
+        }
+        const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
+        const currentUsed = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
+        if (
+          prev?.dailyDate !== dailyDate ||
+          (expectedDailyDate && expectedDailyDate !== dailyDate) ||
+          currentUsed <= 0
+        ) {
+          return { refunded: false, dailyDate, used: currentUsed };
+        }
+
+        const nextUsed = Math.max(0, currentUsed - 1);
+        const nextMonthly =
+          prev.monthlyDate === monthlyDate ? Math.max(0, (prev.monthlyCount ?? 0) - 1) : 0;
+        tx.set(
+          ref,
+          {
+            subjectKey: GLOBAL_FEEDBACK_KEY,
+            dailyDate,
+            dailyCount: nextUsed,
+            monthlyDate,
+            monthlyCount: nextMonthly,
+            updatedAt: new Date(now).toISOString(),
+          },
+          { merge: true }
+        );
+
+        return { refunded: true, dailyDate, used: nextUsed };
+      });
+    },
+    async getGlobalFeedbackUsage(dailyLimit, nowMs) {
+      const limit = Number.isFinite(dailyLimit) ? Math.max(0, Math.round(dailyLimit)) : 50;
+      const now = nowMs ?? Date.now();
+      const { dailyDate } = getDateKeys(new Date(now));
+      const { resetAtUtc } = getNextUtcMidnightInfo(now);
+      const snap = await db.collection('usageQuotas').doc(globalFeedbackDocId).get();
+      const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
+      const used = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
+      return {
+        dailyDate,
+        used,
+        limit,
+        remaining: Math.max(0, limit - used),
+        exhausted: used >= limit,
+        resetAtUtc,
       };
     },
     async getEntitlement(uid) {
@@ -6416,7 +6685,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           deleteByQuery(db.collection('dynamicSessions').where('expiresAt', '<=', now), maxBatch),
           deleteByQuery(db.collection('campaignSessions').where('expiresAt', '<=', now), maxBatch),
           deleteByQuery(db.collection('rateLimits').where('expiresAtMs', '<=', now), maxBatch),
-          deleteByQuery(db.collection('usageQuotas').where('expiresAt', '<=', now), maxBatch, globalDocId),
+          deleteByQuery(
+            db.collection('usageQuotas').where('expiresAt', '<=', now),
+            maxBatch,
+            new Set([globalDocId, globalFeedbackDocId])
+          ),
         ]);
       return {
         deletedDynamicSessions,

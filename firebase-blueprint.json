@@ -465,7 +465,7 @@
     },
     "/usageQuotas/{quotaId}": {
       "schema": { "$ref": "#/entities/UsageQuota" },
-      "description": "Server-only Gemini rate/quota counters (no client access)."
+      "description": "Server-only Gemini and global daily feedback rate/quota counters (no client access)."
     },
     "/leaderboard/{userId}": {
       "schema": { "$ref": "#/entities/LeaderboardRecord" },

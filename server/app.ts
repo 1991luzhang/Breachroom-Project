@@ -46,12 +46,14 @@ import {
   summarizePoolByDifficultyAndDomain,
   ValidatedPoolManager,
 } from './fallbackPool';
+import { FEEDBACK_DAILY_LIMIT_MESSAGE } from '../shared/feedback';
 import {
   createFeedbackMailer,
   FEEDBACK_RECIPIENT_EMAIL,
   FeedbackDuplicateGuard,
   type FeedbackMailer,
   FeedbackValidationError,
+  isDefinitiveFeedbackDeliveryFailure,
   redactSensitiveTokens,
   validateAndSanitizeFeedbackPayload,
 } from './feedback';
@@ -424,12 +426,17 @@ export async function createApp(deps: AppDependencies = {}) {
   );
 
   // Public feedback capability status (exposes zero credentials or provider internals)
-  app.get('/api/feedback/status', (_req, res) => {
-    res.json({
-      directDeliveryEnabled: feedbackMailer.isConfigured(),
-      contactEmail: FEEDBACK_RECIPIENT_EMAIL,
-    });
-  });
+  app.get(
+    '/api/feedback/status',
+    asyncHandler(async (_req, res) => {
+      const feedbackUsage = await store.getGlobalFeedbackUsage(config.feedbackGlobalDailyLimit);
+      res.json({
+        directDeliveryEnabled: feedbackMailer.isConfigured(),
+        dailyLimitReached: feedbackUsage.exhausted,
+        contactEmail: FEEDBACK_RECIPIENT_EMAIL,
+      });
+    })
+  );
 
   // Global Bug Report & Feature Request delivery endpoint (available to guests & signed-in users, never uses Gemini quotas)
   app.post(
@@ -437,6 +444,7 @@ export async function createApp(deps: AppDependencies = {}) {
     optionalAuth,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
+      // Preserves per-user rate limit (5/min) for all actors including admins and developers
       const rl = await store.consumeRateLimit(
         `feedback:${actor.subjectKey}`,
         config.rateLimitFeedbackPerMin,
@@ -473,7 +481,7 @@ export async function createApp(deps: AppDependencies = {}) {
         throw err;
       }
 
-      if (feedbackDuplicateGuard.isDuplicate(actor.subjectKey, validated.fingerprint)) {
+      if (!feedbackDuplicateGuard.tryAcquire(actor.subjectKey, validated.fingerprint)) {
         res.status(429).json({
           delivered: false,
           error: 'An identical feedback submission was already received recently.',
@@ -482,29 +490,50 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      if (!feedbackMailer.isConfigured()) {
-        res.status(503).json({
-          delivered: false,
-          fallbackMode: 'mailto',
-          error:
-            'Direct email delivery is not configured on this server. Use the pre-filled email option below to send your feedback.',
-        });
-        return;
-      }
-
+      let delivered = false;
+      let reservation: Awaited<ReturnType<typeof store.reserveGlobalFeedbackQuota>> | null = null;
       try {
+        if (!feedbackMailer.isConfigured()) {
+          res.status(503).json({
+            delivered: false,
+            fallbackMode: 'mailto',
+            error:
+              'Direct email delivery is not configured on this server. Use the pre-filled email option below to send your feedback.',
+          });
+          return;
+        }
+
+        // Global daily quota (no admin/developer bypass) reserved atomically BEFORE provider call
+        reservation = await store.reserveGlobalFeedbackQuota(config.feedbackGlobalDailyLimit);
+        if (!reservation.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(reservation.retryAfterSeconds));
+          res.status(429).json({
+            delivered: false,
+            dailyLimitReached: true,
+            fallbackMode: 'mailto',
+            retryAfterSeconds: reservation.retryAfterSeconds,
+            error: FEEDBACK_DAILY_LIMIT_MESSAGE,
+          });
+          return;
+        }
+
         const delivery = await feedbackMailer.send({
           to: FEEDBACK_RECIPIENT_EMAIL,
           subject: validated.subject,
           text: validated.text,
           ...(validated.replyTo ? { replyTo: validated.replyTo } : {}),
         });
-        feedbackDuplicateGuard.record(actor.subjectKey, validated.fingerprint);
+        delivered = true;
+        feedbackDuplicateGuard.markDelivered(actor.subjectKey, validated.fingerprint);
         logger.info('feedback_delivered', {
           kind: validated.payload.kind,
           actorType: actor.ownerType,
           provider: delivery.provider,
           messageId: delivery.messageId,
+          dailyDate: reservation.dailyDate,
+          dailyUsed: reservation.used,
+          dailyLimit: reservation.limit,
         });
         res.json({
           ok: true,
@@ -513,9 +542,17 @@ export async function createApp(deps: AppDependencies = {}) {
           subject: validated.subject,
         });
       } catch (err) {
+        let quotaRefunded = false;
+        if (reservation?.allowed && isDefinitiveFeedbackDeliveryFailure(err)) {
+          const refund = await store
+            .refundGlobalFeedbackQuota(reservation.dailyDate)
+            .catch(() => ({ refunded: false }));
+          quotaRefunded = refund.refunded;
+        }
         logger.error('feedback_delivery_failed', {
           kind: validated.payload.kind,
           actorType: actor.ownerType,
+          quotaRefunded,
           error:
             err instanceof Error
               ? redactSensitiveTokens(err.message)
@@ -527,6 +564,10 @@ export async function createApp(deps: AppDependencies = {}) {
           error:
             'Unable to deliver your feedback directly right now. You can retry or send it with your email app below.',
         });
+      } finally {
+        if (!delivered) {
+          feedbackDuplicateGuard.releaseInFlight(actor.subjectKey, validated.fingerprint);
+        }
       }
     })
   );
@@ -570,9 +611,10 @@ export async function createApp(deps: AppDependencies = {}) {
     asyncHandler(async (req, res) => {
       if (!(await authorizeOperator(req, res))) return;
 
-      const [dbHealth, globalGeminiUsage] = await Promise.all([
+      const [dbHealth, globalGeminiUsage, globalFeedbackUsage] = await Promise.all([
         store.healthCheck(),
         store.getGlobalGeminiUsage(),
+        store.getGlobalFeedbackUsage(config.feedbackGlobalDailyLimit),
       ]);
       res.json({
         ok: dbHealth.ok,
@@ -585,6 +627,12 @@ export async function createApp(deps: AppDependencies = {}) {
           configured: feedbackMailer.isConfigured(),
           provider:
             feedbackMailer.providerName ?? (feedbackMailer.isConfigured() ? 'custom' : 'none'),
+          dailyDate: globalFeedbackUsage.dailyDate,
+          dailyUsed: globalFeedbackUsage.used,
+          dailyLimit: globalFeedbackUsage.limit,
+          dailyRemaining: globalFeedbackUsage.remaining,
+          dailyExhausted: globalFeedbackUsage.exhausted,
+          resetsAtUtc: globalFeedbackUsage.resetAtUtc,
         },
         globalGeminiUsage,
       });

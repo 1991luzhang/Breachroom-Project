@@ -78,15 +78,24 @@ export async function fetchFeedbackStatus(): Promise<FeedbackStatusResponse> {
       headers: { Accept: 'application/json' },
     });
     if (!res.ok) {
-      return { directDeliveryEnabled: false, contactEmail: FEEDBACK_CONTACT_EMAIL };
+      return {
+        directDeliveryEnabled: false,
+        dailyLimitReached: false,
+        contactEmail: FEEDBACK_CONTACT_EMAIL,
+      };
     }
     const data = (await res.json()) as Partial<FeedbackStatusResponse>;
     return {
       directDeliveryEnabled: data.directDeliveryEnabled === true,
+      dailyLimitReached: data.dailyLimitReached === true,
       contactEmail: FEEDBACK_CONTACT_EMAIL,
     };
   } catch {
-    return { directDeliveryEnabled: false, contactEmail: FEEDBACK_CONTACT_EMAIL };
+    return {
+      directDeliveryEnabled: false,
+      dailyLimitReached: false,
+      contactEmail: FEEDBACK_CONTACT_EMAIL,
+    };
   }
 }
 
@@ -116,6 +125,7 @@ export async function submitFeedback(
     const data = (await res.json().catch(() => ({}))) as {
       ok?: boolean;
       delivered?: boolean;
+      dailyLimitReached?: boolean;
       messageId?: string;
       subject?: string;
       fallbackMode?: 'mailto';
@@ -136,6 +146,7 @@ export async function submitFeedback(
     return {
       ok: false,
       delivered: false,
+      dailyLimitReached: data.dailyLimitReached === true,
       fallbackMode: data.fallbackMode,
       retryAfterSeconds: data.retryAfterSeconds,
       error:

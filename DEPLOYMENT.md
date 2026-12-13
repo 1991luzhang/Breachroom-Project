@@ -112,6 +112,7 @@ Breachroom supports direct server-side delivery to `breachroom2026@gmail.com` vi
 - **Gmail SMTP (App Password)**: Set `GMAIL_APP_PASSWORD` (and optionally `GMAIL_USER`, defaulting to `breachroom2026@gmail.com`). Uses `smtp.gmail.com:465` over TLS.
 - **Custom SMTP Server**: Set `SMTP_HOST`, `SMTP_PORT` (`465` TLS or `587` STARTTLS), `SMTP_USER`, `SMTP_PASS`, and optional `FEEDBACK_FROM_EMAIL`.
 - **Resend / SendGrid APIs**: Set `RESEND_API_KEY` or `SENDGRID_API_KEY` (plus optional verified `FEEDBACK_FROM_EMAIL`).
+- **Global Daily Limit**: Optionally configure `FEEDBACK_GLOBAL_DAILY_LIMIT` (defaults to `50` combined Bug Reports and Feature Requests per UTC day across all users, enforced atomically before delivery and monitored via `/api/metrics`).
 
 Keep all email credentials in **AI Studio Settings -> Secrets** (dev) or **Google Secret Manager** (Cloud Run); never expose them to client `VITE_*` variables.
 
@@ -183,7 +184,7 @@ gcloud firestore fields ttls update expiresAtTimestamp --collection-group=campai
 gcloud firestore fields ttls update expiresAt --collection-group=rateLimits --database="$DB_ID" --enable-ttl
 gcloud firestore fields ttls update expiresAtTimestamp --collection-group=usageQuotas --database="$DB_ID" --enable-ttl
 ```
-Note: `__global_gemini__` intentionally omits `expiresAt` / `expiresAtTimestamp` so global billing ceilings are never removed by TTL or cleanup sweeps.
+Note: `__global_gemini__` and `__global_feedback__` intentionally omit `expiresAt` / `expiresAtTimestamp` so global billing and feedback ceilings are never removed by TTL or cleanup sweeps.
 
 - **Backups (PITR)**: Enable **Firestore Point-in-Time Recovery (PITR)** (7-day retention) plus scheduled daily exports to a versioned Cloud Storage bucket (`gs://<project>-firestore-backups`) for `/users`, `/userCampaignProgress`, `/entitlements`, and `/leaderboard`.
 

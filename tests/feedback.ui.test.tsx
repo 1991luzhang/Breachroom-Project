@@ -187,4 +187,136 @@ describe('GlobalFooter & FeedbackModal UI', () => {
     );
     expect(decodeURIComponent(href)).toContain('Helps students archive completed lab writeups');
   });
+
+  it('disables direct submission, displays exact daily limit notice, and keeps completed form + mailto fallback intact when status reports daily limit reached', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes('/api/feedback/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            directDeliveryEnabled: true,
+            dailyLimitReached: true,
+            contactEmail: FEEDBACK_CONTACT_EMAIL,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <FeedbackModal
+        open={true}
+        kind="feature"
+        context={{
+          currentPage: 'Home',
+          mode: 'Home',
+          roomOrChallengeId: 'None',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const banner = await screen.findByTestId('feedback-daily-limit-banner');
+    expect(banner.textContent).toBe(
+      'Our daily feedback submission limit has been reached. Please try again tomorrow or contact us directly at breachroom2026@gmail.com.'
+    );
+    const contactLink = banner.querySelector('a');
+    expect(contactLink?.getAttribute('href')).toBe(`mailto:${FEEDBACK_CONTACT_EMAIL}`);
+
+    const submitBtn = screen.getByRole('button', { name: /Submit Feature Request/i }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+
+    fireEvent.change(screen.getByLabelText(/Feature title/i), {
+      target: { value: 'Keyboard shortcuts for packet timeline' },
+    });
+    fireEvent.change(screen.getByLabelText(/Feature description/i), {
+      target: { value: 'Use arrow keys to step across packet captures.' },
+    });
+    fireEvent.change(screen.getByLabelText(/Why the feature would be useful/i), {
+      target: { value: 'Makes log inspection much faster without mouse clicks.' },
+    });
+
+    const mailtoLink = screen.getByTestId('feedback-mailto-link');
+    const href = decodeURIComponent(mailtoLink.getAttribute('href') || '');
+    expect(href).toContain('Keyboard shortcuts for packet timeline');
+    expect(href).toContain('Makes log inspection much faster without mouse clicks.');
+  });
+
+  it('preserves the user completed feedback form and enables mailto fallback if daily limit is hit mid-submission', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/feedback/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            directDeliveryEnabled: true,
+            dailyLimitReached: false,
+            contactEmail: FEEDBACK_CONTACT_EMAIL,
+          }),
+        };
+      }
+      if (url.includes('/api/feedback') && init?.method === 'POST') {
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({
+            delivered: false,
+            dailyLimitReached: true,
+            fallbackMode: 'mailto',
+            error:
+              'Our daily feedback submission limit has been reached. Please try again tomorrow or contact us directly at breachroom2026@gmail.com.',
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <FeedbackModal
+        open={true}
+        kind="bug"
+        context={{
+          currentPage: 'Campaign Room 01 — The Poisoned Inbox',
+          mode: 'Campaign Mode',
+          roomOrChallengeId: 'room-01',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    const titleInput = screen.getByLabelText(/Bug title/i) as HTMLInputElement;
+    const descInput = screen.getByLabelText(/^Description/i) as HTMLTextAreaElement;
+    const stepsInput = screen.getByLabelText(/Steps to reproduce/i) as HTMLTextAreaElement;
+
+    fireEvent.change(titleInput, { target: { value: 'Preserved bug title text' } });
+    fireEvent.change(descInput, { target: { value: 'Completed description text that must not disappear.' } });
+    fireEvent.change(stepsInput, { target: { value: '1. Open Room 01\n2. Submit bug report' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Submit Bug Report/i }));
+
+    const banner = await screen.findByTestId('feedback-daily-limit-banner');
+    expect(banner.textContent).toBe(
+      'Our daily feedback submission limit has been reached. Please try again tomorrow or contact us directly at breachroom2026@gmail.com.'
+    );
+
+    // Completed form inputs remain intact and editable
+    expect(titleInput.value).toBe('Preserved bug title text');
+    expect(descInput.value).toBe('Completed description text that must not disappear.');
+    expect(stepsInput.value).toBe('1. Open Room 01\n2. Submit bug report');
+
+    // Direct submit button is now disabled while mailto fallback carries full completed report
+    expect((screen.getByRole('button', { name: /Submit Bug Report/i }) as HTMLButtonElement).disabled).toBe(
+      true
+    );
+    const mailtoHref = decodeURIComponent(
+      screen.getByTestId('feedback-mailto-link').getAttribute('href') || ''
+    );
+    expect(mailtoHref).toContain('Preserved bug title text');
+    expect(mailtoHref).toContain('Completed description text that must not disappear.');
+  });
 });

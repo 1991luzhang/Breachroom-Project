@@ -133,6 +133,7 @@ export interface ServerConfig {
   rateLimitLeaderboardPerMin: number;
   rateLimitTutorPerMin: number;
   rateLimitFeedbackPerMin: number;
+  feedbackGlobalDailyLimit: number;
   feedbackMinDwellMs: number;
   resendApiKey: string;
   sendgridApiKey: string;
@@ -411,6 +412,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     rateLimitLeaderboardPerMin: parsePositiveInt(process.env.RATE_LIMIT_LEADERBOARD_PER_MIN, 20, 1, 300),
     rateLimitTutorPerMin: parsePositiveInt(process.env.RATE_LIMIT_TUTOR_PER_MIN, 20, 1, 300),
     rateLimitFeedbackPerMin: parsePositiveInt(process.env.RATE_LIMIT_FEEDBACK_PER_MIN, 5, 1, 60),
+    feedbackGlobalDailyLimit: parsePositiveInt(process.env.FEEDBACK_GLOBAL_DAILY_LIMIT, 50, 0, 10_000),
     feedbackMinDwellMs: parsePositiveInt(process.env.FEEDBACK_MIN_DWELL_MS, 800, 0, 30_000),
     resendApiKey: process.env.RESEND_API_KEY?.trim() || '',
     sendgridApiKey: process.env.SENDGRID_API_KEY?.trim() || '',
