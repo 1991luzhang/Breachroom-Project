@@ -71,6 +71,10 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('affectedKeys().hasOnly(');
     expect(rulesContent).toContain('incoming().uid == existing().uid');
     expect(rulesContent).toContain('request.time');
+    expect(rulesContent).toContain('isValidDeletedChallenges');
+    expect(rulesContent).toContain("docId == 'deletedChallenges'");
+    expect(rulesContent).toContain("'sealedScenario'");
+    expect(rulesContent).toContain("'completionProof'");
   });
 
   it('defines leaderboard composite index and TTL field overrides in firestore.indexes.json', () => {

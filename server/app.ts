@@ -75,6 +75,14 @@ import {
   type SavedScenarioRecord,
   summarizeSavedChallengeEntry,
 } from './store';
+import {
+  InvalidSealedScenarioError,
+  sanitizeRehydrationSnapshot,
+  sealScenarioRecord,
+  signCompletionProof,
+  unsealScenarioRecord,
+  verifyCompletionProof,
+} from './sealedScenario';
 
 const VALID_DIFFICULTIES: readonly ChallengeDifficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 const DIFFICULTY_MAX_SCORE: Record<ChallengeDifficulty, number> = {
@@ -174,6 +182,7 @@ function buildPublicChallengePayload(
     saveError?: boolean;
     libraryCount?: number;
     libraryLimit?: number;
+    sealedScenario?: string | null;
   } = {}
 ) {
   const attemptsUsed = session.attemptsUsed ?? 0;
@@ -218,6 +227,7 @@ function buildPublicChallengePayload(
     ...(extra.saveError !== undefined ? { saveError: extra.saveError } : {}),
     ...(extra.libraryCount !== undefined ? { libraryCount: extra.libraryCount } : {}),
     ...(extra.libraryLimit !== undefined ? { libraryLimit: extra.libraryLimit } : {}),
+    ...(extra.sealedScenario ? { sealedScenario: extra.sealedScenario } : {}),
   };
 }
 
@@ -403,6 +413,9 @@ export async function createApp(deps: AppDependencies = {}) {
     next();
   });
 
+  const rehydrationJsonParser = express.json({ limit: '256kb' });
+  app.use('/api/dynamic-challenges/library', rehydrationJsonParser);
+  app.use('/api/tutor/chat', rehydrationJsonParser);
   app.use(express.json({ limit: config.maxJsonBodySize }));
 
   // Minimal public readiness check (no internal metrics or topology details)
@@ -1701,6 +1714,7 @@ export async function createApp(deps: AppDependencies = {}) {
         let saveError = false;
         let libraryCount: number | undefined;
         let libraryLimit: number | undefined;
+        let sealedScenarioToken: string | null = null;
 
         const saveLibraryTask = async () => {
           if (!actor.uid || !challengeId) return;
@@ -1763,6 +1777,17 @@ export async function createApp(deps: AppDependencies = {}) {
           };
 
           try {
+            sealedScenarioToken = sealScenarioRecord(savedScenario, config);
+          } catch (sealErr) {
+            logger.warn('dynamic_scenario_seal_failed', {
+              requestId: req.requestId,
+              uid: actor.uid,
+              challengeId,
+              reason: sealErr instanceof Error ? sealErr.message : 'Unknown error',
+            });
+          }
+
+          try {
             const saveResult = await store.saveGeneratedChallengeToLibrary({
               uid: actor.uid,
               scenario: savedScenario,
@@ -1818,6 +1843,7 @@ export async function createApp(deps: AppDependencies = {}) {
             saveError,
             libraryCount,
             libraryLimit,
+            sealedScenario: sealedScenarioToken,
           })
         );
       };
@@ -2240,6 +2266,107 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
+  const trySealScenario = (scenario: SavedScenarioRecord | undefined | null): string | null => {
+    if (!scenario) return null;
+    try {
+      return sealScenarioRecord(scenario, config);
+    } catch (sealErr) {
+      logger.warn('dynamic_scenario_seal_failed', {
+        challengeId: scenario.challengeId,
+        reason: sealErr instanceof Error ? sealErr.message : 'Unknown error',
+      });
+      return null;
+    }
+  };
+
+  const rehydrateFromRequestBody = async (params: {
+    uid: string;
+    challengeId: string;
+    body: Record<string, unknown>;
+    forceUnfinished?: boolean;
+  }) => {
+    const rawSealed =
+      typeof params.body.sealedScenario === 'string' ? params.body.sealedScenario.trim() : '';
+    if (!rawSealed) return null;
+    const unsealed = unsealScenarioRecord(rawSealed, params.uid, params.challengeId, config);
+    const proofValid =
+      !params.forceUnfinished &&
+      verifyCompletionProof(params.body.completionProof, params.uid, params.challengeId, config);
+    const sanitized = sanitizeRehydrationSnapshot({
+      rawSnapshot: params.body.clientSnapshot,
+      scenario: unsealed,
+      uid: params.uid,
+      defaultMaxAttempts: config.maxDynamicAttempts,
+      maxAnswerChars: config.maxAnswerChars,
+      verifiedCompletion: proofValid,
+    });
+    return store.upsertRehydratedSavedChallenge({
+      uid: params.uid,
+      scenario: unsealed,
+      entry: sanitized.entry,
+      attempts: sanitized.attempts,
+      maxSavedPerUser: config.maxSavedChallengesPerUser,
+    });
+  };
+
+  // Batch mint AEAD sealedScenario tokens (+ completionProof for finished challenges) for existing local challenges
+  app.post(
+    '/api/dynamic-challenges/library/seal-missing',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(
+        `library:${uid}`,
+        config.rateLimitLibraryPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
+        return;
+      }
+
+      const rawIds = Array.isArray((req.body as Record<string, unknown>)?.challengeIds)
+        ? ((req.body as Record<string, unknown>).challengeIds as unknown[])
+        : [];
+      const challengeIds = Array.from(
+        new Set(
+          rawIds
+            .map((id) => (typeof id === 'string' ? sanitizeText(id, 64) : ''))
+            .filter((id) => UUID_REGEX.test(id))
+        )
+      ).slice(0, 25);
+
+      const sealedById: Record<string, string> = {};
+      const completionProofsById: Record<string, string> = {};
+      await Promise.all(
+        challengeIds.map(async (id) => {
+          const lookup = await store.getSavedChallengeForOwner(uid, id);
+          if (lookup.status !== 'ok' || !lookup.scenario || !lookup.entry) return;
+          const sealed = trySealScenario(lookup.scenario);
+          if (sealed) {
+            sealedById[id] = sealed;
+          }
+          if (
+            lookup.entry.status === 'completed' ||
+            lookup.entry.solutionUnlocked ||
+            lookup.entry.solved ||
+            lookup.entry.gaveUp
+          ) {
+            try {
+              completionProofsById[id] = signCompletionProof(uid, id, config);
+            } catch {
+              // Ignore if signing fails in misconfigured dev env
+            }
+          }
+        })
+      );
+
+      res.json({ sealedById, completionProofsById });
+    })
+  );
+
   // Dynamic Challenge Library: Resume an unfinished investigation (0 Gemini calls)
   app.post(
     '/api/dynamic-challenges/library/:challengeId/resume',
@@ -2264,7 +2391,30 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      let lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      if (lookup.status === 'not_found') {
+        try {
+          const body = (req.body ?? {}) as Record<string, unknown>;
+          const rehydrated = await rehydrateFromRequestBody({
+            uid,
+            challengeId,
+            body,
+            forceUnfinished: false,
+          });
+          if (rehydrated) {
+            lookup = rehydrated;
+          }
+        } catch (err) {
+          if (err instanceof InvalidSealedScenarioError) {
+            res
+              .status(err.code === 'sealed_scenario_auth_failed' ? 403 : 400)
+              .json({ error: err.message, errorCode: err.code });
+            return;
+          }
+          throw err;
+        }
+      }
+
       if (lookup.status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
@@ -2380,7 +2530,10 @@ export async function createApp(deps: AppDependencies = {}) {
       }
 
       res.json({
-        challenge: buildPublicChallengePayload(activeSession, { savedToLibrary: true }),
+        challenge: buildPublicChallengePayload(activeSession, {
+          savedToLibrary: true,
+          sealedScenario: trySealScenario(scenario),
+        }),
         draftState: entry.draftState,
         latestEvaluation: entry.latestEvaluation
           ? { ...entry.latestEvaluation, sessionId: activeSession.sessionId }
@@ -2416,7 +2569,30 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      let lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      if (lookup.status === 'not_found') {
+        try {
+          const body = (req.body ?? {}) as Record<string, unknown>;
+          const rehydrated = await rehydrateFromRequestBody({
+            uid,
+            challengeId,
+            body,
+            forceUnfinished: false,
+          });
+          if (rehydrated) {
+            lookup = rehydrated;
+          }
+        } catch (err) {
+          if (err instanceof InvalidSealedScenarioError) {
+            res
+              .status(err.code === 'sealed_scenario_auth_failed' ? 403 : 400)
+              .json({ error: err.message, errorCode: err.code });
+            return;
+          }
+          throw err;
+        }
+      }
+
       if (lookup.status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
@@ -2505,7 +2681,10 @@ export async function createApp(deps: AppDependencies = {}) {
       await store.recordSavedChallengeReplayStart(uid, scenario.challengeId, replaySession.sessionId);
 
       res.json({
-        challenge: buildPublicChallengePayload(replaySession, { savedToLibrary: true }),
+        challenge: buildPublicChallengePayload(replaySession, {
+          savedToLibrary: true,
+          sealedScenario: trySealScenario(scenario),
+        }),
         entry: summarizeSavedChallengeEntry({
           ...entry,
           replayCount: (entry.replayCount ?? 0) + 1,
@@ -2515,99 +2694,156 @@ export async function createApp(deps: AppDependencies = {}) {
   );
 
   // Dynamic Challenge Library: Review a completed investigation (0 Gemini calls)
-  app.get(
-    '/api/dynamic-challenges/library/:challengeId/review',
-    requireAuth,
-    asyncHandler(async (req, res) => {
-      const uid = req.authUser!.uid;
-      const rl = await store.consumeRateLimit(
-        `library:${uid}`,
-        config.rateLimitLibraryPerMin,
-        60_000
-      );
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
-        return;
-      }
+  const handleReviewSavedChallenge = asyncHandler(async (req, res) => {
+    const uid = req.authUser!.uid;
+    const rl = await store.consumeRateLimit(
+      `library:${uid}`,
+      config.rateLimitLibraryPerMin,
+      60_000
+    );
+    if (!rl.allowed) {
+      metrics.rateLimitBlocked += 1;
+      res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+      res.status(429).json({ error: 'Too many library requests. Please wait a moment.' });
+      return;
+    }
 
-      const challengeId = sanitizeText(req.params.challengeId, 64);
-      if (!UUID_REGEX.test(challengeId)) {
-        res.status(400).json({ error: 'Invalid challenge ID format.' });
-        return;
-      }
+    const challengeId = sanitizeText(req.params.challengeId, 64);
+    if (!UUID_REGEX.test(challengeId)) {
+      res.status(400).json({ error: 'Invalid challenge ID format.' });
+      return;
+    }
 
-      const lookup = await store.getSavedChallengeForOwner(uid, challengeId);
-      if (lookup.status === 'not_found') {
-        res.status(404).json({ error: 'Saved challenge not found.' });
-        return;
-      }
-      if (lookup.status === 'forbidden' || !lookup.scenario || !lookup.entry) {
-        res.status(403).json({ error: 'You do not have access to this saved challenge.' });
-        return;
-      }
-
-      const { scenario, entry, attempts = [] } = lookup;
-      if (entry.status !== 'completed' && !entry.solutionUnlocked) {
-        res.status(409).json({
-          error:
-            'This investigation is still in progress. Resume it to continue or unlock the solution debrief first.',
-          code: 'not_completed',
+    let lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+    const reviewBody = (req.body ?? {}) as Record<string, unknown>;
+    const hasSealedInReview =
+      typeof reviewBody.sealedScenario === 'string' && reviewBody.sealedScenario.trim().length > 0;
+    if (
+      lookup.status === 'not_found' ||
+      (lookup.status === 'ok' &&
+        lookup.entry &&
+        lookup.entry.status !== 'completed' &&
+        !lookup.entry.solutionUnlocked &&
+        hasSealedInReview &&
+        verifyCompletionProof(reviewBody.completionProof, uid, challengeId, config))
+    ) {
+      try {
+        if (lookup.status === 'not_found' && hasSealedInReview) {
+          unsealScenarioRecord(
+            String(reviewBody.sealedScenario).trim(),
+            uid,
+            challengeId,
+            config
+          );
+          if (!verifyCompletionProof(reviewBody.completionProof, uid, challengeId, config)) {
+            res.status(409).json({
+              error:
+                'This investigation is still in progress. Resume it to continue or unlock the solution debrief first.',
+              code: 'not_completed',
+            });
+            return;
+          }
+        }
+        const rehydrated = await rehydrateFromRequestBody({
+          uid,
+          challengeId,
+          body: reviewBody,
+          forceUnfinished: false,
         });
-        return;
+        if (rehydrated) {
+          lookup = rehydrated;
+        }
+      } catch (err) {
+        if (err instanceof InvalidSealedScenarioError) {
+          res
+            .status(err.code === 'sealed_scenario_auth_failed' ? 403 : 400)
+            .json({ error: err.message, errorCode: err.code });
+          return;
+        }
+        throw err;
       }
+    }
 
-      const solutionBreakdown = entry.solutionUnlocked
-        ? buildSessionSolutionBreakdown(scenario)
-        : null;
+    if (lookup.status === 'not_found') {
+      res.status(404).json({ error: 'Saved challenge not found.' });
+      return;
+    }
+    if (lookup.status === 'forbidden' || !lookup.scenario || !lookup.entry) {
+      res.status(403).json({ error: 'You do not have access to this saved challenge.' });
+      return;
+    }
 
-      res.json({
-        challenge: {
-          sessionId: entry.activeSessionId ?? `review-${scenario.challengeId}`,
-          challengeId: scenario.challengeId,
-          incidentId: scenario.incidentId,
-          environment: scenario.environment,
-          severity: scenario.severity,
-          title: scenario.title,
-          domain: scenario.domain,
-          difficulty: scenario.difficulty,
-          briefing: scenario.briefing,
-          objective: scenario.objective,
-          evidence: scenario.evidence,
-          topology: scenario.topology ?? null,
-          recommendedReportSections: scenario.recommendedReportSections,
-          hintsTotal: 3,
-          hintsRevealed: entry.hintsRevealed,
-          revealedHints: scenario.hints.slice(0, entry.hintsRevealed),
-          hintPenaltyPerHint: HINT_PENALTY_POINTS,
-          expiresAt: entry.completedAt ?? scenario.generatedAt,
-          maxScore: scenario.maxScore,
-          attemptsUsed: entry.attemptsCount,
-          maxAttempts: entry.maxAttempts,
-          attemptsRemaining: Math.max(0, entry.maxAttempts - entry.attemptsCount),
-          servedFromFallbackPool: scenario.source === 'offline_practice',
-          isOfflinePractice: scenario.source === 'offline_practice',
-          isReplay: false,
-          unrankedPractice: false,
-          savedToLibrary: true,
-          generatedAt: scenario.generatedAt,
-          version: scenario.version,
-        },
-        entry: summarizeSavedChallengeEntry(entry),
-        draftState: entry.draftState,
-        latestEvaluation: entry.latestEvaluation
-          ? {
-              ...entry.latestEvaluation,
-              solutionBreakdown: entry.latestEvaluation.solutionBreakdown ?? solutionBreakdown,
-            }
-          : null,
-        lastSubmittedAnswer: entry.lastSubmittedAnswer,
-        attemptHistory: attempts,
-        solutionBreakdown,
+    const { scenario, entry, attempts = [] } = lookup;
+    if (entry.status !== 'completed' && !entry.solutionUnlocked) {
+      res.status(409).json({
+        error:
+          'This investigation is still in progress. Resume it to continue or unlock the solution debrief first.',
+        code: 'not_completed',
       });
-    })
-  );
+      return;
+    }
+
+    const solutionBreakdown = entry.solutionUnlocked
+      ? buildSessionSolutionBreakdown(scenario)
+      : null;
+    const sealedScenario = trySealScenario(scenario);
+    let completionProof: string | undefined;
+    try {
+      completionProof = signCompletionProof(uid, scenario.challengeId, config);
+    } catch {
+      completionProof = undefined;
+    }
+
+    res.json({
+      challenge: {
+        sessionId: entry.activeSessionId ?? `review-${scenario.challengeId}`,
+        challengeId: scenario.challengeId,
+        incidentId: scenario.incidentId,
+        environment: scenario.environment,
+        severity: scenario.severity,
+        title: scenario.title,
+        domain: scenario.domain,
+        difficulty: scenario.difficulty,
+        briefing: scenario.briefing,
+        objective: scenario.objective,
+        evidence: scenario.evidence,
+        topology: scenario.topology ?? null,
+        recommendedReportSections: scenario.recommendedReportSections,
+        hintsTotal: 3,
+        hintsRevealed: entry.hintsRevealed,
+        revealedHints: scenario.hints.slice(0, entry.hintsRevealed),
+        hintPenaltyPerHint: HINT_PENALTY_POINTS,
+        expiresAt: entry.completedAt ?? scenario.generatedAt,
+        maxScore: scenario.maxScore,
+        attemptsUsed: entry.attemptsCount,
+        maxAttempts: entry.maxAttempts,
+        attemptsRemaining: Math.max(0, entry.maxAttempts - entry.attemptsCount),
+        servedFromFallbackPool: scenario.source === 'offline_practice',
+        isOfflinePractice: scenario.source === 'offline_practice',
+        isReplay: false,
+        unrankedPractice: false,
+        savedToLibrary: true,
+        generatedAt: scenario.generatedAt,
+        version: scenario.version,
+        ...(sealedScenario ? { sealedScenario } : {}),
+      },
+      entry: summarizeSavedChallengeEntry(entry),
+      draftState: entry.draftState,
+      latestEvaluation: entry.latestEvaluation
+        ? {
+            ...entry.latestEvaluation,
+            solutionBreakdown: entry.latestEvaluation.solutionBreakdown ?? solutionBreakdown,
+          }
+        : null,
+      lastSubmittedAnswer: entry.lastSubmittedAnswer,
+      attemptHistory: attempts,
+      solutionBreakdown,
+      ...(completionProof ? { completionProof } : {}),
+    });
+  });
+
+  app.get('/api/dynamic-challenges/library/:challengeId/review', requireAuth, handleReviewSavedChallenge);
+  app.post('/api/dynamic-challenges/library/:challengeId/review', requireAuth, handleReviewSavedChallenge);
 
   // Dynamic Challenge Library: Save investigation draft (works even when Gemini quota is exhausted)
   app.put(
@@ -3069,7 +3305,15 @@ export async function createApp(deps: AppDependencies = {}) {
         res.status(409).json({ error: 'Submission grading lock expired before completion. Please retry.' });
         return;
       }
+      let completionProof: string | undefined;
       if (actor.uid && session.challengeId) {
+        if (!isReplay && isFinal) {
+          try {
+            completionProof = signCompletionProof(actor.uid, session.challengeId, config);
+          } catch {
+            completionProof = undefined;
+          }
+        }
         await store
           .recordSavedChallengeAttempt({
             uid: actor.uid,
@@ -3092,7 +3336,11 @@ export async function createApp(deps: AppDependencies = {}) {
           });
       }
       const dynamicStats = await store.getDynamicStats(actor.subjectKey);
-      res.json({ ...evaluation, dynamicStats });
+      res.json({
+        ...evaluation,
+        dynamicStats,
+        ...(completionProof ? { completionProof } : {}),
+      });
     } catch (err) {
       if (manualReservation) {
         metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
@@ -3210,30 +3458,44 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      if (actor.uid && result.evaluation && !result.evaluation.alreadySubmitted) {
+      let completionProof: string | undefined;
+      if (actor.uid && result.evaluation) {
         const session = await store
           .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
           .catch(() => null);
         if (session?.challengeId) {
           const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
-          await store
-            .recordSavedChallengeAttempt({
-              uid: actor.uid,
-              challengeId: session.challengeId,
-              sessionId,
-              runMode: isReplay ? 'replay' : 'primary',
-              attemptNumber: session.attemptsUsed ?? 0,
-              submittedAnswer: '',
-              evaluation: result.evaluation,
-              isFinal: true,
-              gaveUp: true,
-            })
-            .catch(() => {});
+          if (!isReplay && (result.evaluation.completed || result.evaluation.gaveUp)) {
+            try {
+              completionProof = signCompletionProof(actor.uid, session.challengeId, config);
+            } catch {
+              completionProof = undefined;
+            }
+          }
+          if (!result.evaluation.alreadySubmitted) {
+            await store
+              .recordSavedChallengeAttempt({
+                uid: actor.uid,
+                challengeId: session.challengeId,
+                sessionId,
+                runMode: isReplay ? 'replay' : 'primary',
+                attemptNumber: session.attemptsUsed ?? 0,
+                submittedAnswer: '',
+                evaluation: result.evaluation,
+                isFinal: true,
+                gaveUp: true,
+              })
+              .catch(() => {});
+          }
         }
       }
 
       const dynamicStats = await store.getDynamicStats(actor.subjectKey);
-      res.json({ ...result.evaluation, dynamicStats });
+      res.json({
+        ...result.evaluation,
+        dynamicStats,
+        ...(completionProof ? { completionProof } : {}),
+      });
     })
   );
 
@@ -3328,7 +3590,8 @@ export async function createApp(deps: AppDependencies = {}) {
       let postCompletionRecommendations: string[] | undefined;
 
       if (challengeType === 'dynamic') {
-        const sessionId = sanitizeText(body.sessionId, 64);
+        const rawSessionId = sanitizeText(body.sessionId, 80);
+        const sessionId = rawSessionId.startsWith('review-') ? '' : rawSessionId;
         const challengeId = sanitizeText(body.challengeId, 64);
         if (!sessionId && !challengeId) {
           res.status(400).json({ error: 'A valid sessionId or challengeId is required.' });
@@ -3352,6 +3615,35 @@ export async function createApp(deps: AppDependencies = {}) {
         const resolvedChallengeId = session?.challengeId ?? (challengeId || undefined);
         if (actor.uid && resolvedChallengeId) {
           savedOwnerLookup = await store.getSavedChallengeForOwner(actor.uid, resolvedChallengeId);
+        }
+
+        if (
+          !session &&
+          actor.uid &&
+          resolvedChallengeId &&
+          (!savedOwnerLookup || savedOwnerLookup.status === 'not_found') &&
+          typeof body.sealedScenario === 'string' &&
+          body.sealedScenario.trim().length > 0
+        ) {
+          try {
+            const rehydrated = await rehydrateFromRequestBody({
+              uid: actor.uid,
+              challengeId: resolvedChallengeId,
+              body,
+              forceUnfinished: false,
+            });
+            if (rehydrated) {
+              savedOwnerLookup = rehydrated;
+            }
+          } catch (err) {
+            if (err instanceof InvalidSealedScenarioError) {
+              res
+                .status(err.code === 'sealed_scenario_auth_failed' ? 403 : 400)
+                .json({ error: err.message, errorCode: err.code });
+              return;
+            }
+            throw err;
+          }
         }
 
         if (!session && savedOwnerLookup?.status === 'forbidden') {

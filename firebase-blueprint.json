@@ -460,6 +460,8 @@
         "latestEvaluation": { "type": "object" },
         "solutionBreakdown": { "type": "object" },
         "attemptHistory": { "type": "array" },
+        "sealedScenario": { "type": "string", "maxLength": 65536 },
+        "completionProof": { "type": "string", "maxLength": 160 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -493,6 +495,26 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "DeletedChallengesTombstone": {
+      "title": "DeletedChallengesTombstone",
+      "description": "Owner-only ledger of deleted Dynamic Challenge IDs under users/{userId}/private/deletedChallenges preventing stale servers from resurrecting deleted challenges.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedIds": {
+          "type": "array",
+          "description": "Bounded list of deleted challenge UUIDs (max 250)."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "deletedIds", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -502,7 +524,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Isolated PII profile record accessible strictly by owner."
+      "description": "Isolated owner-only private documents ('info' for PII metadata and 'deletedChallenges' for deletion tombstones)."
     },
     "/users/{userId}/progress/{progressId}": {
       "schema": { "$ref": "#/entities/CampaignProgressSummary" },

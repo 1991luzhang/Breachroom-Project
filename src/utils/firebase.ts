@@ -76,6 +76,30 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function getFirebaseRuntimeIdentity(): {
+  projectId: string;
+  firestoreDatabaseId: string;
+  authDomain: string;
+} {
+  return {
+    projectId: firebaseConfig.projectId,
+    firestoreDatabaseId: firebaseConfig.firestoreDatabaseId || '(default)',
+    authDomain: firebaseConfig.authDomain,
+  };
+}
+
+export function isFirestorePermissionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = 'code' in error ? String((error as { code?: unknown }).code) : '';
+  const message =
+    error instanceof Error
+      ? error.message
+      : 'message' in error
+      ? String((error as { message?: unknown }).message)
+      : '';
+  return code === 'permission-denied' || /missing or insufficient permissions/i.test(message);
+}
+
 export function isFirestoreOfflineError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
   const code = 'code' in error ? String((error as { code?: unknown }).code) : '';

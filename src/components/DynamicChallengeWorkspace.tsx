@@ -7,6 +7,8 @@ import {
   BookOpen,
   CheckCircle2,
   ChevronDown,
+  Cloud,
+  CloudOff,
   Compass,
   FileText,
   FolderArchive,
@@ -43,6 +45,8 @@ import {
 } from '../data/dynamicDomains';
 import type {
   AccountEntitlement,
+  ClientRehydrationSnapshot,
+  CloudSyncStatus,
   Difficulty,
   DynamicChallengeEvaluation,
   DynamicChallengeStats,
@@ -50,9 +54,13 @@ import type {
   EvaluationResultStatus,
   GenerationProgressEvent,
   PoolAvailabilityResponse,
+  ReplayChallengeResponse,
+  ResumeChallengeResponse,
+  ReviewChallengeResponse,
   RubricCategoryAssessment,
   SavedChallengeLibraryQuery,
   SavedChallengeLibraryResponse,
+  SavedChallengeSummary,
   StructuredReportDraft,
   TutorCitationTarget,
   TutorSelectedEvidence,
@@ -65,6 +73,7 @@ import {
   fetchAccountEntitlements,
   fetchChallengeLibrary,
   fetchDynamicStats,
+  fetchMissingScenarioSeals,
   fetchPoolAvailability,
   GenerateChallengeError,
   generateDynamicChallengeStream,
@@ -79,13 +88,16 @@ import {
   submitDynamicChallengeAnswer,
   toggleSavedChallengeFavorite,
 } from '../utils/dynamicChallenges';
+import { getFirebaseRuntimeIdentity } from '../utils/firebase';
 import {
+  backfillSavedChallengeSealsInFirestore,
   deleteSavedChallengeFromFirestore,
   deleteTutorThreadFromFirestore,
+  extractSavedChallengeHydration,
   filterAndPaginateSavedSummaries,
-  getSavedChallengeResumeFromFirestore,
-  getSavedChallengeReviewFromFirestore,
-  loadSavedChallengesFromFirestore,
+  getSavedChallengeHydrationFromFirestore,
+  loadAllSavedChallengesWithTombstonesFromFirestore,
+  recordSavedChallengeReplayInFirestore,
   saveChallengeToFirestore,
   toggleSavedChallengeFavoriteInFirestore,
   updateSavedChallengeDraftInFirestore,
@@ -296,12 +308,32 @@ export function DynamicChallengeWorkspace({
   const [activeSection, setActiveSection] = useState<DynamicSectionTab>('generate');
   const [libraryQuery, setLibraryQuery] = useState<SavedChallengeLibraryQuery>(INITIAL_LIBRARY_QUERY);
   const [libraryData, setLibraryData] = useState<SavedChallengeLibraryResponse | null>(null);
+  const [rawLibrarySummaries, setRawLibrarySummaries] = useState<SavedChallengeSummary[] | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
   const [busyChallengeId, setBusyChallengeId] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<'resume' | 'replay' | 'review' | 'delete' | null>(null);
   const [draftSyncState, setDraftSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [guestSavedFlag, setGuestSavedFlag] = useState<'saved' | 'full' | null>(null);
+
+  const firebaseIdentity = useMemo(() => getFirebaseRuntimeIdentity(), []);
+  const libraryQueryRef = useRef<SavedChallengeLibraryQuery>(libraryQuery);
+  libraryQueryRef.current = libraryQuery;
+  const deletedIdsRef = useRef<Set<string>>(new Set());
+  const hydrationCacheRef = useRef<
+    Map<
+      string,
+      {
+        reviewResponse: ReviewChallengeResponse;
+        sealedScenario: string | null;
+        completionProof: string | null;
+        clientSnapshot: ClientRehydrationSnapshot;
+      }
+    >
+  >(new Map());
+  const pendingRetryOpsRef = useRef<Array<() => Promise<void>>>([]);
 
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>(() => {
     const matched = getCategoryForDomain(effectiveSelectedDomain);
@@ -498,8 +530,14 @@ export function DynamicChallengeWorkspace({
     setSubmitting(false);
     setRevealingHint(false);
     setLibraryData(null);
+    setRawLibrarySummaries(null);
     setLibraryError(null);
     setLibraryLoading(false);
+    setCloudSyncStatus('idle');
+    setCloudSyncError(null);
+    deletedIdsRef.current.clear();
+    hydrationCacheRef.current.clear();
+    pendingRetryOpsRef.current = [];
     setEntitlement(null);
     setPoolAvailability(null);
     setDraftSyncState('idle');
@@ -519,6 +557,58 @@ export function DynamicChallengeWorkspace({
       setUncontrolledDraft(INITIAL_DYNAMIC_DRAFT);
     }
   }, [uidScope, onDraftChange, onStatsChange]);
+
+  const recordCloudSyncFailure = useCallback(
+    (err: unknown, retryOp?: () => Promise<void>, expectedEpoch?: number, expectedScope?: string | null) => {
+      if (
+        expectedEpoch !== undefined &&
+        (authEpochRef.current !== expectedEpoch || uidScopeRef.current !== expectedScope)
+      ) {
+        return;
+      }
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Cloud synchronization failed. Your local work is preserved—click Retry Sync to try again.';
+      setCloudSyncStatus('error');
+      setCloudSyncError(message);
+      if (retryOp) {
+        if (pendingRetryOpsRef.current.length >= 20) {
+          pendingRetryOpsRef.current.shift();
+        }
+        pendingRetryOpsRef.current.push(retryOp);
+      }
+    },
+    []
+  );
+
+  const runTrackedFirestoreWrite = useCallback(
+    async (
+      op: () => Promise<void>,
+      expectedEpoch: number,
+      expectedScope: string | null
+    ): Promise<boolean> => {
+      if (!expectedScope || authEpochRef.current !== expectedEpoch || uidScopeRef.current !== expectedScope) {
+        return false;
+      }
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+      try {
+        await op();
+        if (authEpochRef.current === expectedEpoch && uidScopeRef.current === expectedScope) {
+          if (pendingRetryOpsRef.current.length === 0) {
+            setCloudSyncStatus('synced');
+            setCloudSyncError(null);
+          }
+        }
+        return true;
+      } catch (err) {
+        recordCloudSyncFailure(err, op, expectedEpoch, expectedScope);
+        return false;
+      }
+    },
+    [recordCloudSyncFailure]
+  );
 
   // Refresh validated pool availability when selection changes on setup view
   useEffect(() => {
@@ -571,13 +661,16 @@ export function DynamicChallengeWorkspace({
       const epoch = authEpochRef.current;
       const scopeAtStart = uidScopeRef.current;
 
-      const effectiveQuery = queryOverride ?? libraryQuery;
+      const effectiveQuery = queryOverride ?? libraryQueryRef.current;
       setLibraryError(null);
       if (!scopeAtStart) {
+        setCloudSyncStatus('idle');
+        setCloudSyncError(null);
         setLibraryData(queryGuestChallengeLibrary(effectiveQuery));
         return;
       }
       setLibraryLoading(true);
+      setCloudSyncStatus('syncing');
       try {
         const token = await getFreshToken();
         if (
@@ -588,13 +681,14 @@ export function DynamicChallengeWorkspace({
           return;
         }
         if (!token) {
-          // Signed-in users must never fall back to shared guest library data
           setLibraryData(null);
+          setCloudSyncStatus('idle');
           return;
         }
+
         const [backendResult, firestoreResult] = await Promise.allSettled([
-          fetchChallengeLibrary(effectiveQuery, token, controller.signal),
-          user ? loadSavedChallengesFromFirestore(user, effectiveQuery) : Promise.resolve(null),
+          fetchChallengeLibrary({ ...INITIAL_LIBRARY_QUERY, pageSize: 100 }, token, controller.signal),
+          user ? loadAllSavedChallengesWithTombstonesFromFirestore(user) : Promise.resolve(null),
         ]);
         if (
           controller.signal.aborted ||
@@ -603,57 +697,228 @@ export function DynamicChallengeWorkspace({
         ) {
           return;
         }
-        const backendData = backendResult.status === 'fulfilled' ? backendResult.value : null;
-        const firestoreData = firestoreResult.status === 'fulfilled' ? firestoreResult.value : null;
 
-        if (backendData && firestoreData && firestoreData.items.length > 0) {
-          const mergedById = new Map(firestoreData.items.map((item) => [item.challengeId, item]));
-          for (const item of backendData.items) {
-            const existing = mergedById.get(item.challengeId);
-            if (!existing) {
-              mergedById.set(item.challengeId, item);
-            } else {
-              // Prefer completed state or fresher lastPlayedAt
-              const preferExisting =
-                existing.status === 'completed' && item.status !== 'completed';
-              mergedById.set(item.challengeId, preferExisting ? existing : item);
+        const backendData = backendResult.status === 'fulfilled' ? backendResult.value : null;
+        const firestoreLoaded =
+          firestoreResult.status === 'fulfilled' ? firestoreResult.value : null;
+        const firestoreErr =
+          firestoreResult.status === 'rejected' ? firestoreResult.reason : null;
+
+        if (firestoreErr) {
+          recordCloudSyncFailure(
+            firestoreErr,
+            async () => {
+              await refreshLibrary();
+            },
+            epoch,
+            scopeAtStart
+          );
+        }
+
+        // Case 1: Active Firestore connection returned authoritative state
+        if (firestoreLoaded) {
+          const deletedSet = new Set(firestoreLoaded.deletedIds);
+          deletedIdsRef.current = deletedSet;
+
+          hydrationCacheRef.current.clear();
+          for (const [docId, rawDoc] of Object.entries(firestoreLoaded.rawDocsById)) {
+            hydrationCacheRef.current.set(docId, extractSavedChallengeHydration(rawDoc, docId));
+          }
+
+          const byId = new Map<string, SavedChallengeSummary>(
+            firestoreLoaded.summaries.map((s) => [s.challengeId, s])
+          );
+
+          const reconcileToFirestoreIds: Array<{ id: string; isCompleted: boolean }> = [];
+          const staleDeleteIds: string[] = [];
+
+          if (backendData) {
+            for (const item of backendData.items) {
+              if (deletedSet.has(item.challengeId)) {
+                staleDeleteIds.push(item.challengeId);
+                continue;
+              }
+              const existing = byId.get(item.challengeId);
+              if (!existing) {
+                byId.set(item.challengeId, item);
+                reconcileToFirestoreIds.push({
+                  id: item.challengeId,
+                  isCompleted: item.status === 'completed',
+                });
+              } else {
+                const backendFresher =
+                  (item.status === 'completed' && existing.status !== 'completed') ||
+                  item.bestScore > existing.bestScore ||
+                  item.attemptsCount > existing.attemptsCount;
+                if (backendFresher) {
+                  byId.set(item.challengeId, {
+                    ...item,
+                    favorite: existing.favorite || item.favorite,
+                    replayCount: Math.max(existing.replayCount, item.replayCount),
+                  });
+                  reconcileToFirestoreIds.push({
+                    id: item.challengeId,
+                    isCompleted: item.status === 'completed',
+                  });
+                }
+              }
             }
           }
-          const mergedAll = Array.from(mergedById.values());
-          const hasExtraFirestoreItems = mergedAll.length > backendData.items.length;
-          if (hasExtraFirestoreItems) {
-            const repaginated = filterAndPaginateSavedSummaries(mergedAll, {
-              ...effectiveQuery,
-              page: 1,
-            });
-            setLibraryData({
-              ...repaginated,
-              page: backendData.page,
-              totalFiltered: Math.max(backendData.totalFiltered, mergedAll.length),
-              summary: {
-                ...repaginated.summary,
-                total: Math.max(backendData.summary.total, firestoreData.summary.total, mergedAll.length),
-                unfinished: Math.max(backendData.summary.unfinished, firestoreData.summary.unfinished),
-                completed: Math.max(backendData.summary.completed, firestoreData.summary.completed),
-                favorites: Math.max(backendData.summary.favorites, firestoreData.summary.favorites),
-              },
-            });
-          } else {
-            setLibraryData(backendData);
+
+          const mergedList = Array.from(byId.values());
+          setRawLibrarySummaries(mergedList);
+          setLibraryData(filterAndPaginateSavedSummaries(mergedList, effectiveQuery));
+
+          // Enforce deletion tombstones on stale backend containers quietly
+          for (const staleId of staleDeleteIds) {
+            void deleteSavedChallengeFromServer(staleId, token).catch(() => {});
           }
-        } else if (backendData) {
-          setLibraryData(backendData);
-        } else if (firestoreData) {
-          setLibraryData(firestoreData);
-        } else {
-          const err =
-            backendResult.status === 'rejected'
-              ? backendResult.reason
-              : firestoreResult.status === 'rejected'
-              ? firestoreResult.reason
-              : new Error('Unable to load your saved challenges.');
-          throw err;
+
+          let syncHadPartialError = false;
+
+          // Backfill missing sealedScenario / completionProof on Firestore docs that exist in current container
+          if (user && backendData) {
+            const backendIdSet = new Set(backendData.items.map((i) => i.challengeId));
+            const missingSealIds = mergedList
+              .filter(
+                (item) =>
+                  backendIdSet.has(item.challengeId) &&
+                  !deletedSet.has(item.challengeId) &&
+                  (!firestoreLoaded.hasSealedById[item.challengeId] ||
+                    (item.status === 'completed' && !firestoreLoaded.hasCompletionProofById[item.challengeId]))
+              )
+              .map((item) => item.challengeId)
+              .slice(0, 25);
+
+            if (missingSealIds.length > 0) {
+              try {
+                const sealed = await fetchMissingScenarioSeals(missingSealIds, token);
+                if (authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtStart) return;
+                const backfillEntries = missingSealIds
+                  .map((id) => ({
+                    challengeId: id,
+                    sealedScenario: sealed.sealedById[id] ?? null,
+                    completionProof: sealed.completionProofsById[id] ?? null,
+                  }))
+                  .filter((e) => e.sealedScenario || e.completionProof);
+
+                if (backfillEntries.length > 0) {
+                  await backfillSavedChallengeSealsInFirestore(user, backfillEntries);
+                  for (const entry of backfillEntries) {
+                    const cached = hydrationCacheRef.current.get(entry.challengeId);
+                    if (cached) {
+                      hydrationCacheRef.current.set(entry.challengeId, {
+                        ...cached,
+                        sealedScenario: entry.sealedScenario ?? cached.sealedScenario,
+                        completionProof: entry.completionProof ?? cached.completionProof,
+                        reviewResponse: {
+                          ...cached.reviewResponse,
+                          challenge: {
+                            ...cached.reviewResponse.challenge,
+                            sealedScenario:
+                              entry.sealedScenario ?? cached.reviewResponse.challenge.sealedScenario,
+                          },
+                          ...(entry.completionProof
+                            ? { completionProof: entry.completionProof }
+                            : {}),
+                        },
+                      });
+                    }
+                  }
+                }
+              } catch (backfillErr) {
+                syncHadPartialError = true;
+                recordCloudSyncFailure(
+                  backfillErr,
+                  async () => {
+                    await refreshLibrary();
+                  },
+                  epoch,
+                  scopeAtStart
+                );
+              }
+            }
+          }
+
+          // Reconcile server-only or newer backend items into Cloud Firestore cleanly without duplicates
+          if (user && reconcileToFirestoreIds.length > 0) {
+            for (const target of reconcileToFirestoreIds.slice(0, 15)) {
+              if (
+                controller.signal.aborted ||
+                authEpochRef.current !== epoch ||
+                uidScopeRef.current !== scopeAtStart
+              ) {
+                return;
+              }
+              try {
+                if (target.isCompleted) {
+                  const rev = await reviewSavedChallenge(target.id, token);
+                  await saveChallengeToFirestore(user, {
+                    challenge: rev.challenge,
+                    summary: rev.entry,
+                    draftState: rev.draftState,
+                    latestEvaluation: rev.latestEvaluation,
+                    lastSubmittedAnswer: rev.lastSubmittedAnswer,
+                    solutionBreakdown: rev.solutionBreakdown,
+                    attemptHistory: rev.attemptHistory,
+                    completionProof: rev.completionProof ?? null,
+                  });
+                } else {
+                  const res = await resumeSavedChallenge(target.id, token);
+                  await saveChallengeToFirestore(user, {
+                    challenge: res.challenge,
+                    summary: res.entry,
+                    draftState: res.draftState,
+                    latestEvaluation: res.latestEvaluation,
+                    lastSubmittedAnswer: res.lastSubmittedAnswer,
+                    attemptHistory: res.attemptHistory,
+                  });
+                }
+              } catch (recErr) {
+                syncHadPartialError = true;
+                recordCloudSyncFailure(
+                  recErr,
+                  async () => {
+                    await refreshLibrary();
+                  },
+                  epoch,
+                  scopeAtStart
+                );
+              }
+            }
+          }
+
+          if (
+            !syncHadPartialError &&
+            authEpochRef.current === epoch &&
+            uidScopeRef.current === scopeAtStart &&
+            pendingRetryOpsRef.current.length === 0
+          ) {
+            setCloudSyncStatus('synced');
+            setCloudSyncError(null);
+          }
+          return;
         }
+
+        // Case 2: Backend data available while Firestore client is absent (unit test mocks) OR Firestore errored
+        if (backendData) {
+          const filteredItems = backendData.items.filter(
+            (item) => !deletedIdsRef.current.has(item.challengeId)
+          );
+          setRawLibrarySummaries(filteredItems);
+          setLibraryData(filterAndPaginateSavedSummaries(filteredItems, effectiveQuery));
+          if (!firestoreErr && pendingRetryOpsRef.current.length === 0) {
+            setCloudSyncStatus(user?.emailVerified ? 'idle' : 'idle');
+          }
+          return;
+        }
+
+        throw (
+          firestoreErr ??
+          (backendResult.status === 'rejected'
+            ? backendResult.reason
+            : new Error('Unable to load your saved challenges.'))
+        );
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -662,9 +927,11 @@ export function DynamicChallengeWorkspace({
         ) {
           return;
         }
-        setLibraryError(
-          err instanceof Error ? err.message : 'Unable to load your saved challenges.'
-        );
+        const msg =
+          err instanceof Error ? err.message : 'Unable to load your saved challenges.';
+        setLibraryError(msg);
+        setCloudSyncStatus('error');
+        setCloudSyncError(msg);
       } finally {
         if (
           !controller.signal.aborted &&
@@ -675,8 +942,29 @@ export function DynamicChallengeWorkspace({
         }
       }
     },
-    [authReady, getFreshToken, libraryQuery, user]
+    [authReady, getFreshToken, user, recordCloudSyncFailure]
   );
+
+  const handleRetryCloudSync = useCallback(async () => {
+    const epoch = authEpochRef.current;
+    const scopeAtStart = uidScopeRef.current;
+    if (!scopeAtStart || !user) return;
+    const queued = pendingRetryOpsRef.current.splice(0, pendingRetryOpsRef.current.length);
+    setCloudSyncStatus('syncing');
+    setCloudSyncError(null);
+    let failed = false;
+    for (const op of queued) {
+      try {
+        await op();
+      } catch (err) {
+        failed = true;
+        recordCloudSyncFailure(err, op, epoch, scopeAtStart);
+      }
+    }
+    if (!failed) {
+      await refreshLibrary();
+    }
+  }, [user, refreshLibrary, recordCloudSyncFailure]);
 
   const refreshDynamicMetadata = useCallback(async () => {
     if (!authReady) return;
@@ -728,13 +1016,25 @@ export function DynamicChallengeWorkspace({
     void refreshDynamicMetadata();
   }, [refreshDynamicMetadata, uidScope]);
 
+  // Initial / account-change authoritative library sync (never re-fetches per search/filter keystroke)
   useEffect(() => {
-    void refreshLibrary(libraryQuery);
-  }, [refreshLibrary, libraryQuery, uidScope]);
+    void refreshLibrary();
+  }, [refreshLibrary, uidScope]);
+
+  // Zero-read local filtering, sorting, and pagination
+  useEffect(() => {
+    if (!uidScope) {
+      setLibraryData(queryGuestChallengeLibrary(libraryQuery));
+      return;
+    }
+    if (rawLibrarySummaries !== null) {
+      setLibraryData(filterAndPaginateSavedSummaries(rawLibrarySummaries, libraryQuery));
+    }
+  }, [uidScope, libraryQuery, rawLibrarySummaries]);
 
   // Debounced auto-save for investigation drafts (works even when Gemini quota is exhausted)
   const draftSignature = useMemo(() => {
-    if (!challenge || isReviewMode || challenge.isReplay) return null;
+    if (!challenge || isReviewMode || challenge.isReplay || isCompleted) return null;
     return JSON.stringify({
       answer,
       answerFormat,
@@ -747,6 +1047,7 @@ export function DynamicChallengeWorkspace({
     challenge?.sessionId,
     challenge?.isReplay,
     isReviewMode,
+    isCompleted,
     answer,
     answerFormat,
     structuredReport,
@@ -756,7 +1057,9 @@ export function DynamicChallengeWorkspace({
   ]);
 
   useEffect(() => {
-    if (!authReady || !challenge || !draftSignature || isReviewMode || challenge.isReplay) return;
+    if (!authReady || !challenge || !draftSignature || isReviewMode || challenge.isReplay || isCompleted) {
+      return;
+    }
     const scopeAtEffect = uidScope;
     const epochAtEffect = authEpochRef.current;
     const timer = window.setTimeout(() => {
@@ -773,28 +1076,29 @@ export function DynamicChallengeWorkspace({
         setDraftSyncState('saving');
         const opUser = user;
         const targetChallengeId = challenge.challengeId;
-        void getFreshToken()
-          .then((token) =>
-            token && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect
-              ? saveChallengeDraftToServer(targetChallengeId, payload, token)
-              : null
-          )
-          .then((res) => {
-            if (opUser && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
-              void updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload).catch(() => {});
+        void (async () => {
+          let firestoreOk = false;
+          if (opUser && opUser.emailVerified) {
+            firestoreOk = await runTrackedFirestoreWrite(
+              () => updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload),
+              epochAtEffect,
+              scopeAtEffect
+            );
+          }
+          let serverOk = false;
+          try {
+            const token = await getFreshToken();
+            if (token && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
+              await saveChallengeDraftToServer(targetChallengeId, payload, token);
+              serverOk = true;
             }
-            if (res && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
-              setDraftSyncState('saved');
-            }
-          })
-          .catch(() => {
-            if (opUser && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
-              void updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload).catch(() => {});
-            }
-            if (authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
-              setDraftSyncState('idle');
-            }
-          });
+          } catch {
+            // Backend draft cache may be absent on another environment; Firestore is authoritative
+          }
+          if (authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
+            setDraftSyncState(firestoreOk || serverOk ? 'saved' : 'idle');
+          }
+        })();
       } else if (!scopeAtEffect) {
         const localId = challenge.challengeId || challenge.sessionId;
         updateGuestChallengeDraft(localId, payload);
@@ -807,9 +1111,11 @@ export function DynamicChallengeWorkspace({
     draftSignature,
     challenge,
     isReviewMode,
+    isCompleted,
     uidScope,
     user,
     getFreshToken,
+    runTrackedFirestoreWrite,
     answer,
     answerFormat,
     structuredReport,
@@ -973,8 +1279,48 @@ export function DynamicChallengeWorkspace({
         setGuestSavedFlag(guestSave.saved ? 'saved' : guestSave.libraryFull ? 'full' : null);
       } else {
         setGuestSavedFlag(null);
-        if (user && next.challengeId) {
-          void saveChallengeToFirestore(user, { challenge: next }).catch(() => {});
+        if (user && user.emailVerified && next.challengeId) {
+          void runTrackedFirestoreWrite(
+            () =>
+              saveChallengeToFirestore(user, {
+                challenge: next,
+                isNewCreation: true,
+              }),
+            epochAtStart,
+            scopeAtStart
+          );
+          const createdId = next.challengeId;
+          const nowIso = next.generatedAt || new Date().toISOString();
+          const newSummary: SavedChallengeSummary = {
+            challengeId: createdId,
+            incidentId: next.incidentId || `INC-${createdId.slice(0, 6).toUpperCase()}`,
+            title: next.title,
+            domain: next.domain,
+            difficulty: next.difficulty,
+            severity: next.severity ?? 'High',
+            environment: next.environment ?? 'Enterprise Production Network',
+            maxScore: next.maxScore ?? 1000,
+            source: next.isOfflinePractice || next.servedFromFallbackPool ? 'offline_practice' : 'live_generated',
+            version: next.version ?? 1,
+            generatedAt: nowIso,
+            status: 'unfinished',
+            solved: false,
+            gaveUp: false,
+            solutionUnlocked: false,
+            bestScore: 0,
+            bestScorePercent: 0,
+            attemptsCount: 0,
+            maxAttempts: next.maxAttempts ?? 3,
+            replayCount: 0,
+            hintsRevealed: 0,
+            favorite: false,
+            lastPlayedAt: nowIso,
+            completedAt: null,
+            hasDraft: false,
+          };
+          setRawLibrarySummaries((prev) =>
+            prev ? [newSummary, ...prev.filter((s) => s.challengeId !== createdId)] : [newSummary]
+          );
         }
       }
       setActiveSection('generate');
@@ -1001,7 +1347,9 @@ export function DynamicChallengeWorkspace({
       setTutorSelectedEvidence(null);
       setEvidenceFocusTarget(null);
       void refreshDynamicMetadata();
-      void refreshLibrary();
+      if (!user || !user.emailVerified) {
+        void refreshLibrary();
+      }
     } catch (err) {
       if (
         controller.signal.aborted ||
@@ -1029,13 +1377,117 @@ export function DynamicChallengeWorkspace({
     }
   };
 
+  const getLiveRehydrationPayload = useCallback(
+    async (
+      targetChallengeId: string
+    ): Promise<{
+      sealedScenario: string;
+      completionProof: string | null;
+      clientSnapshot: ClientRehydrationSnapshot;
+    } | null> => {
+      const cached = hydrationCacheRef.current.get(targetChallengeId);
+      const fromFs =
+        cached ??
+        (user && user.emailVerified
+          ? await getSavedChallengeHydrationFromFirestore(user, targetChallengeId).catch(() => null)
+          : null);
+      if (fromFs && !cached) {
+        hydrationCacheRef.current.set(targetChallengeId, fromFs);
+      }
+      const sealed =
+        (challenge?.challengeId === targetChallengeId ? challenge.sealedScenario : null) ??
+        fromFs?.sealedScenario ??
+        null;
+      if (!sealed) return null;
+
+      const baseSnap: ClientRehydrationSnapshot = fromFs?.clientSnapshot ?? {
+        status: isCompleted ? 'completed' : 'unfinished',
+        solved: Boolean(evaluation?.correct),
+        gaveUp: Boolean(evaluation?.gaveUp),
+        solutionUnlocked: Boolean(evaluation?.solutionBreakdown),
+        bestScore: evaluation?.score ?? 0,
+        bestScorePercent: evaluation?.scorePercent ?? 0,
+        attemptsCount: evaluation?.attemptsUsed ?? challenge?.attemptsUsed ?? 0,
+        maxAttempts: evaluation?.maxAttempts ?? challenge?.maxAttempts ?? 3,
+        replayCount: activeDraft.reviewEntry?.replayCount ?? 0,
+        hintsRevealed: challenge?.hintsRevealed ?? 0,
+        favorite: Boolean(activeDraft.reviewEntry?.favorite),
+        lastPlayedAt: new Date().toISOString(),
+        completedAt: isCompleted ? new Date().toISOString() : null,
+        draftState: null,
+        latestEvaluation: evaluation,
+        lastSubmittedAnswer: null,
+        attemptHistory,
+      };
+
+      const mergedSnapshot: ClientRehydrationSnapshot =
+        challenge?.challengeId === targetChallengeId
+          ? {
+              ...baseSnap,
+              hintsRevealed: Math.max(baseSnap.hintsRevealed, challenge.hintsRevealed ?? 0),
+              attemptsCount: Math.max(
+                baseSnap.attemptsCount,
+                evaluation?.attemptsUsed ?? challenge.attemptsUsed ?? 0
+              ),
+              draftState: {
+                answer,
+                answerFormat,
+                structuredReport,
+                notes,
+                bookmarkedEvidenceIds,
+                markedLines,
+              },
+              latestEvaluation: evaluation ?? baseSnap.latestEvaluation,
+            }
+          : baseSnap;
+
+      const proof =
+        (challenge?.challengeId === targetChallengeId ? evaluation?.completionProof : null) ??
+        fromFs?.completionProof ??
+        null;
+
+      return {
+        sealedScenario: sealed,
+        completionProof: proof,
+        clientSnapshot: mergedSnapshot,
+      };
+    },
+    [
+      user,
+      challenge,
+      isCompleted,
+      evaluation,
+      activeDraft.reviewEntry,
+      attemptHistory,
+      answer,
+      answerFormat,
+      structuredReport,
+      notes,
+      bookmarkedEvidenceIds,
+      markedLines,
+    ]
+  );
+
   const recoverExpiredDynamicSession = async (token: string | null): Promise<string | null> => {
     if (!challenge || !user || !token || !challenge.challengeId || !challenge.savedToLibrary) {
       return null;
     }
-    const data = challenge.isReplay
-      ? await replaySavedChallenge(challenge.challengeId, token)
-      : await resumeSavedChallenge(challenge.challengeId, token);
+    let data;
+    try {
+      data = challenge.isReplay
+        ? await replaySavedChallenge(challenge.challengeId, token)
+        : await resumeSavedChallenge(challenge.challengeId, token);
+    } catch (err) {
+      if (err instanceof DynamicChallengeApiError && (err.status === 404 || err.status === 410)) {
+        const rehydrate = await getLiveRehydrationPayload(challenge.challengeId);
+        if (!rehydrate) throw err;
+        data = challenge.isReplay
+          ? await replaySavedChallenge(challenge.challengeId, token, rehydrate)
+          : await resumeSavedChallenge(challenge.challengeId, token, rehydrate);
+      } else {
+        throw err;
+      }
+    }
     const freshSessionId = data.challenge.sessionId;
     setActiveDraft((prev) =>
       prev.challenge
@@ -1044,6 +1496,9 @@ export function DynamicChallengeWorkspace({
             challenge: {
               ...prev.challenge,
               sessionId: freshSessionId,
+              ...(data.challenge.sealedScenario
+                ? { sealedScenario: data.challenge.sealedScenario }
+                : {}),
             },
           }
         : prev
@@ -1072,7 +1527,7 @@ export function DynamicChallengeWorkspace({
       try {
         res = await revealDynamicChallengeHint(challenge.sessionId, token);
       } catch (err) {
-        if (err instanceof DynamicChallengeApiError && err.status === 410) {
+        if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
           if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
@@ -1089,13 +1544,28 @@ export function DynamicChallengeWorkspace({
           res.hintsRevealed,
           res.revealedHints
         );
-      } else if (user && challenge.challengeId) {
-        void updateSavedChallengeHintsInFirestore(
-          user,
-          challenge.challengeId,
-          res.hintsRevealed,
-          res.revealedHints
-        ).catch(() => {});
+      } else if (user && user.emailVerified && challenge.challengeId) {
+        const targetId = challenge.challengeId;
+        void runTrackedFirestoreWrite(
+          () =>
+            updateSavedChallengeHintsInFirestore(
+              user,
+              targetId,
+              res.hintsRevealed,
+              res.revealedHints
+            ),
+          epochAtStart,
+          scopeAtStart
+        );
+        setRawLibrarySummaries((prev) =>
+          prev
+            ? prev.map((item) =>
+                item.challengeId === targetId
+                  ? { ...item, hintsRevealed: res.hintsRevealed, lastPlayedAt: new Date().toISOString() }
+                  : item
+              )
+            : prev
+        );
       }
       setActiveDraft((prev) =>
         prev.challenge
@@ -1152,7 +1622,7 @@ export function DynamicChallengeWorkspace({
           token
         );
       } catch (err) {
-        if (err instanceof DynamicChallengeApiError && err.status === 410) {
+        if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
           if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
@@ -1185,18 +1655,83 @@ export function DynamicChallengeWorkspace({
           trimmed,
           result
         );
-      } else if (user && challenge.challengeId && !challenge.isReplay) {
-        void saveChallengeToFirestore(user, {
-          challenge: {
-            ...challenge,
-            attemptsUsed: result.attemptsUsed ?? (challenge.attemptsUsed ?? 0) + 1,
-            maxAttempts: result.maxAttempts ?? challenge.maxAttempts ?? 3,
-            attemptsRemaining: result.attemptsRemaining ?? 0,
-          },
-          latestEvaluation: result,
-          lastSubmittedAnswer: trimmed,
-          solutionBreakdown: result.solutionBreakdown ?? null,
-        }).catch(() => {});
+      } else if (user && user.emailVerified && challenge.challengeId && !challenge.isReplay) {
+        const targetId = challenge.challengeId;
+        const updatedChallenge = {
+          ...challenge,
+          attemptsUsed: result.attemptsUsed ?? (challenge.attemptsUsed ?? 0) + 1,
+          maxAttempts: result.maxAttempts ?? challenge.maxAttempts ?? 3,
+          attemptsRemaining: result.attemptsRemaining ?? 0,
+        };
+        const completedNow = Boolean(
+          result.completed || result.gaveUp || result.canRetry === false
+        );
+        const nowIso = new Date().toISOString();
+        setRawLibrarySummaries((prev) =>
+          prev
+            ? prev.map((item) =>
+                item.challengeId === targetId
+                  ? {
+                      ...item,
+                      status: completedNow ? 'completed' : item.status,
+                      solved: item.solved || Boolean(result.correct),
+                      gaveUp: item.gaveUp || Boolean(result.gaveUp),
+                      solutionUnlocked:
+                        item.solutionUnlocked ||
+                        Boolean(completedNow && result.solutionBreakdown),
+                      bestScore: Math.max(item.bestScore, result.score ?? 0),
+                      bestScorePercent: Math.max(item.bestScorePercent, result.scorePercent ?? 0),
+                      attemptsCount: Math.max(item.attemptsCount, updatedChallenge.attemptsUsed),
+                      lastPlayedAt: nowIso,
+                      completedAt: completedNow ? item.completedAt ?? nowIso : item.completedAt,
+                    }
+                  : item
+              )
+            : prev
+        );
+        const cachedHydration = hydrationCacheRef.current.get(targetId);
+        if (cachedHydration) {
+          hydrationCacheRef.current.set(targetId, {
+            ...cachedHydration,
+            completionProof: result.completionProof ?? cachedHydration.completionProof,
+            clientSnapshot: {
+              ...cachedHydration.clientSnapshot,
+              status: completedNow ? 'completed' : cachedHydration.clientSnapshot.status,
+              solved: cachedHydration.clientSnapshot.solved || Boolean(result.correct),
+              gaveUp: cachedHydration.clientSnapshot.gaveUp || Boolean(result.gaveUp),
+              solutionUnlocked:
+                cachedHydration.clientSnapshot.solutionUnlocked ||
+                Boolean(completedNow && result.solutionBreakdown),
+              bestScore: Math.max(cachedHydration.clientSnapshot.bestScore, result.score ?? 0),
+              bestScorePercent: Math.max(
+                cachedHydration.clientSnapshot.bestScorePercent,
+                result.scorePercent ?? 0
+              ),
+              attemptsCount: Math.max(
+                cachedHydration.clientSnapshot.attemptsCount,
+                updatedChallenge.attemptsUsed
+              ),
+              lastPlayedAt: nowIso,
+              completedAt: completedNow
+                ? cachedHydration.clientSnapshot.completedAt ?? nowIso
+                : cachedHydration.clientSnapshot.completedAt,
+              latestEvaluation: result,
+              lastSubmittedAnswer: trimmed,
+            },
+          });
+        }
+        void runTrackedFirestoreWrite(
+          () =>
+            saveChallengeToFirestore(user, {
+              challenge: updatedChallenge,
+              latestEvaluation: result,
+              lastSubmittedAnswer: trimmed,
+              solutionBreakdown: result.solutionBreakdown ?? null,
+              completionProof: result.completionProof ?? null,
+            }),
+          epochAtStart,
+          scopeAtStart
+        );
       }
 
       if (result.dynamicStats) {
@@ -1210,7 +1745,9 @@ export function DynamicChallengeWorkspace({
       } else {
         soundFX.hint();
       }
-      void refreshLibrary();
+      if (!user || !user.emailVerified) {
+        void refreshLibrary();
+      }
       scrollToEvaluation();
     } catch (err) {
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
@@ -1252,7 +1789,7 @@ export function DynamicChallengeWorkspace({
       try {
         result = await giveUpDynamicChallenge(challenge.sessionId, token);
       } catch (err) {
-        if (err instanceof DynamicChallengeApiError && err.status === 410) {
+        if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
           const freshSessionId = await recoverExpiredDynamicSession(token);
           if (!freshSessionId) throw err;
           if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
@@ -1281,17 +1818,63 @@ export function DynamicChallengeWorkspace({
           '',
           result
         );
-      } else if (user && challenge.challengeId && !challenge.isReplay) {
-        void saveChallengeToFirestore(user, {
-          challenge: {
-            ...challenge,
-            attemptsUsed: result.attemptsUsed ?? challenge.attemptsUsed ?? 0,
-            maxAttempts: result.maxAttempts ?? challenge.maxAttempts ?? 3,
-            attemptsRemaining: 0,
-          },
-          latestEvaluation: result,
-          solutionBreakdown: result.solutionBreakdown ?? null,
-        }).catch(() => {});
+      } else if (user && user.emailVerified && challenge.challengeId && !challenge.isReplay) {
+        const targetId = challenge.challengeId;
+        const updatedChallenge = {
+          ...challenge,
+          attemptsUsed: result.attemptsUsed ?? challenge.attemptsUsed ?? 0,
+          maxAttempts: result.maxAttempts ?? challenge.maxAttempts ?? 3,
+          attemptsRemaining: 0,
+        };
+        const nowIso = new Date().toISOString();
+        setRawLibrarySummaries((prev) =>
+          prev
+            ? prev.map((item) =>
+                item.challengeId === targetId
+                  ? {
+                      ...item,
+                      status: 'completed',
+                      gaveUp: true,
+                      solutionUnlocked: Boolean(result.solutionBreakdown),
+                      attemptsCount: Math.max(item.attemptsCount, updatedChallenge.attemptsUsed),
+                      lastPlayedAt: nowIso,
+                      completedAt: item.completedAt ?? nowIso,
+                    }
+                  : item
+              )
+            : prev
+        );
+        const cachedHydration = hydrationCacheRef.current.get(targetId);
+        if (cachedHydration) {
+          hydrationCacheRef.current.set(targetId, {
+            ...cachedHydration,
+            completionProof: result.completionProof ?? cachedHydration.completionProof,
+            clientSnapshot: {
+              ...cachedHydration.clientSnapshot,
+              status: 'completed',
+              gaveUp: true,
+              solutionUnlocked: Boolean(result.solutionBreakdown),
+              attemptsCount: Math.max(
+                cachedHydration.clientSnapshot.attemptsCount,
+                updatedChallenge.attemptsUsed
+              ),
+              lastPlayedAt: nowIso,
+              completedAt: cachedHydration.clientSnapshot.completedAt ?? nowIso,
+              latestEvaluation: result,
+            },
+          });
+        }
+        void runTrackedFirestoreWrite(
+          () =>
+            saveChallengeToFirestore(user, {
+              challenge: updatedChallenge,
+              latestEvaluation: result,
+              solutionBreakdown: result.solutionBreakdown ?? null,
+              completionProof: result.completionProof ?? null,
+            }),
+          epochAtStart,
+          scopeAtStart
+        );
       }
 
       if (result.dynamicStats) {
@@ -1301,7 +1884,9 @@ export function DynamicChallengeWorkspace({
       }
 
       soundFX.hint();
-      void refreshLibrary();
+      if (!user || !user.emailVerified) {
+        void refreshLibrary();
+      }
       scrollToEvaluation();
     } catch (err) {
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
@@ -1362,21 +1947,61 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       if (!token) throw new Error('Sign in to resume saved challenges.');
-      let data;
+      let data: ResumeChallengeResponse;
       try {
         data = await resumeSavedChallenge(challengeId, token);
-        void saveChallengeToFirestore(user, {
-          challenge: data.challenge,
-          summary: data.entry,
-          draftState: data.draftState,
-          latestEvaluation: data.latestEvaluation,
-          lastSubmittedAnswer: data.lastSubmittedAnswer,
-          attemptHistory: data.attemptHistory,
-        }).catch(() => {});
+        if (user.emailVerified) {
+          void runTrackedFirestoreWrite(
+            () =>
+              saveChallengeToFirestore(user, {
+                challenge: data.challenge,
+                summary: data.entry,
+                draftState: data.draftState,
+                latestEvaluation: data.latestEvaluation,
+                lastSubmittedAnswer: data.lastSubmittedAnswer,
+                attemptHistory: data.attemptHistory,
+              }),
+            epochAtStart,
+            scopeAtStart
+          );
+        }
       } catch (serverErr) {
-        const fsResume = await getSavedChallengeResumeFromFirestore(user, challengeId).catch(() => null);
-        if (!fsResume) throw serverErr;
-        data = fsResume;
+        const hydration =
+          hydrationCacheRef.current.get(challengeId) ??
+          (user.emailVerified
+            ? await getSavedChallengeHydrationFromFirestore(user, challengeId).catch(() => null)
+            : null);
+        if (hydration && !hydrationCacheRef.current.has(challengeId)) {
+          hydrationCacheRef.current.set(challengeId, hydration);
+        }
+        if (hydration?.sealedScenario) {
+          try {
+            data = await resumeSavedChallenge(challengeId, token, {
+              sealedScenario: hydration.sealedScenario,
+              clientSnapshot: hydration.clientSnapshot,
+            });
+          } catch {
+            data = {
+              challenge: hydration.reviewResponse.challenge,
+              draftState: hydration.reviewResponse.draftState,
+              latestEvaluation: hydration.reviewResponse.latestEvaluation,
+              lastSubmittedAnswer: hydration.reviewResponse.lastSubmittedAnswer,
+              attemptHistory: hydration.reviewResponse.attemptHistory,
+              entry: hydration.reviewResponse.entry,
+            };
+          }
+        } else if (hydration) {
+          data = {
+            challenge: hydration.reviewResponse.challenge,
+            draftState: hydration.reviewResponse.draftState,
+            latestEvaluation: hydration.reviewResponse.latestEvaluation,
+            lastSubmittedAnswer: hydration.reviewResponse.lastSubmittedAnswer,
+            attemptHistory: hydration.reviewResponse.attemptHistory,
+            entry: hydration.reviewResponse.entry,
+          };
+        } else {
+          throw serverErr;
+        }
       }
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       setActiveDraft((prev) => ({
@@ -1432,8 +2057,41 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       if (!token) throw new Error('Sign in to replay saved challenges.');
-      const data = await replaySavedChallenge(challengeId, token);
+      let data: ReplayChallengeResponse;
+      try {
+        data = await replaySavedChallenge(challengeId, token);
+      } catch (serverErr) {
+        const hydration =
+          hydrationCacheRef.current.get(challengeId) ??
+          (user.emailVerified
+            ? await getSavedChallengeHydrationFromFirestore(user, challengeId).catch(() => null)
+            : null);
+        if (hydration?.sealedScenario) {
+          data = await replaySavedChallenge(challengeId, token, {
+            sealedScenario: hydration.sealedScenario,
+            clientSnapshot: hydration.clientSnapshot,
+          });
+        } else {
+          throw serverErr;
+        }
+      }
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      if (user.emailVerified) {
+        void runTrackedFirestoreWrite(
+          () => recordSavedChallengeReplayInFirestore(user, challengeId, data.entry.replayCount),
+          epochAtStart,
+          scopeAtStart
+        );
+      }
+      setRawLibrarySummaries((prev) =>
+        prev
+          ? prev.map((item) =>
+              item.challengeId === challengeId
+                ? { ...item, replayCount: data.entry.replayCount, lastPlayedAt: data.entry.lastPlayedAt }
+                : item
+            )
+          : prev
+      );
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
@@ -1455,7 +2113,6 @@ export function DynamicChallengeWorkspace({
       setShowSetupView(false);
       setDraftSyncState('idle');
       setActiveSection('generate');
-      void refreshLibrary();
     } catch (err) {
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
@@ -1512,22 +2169,50 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       if (!token) throw new Error('Sign in to review saved challenges.');
-      let data;
+      let data: ReviewChallengeResponse;
       try {
         data = await reviewSavedChallenge(challengeId, token);
-        void saveChallengeToFirestore(user, {
-          challenge: data.challenge,
-          summary: data.entry,
-          draftState: data.draftState,
-          latestEvaluation: data.latestEvaluation,
-          lastSubmittedAnswer: data.lastSubmittedAnswer,
-          solutionBreakdown: data.solutionBreakdown,
-          attemptHistory: data.attemptHistory,
-        }).catch(() => {});
+        if (user.emailVerified) {
+          void runTrackedFirestoreWrite(
+            () =>
+              saveChallengeToFirestore(user, {
+                challenge: data.challenge,
+                summary: data.entry,
+                draftState: data.draftState,
+                latestEvaluation: data.latestEvaluation,
+                lastSubmittedAnswer: data.lastSubmittedAnswer,
+                solutionBreakdown: data.solutionBreakdown,
+                attemptHistory: data.attemptHistory,
+                completionProof: data.completionProof ?? null,
+              }),
+            epochAtStart,
+            scopeAtStart
+          );
+        }
       } catch (serverErr) {
-        const fsReview = await getSavedChallengeReviewFromFirestore(user, challengeId).catch(() => null);
-        if (!fsReview) throw serverErr;
-        data = fsReview;
+        const hydration =
+          hydrationCacheRef.current.get(challengeId) ??
+          (user.emailVerified
+            ? await getSavedChallengeHydrationFromFirestore(user, challengeId).catch(() => null)
+            : null);
+        if (hydration && !hydrationCacheRef.current.has(challengeId)) {
+          hydrationCacheRef.current.set(challengeId, hydration);
+        }
+        if (hydration?.sealedScenario) {
+          try {
+            data = await reviewSavedChallenge(challengeId, token, {
+              sealedScenario: hydration.sealedScenario,
+              completionProof: hydration.completionProof,
+              clientSnapshot: hydration.clientSnapshot,
+            });
+          } catch {
+            data = hydration.reviewResponse;
+          }
+        } else if (hydration) {
+          data = hydration.reviewResponse;
+        } else {
+          throw serverErr;
+        }
       }
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       const evaluationWithSolution: DynamicChallengeEvaluation | null = data.latestEvaluation
@@ -1537,6 +2222,7 @@ export function DynamicChallengeWorkspace({
             canRetry: false,
             solutionBreakdown:
               data.latestEvaluation.solutionBreakdown ?? data.solutionBreakdown,
+            ...(data.completionProof ? { completionProof: data.completionProof } : {}),
           }
         : data.solutionBreakdown
         ? {
@@ -1560,6 +2246,7 @@ export function DynamicChallengeWorkspace({
             gaveUp: data.entry.gaveUp,
             solutionBreakdown: data.solutionBreakdown,
             alreadySubmitted: true,
+            ...(data.completionProof ? { completionProof: data.completionProof } : {}),
           }
         : null;
 
@@ -1605,17 +2292,28 @@ export function DynamicChallengeWorkspace({
     const epochAtStart = authEpochRef.current;
     const scopeAtStart = uidScopeRef.current;
     const opUser = user;
+    setRawLibrarySummaries((prev) =>
+      prev
+        ? prev.map((item) => (item.challengeId === challengeId ? { ...item, favorite } : item))
+        : prev
+    );
     try {
       const token = await getFreshToken();
       if (!token || authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
-      const [serverRes, fsRes] = await Promise.allSettled([
-        toggleSavedChallengeFavorite(challengeId, favorite, token),
-        toggleSavedChallengeFavoriteInFirestore(opUser, challengeId, favorite),
-      ]);
-      if (serverRes.status === 'rejected' && fsRes.status === 'rejected') {
-        throw serverRes.reason;
+      let firestoreOk = true;
+      if (opUser.emailVerified) {
+        firestoreOk = await runTrackedFirestoreWrite(
+          () => toggleSavedChallengeFavoriteInFirestore(opUser, challengeId, favorite),
+          epochAtStart,
+          scopeAtStart
+        );
       }
-      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+      try {
+        await toggleSavedChallengeFavorite(challengeId, favorite, token);
+      } catch (serverErr) {
+        if (!firestoreOk) throw serverErr;
+      }
+      if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart && !opUser.emailVerified) {
         void refreshLibrary();
       }
     } catch (err) {
@@ -1642,17 +2340,53 @@ export function DynamicChallengeWorkspace({
     try {
       const token = await getFreshToken();
       if (!token || authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
-      const [serverDel, fsDel] = await Promise.allSettled([
-        deleteSavedChallengeFromServer(challengeId, token),
-        deleteSavedChallengeFromFirestore(opUser, challengeId),
-      ]);
-      if (serverDel.status === 'rejected' && fsDel.status === 'rejected') {
-        throw serverDel.reason;
+
+      if (opUser.emailVerified) {
+        setCloudSyncStatus('syncing');
+        setCloudSyncError(null);
+        try {
+          const nextDeleted = await deleteSavedChallengeFromFirestore(opUser, challengeId);
+          for (const dId of nextDeleted) {
+            deletedIdsRef.current.add(dId);
+          }
+          deletedIdsRef.current.add(challengeId);
+          if (pendingRetryOpsRef.current.length === 0) {
+            setCloudSyncStatus('synced');
+          }
+        } catch (fsErr) {
+          recordCloudSyncFailure(
+            fsErr,
+            async () => {
+              await deleteSavedChallengeFromFirestore(opUser, challengeId);
+            },
+            epochAtStart,
+            scopeAtStart
+          );
+          throw fsErr;
+        }
       }
+
+      // Clean up server cache in background/best-effort (a 404 from another container is expected and safe)
+      try {
+        await deleteSavedChallengeFromServer(challengeId, token);
+      } catch (serverErr) {
+        if (!(serverErr instanceof DynamicChallengeApiError && serverErr.status === 404)) {
+          // Non-fatal if Firestore tombstone succeeded; refreshLibrary will clean up later
+        }
+      }
+
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+      hydrationCacheRef.current.delete(challengeId);
+      setRawLibrarySummaries((prev) =>
+        prev ? prev.filter((item) => item.challengeId !== challengeId) : prev
+      );
       clearLocalTutorThread(tutorKey, opUser.uid);
       if (opUser.emailVerified) {
-        void deleteTutorThreadFromFirestore(opUser, tutorKey).catch(() => {});
+        void runTrackedFirestoreWrite(
+          () => deleteTutorThreadFromFirestore(opUser, tutorKey),
+          epochAtStart,
+          scopeAtStart
+        );
       }
       if (challenge?.challengeId === challengeId) {
         setActiveDraft((prev) => ({
@@ -1662,7 +2396,6 @@ export function DynamicChallengeWorkspace({
             : prev.challenge,
         }));
       }
-      void refreshLibrary();
     } catch (err) {
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       soundFX.error();
@@ -1875,10 +2608,37 @@ export function DynamicChallengeWorkspace({
               )}
             </div>
 
-            {/* Subtle Saved indicator */}
-            <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 shrink-0">
-              {draftSyncState === 'saved' && !isReviewMode && !challenge.isReplay ? (
+            {/* Subtle Saved & Cloud Sync indicator */}
+            <div className="flex items-center gap-2.5 text-[11px] font-mono text-slate-400 shrink-0">
+              {user && user.emailVerified && cloudSyncStatus === 'error' ? (
+                <div className="inline-flex items-center gap-1.5 font-sans">
+                  <span className="inline-flex items-center gap-1 text-rose-300 font-medium">
+                    <CloudOff className="w-3 h-3" />
+                    <span>Sync Failed</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleRetryCloudSync()}
+                    className="px-2 py-0.5 text-[11px] font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded transition-colors"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : user && user.emailVerified && cloudSyncStatus === 'syncing' ? (
+                <span className="inline-flex items-center gap-1 text-sky-300 font-sans">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Syncing…</span>
+                </span>
+              ) : draftSyncState === 'saved' && !isReviewMode && !challenge.isReplay ? (
                 <span className="text-emerald-400/90">Draft saved</span>
+              ) : user && user.emailVerified && cloudSyncStatus === 'synced' ? (
+                <span
+                  title={`Firebase project ${firebaseIdentity.projectId} (${firebaseIdentity.firestoreDatabaseId})`}
+                  className="inline-flex items-center gap-1 text-emerald-300/90 font-sans"
+                >
+                  <Cloud className="w-3 h-3" />
+                  <span>Cloud synced</span>
+                </span>
               ) : challenge.savedToLibrary && !isReviewMode ? (
                 <span className="text-slate-400">Saved</span>
               ) : !user && guestSavedFlag === 'saved' && !isReviewMode ? (
@@ -2179,6 +2939,47 @@ export function DynamicChallengeWorkspace({
             </div>
 
             <div className="flex items-center gap-2">
+              {user && user.emailVerified && cloudSyncStatus !== 'idle' && (
+                <div className="flex items-center gap-1.5">
+                  <span
+                    title={`Firebase project ${firebaseIdentity.projectId} (${firebaseIdentity.firestoreDatabaseId})`}
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border ${
+                      cloudSyncStatus === 'error'
+                        ? 'bg-rose-950/35 border-rose-700/60 text-rose-200'
+                        : cloudSyncStatus === 'syncing'
+                          ? 'bg-slate-900 border-sky-500/40 text-sky-300'
+                          : 'bg-slate-900 border-slate-800 text-emerald-300/90'
+                    }`}
+                  >
+                    {cloudSyncStatus === 'syncing' ? (
+                      <>
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        <span>Cloud Syncing…</span>
+                      </>
+                    ) : cloudSyncStatus === 'error' ? (
+                      <>
+                        <CloudOff className="w-3.5 h-3.5" />
+                        <span>Sync Failed</span>
+                      </>
+                    ) : (
+                      <>
+                        <Cloud className="w-3.5 h-3.5" />
+                        <span>Cloud Synced</span>
+                      </>
+                    )}
+                  </span>
+                  {cloudSyncStatus === 'error' && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryCloudSync()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-lg transition-colors"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      Retry
+                    </button>
+                  )}
+                </div>
+              )}
               <button
                 type="button"
                 onClick={onToggleMute}
@@ -2254,6 +3055,10 @@ export function DynamicChallengeWorkspace({
           libraryData={libraryData}
           loading={libraryLoading}
           error={libraryError}
+          cloudSyncStatus={cloudSyncStatus}
+          cloudSyncError={cloudSyncError}
+          onRetrySync={() => void handleRetryCloudSync()}
+          firebaseIdentity={firebaseIdentity}
           query={libraryQuery}
           onQueryChange={(patch) => setLibraryQuery((prev) => ({ ...prev, ...patch }))}
           onResetFilters={() => setLibraryQuery(INITIAL_LIBRARY_QUERY)}
@@ -3557,6 +4362,23 @@ export function DynamicChallengeWorkspace({
               sessionId={challenge.sessionId}
               challengeId={challenge.challengeId ?? undefined}
               isCompleted={isCompleted}
+              sealedScenario={
+                challenge.sealedScenario ??
+                (challenge.challengeId
+                  ? hydrationCacheRef.current.get(challenge.challengeId)?.sealedScenario ?? null
+                  : null)
+              }
+              completionProof={
+                evaluation?.completionProof ??
+                (challenge.challengeId
+                  ? hydrationCacheRef.current.get(challenge.challengeId)?.completionProof ?? null
+                  : null)
+              }
+              clientSnapshot={
+                challenge.challengeId
+                  ? hydrationCacheRef.current.get(challenge.challengeId)?.clientSnapshot
+                  : undefined
+              }
               revealedHintsCount={challenge.hintsRevealed ?? 0}
               attemptsUsed={attemptsUsed}
               notes={notes}

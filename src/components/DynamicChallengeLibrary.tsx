@@ -6,6 +6,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Cloud,
+  CloudOff,
   FolderArchive,
   Loader2,
   LogIn,
@@ -21,6 +23,7 @@ import {
 } from 'lucide-react';
 import { ALL_DYNAMIC_DOMAINS } from '../data/dynamicDomains';
 import type {
+  CloudSyncStatus,
   Difficulty,
   SavedChallengeLibraryQuery,
   SavedChallengeLibraryResponse,
@@ -32,6 +35,14 @@ interface Props {
   libraryData: SavedChallengeLibraryResponse | null;
   loading: boolean;
   error: string | null;
+  cloudSyncStatus?: CloudSyncStatus;
+  cloudSyncError?: string | null;
+  onRetrySync?: () => void;
+  firebaseIdentity?: {
+    projectId: string;
+    firestoreDatabaseId: string;
+    authDomain: string;
+  } | null;
   query: SavedChallengeLibraryQuery;
   onQueryChange: (patch: Partial<SavedChallengeLibraryQuery>) => void;
   onResetFilters: () => void;
@@ -70,6 +81,10 @@ export function DynamicChallengeLibrary({
   libraryData,
   loading,
   error,
+  cloudSyncStatus = 'idle',
+  cloudSyncError = null,
+  onRetrySync,
+  firebaseIdentity = null,
   query,
   onQueryChange,
   onResetFilters,
@@ -206,7 +221,7 @@ export function DynamicChallengeLibrary({
           </button>
         </div>
 
-        {/* Subtle Unboxed Status Summary Strip */}
+        {/* Subtle Unboxed Status Summary Strip + Cloud Sync Status */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400 px-0.5">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono tabular-nums">
             <span className="text-slate-300">
@@ -223,15 +238,51 @@ export function DynamicChallengeLibrary({
               </>
             )}
           </div>
-          {hasActiveFilters && (
-            <button
-              type="button"
-              onClick={onResetFilters}
-              className="text-xs font-medium text-sky-400 hover:text-sky-300"
-            >
-              Reset filters
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            {authenticated && cloudSyncStatus !== 'idle' && (
+              <span
+                role="status"
+                title={
+                  firebaseIdentity
+                    ? `Firebase project ${firebaseIdentity.projectId} (${firebaseIdentity.firestoreDatabaseId})`
+                    : undefined
+                }
+                className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
+                  cloudSyncStatus === 'error'
+                    ? 'text-rose-300'
+                    : cloudSyncStatus === 'syncing'
+                      ? 'text-sky-300'
+                      : 'text-emerald-300/90'
+                }`}
+              >
+                {cloudSyncStatus === 'syncing' ? (
+                  <>
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    <span>Cloud syncing...</span>
+                  </>
+                ) : cloudSyncStatus === 'error' ? (
+                  <>
+                    <CloudOff className="w-3 h-3" />
+                    <span>Cloud sync failed</span>
+                  </>
+                ) : (
+                  <>
+                    <Cloud className="w-3 h-3" />
+                    <span>Cloud synced</span>
+                  </>
+                )}
+              </span>
+            )}
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={onResetFilters}
+                className="text-xs font-medium text-sky-400 hover:text-sky-300"
+              >
+                Reset filters
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Expandable Filter & Sort Bar */}
@@ -368,19 +419,24 @@ export function DynamicChallengeLibrary({
         )}
       </div>
 
-      {/* Error State */}
-      {error && (
-        <div className="bg-rose-950/35 border border-rose-800/70 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Error State & Cloud Sync Retry Banner */}
+      {(error || (authenticated && cloudSyncStatus === 'error' && cloudSyncError)) && (
+        <div
+          role="alert"
+          className="bg-rose-950/35 border border-rose-800/70 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
           <div className="flex items-start gap-2 text-xs text-rose-200">
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
-            <span>{error}</span>
+            <span>{error || cloudSyncError}</span>
           </div>
           <button
             type="button"
-            onClick={onRefresh}
-            className="px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-lg transition-colors self-start sm:self-center"
+            onClick={onRetrySync ?? onRefresh}
+            disabled={loading}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 disabled:opacity-50 border border-rose-500/50 text-rose-100 rounded-lg transition-colors self-start sm:self-center shrink-0"
           >
-            Retry
+            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+            {cloudSyncStatus === 'error' && onRetrySync ? 'Retry Sync' : 'Retry'}
           </button>
         </div>
       )}

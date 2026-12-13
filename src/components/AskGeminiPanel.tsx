@@ -1,12 +1,15 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Bot,
   Check,
+  Cloud,
+  CloudOff,
   Copy,
   FileSearch,
   Maximize2,
   Minimize2,
+  RefreshCw,
   RotateCcw,
   Send,
   Square,
@@ -15,6 +18,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type {
+  ClientRehydrationSnapshot,
+  CloudSyncStatus,
   TutorChallengeType,
   TutorCitationTarget,
   TutorConversationMode,
@@ -32,6 +37,8 @@ import { streamTutorQuestion, TutorClientError } from '../utils/tutorClient';
 import { loadLocalTutorThread, saveLocalTutorThread } from '../utils/tutorStorage';
 import { TutorMarkdown } from './TutorMarkdown';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export interface AskGeminiPanelProps {
   challengeType: TutorChallengeType;
   threadKey: string;
@@ -43,6 +50,9 @@ export interface AskGeminiPanelProps {
   roomId?: number;
   isCompleted: boolean;
   solvedProof?: Record<string, unknown>;
+  sealedScenario?: string | null;
+  completionProof?: string | null;
+  clientSnapshot?: ClientRehydrationSnapshot;
   revealedHintsCount?: number;
   attemptsUsed?: number;
   notes?: string;
@@ -71,6 +81,9 @@ export function AskGeminiPanel({
   roomId,
   isCompleted,
   solvedProof,
+  sealedScenario,
+  completionProof,
+  clientSnapshot,
   revealedHintsCount,
   attemptsUsed,
   notes,
@@ -110,6 +123,8 @@ export function AskGeminiPanel({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [localQuota, setLocalQuota] = useState<TutorQuotaSummary | null>(quota ?? null);
+  const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
 
   const activeAbortRef = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -119,6 +134,7 @@ export function AskGeminiPanel({
   const activeScopeKey = `${scopeUid ?? 'guest'}::${threadKey}`;
   const activeScopeKeyRef = useRef(activeScopeKey);
   activeScopeKeyRef.current = activeScopeKey;
+  const pendingCloudRetryRef = useRef<Array<() => Promise<void>>>([]);
 
   // Manage smooth enter/exit transitions for drawer presentation
   useEffect(() => {
@@ -170,12 +186,41 @@ export function AskGeminiPanel({
     }
   }, [quota]);
 
+  const loadCloudThread = useCallback(
+    async (opUser: NonNullable<typeof user>, opThreadKey: string, opScopeUid: string | null, expectedScopeKey: string) => {
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+      try {
+        const res = await loadTutorThreadFromFirestore(opUser, opThreadKey);
+        if (activeScopeKeyRef.current !== expectedScopeKey) return;
+        if (res.messages.length > 0) {
+          setMessages(res.messages);
+          saveLocalTutorThread(opThreadKey, res.messages, opScopeUid);
+        }
+        setCloudSyncStatus('synced');
+      } catch (err) {
+        if (activeScopeKeyRef.current !== expectedScopeKey) return;
+        setCloudSyncStatus('error');
+        setCloudSyncError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to sync Ask Gemini conversation with Cloud Firestore.'
+        );
+        pendingCloudRetryRef.current.push(async () => {
+          await loadCloudThread(opUser, opThreadKey, opScopeUid, expectedScopeKey);
+        });
+      }
+    },
+    []
+  );
+
   // Load persisted thread when challenge, user, or open state changes
   useEffect(() => {
     if (isDrawer && !open) return;
 
     activeAbortRef.current?.abort();
     activeAbortRef.current = null;
+    pendingCloudRetryRef.current = [];
     setStreaming(false);
     setStreamingText('');
     setError(null);
@@ -183,29 +228,48 @@ export function AskGeminiPanel({
     setErrorStatus(null);
     setConfirmClear(false);
     setLastSubmittedQuestion(null);
+    setCloudSyncStatus('idle');
+    setCloudSyncError(null);
 
     const localInitial = loadLocalTutorThread(threadKey, scopeUid);
     setMessages(localInitial);
 
     if (!authReady || !user || !user.emailVerified) return;
 
-    let cancelled = false;
-    void loadTutorThreadFromFirestore(user, threadKey)
-      .then((res) => {
-        if (cancelled) return;
-        if (res.messages.length > 0) {
-          setMessages(res.messages);
-          saveLocalTutorThread(threadKey, res.messages, scopeUid);
-        }
-      })
-      .catch(() => {
-        // Keep local messages if cloud load fails
-      });
+    const expectedScopeKey = `${user.uid}::${threadKey}`;
+    void loadCloudThread(user, threadKey, scopeUid, expectedScopeKey);
 
     return () => {
-      cancelled = true;
+      pendingCloudRetryRef.current = [];
     };
-  }, [authReady, isDrawer, open, threadKey, scopeUid, isVerifiedAccount]);
+  }, [authReady, isDrawer, open, threadKey, scopeUid, isVerifiedAccount, user, loadCloudThread]);
+
+  const handleRetryCloudSync = async () => {
+    if (!user || !user.emailVerified) return;
+    const scopeAtStart = activeScopeKeyRef.current;
+    const queued = pendingCloudRetryRef.current.splice(0, pendingCloudRetryRef.current.length);
+    setCloudSyncStatus('syncing');
+    setCloudSyncError(null);
+    try {
+      if (queued.length === 0) {
+        await loadCloudThread(user, threadKey, scopeUid, scopeAtStart);
+        return;
+      }
+      for (const op of queued) {
+        await op();
+      }
+      if (activeScopeKeyRef.current === scopeAtStart) {
+        setCloudSyncStatus('synced');
+      }
+    } catch (err) {
+      if (activeScopeKeyRef.current === scopeAtStart) {
+        setCloudSyncStatus('error');
+        setCloudSyncError(
+          err instanceof Error ? err.message : 'Unable to sync Ask Gemini conversation.'
+        );
+      }
+    }
+  };
 
   // Clean up any in-flight stream on unmount
   useEffect(() => {
@@ -311,10 +375,20 @@ export function AskGeminiPanel({
     try {
       const token = await getFreshTokenRef.current();
       if (controller.signal.aborted || activeScopeKeyRef.current !== scopeAtStart) return;
+      const validSessionId =
+        sessionId && UUID_REGEX.test(sessionId.trim()) ? sessionId.trim() : undefined;
       const result = await streamTutorQuestion(
         {
           challengeType,
-          ...(challengeType === 'dynamic' ? { sessionId, challengeId } : { roomId }),
+          ...(challengeType === 'dynamic'
+            ? {
+                ...(validSessionId ? { sessionId: validSessionId } : {}),
+                ...(challengeId ? { challengeId } : {}),
+                ...(sealedScenario ? { sealedScenario } : {}),
+                ...(completionProof ? { completionProof } : {}),
+                ...(clientSnapshot ? { clientSnapshot } : {}),
+              }
+            : { roomId }),
           question: trimmed,
           history: historySnapshot,
           ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
@@ -383,7 +457,7 @@ export function AskGeminiPanel({
       }
 
       if (opUser && opUser.emailVerified) {
-        void saveTutorTurnToFirestore(opUser, {
+        const turnPayload = {
           threadKey: opThreadKey,
           challengeType,
           challengeTitle,
@@ -391,7 +465,28 @@ export function AskGeminiPanel({
           mode: result.mode,
           userMessage: userMsg,
           assistantMessage: assistantMsg,
-        }).catch(() => {});
+        };
+        setCloudSyncStatus('syncing');
+        setCloudSyncError(null);
+        void saveTutorTurnToFirestore(opUser, turnPayload)
+          .then(() => {
+            if (activeScopeKeyRef.current === scopeAtStart) {
+              setCloudSyncStatus('synced');
+              setCloudSyncError(null);
+            }
+          })
+          .catch((syncErr) => {
+            if (activeScopeKeyRef.current !== scopeAtStart) return;
+            setCloudSyncStatus('error');
+            setCloudSyncError(
+              syncErr instanceof Error
+                ? syncErr.message
+                : 'Unable to save Gemini Tutor turn to Cloud Firestore.'
+            );
+            pendingCloudRetryRef.current.push(async () => {
+              await saveTutorTurnToFirestore(opUser, turnPayload);
+            });
+          });
       }
     } catch (err) {
       if (activeScopeKeyRef.current !== scopeAtStart) return;
@@ -499,9 +594,24 @@ export function AskGeminiPanel({
 
     if (opUser && opUser.emailVerified) {
       try {
+        setCloudSyncStatus('syncing');
+        setCloudSyncError(null);
         await clearTutorThreadInFirestore(opUser, opThreadKey);
-      } catch {
-        // Ignore remote clear errors cleanly
+        if (activeScopeKeyRef.current === scopeAtStart) {
+          setCloudSyncStatus('synced');
+        }
+      } catch (clearErr) {
+        if (activeScopeKeyRef.current === scopeAtStart) {
+          setCloudSyncStatus('error');
+          setCloudSyncError(
+            clearErr instanceof Error
+              ? clearErr.message
+              : 'Unable to clear cloud Ask Gemini history.'
+          );
+          pendingCloudRetryRef.current.push(async () => {
+            await clearTutorThreadInFirestore(opUser, opThreadKey);
+          });
+        }
       }
     }
     if (activeScopeKeyRef.current === scopeAtStart) {
@@ -584,6 +694,31 @@ export function AskGeminiPanel({
                 <span className="font-mono tabular-nums text-slate-300">{quotaRemainingText}</span>
               </>
             )}
+            {isVerifiedAccount && cloudSyncStatus !== 'idle' && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    cloudSyncStatus === 'error'
+                      ? 'text-rose-300'
+                      : cloudSyncStatus === 'syncing'
+                        ? 'text-sky-300'
+                        : 'text-emerald-300/90'
+                  }`}
+                >
+                  {cloudSyncStatus === 'error' ? (
+                    <CloudOff className="w-3 h-3" />
+                  ) : (
+                    <Cloud className="w-3 h-3" />
+                  )}
+                  {cloudSyncStatus === 'error'
+                    ? 'Sync issue'
+                    : cloudSyncStatus === 'syncing'
+                      ? 'Syncing...'
+                      : 'Cloud synced'}
+                </span>
+              </>
+            )}
           </p>
         </div>
 
@@ -657,6 +792,24 @@ export function AskGeminiPanel({
               Confirm Clear
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Cloud Sync Failure Notice with Retry */}
+      {isVerifiedAccount && cloudSyncStatus === 'error' && cloudSyncError && (
+        <div
+          role="alert"
+          className="px-4 py-2 bg-amber-950/35 border-b border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-100 shrink-0"
+        >
+          <span className="truncate flex-1 min-w-[180px]">{cloudSyncError}</span>
+          <button
+            type="button"
+            onClick={() => void handleRetryCloudSync()}
+            className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] rounded-md bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/50 text-amber-100 font-semibold shrink-0"
+          >
+            <RefreshCw className="w-3 h-3" />
+            Retry Sync
+          </button>
         </div>
       )}
 

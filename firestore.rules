@@ -180,7 +180,8 @@ service cloud.firestore {
           'hintsRevealed', 'favorite', 'hasDraft', 'generatedAt', 'lastPlayedAt', 'completedAt',
           'briefing', 'objective', 'lastSubmittedAnswer', 'evidence', 'topology',
           'recommendedReportSections', 'revealedHints', 'draftState', 'latestEvaluation',
-          'solutionBreakdown', 'attemptHistory', 'createdAt', 'updatedAt'
+          'solutionBreakdown', 'attemptHistory', 'sealedScenario', 'completionProof',
+          'createdAt', 'updatedAt'
         ])
         && data.uid is string
         && data.uid.size() >= 4
@@ -255,6 +256,21 @@ service cloud.firestore {
         && (!('latestEvaluation' in data) || data.latestEvaluation == null || data.latestEvaluation is map)
         && (!('solutionBreakdown' in data) || data.solutionBreakdown == null || (data.status == 'completed' && data.solutionUnlocked == true && data.solutionBreakdown is map))
         && (!('attemptHistory' in data) || (data.attemptHistory is list && data.attemptHistory.size() <= 20 && (data.attemptHistory.size() == 0 || data.attemptHistory[0] is map)))
+        && (!('sealedScenario' in data) || data.sealedScenario == null || (data.sealedScenario is string && data.sealedScenario.size() <= 65536))
+        && (!('completionProof' in data) || data.completionProof == null || (data.completionProof is string && data.completionProof.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDeletedChallenges(data, userId) {
+      return data.keys().hasAll(['uid', 'deletedIds', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'deletedIds', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.deletedIds is list
+        && data.deletedIds.size() <= 250
+        && (data.deletedIds.size() == 0 || (data.deletedIds[0] is string && data.deletedIds[0].size() <= 64))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -282,26 +298,36 @@ service cloud.firestore {
       allow delete: if false;
 
       match /private/{docId} {
-        allow get: if isValidId(userId) && isValidId(docId) && docId == 'info' && isOwner(userId);
+        allow get: if isValidId(userId)
+          && isValidId(docId)
+          && isOwner(userId)
+          && (docId == 'info' || (docId == 'deletedChallenges' && isVerifiedUser()));
         allow list: if false;
         allow create: if isValidId(userId)
           && isValidId(docId)
-          && docId == 'info'
           && isOwner(userId)
           && isVerifiedUser()
-          && isValidPrivateUser(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time;
+          && incoming().updatedAt == request.time
+          && (
+            (docId == 'info' && isValidPrivateUser(incoming(), userId)) ||
+            (docId == 'deletedChallenges' && isValidDeletedChallenges(incoming(), userId))
+          );
         allow update: if isValidId(userId)
           && isValidId(docId)
-          && docId == 'info'
           && isOwner(userId)
           && isVerifiedUser()
-          && isValidPrivateUser(incoming(), userId)
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'migratedLocalAt', 'updatedAt']);
+          && (
+            (docId == 'info'
+              && isValidPrivateUser(incoming(), userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'migratedLocalAt', 'updatedAt'])) ||
+            (docId == 'deletedChallenges'
+              && isValidDeletedChallenges(incoming(), userId)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['deletedIds', 'updatedAt']))
+          );
         allow delete: if false;
       }
 
@@ -406,12 +432,19 @@ service cloud.firestore {
               'status', 'solved', 'gaveUp', 'solutionUnlocked', 'bestScore', 'bestScorePercent',
               'attemptsCount', 'replayCount', 'hintsRevealed', 'favorite', 'hasDraft',
               'lastPlayedAt', 'completedAt', 'lastSubmittedAnswer', 'revealedHints',
-              'draftState', 'latestEvaluation', 'solutionBreakdown', 'attemptHistory', 'updatedAt'
+              'draftState', 'latestEvaluation', 'solutionBreakdown', 'attemptHistory',
+              'sealedScenario', 'completionProof', 'updatedAt'
             ])) ||
             // Action: Toggle favorite or record replay/lastPlayedAt on a completed challenge (Terminal State Locked)
             incoming().diff(existing()).affectedKeys().hasOnly([
               'favorite', 'replayCount', 'lastPlayedAt', 'updatedAt'
-            ])
+            ]) ||
+            // Action: One-time backfill of sealedScenario/completionProof on existing saved challenges
+            (
+              incoming().diff(existing()).affectedKeys().hasOnly(['sealedScenario', 'completionProof', 'updatedAt'])
+              && (!('sealedScenario' in incoming().diff(existing()).affectedKeys()) || !('sealedScenario' in existing()) || existing().sealedScenario == null)
+              && (!('completionProof' in incoming().diff(existing()).affectedKeys()) || !('completionProof' in existing()) || existing().completionProof == null)
+            )
           );
         allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
       }

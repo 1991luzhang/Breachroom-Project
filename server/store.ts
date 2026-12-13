@@ -735,6 +735,18 @@ export interface PersistenceStore {
   }): Promise<void>;
   recordSavedChallengeReplayStart(uid: string, challengeId: string, sessionId: string): Promise<void>;
   recordSavedChallengeSessionLink(uid: string, challengeId: string, sessionId: string): Promise<void>;
+  upsertRehydratedSavedChallenge(params: {
+    uid: string;
+    scenario: SavedScenarioRecord;
+    entry: Omit<UserSavedChallengeEntry, 'entryId'>;
+    attempts?: SavedChallengeAttemptRecord[];
+    maxSavedPerUser: number;
+  }): Promise<{
+    status: 'ok' | 'forbidden';
+    scenario: SavedScenarioRecord;
+    entry: UserSavedChallengeEntry;
+    attempts: SavedChallengeAttemptRecord[];
+  }>;
   getRecentSessionTitles(limit?: number): Promise<string[]>;
   saveValidatedPoolScenario(scenario: ValidatedPoolScenario): Promise<void>;
   getValidatedPoolScenarios(difficulty?: ChallengeDifficulty): Promise<ValidatedPoolScenario[]>;
@@ -1490,7 +1502,7 @@ function filterAndPaginateSavedChallenges(
     return (a.lastPlayedAt ?? '').localeCompare(b.lastPlayedAt ?? '') * dir;
   });
 
-  const pageSize = Math.min(50, Math.max(1, Math.floor(query.pageSize ?? 12)));
+  const pageSize = Math.min(100, Math.max(1, Math.floor(query.pageSize ?? 12)));
   const totalFiltered = sorted.length;
   const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
   const page = Math.min(totalPages, Math.max(1, Math.floor(query.page ?? 1)));
@@ -3327,6 +3339,117 @@ export class LocalAtomicStore implements PersistenceStore {
       entry.lastPlayedAt = new Date().toISOString();
       this.userSavedChallenges.set(entryId, entry);
       this.persistUserSavedChallenges();
+    });
+  }
+
+  async upsertRehydratedSavedChallenge(params: {
+    uid: string;
+    scenario: SavedScenarioRecord;
+    entry: Omit<UserSavedChallengeEntry, 'entryId'>;
+    attempts?: SavedChallengeAttemptRecord[];
+    maxSavedPerUser: number;
+  }): Promise<{
+    status: 'ok' | 'forbidden';
+    scenario: SavedScenarioRecord;
+    entry: UserSavedChallengeEntry;
+    attempts: SavedChallengeAttemptRecord[];
+  }> {
+    return this.runWithLock(`library:${params.uid}`, () => {
+      if (params.scenario.ownerUid !== params.uid || params.entry.uid !== params.uid) {
+        const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+        return {
+          status: 'forbidden' as const,
+          scenario: params.scenario,
+          entry: { ...params.entry, entryId },
+          attempts: [],
+        };
+      }
+      const existingScenario = this.savedScenarios.get(params.scenario.challengeId);
+      if (existingScenario && existingScenario.ownerUid !== params.uid) {
+        const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+        return {
+          status: 'forbidden' as const,
+          scenario: params.scenario,
+          entry: { ...params.entry, entryId },
+          attempts: [],
+        };
+      }
+
+      const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+      const existingEntry = this.userSavedChallenges.get(entryId);
+      const existingAttempts = [...(this.challengeAttempts.get(entryId) ?? [])].sort((a, b) =>
+        a.createdAt.localeCompare(b.createdAt)
+      );
+      if (existingScenario && existingEntry) {
+        const verifiedCompleted =
+          params.entry.status === 'completed' && Boolean(params.entry.solutionUnlocked);
+        const incomingDraftTs = Date.parse(params.entry.draftState?.updatedAt ?? '');
+        const existingDraftTs = Date.parse(existingEntry.draftState?.updatedAt ?? '');
+        const useIncomingDraft =
+          Boolean(params.entry.draftState) &&
+          (!existingEntry.draftState ||
+            (Number.isFinite(incomingDraftTs) &&
+              (!Number.isFinite(existingDraftTs) || incomingDraftTs >= existingDraftTs)));
+
+        const mergedEntry: UserSavedChallengeEntry = {
+          ...existingEntry,
+          hintsRevealed: Math.max(existingEntry.hintsRevealed, params.entry.hintsRevealed),
+          attemptsCount: Math.max(existingEntry.attemptsCount, params.entry.attemptsCount),
+          bestScore: Math.max(existingEntry.bestScore, params.entry.bestScore),
+          bestScorePercent: Math.max(
+            existingEntry.bestScorePercent,
+            params.entry.bestScorePercent
+          ),
+          replayCount: Math.max(existingEntry.replayCount ?? 0, params.entry.replayCount ?? 0),
+          status: verifiedCompleted ? 'completed' : existingEntry.status,
+          solved: existingEntry.solved || (verifiedCompleted && params.entry.solved),
+          gaveUp: existingEntry.gaveUp || (verifiedCompleted && params.entry.gaveUp),
+          solutionUnlocked:
+            existingEntry.solutionUnlocked ||
+            (verifiedCompleted && params.entry.solutionUnlocked),
+          completedAt:
+            existingEntry.completedAt ??
+            (verifiedCompleted ? params.entry.completedAt : null),
+          draftState: useIncomingDraft ? params.entry.draftState : existingEntry.draftState,
+          latestEvaluation: params.entry.latestEvaluation ?? existingEntry.latestEvaluation,
+          lastSubmittedAnswer:
+            params.entry.lastSubmittedAnswer ?? existingEntry.lastSubmittedAnswer,
+        };
+        this.userSavedChallenges.set(entryId, mergedEntry);
+        this.persistUserSavedChallenges();
+        return {
+          status: 'ok' as const,
+          scenario: { ...existingScenario },
+          entry: { ...mergedEntry },
+          attempts: existingAttempts,
+        };
+      }
+
+      const storedEntry: UserSavedChallengeEntry = {
+        ...params.entry,
+        entryId,
+        uid: params.uid,
+        challengeId: params.scenario.challengeId,
+      };
+      const storedAttempts = (params.attempts ?? [])
+        .map((a) => ({ ...a, uid: params.uid, challengeId: params.scenario.challengeId }))
+        .slice(-50);
+
+      this.savedScenarios.set(params.scenario.challengeId, { ...params.scenario });
+      this.userSavedChallenges.set(entryId, storedEntry);
+      if (storedAttempts.length > 0) {
+        this.challengeAttempts.set(entryId, storedAttempts);
+        this.persistChallengeAttempts();
+      }
+      this.persistSavedScenarios();
+      this.persistUserSavedChallenges();
+
+      return {
+        status: 'ok' as const,
+        scenario: { ...params.scenario },
+        entry: { ...storedEntry },
+        attempts: storedAttempts,
+      };
     });
   }
 
@@ -5706,6 +5829,61 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           lastPlayedAt: new Date().toISOString(),
         })
         .catch(() => undefined);
+    },
+    async upsertRehydratedSavedChallenge(params) {
+      if (params.scenario.ownerUid !== params.uid || params.entry.uid !== params.uid) {
+        const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+        return {
+          status: 'forbidden',
+          scenario: params.scenario,
+          entry: { ...params.entry, entryId },
+          attempts: [],
+        };
+      }
+      const existing = await firestoreStore.getSavedChallengeForOwner(
+        params.uid,
+        params.scenario.challengeId
+      );
+      if (existing.status === 'forbidden') {
+        const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+        return {
+          status: 'forbidden',
+          scenario: params.scenario,
+          entry: { ...params.entry, entryId },
+          attempts: [],
+        };
+      }
+      if (existing.status === 'ok' && existing.scenario && existing.entry) {
+        return {
+          status: 'ok',
+          scenario: existing.scenario,
+          entry: existing.entry,
+          attempts: existing.attempts ?? [],
+        };
+      }
+      const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+      const storedEntry: UserSavedChallengeEntry = {
+        ...params.entry,
+        entryId,
+        uid: params.uid,
+        challengeId: params.scenario.challengeId,
+      };
+      const storedAttempts = (params.attempts ?? [])
+        .map((a) => ({ ...a, uid: params.uid, challengeId: params.scenario.challengeId }))
+        .slice(-50);
+      const batch = db.batch();
+      batch.set(db.collection('savedScenarios').doc(params.scenario.challengeId), params.scenario);
+      batch.set(db.collection('userSavedChallenges').doc(entryId), storedEntry);
+      for (const att of storedAttempts) {
+        batch.set(db.collection('dynamicChallengeAttempts').doc(att.attemptId), att);
+      }
+      await batch.commit();
+      return {
+        status: 'ok',
+        scenario: params.scenario,
+        entry: storedEntry,
+        attempts: storedAttempts,
+      };
     },
     async startCampaignSession({
       uid,

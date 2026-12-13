@@ -37,6 +37,13 @@ vi.mock('../src/utils/firebase', () => ({
     WRITE: 'write',
   },
   isFirestoreOfflineError: () => false,
+  isFirestorePermissionError: (err: unknown) =>
+    Boolean(
+      err &&
+        typeof err === 'object' &&
+        'code' in err &&
+        (err as { code?: unknown }).code === 'permission-denied'
+    ),
   handleFirestoreError: mockHandleFirestoreError,
 }));
 

@@ -266,6 +266,7 @@ export interface DynamicChallengePublic {
   libraryLimit?: number;
   generatedAt?: string;
   version?: number;
+  sealedScenario?: string | null;
 }
 
 export interface DynamicHintRevealResponse {
@@ -316,6 +317,7 @@ export interface DynamicChallengeEvaluation {
   solutionBreakdown?: DynamicSolutionBreakdown | null;
   alreadySubmitted: boolean;
   dynamicStats?: DynamicChallengeStats;
+  completionProof?: string | null;
 }
 
 export interface StructuredReportDraft {
@@ -435,6 +437,29 @@ export interface ReviewChallengeResponse {
   lastSubmittedAnswer: string | null;
   attemptHistory: SavedChallengeAttemptRecord[];
   solutionBreakdown: DynamicSolutionBreakdown | null;
+  completionProof?: string | null;
+}
+
+export type CloudSyncStatus = 'idle' | 'syncing' | 'synced' | 'error';
+
+export interface ClientRehydrationSnapshot {
+  status: SavedChallengeStatus;
+  solved: boolean;
+  gaveUp: boolean;
+  solutionUnlocked: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  maxAttempts: number;
+  replayCount: number;
+  hintsRevealed: number;
+  favorite: boolean;
+  lastPlayedAt: string;
+  completedAt: string | null;
+  draftState: SavedInvestigationDraft | null;
+  latestEvaluation: DynamicChallengeEvaluation | null;
+  lastSubmittedAnswer: string | null;
+  attemptHistory: SavedChallengeAttemptRecord[];
 }
 
 export interface DynamicSessionDraft {
@@ -580,6 +605,9 @@ export interface TutorChatStreamRequest {
   history: Array<{ role: 'user' | 'assistant'; text: string }>;
   selectedEvidence?: TutorSelectedEvidence | null;
   clientProgress?: TutorChatProgressContext;
+  sealedScenario?: string | null;
+  completionProof?: string | null;
+  clientSnapshot?: ClientRehydrationSnapshot;
   stream?: boolean;
 }
 

@@ -1,5 +1,6 @@
 import type {
   AccountEntitlement,
+  ClientRehydrationSnapshot,
   Difficulty,
   DynamicChallengeEvaluation,
   DynamicChallengePublic,
@@ -796,7 +797,10 @@ export async function fetchChallengeLibrary(
     error?: string;
   };
   if (!response.ok) {
-    throw new Error(data.error || `Unable to load saved challenges (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to load saved challenges (${response.status}).`,
+      { status: response.status }
+    );
   }
   const items = Array.isArray(data.items) ? data.items : [];
   const rawSummary = data.summary && typeof data.summary === 'object' ? data.summary : null;
@@ -816,23 +820,83 @@ export async function fetchChallengeLibrary(
   };
 }
 
+export interface ChallengeRehydrationPayload {
+  sealedScenario?: string | null;
+  completionProof?: string | null;
+  clientSnapshot?: ClientRehydrationSnapshot;
+}
+
+export async function fetchMissingScenarioSeals(
+  challengeIds: string[],
+  idToken: string,
+  signal?: AbortSignal
+): Promise<{
+  sealedById: Record<string, string>;
+  completionProofsById: Record<string, string>;
+}> {
+  if (challengeIds.length === 0) {
+    return { sealedById: {}, completionProofsById: {} };
+  }
+  const response = await fetch('/api/dynamic-challenges/library/seal-missing', {
+    method: 'POST',
+    headers: buildHeaders(idToken),
+    body: JSON.stringify({ challengeIds: challengeIds.slice(0, 25) }),
+    signal,
+  });
+  const data = (await response.json().catch(() => ({}))) as {
+    sealedById?: Record<string, string>;
+    completionProofsById?: Record<string, string>;
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to seal saved challenges (${response.status}).`,
+      { status: response.status }
+    );
+  }
+  return {
+    sealedById: data.sealedById && typeof data.sealedById === 'object' ? data.sealedById : {},
+    completionProofsById:
+      data.completionProofsById && typeof data.completionProofsById === 'object'
+        ? data.completionProofsById
+        : {},
+  };
+}
+
 export async function resumeSavedChallenge(
   challengeId: string,
-  idToken: string
+  idToken: string,
+  rehydration?: ChallengeRehydrationPayload
 ): Promise<ResumeChallengeResponse> {
   const response = await fetch(
     `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/resume`,
     {
       method: 'POST',
       headers: buildHeaders(idToken),
-      body: JSON.stringify({}),
+      body: JSON.stringify(
+        rehydration?.sealedScenario
+          ? {
+              sealedScenario: rehydration.sealedScenario,
+              ...(rehydration.completionProof
+                ? { completionProof: rehydration.completionProof }
+                : {}),
+              ...(rehydration.clientSnapshot
+                ? { clientSnapshot: rehydration.clientSnapshot }
+                : {}),
+            }
+          : {}
+      ),
     }
   );
   const data = (await response.json().catch(() => ({}))) as ResumeChallengeResponse & {
     error?: string;
+    code?: string;
   };
   if (!response.ok) {
-    throw new Error(data.error || `Unable to resume saved challenge (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to resume saved challenge (${response.status}).`,
+      { status: response.status, errorCode: data.code }
+    );
   }
   return {
     ...data,
@@ -851,21 +915,38 @@ export async function resumeSavedChallenge(
 
 export async function replaySavedChallenge(
   challengeId: string,
-  idToken: string
+  idToken: string,
+  rehydration?: ChallengeRehydrationPayload
 ): Promise<ReplayChallengeResponse> {
   const response = await fetch(
     `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/replay`,
     {
       method: 'POST',
       headers: buildHeaders(idToken),
-      body: JSON.stringify({}),
+      body: JSON.stringify(
+        rehydration?.sealedScenario
+          ? {
+              sealedScenario: rehydration.sealedScenario,
+              ...(rehydration.completionProof
+                ? { completionProof: rehydration.completionProof }
+                : {}),
+              ...(rehydration.clientSnapshot
+                ? { clientSnapshot: rehydration.clientSnapshot }
+                : {}),
+            }
+          : {}
+      ),
     }
   );
   const data = (await response.json().catch(() => ({}))) as ReplayChallengeResponse & {
     error?: string;
+    code?: string;
   };
   if (!response.ok) {
-    throw new Error(data.error || `Unable to start replay (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to start replay (${response.status}).`,
+      { status: response.status, errorCode: data.code }
+    );
   }
   return {
     ...data,
@@ -875,19 +956,39 @@ export async function replaySavedChallenge(
 
 export async function reviewSavedChallenge(
   challengeId: string,
-  idToken: string
+  idToken: string,
+  rehydration?: ChallengeRehydrationPayload
 ): Promise<ReviewChallengeResponse> {
+  const usePost = Boolean(rehydration?.sealedScenario);
   const response = await fetch(
     `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/review`,
-    {
-      headers: { Authorization: `Bearer ${idToken}` },
-    }
+    usePost
+      ? {
+          method: 'POST',
+          headers: buildHeaders(idToken),
+          body: JSON.stringify({
+            sealedScenario: rehydration?.sealedScenario,
+            ...(rehydration?.completionProof
+              ? { completionProof: rehydration.completionProof }
+              : {}),
+            ...(rehydration?.clientSnapshot
+              ? { clientSnapshot: rehydration.clientSnapshot }
+              : {}),
+          }),
+        }
+      : {
+          headers: { Authorization: `Bearer ${idToken}` },
+        }
   );
   const data = (await response.json().catch(() => ({}))) as ReviewChallengeResponse & {
     error?: string;
+    code?: string;
   };
   if (!response.ok) {
-    throw new Error(data.error || `Unable to open review (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to open review (${response.status}).`,
+      { status: response.status, errorCode: data.code }
+    );
   }
   return {
     ...data,
@@ -928,7 +1029,10 @@ export async function saveChallengeDraftToServer(
     error?: string;
   };
   if (!response.ok) {
-    throw new Error(data.error || `Unable to save investigation draft (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to save investigation draft (${response.status}).`,
+      { status: response.status }
+    );
   }
   return { ok: true, updatedAt: data.updatedAt ?? new Date().toISOString() };
 }
@@ -953,7 +1057,10 @@ export async function toggleSavedChallengeFavorite(
     error?: string;
   };
   if (!response.ok || !data.entry) {
-    throw new Error(data.error || `Unable to update favorite status (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to update favorite status (${response.status}).`,
+      { status: response.status }
+    );
   }
   return { ok: true, favorite: Boolean(data.favorite), entry: data.entry };
 }
@@ -976,7 +1083,10 @@ export async function deleteSavedChallengeFromServer(
     error?: string;
   };
   if (!response.ok) {
-    throw new Error(data.error || `Unable to delete saved challenge (${response.status}).`);
+    throw new DynamicChallengeApiError(
+      data.error || `Unable to delete saved challenge (${response.status}).`,
+      { status: response.status }
+    );
   }
   return { ok: true, deleted: true, challengeId };
 }

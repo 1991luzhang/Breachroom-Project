@@ -1,7 +1,6 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -16,6 +15,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type {
+  ClientRehydrationSnapshot,
   DynamicChallengeEvaluation,
   DynamicChallengePublic,
   DynamicSolutionBreakdown,
@@ -37,10 +37,79 @@ import {
   db,
   handleFirestoreError,
   isFirestoreOfflineError,
+  isFirestorePermissionError,
   OperationType,
 } from './firebase';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
+export const MAX_SAFE_FIRESTORE_DOC_BYTES = 850_000;
+export const MAX_DELETED_TOMBSTONE_IDS = 250;
+
+export class FirestoreSyncError extends Error {
+  public readonly code: string;
+  public readonly operationType: OperationType;
+  public readonly path: string | null;
+  public readonly retryable: boolean;
+
+  constructor(
+    message: string,
+    options: {
+      code?: string;
+      operationType: OperationType;
+      path?: string | null;
+      retryable?: boolean;
+    }
+  ) {
+    super(message);
+    this.name = 'FirestoreSyncError';
+    this.code = options.code ?? 'unknown';
+    this.operationType = options.operationType;
+    this.path = options.path ?? null;
+    this.retryable = options.retryable ?? true;
+  }
+}
+
+export function extractFirestoreErrorCode(err: unknown): string {
+  if (!err || typeof err !== 'object') return 'unknown';
+  if ('code' in err && typeof (err as { code?: unknown }).code === 'string') {
+    return (err as { code: string }).code;
+  }
+  return 'unknown';
+}
+
+export function toFirestoreSyncError(
+  err: unknown,
+  operationType: OperationType,
+  path: string | null
+): FirestoreSyncError {
+  if (err instanceof FirestoreSyncError) return err;
+  const code = extractFirestoreErrorCode(err);
+  const rawMessage = err instanceof Error ? err.message : String(err ?? 'Unknown Firestore error');
+  let friendly = 'Cloud synchronization failed. Your local changes are preserved—click Retry Sync to try again.';
+  let retryable = true;
+
+  if (code === 'permission-denied' || /missing or insufficient permissions/i.test(rawMessage)) {
+    friendly =
+      'Cloud sync permission was denied for this account. Ensure your email is verified and click Retry Sync.';
+  } else if (isFirestoreOfflineError(err)) {
+    friendly =
+      'Unable to reach Cloud Firestore right now. Check your network connection and click Retry Sync.';
+  } else if (code === 'resource-exhausted') {
+    friendly = 'Cloud Firestore free-tier quota is temporarily saturated. Please retry shortly.';
+  } else if (code === 'invalid-argument' || /exceeds the maximum allowed size/i.test(rawMessage)) {
+    friendly = 'Challenge payload exceeded Cloud Firestore document limits and could not be written cleanly.';
+    retryable = false;
+  } else if (rawMessage) {
+    friendly = `Cloud sync failed (${code}): ${rawMessage}`;
+  }
+
+  return new FirestoreSyncError(friendly, {
+    code,
+    operationType,
+    path,
+    retryable,
+  });
+}
 
 function isActiveAuthenticatedUser(user: User | null | undefined): user is User {
   return Boolean(
@@ -53,15 +122,7 @@ function isActiveAuthenticatedUser(user: User | null | undefined): user is User 
 
 function isSignedOutPermissionError(err: unknown, user: User): boolean {
   if (auth.currentUser && auth.currentUser.uid === user.uid) return false;
-  if (!err || typeof err !== 'object') return false;
-  const code = 'code' in err ? String((err as { code?: unknown }).code) : '';
-  const message =
-    err instanceof Error
-      ? err.message
-      : 'message' in err
-      ? String((err as { message?: unknown }).message)
-      : '';
-  return code === 'permission-denied' || /missing or insufficient permissions/i.test(message);
+  return isFirestorePermissionError(err);
 }
 
 export interface FirestoreUserProgressSnapshot {
@@ -352,10 +413,10 @@ export async function loadTutorThreadFromFirestore(
       updatedAt: toIsoString(data.updatedAt),
     };
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) {
+    if (isSignedOutPermissionError(err, user)) {
       return { thread: null, messages: [] };
     }
-    handleFirestoreError(err, OperationType.GET, threadPath);
+    throw toFirestoreSyncError(err, OperationType.GET, threadPath);
   }
 
   if (!isActiveAuthenticatedUser(user)) {
@@ -405,10 +466,10 @@ export async function loadTutorThreadFromFirestore(
       });
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) {
+    if (isSignedOutPermissionError(err, user)) {
       return { thread, messages: [] };
     }
-    handleFirestoreError(err, OperationType.LIST, messagesPath);
+    throw toFirestoreSyncError(err, OperationType.LIST, messagesPath);
   }
 
   return { thread, messages };
@@ -498,8 +559,8 @@ export async function saveTutorTurnToFirestore(
 
     await batch.commit();
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
-    handleFirestoreError(err, OperationType.WRITE, threadPath);
+    if (isSignedOutPermissionError(err, user)) return;
+    throw toFirestoreSyncError(err, OperationType.WRITE, threadPath);
   }
 }
 
@@ -536,8 +597,8 @@ export async function clearTutorThreadInFirestore(
       await batch.commit();
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
-    handleFirestoreError(err, OperationType.DELETE, threadPath);
+    if (isSignedOutPermissionError(err, user)) return;
+    throw toFirestoreSyncError(err, OperationType.DELETE, threadPath);
   }
 }
 
@@ -705,6 +766,9 @@ function docToReviewChallengeResponse(
     savedToLibrary: true,
     generatedAt: summary.generatedAt,
     version: summary.version,
+    ...(typeof data.sealedScenario === 'string' && data.sealedScenario.trim()
+      ? { sealedScenario: data.sealedScenario }
+      : {}),
   };
 
   const draftState =
@@ -725,6 +789,10 @@ function docToReviewChallengeResponse(
   const attemptHistory = Array.isArray(data.attemptHistory)
     ? (data.attemptHistory as SavedChallengeAttemptRecord[])
     : [];
+  const completionProof =
+    typeof data.completionProof === 'string' && data.completionProof.trim()
+      ? data.completionProof
+      : null;
 
   return {
     challenge,
@@ -735,7 +803,112 @@ function docToReviewChallengeResponse(
       typeof data.lastSubmittedAnswer === 'string' ? data.lastSubmittedAnswer : null,
     attemptHistory,
     solutionBreakdown,
+    ...(completionProof ? { completionProof } : {}),
   };
+}
+
+export function extractSavedChallengeHydration(
+  data: Record<string, unknown>,
+  docId: string
+): {
+  reviewResponse: ReviewChallengeResponse;
+  sealedScenario: string | null;
+  completionProof: string | null;
+  clientSnapshot: ClientRehydrationSnapshot;
+} {
+  const reviewResponse = docToReviewChallengeResponse(data, docId);
+  const sealedScenario =
+    typeof data.sealedScenario === 'string' && data.sealedScenario.trim()
+      ? data.sealedScenario
+      : null;
+  const completionProof =
+    typeof data.completionProof === 'string' && data.completionProof.trim()
+      ? data.completionProof
+      : null;
+  const s = reviewResponse.entry;
+  const clientSnapshot: ClientRehydrationSnapshot = {
+    status: s.status,
+    solved: s.solved,
+    gaveUp: s.gaveUp,
+    solutionUnlocked: s.solutionUnlocked,
+    bestScore: s.bestScore,
+    bestScorePercent: s.bestScorePercent,
+    attemptsCount: s.attemptsCount,
+    maxAttempts: s.maxAttempts,
+    replayCount: s.replayCount,
+    hintsRevealed: s.hintsRevealed,
+    favorite: s.favorite,
+    lastPlayedAt: s.lastPlayedAt,
+    completedAt: s.completedAt,
+    draftState: reviewResponse.draftState,
+    latestEvaluation: reviewResponse.latestEvaluation,
+    lastSubmittedAnswer: reviewResponse.lastSubmittedAnswer,
+    attemptHistory: reviewResponse.attemptHistory,
+  };
+  return {
+    reviewResponse,
+    sealedScenario,
+    completionProof,
+    clientSnapshot,
+  };
+}
+
+export function estimateUtf8ByteLength(value: unknown): number {
+  const json = JSON.stringify(value, (_key, v) =>
+    v instanceof Timestamp
+      ? '2026-01-01T00:00:00.000Z'
+      : v && typeof v === 'object' && '_methodName' in v
+      ? '2026-01-01T00:00:00.000Z'
+      : v
+  );
+  if (!json) return 0;
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(json).length;
+  }
+  return json.length * 2;
+}
+
+export function fitSavedChallengePayloadWithinLimit(
+  docData: Record<string, unknown>,
+  maxBytes = MAX_SAFE_FIRESTORE_DOC_BYTES
+): Record<string, unknown> {
+  const candidate = { ...docData };
+  if (estimateUtf8ByteLength(candidate) <= maxBytes) {
+    return candidate;
+  }
+
+  // 1. Trim older attempt history feedback while keeping latest 5 attempts
+  if (Array.isArray(candidate.attemptHistory) && candidate.attemptHistory.length > 5) {
+    candidate.attemptHistory = (candidate.attemptHistory as SavedChallengeAttemptRecord[]).slice(-5);
+    if (estimateUtf8ByteLength(candidate) <= maxBytes) {
+      return candidate;
+    }
+  }
+
+  // 2. Drop non-essential attempt history list (review latestEvaluation still remains)
+  if (Array.isArray(candidate.attemptHistory) && candidate.attemptHistory.length > 0) {
+    candidate.attemptHistory = [];
+    if (estimateUtf8ByteLength(candidate) <= maxBytes) {
+      return candidate;
+    }
+  }
+
+  // 3. Compact large inline evidence artifact previews if sealedScenario is present to restore full evidence on server
+  if (
+    typeof candidate.sealedScenario === 'string' &&
+    candidate.sealedScenario.length > 0 &&
+    Array.isArray(candidate.evidence)
+  ) {
+    candidate.evidence = (candidate.evidence as Array<Record<string, unknown>>).map((ev) => ({
+      ...ev,
+      content:
+        typeof ev.content === 'string' && ev.content.length > 1500
+          ? `${ev.content.slice(0, 1500)}\n... [truncated for cloud storage; full artifact stored securely]`
+          : ev.content,
+    }));
+  }
+
+  return candidate;
 }
 
 export function filterAndPaginateSavedSummaries(
@@ -794,7 +967,7 @@ export function filterAndPaginateSavedSummaries(
     return (a.lastPlayedAt ?? '').localeCompare(b.lastPlayedAt ?? '') * dir;
   });
 
-  const pageSize = Math.min(50, Math.max(1, queryParams.pageSize ?? 12));
+  const pageSize = Math.min(100, Math.max(1, queryParams.pageSize ?? 12));
   const totalFiltered = sorted.length;
   const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
   const page = Math.min(totalPages, Math.max(1, queryParams.page ?? 1));
@@ -820,6 +993,8 @@ export async function saveChallengeToFirestore(
     lastSubmittedAnswer?: string | null;
     solutionBreakdown?: DynamicSolutionBreakdown | null;
     attemptHistory?: SavedChallengeAttemptRecord[];
+    completionProof?: string | null;
+    isNewCreation?: boolean;
   }
 ): Promise<void> {
   if (!isActiveAuthenticatedUser(user)) return;
@@ -832,23 +1007,35 @@ export async function saveChallengeToFirestore(
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', challengeId);
 
   try {
-    const existingSnap = await getDoc(docRef);
+    const existingSnap = params.isNewCreation ? null : await getDoc(docRef);
     const nowIso = new Date().toISOString();
     const s = params.summary;
     const ch = params.challenge;
     const evalObj = params.latestEvaluation ?? null;
+    const incomingProof =
+      typeof params.completionProof === 'string' && params.completionProof.trim()
+        ? params.completionProof.trim().slice(0, 160)
+        : typeof evalObj?.completionProof === 'string' && evalObj.completionProof.trim()
+        ? evalObj.completionProof.trim().slice(0, 160)
+        : null;
+    const incomingSealed =
+      typeof ch.sealedScenario === 'string' && ch.sealedScenario.trim()
+        ? ch.sealedScenario.trim().slice(0, 65_536)
+        : null;
+
     const status: 'unfinished' | 'completed' =
       s?.status === 'completed' ||
       Boolean(evalObj && (evalObj.completed || evalObj.gaveUp || evalObj.canRetry === false))
         ? 'completed'
         : 'unfinished';
 
-    const existingData = existingSnap.exists()
-      ? (existingSnap.data() as Record<string, unknown>)
-      : null;
+    const existingData =
+      existingSnap && existingSnap.exists()
+        ? (existingSnap.data() as Record<string, unknown>)
+        : null;
 
     if (existingData && existingData.status === 'completed') {
-      // Terminal State Locking: completed challenges can only update favorite, replayCount, lastPlayedAt, updatedAt
+      // Terminal State Locking: update allowed metadata fields separately from one-time seal/proof backfill
       const prevReplay = clampInt(existingData.replayCount, 0, 500, 0);
       const nextReplay = clampInt(s?.replayCount, 0, 500, prevReplay);
       await updateDoc(docRef, {
@@ -857,6 +1044,20 @@ export async function saveChallengeToFirestore(
         lastPlayedAt: (s?.lastPlayedAt || nowIso).slice(0, 64),
         updatedAt: serverTimestamp(),
       });
+
+      const needsSealedBackfill =
+        Boolean(incomingSealed) &&
+        (typeof existingData.sealedScenario !== 'string' || !existingData.sealedScenario);
+      const needsProofBackfill =
+        Boolean(incomingProof) &&
+        (typeof existingData.completionProof !== 'string' || !existingData.completionProof);
+      if (needsSealedBackfill || needsProofBackfill) {
+        await updateDoc(docRef, {
+          ...(needsSealedBackfill ? { sealedScenario: incomingSealed } : {}),
+          ...(needsProofBackfill ? { completionProof: incomingProof } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      }
       return;
     }
 
@@ -868,14 +1069,20 @@ export async function saveChallengeToFirestore(
     const prevHints = clampInt(existingData?.hintsRevealed, 0, 3, 0);
     const prevFavorite = Boolean(existingData?.favorite);
     const prevReplay = clampInt(existingData?.replayCount, 0, 500, 0);
+    const prevSealed =
+      typeof existingData?.sealedScenario === 'string' && existingData.sealedScenario
+        ? existingData.sealedScenario
+        : null;
+    const prevProof =
+      typeof existingData?.completionProof === 'string' && existingData.completionProof
+        ? existingData.completionProof
+        : null;
 
     const solved = prevSolved || Boolean(s?.solved ?? evalObj?.correct);
     const gaveUp = prevGaveUp || Boolean(s?.gaveUp ?? evalObj?.gaveUp);
-    const rawSolution =
-      params.solutionBreakdown ?? evalObj?.solutionBreakdown ?? null;
+    const rawSolution = params.solutionBreakdown ?? evalObj?.solutionBreakdown ?? null;
     const solutionUnlocked =
-      status === 'completed' &&
-      Boolean(s?.solutionUnlocked || rawSolution);
+      status === 'completed' && Boolean(s?.solutionUnlocked || rawSolution);
     const safeSolutionBreakdown =
       status === 'completed' && solutionUnlocked && rawSolution
         ? stripUndefinedDeep(rawSolution)
@@ -910,13 +1117,20 @@ export async function saveChallengeToFirestore(
       .slice(0, 3)
       .map((h) => h.slice(0, 1000));
 
-    const draftState = params.draftState !== undefined ? params.draftState : (existingData?.draftState as SavedInvestigationDraft | null | undefined) ?? null;
+    const draftState =
+      params.draftState !== undefined
+        ? params.draftState
+        : ((existingData?.draftState as SavedInvestigationDraft | null | undefined) ?? null);
     const hasDraft = Boolean(s?.hasDraft || hasDraftContent(draftState));
 
     const lastPlayedAt = (s?.lastPlayedAt || nowIso).slice(0, 64);
     const completedAt =
       status === 'completed'
-        ? (s?.completedAt || (typeof existingData?.completedAt === 'string' ? existingData.completedAt : null) || nowIso).slice(0, 64)
+        ? (
+            s?.completedAt ||
+            (typeof existingData?.completedAt === 'string' ? existingData.completedAt : null) ||
+            nowIso
+          ).slice(0, 64)
         : null;
 
     const lastSubmittedAnswer =
@@ -932,20 +1146,41 @@ export async function saveChallengeToFirestore(
       ? stripUndefinedDeep((existingData.attemptHistory as SavedChallengeAttemptRecord[]).slice(-20))
       : [];
 
-    if (!existingSnap.exists()) {
-      const incidentId = (s?.incidentId || ch.incidentId || `INC-${challengeId.slice(0, 6).toUpperCase()}`).slice(0, 64) || 'INC-001';
-      const title = (s?.title || ch.title || 'Untitled Challenge').slice(0, 200) || 'Untitled Challenge';
-      const domain = (s?.domain || ch.domain || 'Security Operations').slice(0, 120) || 'Security Operations';
-      const environment = (s?.environment || ch.environment || 'Enterprise Production Network').slice(0, 300) || 'Enterprise Production Network';
-      const briefing = (ch.briefing || 'Incident briefing available in workspace.').slice(0, 8000) || 'Incident briefing.';
-      const objective = (ch.objective || 'Investigate the incident evidence and provide root cause and remediation.').slice(0, 2000) || 'Investigate the incident.';
-      const evidence = stripUndefinedDeep((Array.isArray(ch.evidence) ? ch.evidence : []).slice(0, 12));
+    const effectiveSealed = incomingSealed ?? prevSealed;
+    const effectiveProof = incomingProof ?? prevProof;
+
+    if (!existingData) {
+      const incidentId =
+        (s?.incidentId || ch.incidentId || `INC-${challengeId.slice(0, 6).toUpperCase()}`).slice(
+          0,
+          64
+        ) || 'INC-001';
+      const title =
+        (s?.title || ch.title || 'Untitled Challenge').slice(0, 200) || 'Untitled Challenge';
+      const domain =
+        (s?.domain || ch.domain || 'Security Operations').slice(0, 120) || 'Security Operations';
+      const environment =
+        (s?.environment || ch.environment || 'Enterprise Production Network').slice(0, 300) ||
+        'Enterprise Production Network';
+      const briefing =
+        (ch.briefing || 'Incident briefing available in workspace.').slice(0, 8000) ||
+        'Incident briefing.';
+      const objective =
+        (
+          ch.objective || 'Investigate the incident evidence and provide root cause and remediation.'
+        ).slice(0, 2000) || 'Investigate the incident.';
+      const evidence = stripUndefinedDeep(
+        (Array.isArray(ch.evidence) ? ch.evidence : []).slice(0, 12)
+      );
       const topology = ch.topology ? stripUndefinedDeep(ch.topology) : null;
       const recommendedReportSections = Array.isArray(ch.recommendedReportSections)
-        ? ch.recommendedReportSections.filter((x): x is string => typeof x === 'string').slice(0, 10).map((x) => x.slice(0, 120))
+        ? ch.recommendedReportSections
+            .filter((x): x is string => typeof x === 'string')
+            .slice(0, 10)
+            .map((x) => x.slice(0, 120))
         : [];
 
-      await setDoc(docRef, {
+      const createPayload = fitSavedChallengePayloadWithinLimit({
         uid: user.uid,
         challengeId,
         incidentId,
@@ -985,11 +1220,15 @@ export async function saveChallengeToFirestore(
         latestEvaluation: evalObj ? stripUndefinedDeep(evalObj) : null,
         solutionBreakdown: safeSolutionBreakdown,
         attemptHistory,
+        ...(effectiveSealed ? { sealedScenario: effectiveSealed } : {}),
+        ...(effectiveProof ? { completionProof: effectiveProof } : {}),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+
+      await setDoc(docRef, createPayload);
     } else {
-      await updateDoc(docRef, {
+      const updatePayload = fitSavedChallengePayloadWithinLimit({
         status,
         solved,
         gaveUp,
@@ -1006,24 +1245,37 @@ export async function saveChallengeToFirestore(
         lastSubmittedAnswer,
         revealedHints,
         draftState: draftState ? stripUndefinedDeep(draftState) : null,
-        latestEvaluation: evalObj ? stripUndefinedDeep(evalObj) : existingData?.latestEvaluation ?? null,
+        latestEvaluation: evalObj
+          ? stripUndefinedDeep(evalObj)
+          : (existingData?.latestEvaluation ?? null),
         solutionBreakdown: safeSolutionBreakdown,
         attemptHistory,
+        ...(effectiveSealed ? { sealedScenario: effectiveSealed } : {}),
+        ...(effectiveProof ? { completionProof: effectiveProof } : {}),
         updatedAt: serverTimestamp(),
       });
+      await updateDoc(docRef, updatePayload);
     }
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
-    handleFirestoreError(err, OperationType.WRITE, docPath);
+    if (isSignedOutPermissionError(err, user)) return;
+    throw toFirestoreSyncError(err, OperationType.WRITE, docPath);
   }
 }
 
-export async function loadSavedChallengesFromFirestore(
-  user: User,
-  queryParams: SavedChallengeLibraryQuery
-): Promise<SavedChallengeLibraryResponse | null> {
+export interface FirestoreLibraryLoadResult {
+  summaries: SavedChallengeSummary[];
+  deletedIds: string[];
+  hasSealedById: Record<string, boolean>;
+  hasCompletionProofById: Record<string, boolean>;
+  rawDocsById: Record<string, Record<string, unknown>>;
+}
+
+export async function loadAllSavedChallengesWithTombstonesFromFirestore(
+  user: User
+): Promise<FirestoreLibraryLoadResult | null> {
   if (!isActiveAuthenticatedUser(user)) return null;
   const colPath = `users/${user.uid}/savedChallenges`;
+  const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
 
   try {
     const q = query(
@@ -1031,23 +1283,71 @@ export async function loadSavedChallengesFromFirestore(
       where('uid', '==', user.uid),
       limit(SAVED_CHALLENGE_LIBRARY_LIMIT)
     );
-    const snap = await getDocs(q);
+    const [snap, tombstoneSnap] = await Promise.all([getDocs(q), getDoc(tombstoneRef)]);
     if (!isActiveAuthenticatedUser(user)) return null;
-    const summaries = snap.docs.map((d) =>
-      docToSavedSummary(d.data() as Record<string, unknown>, d.id)
-    );
-    return filterAndPaginateSavedSummaries(summaries, queryParams);
+
+    const deletedIds: string[] = [];
+    if (tombstoneSnap.exists()) {
+      const raw = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (typeof item === 'string' && VALID_SAVED_CHALLENGE_ID_REGEX.test(item)) {
+            deletedIds.push(item);
+          }
+        }
+      }
+    }
+    const deletedSet = new Set(deletedIds);
+
+    const summaries: SavedChallengeSummary[] = [];
+    const hasSealedById: Record<string, boolean> = {};
+    const hasCompletionProofById: Record<string, boolean> = {};
+    const rawDocsById: Record<string, Record<string, unknown>> = {};
+
+    for (const d of snap.docs) {
+      if (deletedSet.has(d.id)) continue;
+      const raw = d.data() as Record<string, unknown>;
+      const summary = docToSavedSummary(raw, d.id);
+      if (deletedSet.has(summary.challengeId)) continue;
+      summaries.push(summary);
+      hasSealedById[summary.challengeId] =
+        typeof raw.sealedScenario === 'string' && raw.sealedScenario.trim().length > 0;
+      hasCompletionProofById[summary.challengeId] =
+        typeof raw.completionProof === 'string' && raw.completionProof.trim().length > 0;
+      rawDocsById[summary.challengeId] = raw;
+    }
+
+    return {
+      summaries,
+      deletedIds,
+      hasSealedById,
+      hasCompletionProofById,
+      rawDocsById,
+    };
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
-    handleFirestoreError(err, OperationType.LIST, colPath);
-    return null;
+    if (isSignedOutPermissionError(err, user)) return null;
+    throw toFirestoreSyncError(err, OperationType.LIST, colPath);
   }
 }
 
-export async function getSavedChallengeReviewFromFirestore(
+export async function loadSavedChallengesFromFirestore(
+  user: User,
+  queryParams: SavedChallengeLibraryQuery
+): Promise<SavedChallengeLibraryResponse | null> {
+  const loaded = await loadAllSavedChallengesWithTombstonesFromFirestore(user);
+  if (!loaded) return null;
+  return filterAndPaginateSavedSummaries(loaded.summaries, queryParams);
+}
+
+export async function getSavedChallengeHydrationFromFirestore(
   user: User,
   challengeId: string
-): Promise<ReviewChallengeResponse | null> {
+): Promise<{
+  reviewResponse: ReviewChallengeResponse;
+  sealedScenario: string | null;
+  completionProof: string | null;
+  clientSnapshot: ClientRehydrationSnapshot;
+} | null> {
   if (!isActiveAuthenticatedUser(user)) return null;
   const safeId = toSafeChallengeDocId(challengeId);
   if (!safeId) return null;
@@ -1056,12 +1356,19 @@ export async function getSavedChallengeReviewFromFirestore(
   try {
     const snap = await getDoc(doc(db, 'users', user.uid, 'savedChallenges', safeId));
     if (!snap.exists() || !isActiveAuthenticatedUser(user)) return null;
-    return docToReviewChallengeResponse(snap.data() as Record<string, unknown>, snap.id);
+    return extractSavedChallengeHydration(snap.data() as Record<string, unknown>, snap.id);
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
-    handleFirestoreError(err, OperationType.GET, docPath);
-    return null;
+    if (isSignedOutPermissionError(err, user)) return null;
+    throw toFirestoreSyncError(err, OperationType.GET, docPath);
   }
+}
+
+export async function getSavedChallengeReviewFromFirestore(
+  user: User,
+  challengeId: string
+): Promise<ReviewChallengeResponse | null> {
+  const hydrated = await getSavedChallengeHydrationFromFirestore(user, challengeId);
+  return hydrated ? hydrated.reviewResponse : null;
 }
 
 export async function getSavedChallengeResumeFromFirestore(
@@ -1080,6 +1387,52 @@ export async function getSavedChallengeResumeFromFirestore(
   };
 }
 
+export async function backfillSavedChallengeSealsInFirestore(
+  user: User,
+  items: Array<{
+    challengeId: string;
+    sealedScenario?: string | null;
+    completionProof?: string | null;
+  }>
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user) || items.length === 0) return;
+  const validItems = items
+    .map((item) => ({
+      safeId: toSafeChallengeDocId(item.challengeId),
+      sealed:
+        typeof item.sealedScenario === 'string' && item.sealedScenario.trim()
+          ? item.sealedScenario.trim().slice(0, 65_536)
+          : null,
+      proof:
+        typeof item.completionProof === 'string' && item.completionProof.trim()
+          ? item.completionProof.trim().slice(0, 160)
+          : null,
+    }))
+    .filter(
+      (item): item is { safeId: string; sealed: string | null; proof: string | null } =>
+        Boolean(item.safeId && (item.sealed || item.proof))
+    );
+  if (validItems.length === 0) return;
+
+  try {
+    for (let i = 0; i < validItems.length; i += 400) {
+      const batch = writeBatch(db);
+      for (const item of validItems.slice(i, i + 400)) {
+        const ref = doc(db, 'users', user.uid, 'savedChallenges', item.safeId);
+        batch.update(ref, {
+          ...(item.sealed ? { sealedScenario: item.sealed } : {}),
+          ...(item.proof ? { completionProof: item.proof } : {}),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
+    }
+  } catch (err) {
+    if (isSignedOutPermissionError(err, user)) return;
+    throw toFirestoreSyncError(err, OperationType.UPDATE, `users/${user.uid}/savedChallenges`);
+  }
+}
+
 export async function updateSavedChallengeDraftInFirestore(
   user: User,
   challengeId: string,
@@ -1092,10 +1445,6 @@ export async function updateSavedChallengeDraftInFirestore(
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
   try {
-    const snap = await getDoc(docRef);
-    if (!snap.exists()) return;
-    const data = snap.data() as Record<string, unknown>;
-    if (data.status === 'completed') return;
     const cleanedDraft = stripUndefinedDeep({
       ...draft,
       updatedAt: new Date().toISOString(),
@@ -1107,8 +1456,9 @@ export async function updateSavedChallengeDraftInFirestore(
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
-    handleFirestoreError(err, OperationType.UPDATE, docPath);
+    if (isSignedOutPermissionError(err, user)) return;
+    if (extractFirestoreErrorCode(err) === 'not-found') return;
+    throw toFirestoreSyncError(err, OperationType.UPDATE, docPath);
   }
 }
 
@@ -1125,10 +1475,6 @@ export async function updateSavedChallengeHintsInFirestore(
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
   try {
-    const snap = await getDoc(docRef);
-    if (!snap.exists()) return;
-    const data = snap.data() as Record<string, unknown>;
-    if (data.status === 'completed') return;
     await updateDoc(docRef, {
       hintsRevealed: clampInt(hintsRevealed, 0, 3, 0),
       revealedHints: revealedHints
@@ -1139,8 +1485,9 @@ export async function updateSavedChallengeHintsInFirestore(
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
-    handleFirestoreError(err, OperationType.UPDATE, docPath);
+    if (isSignedOutPermissionError(err, user)) return;
+    if (extractFirestoreErrorCode(err) === 'not-found') return;
+    throw toFirestoreSyncError(err, OperationType.UPDATE, docPath);
   }
 }
 
@@ -1156,21 +1503,21 @@ export async function toggleSavedChallengeFavoriteInFirestore(
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
   try {
-    const snap = await getDoc(docRef);
-    if (!snap.exists()) return;
     await updateDoc(docRef, {
       favorite: Boolean(favorite),
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
-    handleFirestoreError(err, OperationType.UPDATE, docPath);
+    if (isSignedOutPermissionError(err, user)) return;
+    if (extractFirestoreErrorCode(err) === 'not-found') return;
+    throw toFirestoreSyncError(err, OperationType.UPDATE, docPath);
   }
 }
 
-export async function deleteSavedChallengeFromFirestore(
+export async function recordSavedChallengeReplayInFirestore(
   user: User,
-  challengeId: string
+  challengeId: string,
+  replayCount: number
 ): Promise<void> {
   if (!isActiveAuthenticatedUser(user)) return;
   const safeId = toSafeChallengeDocId(challengeId);
@@ -1179,10 +1526,66 @@ export async function deleteSavedChallengeFromFirestore(
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
   try {
-    await deleteDoc(docRef);
+    await updateDoc(docRef, {
+      replayCount: clampInt(replayCount, 0, 500, 1),
+      lastPlayedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
-    handleFirestoreError(err, OperationType.DELETE, docPath);
+    if (isSignedOutPermissionError(err, user)) return;
+    if (extractFirestoreErrorCode(err) === 'not-found') return;
+    throw toFirestoreSyncError(err, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteSavedChallengeFromFirestore(
+  user: User,
+  challengeId: string
+): Promise<string[]> {
+  if (!isActiveAuthenticatedUser(user)) return [];
+  const safeId = toSafeChallengeDocId(challengeId);
+  if (!safeId) return [];
+  const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
+  const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
+  const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
+
+  try {
+    const tombstoneSnap = await getDoc(tombstoneRef);
+    const existingIds: string[] = [];
+    if (tombstoneSnap.exists()) {
+      const raw = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+      if (Array.isArray(raw)) {
+        for (const item of raw) {
+          if (typeof item === 'string' && VALID_SAVED_CHALLENGE_ID_REGEX.test(item)) {
+            existingIds.push(item);
+          }
+        }
+      }
+    }
+    const nextDeletedIds = Array.from(new Set([...existingIds, safeId])).slice(
+      -MAX_DELETED_TOMBSTONE_IDS
+    );
+
+    const batch = writeBatch(db);
+    batch.delete(docRef);
+    if (!tombstoneSnap.exists()) {
+      batch.set(tombstoneRef, {
+        uid: user.uid,
+        deletedIds: nextDeletedIds,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.update(tombstoneRef, {
+        deletedIds: nextDeletedIds,
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return nextDeletedIds;
+  } catch (err) {
+    if (isSignedOutPermissionError(err, user)) return [];
+    throw toFirestoreSyncError(err, OperationType.DELETE, docPath);
   }
 }
 
