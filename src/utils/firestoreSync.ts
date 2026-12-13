@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -15,7 +16,17 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type {
+  DynamicChallengeEvaluation,
+  DynamicChallengePublic,
+  DynamicSolutionBreakdown,
+  ReviewChallengeResponse,
+  ResumeChallengeResponse,
   RoomCompletionRecord,
+  SavedChallengeAttemptRecord,
+  SavedChallengeLibraryQuery,
+  SavedChallengeLibraryResponse,
+  SavedChallengeSummary,
+  SavedInvestigationDraft,
   TutorChallengeType,
   TutorConversationMode,
   TutorMessageRecord,
@@ -536,4 +547,643 @@ export async function deleteTutorThreadFromFirestore(
 ): Promise<void> {
   await clearTutorThreadInFirestore(user, threadKey);
 }
+
+// ---------------------------------------------------------------------------
+// Challenge Library Persistence (Starter Tier Durable Client Firestore Sync)
+// ---------------------------------------------------------------------------
+
+const VALID_SAVED_CHALLENGE_ID_REGEX = /^[a-zA-Z0-9_-]{1,64}$/;
+const SAVED_CHALLENGE_LIBRARY_LIMIT = 100;
+
+function stripUndefinedDeep<T>(value: T): T {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (typeof value === 'object') {
+    if (value instanceof Timestamp || value instanceof Date) {
+      return value;
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v !== undefined) {
+        out[k] = stripUndefinedDeep(v);
+      }
+    }
+    return out as T;
+  }
+  return value;
+}
+
+function toSafeChallengeDocId(challengeId: string): string | null {
+  const clean = challengeId.trim().slice(0, 64);
+  if (!VALID_SAVED_CHALLENGE_ID_REGEX.test(clean)) return null;
+  return clean;
+}
+
+function hasDraftContent(draft: SavedInvestigationDraft | null | undefined): boolean {
+  if (!draft) return false;
+  const sr = draft.structuredReport;
+  const hasStructured = Boolean(
+    sr &&
+      Object.values(sr).some((v) => typeof v === 'string' && v.trim().length > 0)
+  );
+  return Boolean(
+    (draft.answer && draft.answer.trim().length > 0) ||
+      hasStructured ||
+      (draft.notes && draft.notes.trim().length > 0) ||
+      (Array.isArray(draft.bookmarkedEvidenceIds) && draft.bookmarkedEvidenceIds.length > 0) ||
+      (draft.markedLines && Object.keys(draft.markedLines).length > 0)
+  );
+}
+
+function normalizeDifficulty(val: unknown): SavedChallengeSummary['difficulty'] {
+  if (val === 'Easy' || val === 'Medium' || val === 'Hard' || val === 'Expert') return val;
+  return 'Medium';
+}
+
+function normalizeSeverity(val: unknown): SavedChallengeSummary['severity'] {
+  if (val === 'Low' || val === 'Medium' || val === 'High' || val === 'Critical') return val;
+  return 'High';
+}
+
+function clampInt(val: unknown, min: number, max: number, fallback: number): number {
+  const n = typeof val === 'number' && Number.isFinite(val) ? Math.round(val) : fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+function docToSavedSummary(data: Record<string, unknown>, docId: string): SavedChallengeSummary {
+  const challengeId = typeof data.challengeId === 'string' && data.challengeId ? data.challengeId : docId;
+  const difficulty = normalizeDifficulty(data.difficulty);
+  const severity = normalizeSeverity(data.severity);
+  const status = data.status === 'completed' ? 'completed' : 'unfinished';
+  return {
+    challengeId,
+    incidentId:
+      typeof data.incidentId === 'string' && data.incidentId
+        ? data.incidentId
+        : `INC-${challengeId.slice(0, 6).toUpperCase()}`,
+    title: typeof data.title === 'string' && data.title ? data.title : 'Untitled Incident',
+    domain: typeof data.domain === 'string' && data.domain ? data.domain : 'Security Operations',
+    difficulty,
+    severity,
+    environment:
+      typeof data.environment === 'string' && data.environment
+        ? data.environment
+        : 'Enterprise Production Network',
+    maxScore: clampInt(data.maxScore, 250, 5000, 1000),
+    source: data.source === 'offline_practice' ? 'offline_practice' : 'live_generated',
+    version: 1,
+    generatedAt: typeof data.generatedAt === 'string' && data.generatedAt ? data.generatedAt : toIsoString(data.createdAt),
+    status,
+    solved: Boolean(data.solved),
+    gaveUp: Boolean(data.gaveUp),
+    solutionUnlocked: Boolean(data.solutionUnlocked),
+    bestScore: clampInt(data.bestScore, 0, 5000, 0),
+    bestScorePercent: clampInt(data.bestScorePercent, 0, 100, 0),
+    attemptsCount: clampInt(data.attemptsCount, 0, 20, 0),
+    maxAttempts: clampInt(data.maxAttempts, 1, 10, 3),
+    replayCount: clampInt(data.replayCount, 0, 500, 0),
+    hintsRevealed: clampInt(data.hintsRevealed, 0, 3, 0),
+    favorite: Boolean(data.favorite),
+    lastPlayedAt:
+      typeof data.lastPlayedAt === 'string' && data.lastPlayedAt
+        ? data.lastPlayedAt
+        : toIsoString(data.updatedAt),
+    completedAt: typeof data.completedAt === 'string' && data.completedAt ? data.completedAt : null,
+    hasDraft: Boolean(data.hasDraft),
+  };
+}
+
+function docToReviewChallengeResponse(
+  data: Record<string, unknown>,
+  docId: string
+): ReviewChallengeResponse {
+  const summary = docToSavedSummary(data, docId);
+  const revealedHints = Array.isArray(data.revealedHints)
+    ? data.revealedHints.filter((h): h is string => typeof h === 'string')
+    : [];
+  const evidence = Array.isArray(data.evidence)
+    ? (data.evidence as DynamicChallengePublic['evidence'])
+    : [];
+  const recommendedReportSections = Array.isArray(data.recommendedReportSections)
+    ? data.recommendedReportSections.filter((s): s is string => typeof s === 'string')
+    : undefined;
+  const topology =
+    data.topology && typeof data.topology === 'object'
+      ? (data.topology as DynamicChallengePublic['topology'])
+      : null;
+
+  const challenge: DynamicChallengePublic = {
+    sessionId: `fs-${summary.challengeId}`,
+    challengeId: summary.challengeId,
+    incidentId: summary.incidentId,
+    environment: summary.environment,
+    severity: summary.severity,
+    title: summary.title,
+    domain: summary.domain,
+    difficulty: summary.difficulty,
+    briefing: typeof data.briefing === 'string' ? data.briefing : '',
+    objective: typeof data.objective === 'string' ? data.objective : '',
+    evidence,
+    topology,
+    recommendedReportSections,
+    hintsTotal: 3,
+    hintsRevealed: summary.hintsRevealed,
+    revealedHints,
+    hintPenaltyPerHint: 75,
+    expiresAt: summary.completedAt ?? new Date(Date.now() + 86_400_000).toISOString(),
+    maxScore: summary.maxScore,
+    attemptsUsed: summary.attemptsCount,
+    maxAttempts: summary.maxAttempts,
+    attemptsRemaining: Math.max(0, summary.maxAttempts - summary.attemptsCount),
+    isOfflinePractice: summary.source === 'offline_practice',
+    savedToLibrary: true,
+    generatedAt: summary.generatedAt,
+    version: summary.version,
+  };
+
+  const draftState =
+    data.draftState && typeof data.draftState === 'object'
+      ? (data.draftState as SavedInvestigationDraft)
+      : null;
+  const latestEvaluation =
+    data.latestEvaluation && typeof data.latestEvaluation === 'object'
+      ? (data.latestEvaluation as DynamicChallengeEvaluation)
+      : null;
+  const solutionBreakdown =
+    summary.status === 'completed' &&
+    summary.solutionUnlocked &&
+    data.solutionBreakdown &&
+    typeof data.solutionBreakdown === 'object'
+      ? (data.solutionBreakdown as DynamicSolutionBreakdown)
+      : null;
+  const attemptHistory = Array.isArray(data.attemptHistory)
+    ? (data.attemptHistory as SavedChallengeAttemptRecord[])
+    : [];
+
+  return {
+    challenge,
+    entry: summary,
+    draftState,
+    latestEvaluation,
+    lastSubmittedAnswer:
+      typeof data.lastSubmittedAnswer === 'string' ? data.lastSubmittedAnswer : null,
+    attemptHistory,
+    solutionBreakdown,
+  };
+}
+
+export function filterAndPaginateSavedSummaries(
+  summaries: SavedChallengeSummary[],
+  queryParams: SavedChallengeLibraryQuery
+): SavedChallengeLibraryResponse {
+  const summary = {
+    total: summaries.length,
+    unfinished: summaries.filter((r) => r.status === 'unfinished').length,
+    completed: summaries.filter((r) => r.status === 'completed').length,
+    favorites: summaries.filter((r) => r.favorite).length,
+    limit: SAVED_CHALLENGE_LIBRARY_LIMIT,
+  };
+
+  let filtered = summaries;
+  if (queryParams.q && queryParams.q.trim()) {
+    const q = queryParams.q.trim().toLowerCase();
+    filtered = filtered.filter(
+      (r) =>
+        (r.title ?? '').toLowerCase().includes(q) ||
+        (r.domain ?? '').toLowerCase().includes(q) ||
+        (r.incidentId ?? '').toLowerCase().includes(q)
+    );
+  }
+  if (queryParams.domain && queryParams.domain !== 'all' && queryParams.domain !== 'Any') {
+    const target = queryParams.domain.toLowerCase();
+    filtered = filtered.filter((r) => (r.domain ?? '').toLowerCase().includes(target));
+  }
+  if (queryParams.difficulty && queryParams.difficulty !== 'all') {
+    filtered = filtered.filter((r) => r.difficulty === queryParams.difficulty);
+  }
+  if (queryParams.status && queryParams.status !== 'all') {
+    filtered = filtered.filter((r) => r.status === queryParams.status);
+  }
+  if (queryParams.favoriteOnly) {
+    filtered = filtered.filter((r) => r.favorite);
+  }
+  if (queryParams.dateRange && queryParams.dateRange !== 'all') {
+    const days = queryParams.dateRange === '7d' ? 7 : queryParams.dateRange === '30d' ? 30 : 90;
+    const cutoff = Date.now() - days * 86_400_000;
+    filtered = filtered.filter((r) => {
+      const ts = Date.parse(r.generatedAt ?? '');
+      return Number.isFinite(ts) && ts >= cutoff;
+    });
+  }
+
+  const sortBy = queryParams.sortBy ?? 'lastPlayedAt';
+  const sortOrder = queryParams.sortOrder ?? (sortBy === 'title' ? 'asc' : 'desc');
+  const dir = sortOrder === 'asc' ? 1 : -1;
+  const sorted = [...filtered].sort((a, b) => {
+    if (sortBy === 'title') return (a.title ?? '').localeCompare(b.title ?? '') * dir;
+    if (sortBy === 'bestScore') return ((a.bestScore ?? 0) - (b.bestScore ?? 0)) * dir;
+    if (sortBy === 'generatedAt') {
+      return (a.generatedAt ?? '').localeCompare(b.generatedAt ?? '') * dir;
+    }
+    return (a.lastPlayedAt ?? '').localeCompare(b.lastPlayedAt ?? '') * dir;
+  });
+
+  const pageSize = Math.min(50, Math.max(1, queryParams.pageSize ?? 12));
+  const totalFiltered = sorted.length;
+  const totalPages = Math.max(1, Math.ceil(totalFiltered / pageSize));
+  const page = Math.min(totalPages, Math.max(1, queryParams.page ?? 1));
+  const start = (page - 1) * pageSize;
+
+  return {
+    items: sorted.slice(start, start + pageSize),
+    totalFiltered,
+    page,
+    pageSize,
+    totalPages,
+    summary,
+  };
+}
+
+export async function saveChallengeToFirestore(
+  user: User,
+  params: {
+    challenge: DynamicChallengePublic;
+    summary?: SavedChallengeSummary | null;
+    draftState?: SavedInvestigationDraft | null;
+    latestEvaluation?: DynamicChallengeEvaluation | null;
+    lastSubmittedAnswer?: string | null;
+    solutionBreakdown?: DynamicSolutionBreakdown | null;
+    attemptHistory?: SavedChallengeAttemptRecord[];
+  }
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const rawId = params.challenge.challengeId || params.summary?.challengeId;
+  if (!rawId) return;
+  const challengeId = toSafeChallengeDocId(rawId);
+  if (!challengeId) return;
+
+  const docPath = `users/${user.uid}/savedChallenges/${challengeId}`;
+  const docRef = doc(db, 'users', user.uid, 'savedChallenges', challengeId);
+
+  try {
+    const existingSnap = await getDoc(docRef);
+    const nowIso = new Date().toISOString();
+    const s = params.summary;
+    const ch = params.challenge;
+    const evalObj = params.latestEvaluation ?? null;
+    const status: 'unfinished' | 'completed' =
+      s?.status === 'completed' ||
+      Boolean(evalObj && (evalObj.completed || evalObj.gaveUp || evalObj.canRetry === false))
+        ? 'completed'
+        : 'unfinished';
+
+    const existingData = existingSnap.exists()
+      ? (existingSnap.data() as Record<string, unknown>)
+      : null;
+
+    if (existingData && existingData.status === 'completed') {
+      // Terminal State Locking: completed challenges can only update favorite, replayCount, lastPlayedAt, updatedAt
+      const prevReplay = clampInt(existingData.replayCount, 0, 500, 0);
+      const nextReplay = clampInt(s?.replayCount, 0, 500, prevReplay);
+      await updateDoc(docRef, {
+        ...(typeof s?.favorite === 'boolean' ? { favorite: s.favorite } : {}),
+        replayCount: Math.max(prevReplay, nextReplay),
+        lastPlayedAt: (s?.lastPlayedAt || nowIso).slice(0, 64),
+        updatedAt: serverTimestamp(),
+      });
+      return;
+    }
+
+    const prevSolved = Boolean(existingData?.solved);
+    const prevGaveUp = Boolean(existingData?.gaveUp);
+    const prevBestScore = clampInt(existingData?.bestScore, 0, 5000, 0);
+    const prevBestPercent = clampInt(existingData?.bestScorePercent, 0, 100, 0);
+    const prevAttempts = clampInt(existingData?.attemptsCount, 0, 20, 0);
+    const prevHints = clampInt(existingData?.hintsRevealed, 0, 3, 0);
+    const prevFavorite = Boolean(existingData?.favorite);
+    const prevReplay = clampInt(existingData?.replayCount, 0, 500, 0);
+
+    const solved = prevSolved || Boolean(s?.solved ?? evalObj?.correct);
+    const gaveUp = prevGaveUp || Boolean(s?.gaveUp ?? evalObj?.gaveUp);
+    const rawSolution =
+      params.solutionBreakdown ?? evalObj?.solutionBreakdown ?? null;
+    const solutionUnlocked =
+      status === 'completed' &&
+      Boolean(s?.solutionUnlocked || rawSolution);
+    const safeSolutionBreakdown =
+      status === 'completed' && solutionUnlocked && rawSolution
+        ? stripUndefinedDeep(rawSolution)
+        : null;
+
+    const bestScore = clampInt(
+      Math.max(prevBestScore, s?.bestScore ?? 0, evalObj?.score ?? 0),
+      0,
+      5000,
+      0
+    );
+    const bestScorePercent = clampInt(
+      Math.max(prevBestPercent, s?.bestScorePercent ?? 0, evalObj?.scorePercent ?? 0),
+      0,
+      100,
+      0
+    );
+    const attemptsCount = clampInt(
+      Math.max(prevAttempts, s?.attemptsCount ?? ch.attemptsUsed ?? evalObj?.attemptsUsed ?? 0),
+      0,
+      20,
+      0
+    );
+    const hintsRevealed = clampInt(
+      Math.max(prevHints, s?.hintsRevealed ?? ch.hintsRevealed ?? 0),
+      0,
+      3,
+      0
+    );
+    const revealedHints = (Array.isArray(ch.revealedHints) ? ch.revealedHints : [])
+      .filter((h): h is string => typeof h === 'string')
+      .slice(0, 3)
+      .map((h) => h.slice(0, 1000));
+
+    const draftState = params.draftState !== undefined ? params.draftState : (existingData?.draftState as SavedInvestigationDraft | null | undefined) ?? null;
+    const hasDraft = Boolean(s?.hasDraft || hasDraftContent(draftState));
+
+    const lastPlayedAt = (s?.lastPlayedAt || nowIso).slice(0, 64);
+    const completedAt =
+      status === 'completed'
+        ? (s?.completedAt || (typeof existingData?.completedAt === 'string' ? existingData.completedAt : null) || nowIso).slice(0, 64)
+        : null;
+
+    const lastSubmittedAnswer =
+      typeof params.lastSubmittedAnswer === 'string'
+        ? params.lastSubmittedAnswer.slice(0, 12000)
+        : typeof existingData?.lastSubmittedAnswer === 'string'
+        ? existingData.lastSubmittedAnswer.slice(0, 12000)
+        : null;
+
+    const attemptHistory = Array.isArray(params.attemptHistory)
+      ? stripUndefinedDeep(params.attemptHistory.slice(-20))
+      : Array.isArray(existingData?.attemptHistory)
+      ? stripUndefinedDeep((existingData.attemptHistory as SavedChallengeAttemptRecord[]).slice(-20))
+      : [];
+
+    if (!existingSnap.exists()) {
+      const incidentId = (s?.incidentId || ch.incidentId || `INC-${challengeId.slice(0, 6).toUpperCase()}`).slice(0, 64) || 'INC-001';
+      const title = (s?.title || ch.title || 'Untitled Challenge').slice(0, 200) || 'Untitled Challenge';
+      const domain = (s?.domain || ch.domain || 'Security Operations').slice(0, 120) || 'Security Operations';
+      const environment = (s?.environment || ch.environment || 'Enterprise Production Network').slice(0, 300) || 'Enterprise Production Network';
+      const briefing = (ch.briefing || 'Incident briefing available in workspace.').slice(0, 8000) || 'Incident briefing.';
+      const objective = (ch.objective || 'Investigate the incident evidence and provide root cause and remediation.').slice(0, 2000) || 'Investigate the incident.';
+      const evidence = stripUndefinedDeep((Array.isArray(ch.evidence) ? ch.evidence : []).slice(0, 12));
+      const topology = ch.topology ? stripUndefinedDeep(ch.topology) : null;
+      const recommendedReportSections = Array.isArray(ch.recommendedReportSections)
+        ? ch.recommendedReportSections.filter((x): x is string => typeof x === 'string').slice(0, 10).map((x) => x.slice(0, 120))
+        : [];
+
+      await setDoc(docRef, {
+        uid: user.uid,
+        challengeId,
+        incidentId,
+        title,
+        domain,
+        difficulty: normalizeDifficulty(s?.difficulty ?? ch.difficulty),
+        severity: normalizeSeverity(s?.severity ?? ch.severity),
+        environment,
+        maxScore: clampInt(s?.maxScore ?? ch.maxScore, 250, 5000, 1000),
+        source:
+          s?.source === 'offline_practice' || ch.isOfflinePractice || ch.servedFromFallbackPool
+            ? 'offline_practice'
+            : 'live_generated',
+        status,
+        solved,
+        gaveUp,
+        solutionUnlocked,
+        bestScore,
+        bestScorePercent,
+        attemptsCount,
+        maxAttempts: clampInt(s?.maxAttempts ?? ch.maxAttempts, 1, 10, 3),
+        replayCount: clampInt(s?.replayCount, 0, 500, 0),
+        hintsRevealed,
+        favorite: Boolean(s?.favorite),
+        hasDraft,
+        generatedAt: (s?.generatedAt || ch.generatedAt || nowIso).slice(0, 64),
+        lastPlayedAt,
+        completedAt,
+        briefing,
+        objective,
+        lastSubmittedAnswer,
+        evidence,
+        topology,
+        recommendedReportSections,
+        revealedHints,
+        draftState: draftState ? stripUndefinedDeep(draftState) : null,
+        latestEvaluation: evalObj ? stripUndefinedDeep(evalObj) : null,
+        solutionBreakdown: safeSolutionBreakdown,
+        attemptHistory,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await updateDoc(docRef, {
+        status,
+        solved,
+        gaveUp,
+        solutionUnlocked,
+        bestScore,
+        bestScorePercent,
+        attemptsCount,
+        replayCount: Math.max(prevReplay, clampInt(s?.replayCount, 0, 500, 0)),
+        hintsRevealed,
+        favorite: typeof s?.favorite === 'boolean' ? s.favorite : prevFavorite,
+        hasDraft,
+        lastPlayedAt,
+        completedAt,
+        lastSubmittedAnswer,
+        revealedHints,
+        draftState: draftState ? stripUndefinedDeep(draftState) : null,
+        latestEvaluation: evalObj ? stripUndefinedDeep(evalObj) : existingData?.latestEvaluation ?? null,
+        solutionBreakdown: safeSolutionBreakdown,
+        attemptHistory,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
+    handleFirestoreError(err, OperationType.WRITE, docPath);
+  }
+}
+
+export async function loadSavedChallengesFromFirestore(
+  user: User,
+  queryParams: SavedChallengeLibraryQuery
+): Promise<SavedChallengeLibraryResponse | null> {
+  if (!isActiveAuthenticatedUser(user)) return null;
+  const colPath = `users/${user.uid}/savedChallenges`;
+
+  try {
+    const q = query(
+      collection(db, 'users', user.uid, 'savedChallenges'),
+      where('uid', '==', user.uid),
+      limit(SAVED_CHALLENGE_LIBRARY_LIMIT)
+    );
+    const snap = await getDocs(q);
+    if (!isActiveAuthenticatedUser(user)) return null;
+    const summaries = snap.docs.map((d) =>
+      docToSavedSummary(d.data() as Record<string, unknown>, d.id)
+    );
+    return filterAndPaginateSavedSummaries(summaries, queryParams);
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
+    handleFirestoreError(err, OperationType.LIST, colPath);
+    return null;
+  }
+}
+
+export async function getSavedChallengeReviewFromFirestore(
+  user: User,
+  challengeId: string
+): Promise<ReviewChallengeResponse | null> {
+  if (!isActiveAuthenticatedUser(user)) return null;
+  const safeId = toSafeChallengeDocId(challengeId);
+  if (!safeId) return null;
+  const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
+
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid, 'savedChallenges', safeId));
+    if (!snap.exists() || !isActiveAuthenticatedUser(user)) return null;
+    return docToReviewChallengeResponse(snap.data() as Record<string, unknown>, snap.id);
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
+    handleFirestoreError(err, OperationType.GET, docPath);
+    return null;
+  }
+}
+
+export async function getSavedChallengeResumeFromFirestore(
+  user: User,
+  challengeId: string
+): Promise<ResumeChallengeResponse | null> {
+  const review = await getSavedChallengeReviewFromFirestore(user, challengeId);
+  if (!review) return null;
+  return {
+    challenge: review.challenge,
+    draftState: review.draftState,
+    latestEvaluation: review.latestEvaluation,
+    lastSubmittedAnswer: review.lastSubmittedAnswer,
+    attemptHistory: review.attemptHistory,
+    entry: review.entry,
+  };
+}
+
+export async function updateSavedChallengeDraftInFirestore(
+  user: User,
+  challengeId: string,
+  draft: SavedInvestigationDraft
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const safeId = toSafeChallengeDocId(challengeId);
+  if (!safeId) return;
+  const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
+  const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
+
+  try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return;
+    const data = snap.data() as Record<string, unknown>;
+    if (data.status === 'completed') return;
+    const cleanedDraft = stripUndefinedDeep({
+      ...draft,
+      updatedAt: new Date().toISOString(),
+    });
+    await updateDoc(docRef, {
+      draftState: cleanedDraft,
+      hasDraft: hasDraftContent(cleanedDraft),
+      lastPlayedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
+    handleFirestoreError(err, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function updateSavedChallengeHintsInFirestore(
+  user: User,
+  challengeId: string,
+  hintsRevealed: number,
+  revealedHints: string[]
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const safeId = toSafeChallengeDocId(challengeId);
+  if (!safeId) return;
+  const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
+  const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
+
+  try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return;
+    const data = snap.data() as Record<string, unknown>;
+    if (data.status === 'completed') return;
+    await updateDoc(docRef, {
+      hintsRevealed: clampInt(hintsRevealed, 0, 3, 0),
+      revealedHints: revealedHints
+        .filter((h): h is string => typeof h === 'string')
+        .slice(0, 3)
+        .map((h) => h.slice(0, 1000)),
+      lastPlayedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
+    handleFirestoreError(err, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function toggleSavedChallengeFavoriteInFirestore(
+  user: User,
+  challengeId: string,
+  favorite: boolean
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const safeId = toSafeChallengeDocId(challengeId);
+  if (!safeId) return;
+  const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
+  const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
+
+  try {
+    const snap = await getDoc(docRef);
+    if (!snap.exists()) return;
+    await updateDoc(docRef, {
+      favorite: Boolean(favorite),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
+    handleFirestoreError(err, OperationType.UPDATE, docPath);
+  }
+}
+
+export async function deleteSavedChallengeFromFirestore(
+  user: User,
+  challengeId: string
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const safeId = toSafeChallengeDocId(challengeId);
+  if (!safeId) return;
+  const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
+  const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
+
+  try {
+    await deleteDoc(docRef);
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
+    handleFirestoreError(err, OperationType.DELETE, docPath);
+  }
+}
+
 

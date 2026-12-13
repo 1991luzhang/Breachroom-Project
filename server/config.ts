@@ -383,9 +383,9 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiReserveTokensTutor: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_TUTOR, 1500, 100, 100_000),
     geminiFailureTokenFloor: parsePositiveInt(process.env.GEMINI_FAILURE_TOKEN_FLOOR, 400, 50, 50_000),
     aiReviewMode: (() => {
-      const raw = (process.env.AI_REVIEW_MODE || 'always').trim().toLowerCase();
+      const raw = (process.env.AI_REVIEW_MODE || 'complex').trim().toLowerCase();
       if (raw === 'off' || raw === 'always' || raw === 'complex') return raw;
-      return 'always';
+      return 'complex';
     })(),
     generationPipelineMode: (() => {
       const raw = (process.env.GENERATION_PIPELINE_MODE || '').trim().toLowerCase();

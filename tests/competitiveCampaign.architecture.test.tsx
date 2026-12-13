@@ -16,10 +16,6 @@ import {
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore, normalizeHistoricalServerProgress } from '../server/store';
 import { CampaignModeView } from '../src/components/CampaignModeView';
-import {
-  buildShareableCampaignProfileSummary,
-  CampaignPerformanceProfile,
-} from '../src/components/CampaignPerformanceProfile';
 import { RoomWorkspace } from '../src/components/RoomWorkspace';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
@@ -552,7 +548,7 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
     expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
   });
 
-  it('normalizes historical legacy progress without invalidating legitimate scores and renders all 10 Campaign Performance Profile items without certification claims', async () => {
+  it('normalizes historical legacy progress without invalidating legitimate scores', () => {
     // Historical legacy progress (pre-outcome field) normalizes cleanly as solved
     const normalized = normalizeHistoricalServerProgress({
       uid: 'legacy-uid',
@@ -578,99 +574,5 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
       outcome: 'solved',
       verified: true,
     });
-
-    // Build full 10-room progress (8 solved, 2 unsuccessful) to verify completion date & domain breakdown
-    const completedRooms: PlayerProgress['completedRooms'] = {};
-    ROOMS.forEach((room, idx) => {
-      const isSolved = idx < 8;
-      completedRooms[room.id] = {
-        roomId: room.id,
-        bestScore: isSolved ? 950 : 0,
-        bestTimeSeconds: 0,
-        hintsUsed: idx === 0 ? 1 : 0,
-        attempts: 1,
-        evaluatedAttempts: isSolved ? (idx < 6 ? 1 : 2) : 3,
-        outcome: isSolved ? 'solved' : 'unsuccessful',
-        firstAttemptSuccess: isSolved && idx < 6,
-        completedAt: `2026-11-${String(10 + idx).padStart(2, '0')}T12:00:00.000Z`,
-        verified: true,
-      };
-    });
-
-    const fullProgress: PlayerProgress = {
-      playerId: 'uid-soc-lead',
-      callsign: 'SOC_LEAD',
-      completedRooms,
-      unlockedAchievements: ['first_breach'],
-      readIntelIds: [],
-      muted: true,
-    };
-
-    const summary = buildShareableCampaignProfileSummary({
-      progress: fullProgress,
-      globalRank: 4,
-      totalRankedPlayers: 128,
-      isAuthenticatedVerifiedUser: true,
-    });
-
-    expect(summary.totalScore).toBe(7600);
-    expect(summary.globalRank).toBe(4);
-    expect(summary.roomsCompleted).toBe(10);
-    expect(summary.roomsSolved).toBe(8);
-    expect(summary.unsuccessfulRooms).toBe(2);
-    expect(summary.firstAttemptSuccessRate).toBe(60); // 6 first-attempt solves out of 10 completed rooms
-    expect(summary.hintsUsed).toBe(1);
-    expect(summary.campaignCompletedAt).toBe('2026-11-19T12:00:00.000Z');
-    expect(summary.verifiedStatus).toBe('verified');
-    expect(summary.domains).toHaveLength(10);
-
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({ entries: [], userRank: 4, totalRankedPlayers: 128 }),
-      })
-    );
-
-    const { container } = render(
-      <AuthProvider>
-        <CampaignPerformanceProfile
-          progress={fullProgress}
-          initialGlobalRank={4}
-          initialTotalRankedPlayers={128}
-          onOpenLeaderboard={vi.fn()}
-          onLaunchRoom={vi.fn()}
-          onRequestSignIn={vi.fn()}
-        />
-      </AuthProvider>
-    );
-
-    // Verify all 10 required Campaign Performance Profile labels & domain rows render
-    expect(screen.getByText('Total Campaign Score')).toBeInTheDocument();
-    expect(screen.getByText('7,600')).toBeInTheDocument();
-    expect(screen.getByText('Global Leaderboard Rank')).toBeInTheDocument();
-    expect(await screen.findByText('#4 of 128')).toBeInTheDocument();
-    expect(screen.getByText('Rooms Completed')).toBeInTheDocument();
-    expect(screen.getByText('10 / 10')).toBeInTheDocument();
-    expect(screen.getByText('Rooms Successfully Solved')).toBeInTheDocument();
-    expect(screen.getByText('Unsuccessful Rooms')).toBeInTheDocument();
-    expect(screen.getByText('First-Attempt Success Rate')).toBeInTheDocument();
-    expect(screen.getByText('60%')).toBeInTheDocument();
-    expect(screen.getByText('Hints Used')).toBeInTheDocument();
-    expect(screen.getByText('Campaign Completion Date')).toBeInTheDocument();
-    expect(screen.getByText(/Nov 19, 2026/i)).toBeInTheDocument();
-    expect(screen.getByText('Verified Result Status')).toBeInTheDocument();
-    expect(screen.getByText('Performance by Cybersecurity Domain')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Copy Profile Summary/i })).toBeInTheDocument();
-
-    for (const room of ROOMS) {
-      expect(screen.getByText(room.domain)).toBeInTheDocument();
-    }
-
-    // Strict non-certification boundary check
-    const renderedText = (container.textContent || '').toLowerCase();
-    expect(renderedText).not.toContain('certification');
-    expect(renderedText).not.toContain('certified');
-    expect(renderedText).not.toContain('accredited');
   });
 });

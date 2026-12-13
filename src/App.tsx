@@ -82,6 +82,7 @@ function buildAuthoritativeProgress(
     completedRooms: { ...serverProgress.completedRooms },
     unlockedAchievements: [...serverProgress.unlockedAchievements],
     readIntelIds: [...serverProgress.readIntelIds],
+    leaderboardHidden: serverProgress.leaderboardHidden === true,
     muted: preservedMuted,
   }).updated;
 }
@@ -102,8 +103,6 @@ export default function App() {
   const [campaignSubView, setCampaignSubView] = useState<CampaignSubView>('rooms');
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
-  const [globalRank, setGlobalRank] = useState<number | null>(null);
-  const [totalRankedPlayers, setTotalRankedPlayers] = useState<number>(0);
   const [dynamicDraft, setDynamicDraft] = useState<DynamicSessionDraft>(INITIAL_DYNAMIC_DRAFT);
   const [dynamicStats, setDynamicStats] = useState<DynamicChallengeStats>(() =>
     loadLocalDynamicStats(null)
@@ -165,8 +164,6 @@ export default function App() {
       // Immediately clear previous account's UI & transient workspace state
       setActiveRoomId(null);
       setDynamicDraft(INITIAL_DYNAMIC_DRAFT);
-      setGlobalRank(null);
-      setTotalRankedPlayers(0);
       setMigrationError(null);
       setMigrationNotice(null);
       setPendingGuestMigration(null);
@@ -240,9 +237,6 @@ export default function App() {
         if (serverProgress.uid !== targetUid) {
           throw new Error('Account identity mismatch.');
         }
-
-        setGlobalRank(accountSnapshot.leaderboardRank);
-        setTotalRankedPlayers(accountSnapshot.totalRankedPlayers);
 
         const authoritative = buildAuthoritativeProgress(serverProgress, cachedOwn.muted);
         setProgressState({
@@ -422,12 +416,6 @@ export default function App() {
 
     const serverProgress =
       result.serverVerified?.progress ?? result.serverProgressOverride;
-    const rankUpdate =
-      result.serverVerified?.leaderboardRank ?? result.leaderboardRank;
-
-    if (rankUpdate !== undefined && rankUpdate !== null && authEpochRef.current === epochAtCall) {
-      setGlobalRank(rankUpdate);
-    }
 
     if (serverProgress) {
       if (opUser && serverProgress.uid !== opUser.uid) {
@@ -445,6 +433,7 @@ export default function App() {
           completedRooms: { ...serverProgress.completedRooms },
           unlockedAchievements: [...serverProgress.unlockedAchievements],
           readIntelIds: [...serverProgress.readIntelIds],
+          leaderboardHidden: serverProgress.leaderboardHidden === true,
         },
         {
           roomId: result.roomId,
@@ -470,6 +459,7 @@ export default function App() {
               new Set([...serverProgress.unlockedAchievements, ...reconciled.updated.unlockedAchievements])
             ),
             readIntelIds: [...serverProgress.readIntelIds],
+            leaderboardHidden: serverProgress.leaderboardHidden === true,
           },
           {
             roomId: result.roomId,
@@ -586,11 +576,7 @@ export default function App() {
     }
     if (activeView === 'campaign') {
       const currentPage =
-        campaignSubView === 'profile'
-          ? 'Campaign Performance Profile'
-          : campaignSubView === 'leaderboard'
-            ? 'Campaign Leaderboard'
-            : 'Campaign Rooms';
+        campaignSubView === 'leaderboard' ? 'Campaign Leaderboard' : 'Campaign Rooms';
       return {
         currentPage,
         mode: 'Campaign Mode',
@@ -692,22 +678,6 @@ export default function App() {
               }`}
             >
               Campaign
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.click();
-                setActiveRoomId(null);
-                setCampaignSubView('profile');
-                setActiveView('campaign');
-              }}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeView === 'campaign' && campaignSubView === 'profile'
-                  ? 'text-white underline underline-offset-8 decoration-sky-400'
-                  : ''
-              }`}
-            >
-              Performance Profile
             </button>
             <button
               type="button"
@@ -902,11 +872,16 @@ export default function App() {
             difficultyFilter={difficultyFilter}
             onChangeDifficultyFilter={setDifficultyFilter}
             highestUnlockedRoom={highestUnlockedRoom}
-            globalRank={globalRank}
-            totalRankedPlayers={totalRankedPlayers}
             onLaunchRoom={handleLaunchRoom}
             onUpdateCallsign={(callsign) =>
               updateScopedProgress(activeScope, (prev) => ({ ...prev, callsign }))
+            }
+            onLeaderboardPrivacyChange={(leaderboardHidden, callsign) =>
+              updateScopedProgress(activeScope, (prev) => ({
+                ...prev,
+                leaderboardHidden,
+                ...(callsign !== undefined ? { callsign } : {}),
+              }))
             }
             onBackHome={() => setActiveView('home')}
             onSwitchToDynamic={() => {
@@ -1028,7 +1003,7 @@ export default function App() {
                     </li>
                     <li className="flex items-start gap-2">
                       <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
-                      <span>Server-verified leaderboard rankings and Campaign Performance Profile.</span>
+                      <span>Server-verified leaderboard rankings and detailed campaign scoring.</span>
                     </li>
                   </ul>
                 </div>

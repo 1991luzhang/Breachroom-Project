@@ -18,6 +18,10 @@ import {
   CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
   ModelHealthTracker,
 } from '../server/gemini';
+import {
+  SEED_FALLBACK_POOL_SCENARIOS,
+  selectBestFallbackScenario,
+} from '../server/fallbackPool';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
@@ -974,6 +978,125 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       warnSpy.mockRestore();
       errSpy.mockRestore();
     }
+  });
+  it('defaults AI_REVIEW_MODE to complex, classifies 31s RPM limits as retryable without wasting doomed intra-minute retries, and preserves blind-solved challenges when holistic review hits transient RPM', async () => {
+    const defaultCfg = loadServerConfig({ geminiApiKey: 'test-key', nodeEnv: 'test' });
+    expect(defaultCfg.aiReviewMode).toBe('complex');
+
+    // 1. Classify 31s Free Tier RPM limit accurately as retryable
+    const rpm31 = classifyGeminiError(makeRpmRateLimitError('gemini-3.5-flash-lite', '31s'));
+    expect(rpm31.category).toBe('provider_rpm_limit');
+    expect(rpm31.retryable).toBe(true);
+    expect(rpm31.retryAfterSeconds).toBe(31);
+
+    // 2. When retryAfterSeconds > 6s and no healthy fallback remains, do NOT burn extra intra-minute retries
+    const dataDir = createTempDir();
+    tempDirs.push(dataDir);
+    const rpmCalls: string[] = [];
+    const rpmGateway = createGeminiGateway(
+      loadServerConfig({
+        dataDir,
+        geminiApiKey: 'test-key',
+        geminiModel: 'gemini-4-hydrogen',
+        geminiFallbackModels: [],
+        geminiTimeoutMs: 500,
+        aiReviewMode: 'off',
+        generationPipelineMode: 'single_pass',
+      }),
+      new StructuredLogger(true),
+      new MetricsRegistry(),
+      vi.fn(async (params: { model: string }) => {
+        rpmCalls.push(params.model);
+        throw makeRpmRateLimitError(params.model, '31s');
+      }) as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+    await expect(
+      rpmGateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] })
+    ).rejects.toBeInstanceOf(AllModelsUnavailableError);
+    expect(rpmCalls).toEqual(['gemini-4-hydrogen']);
+
+    // 3. When Stage 3A blind solve passed and Stage 3B holistic review hits 429 RPM, preserve the validated challenge
+    const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+    const warnLogger = new StructuredLogger(true);
+    const warnSpy = vi.spyOn(warnLogger, 'warn');
+    const stageCalls: string[] = [];
+    const degradedReviewGateway = createGeminiGateway(
+      loadServerConfig({
+        dataDir,
+        geminiApiKey: 'test-key',
+        geminiModelGenerate: 'gemini-4-hydrogen',
+        geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite'],
+        geminiModelReview: 'gemini-3.5-flash-lite',
+        geminiFallbackModelsReview: ['gemini-4-hydrogen'],
+        geminiTimeoutMs: 500,
+        aiReviewMode: 'always',
+        generationPipelineMode: 'single_pass',
+        strictQualityGate: true,
+        maxScenarioQcAttempts: 1,
+      }),
+      warnLogger,
+      new MetricsRegistry(),
+      vi.fn(
+        async (params: {
+          model: string;
+          config?: { responseSchema?: { required?: string[] } };
+        }) => {
+          const req = params.config?.responseSchema?.required ?? [];
+          stageCalls.push(`${params.model}:${req.join(',')}`);
+          if (req.includes('evidence')) {
+            return {
+              text: JSON.stringify(easyRef),
+              usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 200 },
+            };
+          }
+          if (req.includes('derivedRootCause')) {
+            return {
+              text: JSON.stringify({
+                derivedRootCause:
+                  'BR-RTR-01 AAA authentication falls back to method none when TACACS+ 10.10.50.10 is unreachable.',
+                supportingEvidenceCitations: ['ev-1', 'ev-2'],
+                proposedRemediation:
+                  'Replace fallback none with local break-glass credentials and apply a VTY access-class ACL.',
+                competingHypotheses: [],
+                missingInformationGaps: [],
+                solvableFromEvidenceAlone: true,
+                confidence: 'high',
+              }),
+              usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 90 },
+            };
+          }
+          // Stage 3B holistic technical review hits 429 RPM across review models
+          throw makeRpmRateLimitError(params.model, '31s');
+        }
+      ) as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+
+    const preserved = await degradedReviewGateway.generateScenario({
+      difficulty: 'Easy',
+      avoidTitles: [],
+    });
+    expect(preserved.title).toBe(easyRef.title);
+    expect(preserved.qualityAssurance?.stagesCompleted).toContain('independent_blind_solve');
+    expect(preserved.qualityAssurance?.stagesCompleted).toContain('quality_gate_passed');
+    expect(warnSpy).toHaveBeenCalledWith(
+      'scenario_holistic_review_skipped_capacity',
+      expect.objectContaining({
+        category: 'provider_rpm_limit',
+        blindSolveConfidence: 'high',
+      })
+    );
+    expect(stageCalls.length).toBe(4); // Stage 2 generate + Stage 3A blind solve + 2 fast RPM failovers in Stage 3B
+
+    // 4. Supply Chain Security Easy scenario is present in seed pool for instant/fallback exact-domain matches
+    const supplyChainMatch = selectBestFallbackScenario({
+      pool: SEED_FALLBACK_POOL_SCENARIOS,
+      difficulty: 'Easy',
+      domain: 'Supply Chain Security',
+      completedKeys: [],
+      requireExactDomain: true,
+    });
+    expect(supplyChainMatch?.domain).toBe('Supply Chain Security');
+    expect(supplyChainMatch?.difficulty).toBe('Easy');
   });
 });
 

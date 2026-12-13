@@ -393,7 +393,7 @@ export async function createApp(deps: AppDependencies = {}) {
 
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Origin', origin);
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
 
     if (req.method === 'OPTIONS') {
@@ -819,6 +819,7 @@ export async function createApp(deps: AppDependencies = {}) {
           unlockedAchievements: [],
           readIntelIds: [],
           migratedLocalAt: null,
+          leaderboardHidden: false,
           updatedAt: new Date().toISOString(),
         },
         entitlement,
@@ -1271,18 +1272,23 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
-  // Verified Global Leaderboard (read public, write authenticated & server-computed only)
+  // Verified Global Leaderboard (read public, write/withdraw authenticated & server-computed only)
   app.get(
     '/api/leaderboard',
     optionalAuth,
     asyncHandler(async (req, res) => {
       const entries = await store.getLeaderboard(100);
       if (req.authUser?.uid) {
-        const rankInfo = await store.getLeaderboardRank(req.authUser.uid);
+        const [rankInfo, userProgress] = await Promise.all([
+          store.getLeaderboardRank(req.authUser.uid),
+          store.getUserProgress(req.authUser.uid),
+        ]);
         res.json({
           entries,
           userRank: rankInfo.rank,
           totalRankedPlayers: rankInfo.totalRankedPlayers,
+          userWithdrawn: Boolean(userProgress?.leaderboardHidden),
+          hasCallsign: Boolean(userProgress?.callsign && isValidCallsign(userProgress.callsign)),
         });
         return;
       }
@@ -1294,7 +1300,85 @@ export async function createApp(deps: AppDependencies = {}) {
     '/api/leaderboard',
     requireAuth,
     asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedTargetUid =
+        typeof body.uid === 'string'
+          ? body.uid.trim()
+          : typeof body.targetUid === 'string'
+            ? body.targetUid.trim()
+            : typeof body.userId === 'string'
+              ? body.userId.trim()
+              : '';
+      if (requestedTargetUid && requestedTargetUid !== uid) {
+        res.status(403).json({ error: 'You cannot modify another user’s leaderboard entry.' });
+        return;
+      }
+
+      const rl = await store.consumeRateLimit(
+        `leaderboard:${uid}`,
+        config.rateLimitLeaderboardPerMin,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many leaderboard updates. Please wait a moment.' });
+        return;
+      }
+
+      const hasCallsignField = body.callsign !== undefined && body.callsign !== null;
+      const rawCallsign = typeof body.callsign === 'string' ? body.callsign.trim() : '';
+      if (hasCallsignField && !isValidCallsign(rawCallsign)) {
+        res.status(400).json({
+          error: 'Callsign must be 2–24 characters using letters, numbers, spaces, "_", ".", or "-".',
+        });
+        return;
+      }
+
+      // Never trust score/rooms/achievements/playerId/uid from client payload.
+      const result = await store.updateCallsignAndPublish(
+        uid,
+        hasCallsignField ? rawCallsign : undefined
+      );
+      if (result.invalidCallsign) {
+        res.status(400).json({
+          error: 'Callsign must be 2–24 characters using letters, numbers, spaces, "_", ".", or "-".',
+        });
+        return;
+      }
+      res.json({
+        entries: result.entries,
+        rank: result.rank,
+        totalRankedPlayers: result.totalRankedPlayers,
+        progress: result.progress,
+      });
+    })
+  );
+
+  const handleWithdrawLeaderboard = asyncHandler(async (req, res) => {
     const uid = req.authUser!.uid;
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const paramTargetUid = typeof req.params.targetUid === 'string' ? req.params.targetUid.trim() : '';
+    const queryTargetUid = typeof req.query.uid === 'string' ? req.query.uid.trim() : '';
+    const bodyTargetUid =
+      typeof body.uid === 'string'
+        ? body.uid.trim()
+        : typeof body.targetUid === 'string'
+          ? body.targetUid.trim()
+          : typeof body.userId === 'string'
+            ? body.userId.trim()
+            : '';
+
+    if (
+      (paramTargetUid && paramTargetUid !== uid) ||
+      (queryTargetUid && queryTargetUid !== uid) ||
+      (bodyTargetUid && bodyTargetUid !== uid)
+    ) {
+      res.status(403).json({ error: 'You are not authorized to remove another user’s leaderboard score.' });
+      return;
+    }
+
     const rl = await store.consumeRateLimit(
       `leaderboard:${uid}`,
       config.rateLimitLeaderboardPerMin,
@@ -1307,20 +1391,12 @@ export async function createApp(deps: AppDependencies = {}) {
       return;
     }
 
-    const body = (req.body ?? {}) as Record<string, unknown>;
-    const rawCallsign = typeof body.callsign === 'string' ? body.callsign.trim() : '';
-    if (!isValidCallsign(rawCallsign)) {
-      res.status(400).json({
-        error: 'Callsign must be 2–24 characters using letters, numbers, spaces, "_", ".", or "-".',
-      });
-      return;
-    }
-
-    // Never trust score/rooms/achievements/playerId from client payload.
-    const result = await store.updateCallsignAndPublish(uid, rawCallsign);
+    const result = await store.withdrawFromLeaderboard(uid);
     res.json(result);
-    })
-  );
+  });
+
+  app.delete('/api/leaderboard', requireAuth, handleWithdrawLeaderboard);
+  app.delete('/api/leaderboard/:targetUid', requireAuth, handleWithdrawLeaderboard);
 
   // Dynamic Challenge Mode: Query validated challenge pool availability for actor
   app.get(

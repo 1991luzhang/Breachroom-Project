@@ -8,11 +8,13 @@
    - `/leaderboard/{userId}` is publicly readable and **never** client-writable (`allow create, update, delete: if false`).
    - `/userCampaignProgress/{userId}`, `/campaignSessions/{sessionId}`, `/dynamicSessions/{sessionId}`, `/dynamicStats/{subjectId}`, `/savedScenarios/{challengeId}`, `/userSavedChallenges/{entryId}`, `/dynamicChallengeAttempts/{attemptId}`, `/privateCriteria/{sessionId}`, `/usageQuotas/{quotaId}`, `/rateLimits/{bucketId}`, and `/systemHealth/{docId}` are **never** readable or writable from client SDKs (`allow read, write: if false`).
    - `/entitlements/{userId}` is readable only by the owning user (`request.auth.uid == userId`) and **never** client-writable (`allow create, update, delete: if false`).
+   - `/users/{userId}/tutorThreads/{threadId}`, `/users/{userId}/tutorThreads/{threadId}/messages/{messageId}`, and `/users/{userId}/savedChallenges/{challengeId}` require `isOwner(userId)` + `isVerifiedUser()` + strict keys + size bounds.
+    - `/users/{userId}/savedChallenges/{challengeId}` enforces terminal status locking on `completed` (allowing only `favorite`, `replayCount`, `lastPlayedAt`, and `updatedAt` updates after completion) and blocks `solutionBreakdown` unless `status == 'completed' && solutionUnlocked == true`.
 5. **Terminal State Locking on Finalized Room Outcomes**:
    - `/users/{userId}/rooms/{roomId}` enforces write-once immutability (`allow update: if false; allow delete: if false;`) so finalized competitive room outcomes (`solved` with `250..3500` pts or `unsuccessful` with `0` pts) cannot be overwritten or farmed after finalization.
    - Cross-field validation enforces `outcome == 'unsuccessful' => bestScore == 0 && firstAttemptSuccess != true`, and `outcome == 'solved' (or legacy omitted) => bestScore >= 250 && forfeited != true`.
-6. **Bounded Arrays & Strict Keys**: Arrays (`readIntelIds <= 10`, `unlockedAchievements <= 12`) and all strings (`callsign <= 24`, `uid <= 128`, `tutorMessages.text <= 12000`, `tutorThreads.messageCount <= 500`) are strictly size-bounded and checked with `keys().hasAll(...)` / `keys().hasOnly(...)`.
-7. **Immutable Ownership & Server Timestamps**: `uid` and `createdAt` cannot change on update, `createdAt` / `updatedAt` / `completedAt` must equal `request.time`, and `/tutorThreads/{threadId}/messages/{messageId}` messages are immutable after creation.
+6. **Bounded Arrays & Strict Keys**: Arrays (`readIntelIds <= 10`, `unlockedAchievements <= 12`, `evidence <= 12`, `recommendedReportSections <= 10`, `revealedHints <= 3`, `attemptHistory <= 20`) and all strings (`callsign <= 24`, `uid <= 128`, `tutorMessages.text <= 12000`, `briefing <= 8000`, `objective <= 2000`, `lastSubmittedAnswer <= 12000`) are strictly size-bounded and checked with `keys().hasAll(...)` / `keys().hasOnly(...)`.
+7. **Immutable Ownership & Server Timestamps**: `uid`, `challengeId`, and `createdAt` cannot change on update, `createdAt` / `updatedAt` / `completedAt` must equal `request.time`, and `/tutorThreads/{threadId}/messages/{messageId}` messages are immutable after creation.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Identity Spoofing on Profile Create**: User A tries to create `/users/userB` with `{ uid: "userA", ... }` -> **PERMISSION_DENIED**.
@@ -27,3 +29,5 @@
 10. **Room Score Value Poisoning / Replay Overwrite**: User A creates `/users/userA/rooms/1` with `outcome: 'unsuccessful', bestScore: 1000` or attempts `updateDoc` on an already-finalized `/users/userA/rooms/1` -> **PERMISSION_DENIED**.
 11. **ID Poisoning**: User A writes `/users/userA/rooms/..%2Fadmin` or 200-char ID -> **PERMISSION_DENIED** (`isValidId` + `string(data.roomId) == roomId`).
 12. **Client Timestamp Manipulation**: User A creates `/users/userA` with backdated `createdAt` not equal to `request.time` -> **PERMISSION_DENIED**.
+13. **Cross-User Saved Challenge Read/List**: User B attempts `get` or `list` on `/users/userA/savedChallenges` -> **PERMISSION_DENIED**.
+14. **Completed Saved Challenge Tampering**: User A attempts to alter `status`, `bestScore`, or `solved` on a completed `/users/userA/savedChallenges/{challengeId}` -> **PERMISSION_DENIED**.

@@ -108,6 +108,7 @@ export interface PlayerProgress {
   completedRooms: Record<number, RoomCompletionRecord>;
   unlockedAchievements: string[];
   readIntelIds: string[];
+  leaderboardHidden?: boolean;
   muted: boolean;
 }
 

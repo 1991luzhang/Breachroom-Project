@@ -32,11 +32,13 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('match /dynamicChallengeAttempts/{attemptId}');
     expect(rulesContent).toContain('match /tutorThreads/{threadId}');
     expect(rulesContent).toContain('match /messages/{messageId}');
+    expect(rulesContent).toContain('match /savedChallenges/{challengeId}');
     expect(rulesContent).toContain('match /claimedGuestSnapshots/{snapshotId}');
     expect(collectionPaths).toEqual(
       expect.arrayContaining([
         '/users/{userId}/tutorThreads/{threadId}',
         '/users/{userId}/tutorThreads/{threadId}/messages/{messageId}',
+        '/users/{userId}/savedChallenges/{challengeId}',
         '/claimedGuestSnapshots/{snapshotId}',
       ])
     );
@@ -55,11 +57,12 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toMatch(/match \/claimedGuestSnapshots\/\{snapshotId\}\s*\{\s*allow read, write: if false;\s*\}/);
   });
 
-  it('blocks client writes to leaderboard and entitlements, and keeps room completions and tutor messages immutable', () => {
+  it('blocks client writes to leaderboard and entitlements, and keeps room completions, completed savedChallenges, and tutor messages immutable', () => {
     expect(rulesContent).toMatch(/match \/leaderboard\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
     expect(rulesContent).toMatch(/match \/entitlements\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
     expect(rulesContent).toMatch(/match \/rooms\/\{roomId\}[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/);
     expect(rulesContent).toMatch(/match \/tutorThreads\/\{threadId\}[\s\S]*match \/messages\/\{messageId\}[\s\S]*allow update: if false;/);
+    expect(rulesContent).toMatch(/match \/savedChallenges\/\{challengeId\}[\s\S]*isValidSavedChallenge\(incoming\(\), userId, challengeId\)[\s\S]*existing\(\)\.status == 'unfinished'/);
   });
 
   it('requires email_verified, strict keys, request.time timestamps, and owner UID immutability', () => {

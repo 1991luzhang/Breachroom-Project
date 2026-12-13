@@ -402,6 +402,7 @@ export interface UserServerProgress {
   unlockedAchievements: string[];
   readIntelIds: string[];
   migratedLocalAt: string | null;
+  leaderboardHidden?: boolean;
   updatedAt: string;
 }
 
@@ -836,10 +837,19 @@ export interface PersistenceStore {
     targetUids?: string[];
     stripUnverifiedMigrations?: boolean;
   }): Promise<IsolationRemediationResult>;
-  updateCallsignAndPublish(uid: string, callsign: string): Promise<{
+  updateCallsignAndPublish(uid: string, callsign?: string): Promise<{
     entries: VerifiedLeaderboardEntry[];
     rank: number | null;
+    totalRankedPlayers: number;
     progress: UserServerProgress;
+    invalidCallsign?: boolean;
+  }>;
+  withdrawFromLeaderboard(uid: string): Promise<{
+    entries: VerifiedLeaderboardEntry[];
+    rank: null;
+    totalRankedPlayers: number;
+    progress: UserServerProgress;
+    withdrawn: boolean;
   }>;
   getLeaderboard(limit?: number): Promise<VerifiedLeaderboardEntry[]>;
   getLeaderboardRank(uid: string): Promise<{ rank: number | null; totalRankedPlayers: number }>;
@@ -911,6 +921,7 @@ export function normalizeHistoricalServerProgress(
   }
   return {
     ...profile,
+    leaderboardHidden: profile.leaderboardHidden === true,
     completedRooms: normalizedRooms,
   };
 }
@@ -967,6 +978,9 @@ function buildIsolationAuditEntry(
   }
   if (lbEntry && verifiedRoomIds.length === 0) {
     anomalyFlags.push('unverified_leaderboard_entry');
+  }
+  if (lbEntry && profile.leaderboardHidden === true) {
+    anomalyFlags.push('withdrawn_user_still_on_leaderboard');
   }
 
   return {
@@ -1423,16 +1437,16 @@ function filterAndPaginateSavedChallenges(
     const q = query.q.trim().toLowerCase();
     filtered = filtered.filter(
       (e) =>
-        e.title.toLowerCase().includes(q) ||
-        e.domain.toLowerCase().includes(q) ||
-        e.incidentId.toLowerCase().includes(q) ||
-        e.environment.toLowerCase().includes(q)
+        (e.title ?? '').toLowerCase().includes(q) ||
+        (e.domain ?? '').toLowerCase().includes(q) ||
+        (e.incidentId ?? '').toLowerCase().includes(q) ||
+        (e.environment ?? '').toLowerCase().includes(q)
     );
   }
 
   if (query.domain && query.domain !== 'all' && query.domain !== 'Any') {
     const targetDomain = query.domain.toLowerCase();
-    filtered = filtered.filter((e) => e.domain.toLowerCase().includes(targetDomain));
+    filtered = filtered.filter((e) => (e.domain ?? '').toLowerCase().includes(targetDomain));
   }
 
   if (query.difficulty && query.difficulty !== 'all') {
@@ -1444,14 +1458,14 @@ function filterAndPaginateSavedChallenges(
   }
 
   if (query.favoriteOnly) {
-    filtered = filtered.filter((e) => e.favorite);
+    filtered = filtered.filter((e) => Boolean(e.favorite));
   }
 
   if (query.dateRange && query.dateRange !== 'all') {
     const days = query.dateRange === '7d' ? 7 : query.dateRange === '30d' ? 30 : 90;
     const cutoff = Date.now() - days * 86_400_000;
     filtered = filtered.filter((e) => {
-      const ts = Date.parse(e.generatedAt);
+      const ts = Date.parse(e.generatedAt ?? '');
       return Number.isFinite(ts) && ts >= cutoff;
     });
   }
@@ -1462,16 +1476,18 @@ function filterAndPaginateSavedChallenges(
 
   const sorted = [...filtered].sort((a, b) => {
     if (sortBy === 'title') {
-      return a.title.localeCompare(b.title) * dir;
+      return (a.title ?? '').localeCompare(b.title ?? '') * dir;
     }
     if (sortBy === 'bestScore') {
-      if (a.bestScore !== b.bestScore) return (a.bestScore - b.bestScore) * dir;
-      return a.lastPlayedAt.localeCompare(b.lastPlayedAt) * -1;
+      const aScore = a.bestScore ?? 0;
+      const bScore = b.bestScore ?? 0;
+      if (aScore !== bScore) return (aScore - bScore) * dir;
+      return (a.lastPlayedAt ?? '').localeCompare(b.lastPlayedAt ?? '') * -1;
     }
     if (sortBy === 'generatedAt') {
-      return a.generatedAt.localeCompare(b.generatedAt) * dir;
+      return (a.generatedAt ?? '').localeCompare(b.generatedAt ?? '') * dir;
     }
-    return a.lastPlayedAt.localeCompare(b.lastPlayedAt) * dir;
+    return (a.lastPlayedAt ?? '').localeCompare(b.lastPlayedAt ?? '') * dir;
   });
 
   const pageSize = Math.min(50, Math.max(1, Math.floor(query.pageSize ?? 12)));
@@ -3324,6 +3340,7 @@ export class LocalAtomicStore implements PersistenceStore {
       unlockedAchievements: [],
       readIntelIds: [],
       migratedLocalAt: null,
+      leaderboardHidden: false,
       updatedAt: new Date().toISOString(),
     };
     this.users.set(uid, created);
@@ -3331,6 +3348,7 @@ export class LocalAtomicStore implements PersistenceStore {
   }
 
   private publishUserToLeaderboardIfEligible(profile: UserServerProgress): number | null {
+    if (profile.leaderboardHidden === true) return null;
     if (!isValidCallsign(profile.callsign)) return null;
     const summary = summarizeProgressForLeaderboard(profile);
     if (summary.verifiedRoomsCount <= 0) return null;
@@ -4188,7 +4206,8 @@ export class LocalAtomicStore implements PersistenceStore {
           const lbEntry = this.leaderboard.get(uid) ?? null;
           const willStripRooms = stripUnverified && unverifiedRoomIds.length > 0;
           const willClearMigratedAt = willStripRooms && profile.migratedLocalAt !== null;
-          const willRemoveSpuriousLb = Boolean(lbEntry) && verifiedRoomIds.length === 0;
+          const willRemoveSpuriousLb =
+            Boolean(lbEntry) && (verifiedRoomIds.length === 0 || profile.leaderboardHidden === true);
 
           if (!willStripRooms && !willRemoveSpuriousLb) {
             return;
@@ -4204,7 +4223,7 @@ export class LocalAtomicStore implements PersistenceStore {
             preservedVerifiedRoomIds: verifiedRoomIds,
             clearedMigratedLocalAt: willClearMigratedAt,
             removedUnverifiedLeaderboardEntry: willRemoveSpuriousLb,
-            preservedVerifiedLeaderboardEntry: Boolean(lbEntry) && verifiedRoomIds.length > 0,
+            preservedVerifiedLeaderboardEntry: Boolean(lbEntry) && !willRemoveSpuriousLb,
           });
 
           if (!dryRun) {
@@ -4245,11 +4264,27 @@ export class LocalAtomicStore implements PersistenceStore {
     });
   }
 
-  async updateCallsignAndPublish(uid: string, callsign: string) {
+  async updateCallsignAndPublish(uid: string, callsign?: string) {
     return this.runWithLock(`user:${uid}`, () => {
-      const cleanCallsign = callsign.trim();
       const profile = this.getOrCreateUser(uid);
-      profile.callsign = cleanCallsign;
+      const effectiveCallsign =
+        typeof callsign === 'string' && callsign.trim()
+          ? callsign.trim()
+          : (profile.callsign || '').trim();
+
+      if (!isValidCallsign(effectiveCallsign)) {
+        const allSorted = sortLeaderboard(Array.from(this.leaderboard.values()));
+        return {
+          invalidCallsign: true,
+          entries: allSorted.slice(0, 100),
+          rank: null,
+          totalRankedPlayers: allSorted.length,
+          progress: normalizeHistoricalServerProgress({ ...profile }),
+        };
+      }
+
+      profile.callsign = effectiveCallsign;
+      profile.leaderboardHidden = false;
       profile.updatedAt = new Date().toISOString();
       this.persistUsers();
 
@@ -4270,7 +4305,29 @@ export class LocalAtomicStore implements PersistenceStore {
       return {
         entries: allSorted.slice(0, 100),
         rank: idx >= 0 ? idx + 1 : null,
+        totalRankedPlayers: allSorted.length,
         progress: normalizeHistoricalServerProgress({ ...profile }),
+      };
+    });
+  }
+
+  async withdrawFromLeaderboard(uid: string) {
+    return this.runWithLock(`user:${uid}`, () => {
+      const profile = this.getOrCreateUser(uid);
+      profile.leaderboardHidden = true;
+      profile.updatedAt = new Date().toISOString();
+      this.persistUsers();
+
+      this.leaderboard.delete(uid);
+      this.persistLeaderboard();
+
+      const allSorted = sortLeaderboard(Array.from(this.leaderboard.values()));
+      return {
+        entries: allSorted.slice(0, 100),
+        rank: null,
+        totalRankedPlayers: allSorted.length,
+        progress: normalizeHistoricalServerProgress({ ...profile }),
+        withdrawn: true,
       };
     });
   }
@@ -5843,7 +5900,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           profile.updatedAt = new Date(nowMs).toISOString();
           tx.set(userRef, profile);
 
-          if (isValidCallsign(profile.callsign)) {
+          if (profile.leaderboardHidden !== true && isValidCallsign(profile.callsign)) {
             const summary = summarizeProgressForLeaderboard(profile);
             if (summary.verifiedRoomsCount > 0) {
               const { verifiedRoomsCount: _unused, ...lbFields } = summary;
@@ -5889,9 +5946,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       if (
         txResult.status !== 'finalized_unsuccessful' ||
         !txResult.progress ||
+        txResult.progress.leaderboardHidden === true ||
         !isValidCallsign(txResult.progress.callsign)
       ) {
-        return txResult;
+        return txResult.status === 'finalized_unsuccessful'
+          ? { ...txResult, leaderboardRank: null }
+          : txResult;
       }
       const { rank } = await firestoreStore.getLeaderboardRank(uid);
       return { ...txResult, leaderboardRank: rank };
@@ -5992,7 +6052,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         profile.updatedAt = new Date(nowMs).toISOString();
         tx.set(userRef, profile);
 
-        if (isValidCallsign(profile.callsign)) {
+        if (profile.leaderboardHidden !== true && isValidCallsign(profile.callsign)) {
           const summary = summarizeProgressForLeaderboard(profile);
           if (summary.verifiedRoomsCount > 0) {
             const { verifiedRoomsCount: _unused, ...lbFields } = summary;
@@ -6015,9 +6075,10 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       if (
         txResult.status !== 'ok' ||
         !txResult.progress ||
+        txResult.progress.leaderboardHidden === true ||
         !isValidCallsign(txResult.progress.callsign)
       ) {
-        return txResult;
+        return txResult.status === 'ok' ? { ...txResult, leaderboardRank: null } : txResult;
       }
       const { rank } = await firestoreStore.getLeaderboardRank(uid);
       return { ...txResult, leaderboardRank: rank };
@@ -6151,7 +6212,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             profile.updatedAt = new Date(nowMs).toISOString();
             tx.set(userRef, profile);
 
-            if (isValidCallsign(profile.callsign)) {
+            if (profile.leaderboardHidden !== true && isValidCallsign(profile.callsign)) {
               const summary = summarizeProgressForLeaderboard(profile);
               if (summary.verifiedRoomsCount > 0) {
                 const { verifiedRoomsCount: _unused, ...lbFields } = summary;
@@ -6249,7 +6310,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         profile.updatedAt = new Date(nowMs).toISOString();
         tx.set(userRef, profile);
 
-        if (isValidCallsign(profile.callsign)) {
+        if (profile.leaderboardHidden !== true && isValidCallsign(profile.callsign)) {
           const summary = summarizeProgressForLeaderboard(profile);
           if (summary.verifiedRoomsCount > 0) {
             const { verifiedRoomsCount: _unused, ...lbFields } = summary;
@@ -6278,9 +6339,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       if (
         (txResult.status !== 'ok' && txResult.status !== 'finalized_unsuccessful') ||
         !txResult.progress ||
+        txResult.progress.leaderboardHidden === true ||
         !isValidCallsign(txResult.progress.callsign)
       ) {
-        return txResult;
+        return txResult.status === 'ok' || txResult.status === 'finalized_unsuccessful'
+          ? { ...txResult, leaderboardRank: null }
+          : txResult;
       }
       const { rank } = await firestoreStore.getLeaderboardRank(uid);
       return { ...txResult, leaderboardRank: rank };
@@ -6452,7 +6516,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             claimedAt: new Date().toISOString(),
           });
         }
-        if (isValidCallsign(profile.callsign)) {
+        if (profile.leaderboardHidden !== true && isValidCallsign(profile.callsign)) {
           const summary = summarizeProgressForLeaderboard(profile);
           if (summary.verifiedRoomsCount > 0) {
             const { verifiedRoomsCount: _unused, ...lbFields } = summary;
@@ -6555,7 +6619,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
 
           const willStripRooms = stripUnverified && unverifiedRoomIds.length > 0;
           const willClearMigratedAt = willStripRooms && profile.migratedLocalAt !== null;
-          const willRemoveSpuriousLb = Boolean(lbEntry) && verifiedRoomIds.length === 0;
+          const willRemoveSpuriousLb =
+            Boolean(lbEntry) && (verifiedRoomIds.length === 0 || profile.leaderboardHidden === true);
 
           if (!dryRun) {
             if (willStripRooms) {
@@ -6589,7 +6654,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
                     preservedVerifiedRoomIds: verifiedRoomIds,
                     clearedMigratedLocalAt: willClearMigratedAt,
                     removedUnverifiedLeaderboardEntry: willRemoveSpuriousLb,
-                    preservedVerifiedLeaderboardEntry: Boolean(lbEntry) && verifiedRoomIds.length > 0,
+                    preservedVerifiedLeaderboardEntry: Boolean(lbEntry) && !willRemoveSpuriousLb,
                   }
                 : null,
           };
@@ -6619,6 +6684,55 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     async updateCallsignAndPublish(uid, callsign) {
       const userRef = db.collection('userCampaignProgress').doc(uid);
       const lbRef = db.collection('leaderboard').doc(uid);
+      const txOutcome = await db.runTransaction(async (tx) => {
+        const snap = await tx.get(userRef);
+        const current: UserServerProgress = snap.exists
+          ? (snap.data() as UserServerProgress)
+          : {
+              uid,
+              callsign: '',
+              completedRooms: {},
+              unlockedAchievements: [],
+              readIntelIds: [],
+              migratedLocalAt: null,
+              leaderboardHidden: false,
+              updatedAt: new Date().toISOString(),
+            };
+        const effectiveCallsign =
+          typeof callsign === 'string' && callsign.trim()
+            ? callsign.trim()
+            : (current.callsign || '').trim();
+        if (!isValidCallsign(effectiveCallsign)) {
+          return { invalidCallsign: true, profile: current };
+        }
+        current.callsign = effectiveCallsign;
+        current.leaderboardHidden = false;
+        current.updatedAt = new Date().toISOString();
+        tx.set(userRef, current);
+        const summary = summarizeProgressForLeaderboard(current);
+        if (summary.verifiedRoomsCount > 0) {
+          const { verifiedRoomsCount: _unused, ...lbFields } = summary;
+          tx.set(lbRef, { ...lbFields, verified: true });
+        } else {
+          tx.delete(lbRef);
+        }
+        return { invalidCallsign: false, profile: current };
+      });
+      const [entries, rankInfo] = await Promise.all([
+        firestoreStore.getLeaderboard(100),
+        firestoreStore.getLeaderboardRank(uid),
+      ]);
+      return {
+        invalidCallsign: txOutcome.invalidCallsign,
+        entries,
+        rank: txOutcome.invalidCallsign ? null : rankInfo.rank,
+        totalRankedPlayers: rankInfo.totalRankedPlayers,
+        progress: normalizeHistoricalServerProgress(txOutcome.profile),
+      };
+    },
+    async withdrawFromLeaderboard(uid) {
+      const userRef = db.collection('userCampaignProgress').doc(uid);
+      const lbRef = db.collection('leaderboard').doc(uid);
       const profile = await db.runTransaction(async (tx) => {
         const snap = await tx.get(userRef);
         const current: UserServerProgress = snap.exists
@@ -6630,18 +6744,13 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
               unlockedAchievements: [],
               readIntelIds: [],
               migratedLocalAt: null,
+              leaderboardHidden: true,
               updatedAt: new Date().toISOString(),
             };
-        current.callsign = callsign.trim();
+        current.leaderboardHidden = true;
         current.updatedAt = new Date().toISOString();
         tx.set(userRef, current);
-        const summary = summarizeProgressForLeaderboard(current);
-        if (summary.verifiedRoomsCount > 0) {
-          const { verifiedRoomsCount: _unused, ...lbFields } = summary;
-          tx.set(lbRef, { ...lbFields, verified: true });
-        } else {
-          tx.delete(lbRef);
-        }
+        tx.delete(lbRef);
         return current;
       });
       const [entries, rankInfo] = await Promise.all([
@@ -6650,8 +6759,10 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       ]);
       return {
         entries,
-        rank: rankInfo.rank,
+        rank: null,
+        totalRankedPlayers: rankInfo.totalRankedPlayers,
         progress: normalizeHistoricalServerProgress(profile),
+        withdrawn: true,
       };
     },
     async getLeaderboard(limit = 100) {
@@ -6702,6 +6813,36 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       // Firestore writes commit atomically per operation
     },
   };
+
+  try {
+    await firestoreStore.healthCheck();
+  } catch (err) {
+    const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : '';
+    const message = err instanceof Error ? err.message : String(err);
+    const isPermissionDenied =
+      code === '7' ||
+      code === 'permission-denied' ||
+      /PERMISSION_DENIED|Missing or insufficient permissions/i.test(message);
+
+    if (isPermissionDenied) {
+      if (config.isProduction && config.multiInstance && !config.allowLocalPersistenceInProduction) {
+        throw new Error(
+          'Firestore Admin SDK returned PERMISSION_DENIED in multi-instance production mode. Starter Tier projects do not allow Admin SDK Firestore IAM grants; upgrade to a user-owned GCP project with roles/datastore.user or disable MULTI_INSTANCE / FIRESTORE_ADMIN_ENABLED.'
+        );
+      }
+      console.warn(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          severity: 'WARN',
+          event: 'firestore_admin_starter_tier_fallback',
+          message:
+            'Server-side Firestore Admin SDK returned PERMISSION_DENIED (expected on Starter Tier projects without IAM). Falling back to local-atomic server persistence while client-side Firestore handles durable cloud sync.',
+        })
+      );
+      return new LocalAtomicStore(config);
+    }
+    throw err;
+  }
 
   return firestoreStore;
 }

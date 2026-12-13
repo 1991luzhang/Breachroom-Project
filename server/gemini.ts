@@ -1252,7 +1252,7 @@ export function classifyGeminiError(
         combinedQuotaText
       );
     const shortRetryWindow =
-      meta.retryAfterSeconds === undefined || meta.retryAfterSeconds <= 30;
+      meta.retryAfterSeconds === undefined || meta.retryAfterSeconds <= 120;
 
     if (isTokenLimit) {
       return {
@@ -2061,7 +2061,10 @@ export function createGeminiGateway(
               break;
             }
 
-            if (details.retryable && modelAttempt + 1 < 3) {
+            const canRetrySameModelSoon =
+              details.retryable &&
+              (details.retryAfterSeconds === undefined || details.retryAfterSeconds <= 6);
+            if (canRetrySameModelSoon && modelAttempt + 1 < 3) {
               telemetry.retries += 1;
               const backoffMs = computeBackoffDelayMs(modelAttempt, {
                 baseMs: 900,
@@ -3835,11 +3838,31 @@ export function createGeminiGateway(
                   reviewDetails.category === 'provider_rpm_limit' ||
                   reviewDetails.category === 'provider_token_limit';
 
+                const isTransientCapacityUnavailable =
+                  (reviewErr instanceof AllModelsUnavailableError &&
+                    reviewErr.category !== 'provider_daily_quota') ||
+                  isTransientUpstreamUnavailable(reviewErr) ||
+                  reviewDetails.category === 'provider_rpm_limit' ||
+                  reviewDetails.category === 'provider_token_limit' ||
+                  reviewDetails.category === 'service_outage';
+
+                const blindSolvePassed =
+                  blindSolve !== null &&
+                  blindSolve.solvableFromEvidenceAlone &&
+                  blindSolve.confidence !== 'low';
+
                 if (isModelUnavailable && !config.strictQualityGate) {
                   logger.warn('scenario_ai_review_skipped_model_unavailable', {
                     difficulty,
                     qcAttempt: qcAttempt + 1,
                     category: reviewDetails.category,
+                  });
+                } else if (isTransientCapacityUnavailable && blindSolvePassed && blindSolve) {
+                  logger.warn('scenario_holistic_review_skipped_capacity', {
+                    difficulty,
+                    qcAttempt: qcAttempt + 1,
+                    category: reviewDetails.category,
+                    blindSolveConfidence: blindSolve.confidence,
                   });
                 } else {
                   throw reviewErr;
@@ -3879,7 +3902,11 @@ export function createGeminiGateway(
                 blindSolveAligned: technicalReview ? technicalReview.blindSolveAligned : null,
                 confidenceLevel: technicalReview
                   ? technicalReview.confidenceLevel
-                  : 'deterministic_only',
+                  : blindSolve
+                    ? blindSolve.confidence === 'high'
+                      ? 'medium'
+                      : blindSolve.confidence
+                    : 'deterministic_only',
                 minorIssueCount: verdict.minorCount,
                 validatedAt: new Date().toISOString(),
               };

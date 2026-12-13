@@ -68,6 +68,7 @@ export function createEmptyProgress(uid?: string | null): PlayerProgress {
     completedRooms: {},
     unlockedAchievements: [],
     readIntelIds: [],
+    leaderboardHidden: false,
     muted: false,
   };
 }
@@ -101,6 +102,7 @@ function parseStoredProgress(raw: string | null, fallback: PlayerProgress): Play
       readIntelIds: Array.isArray(parsed.readIntelIds)
         ? parsed.readIntelIds.filter((id): id is string => typeof id === 'string')
         : [],
+      leaderboardHidden: parsed.leaderboardHidden === true,
       muted: Boolean(parsed.muted),
     };
   } catch {
@@ -446,6 +448,7 @@ export interface ServerProgressDTO {
   unlockedAchievements: string[];
   readIntelIds: string[];
   migratedLocalAt: string | null;
+  leaderboardHidden?: boolean;
   updatedAt: string;
 }
 
@@ -831,6 +834,8 @@ export async function fetchLeaderboardOverview(
   entries: LeaderboardEntry[];
   userRank: number | null;
   totalRankedPlayers: number;
+  userWithdrawn?: boolean;
+  hasCallsign?: boolean;
 }> {
   const res = await fetch('/api/leaderboard', {
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
@@ -841,25 +846,35 @@ export async function fetchLeaderboardOverview(
     entries?: LeaderboardEntry[];
     userRank?: number | null;
     totalRankedPlayers?: number;
+    userWithdrawn?: boolean;
+    hasCallsign?: boolean;
   };
   return {
     entries: Array.isArray(data.entries) ? data.entries : [],
     userRank: data.userRank ?? null,
     totalRankedPlayers: data.totalRankedPlayers ?? (Array.isArray(data.entries) ? data.entries.length : 0),
+    userWithdrawn: typeof data.userWithdrawn === 'boolean' ? data.userWithdrawn : undefined,
+    hasCallsign: typeof data.hasCallsign === 'boolean' ? data.hasCallsign : undefined,
   };
 }
 
 export async function publishCallsignToLeaderboard(
-  callsign: string,
+  callsign: string | undefined,
   idToken: string
-): Promise<{ entries: LeaderboardEntry[]; rank: number | null; progress: ServerProgressDTO }> {
+): Promise<{
+  entries: LeaderboardEntry[];
+  rank: number | null;
+  totalRankedPlayers?: number;
+  progress: ServerProgressDTO;
+}> {
+  const trimmed = typeof callsign === 'string' ? callsign.trim() : '';
   const res = await fetch('/api/leaderboard', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
-    body: JSON.stringify({ callsign: callsign.trim() }),
+    body: JSON.stringify(trimmed ? { callsign: trimmed } : {}),
   });
   if (!res.ok) {
     const err = (await res.json().catch(() => ({}))) as { error?: string };
@@ -868,6 +883,35 @@ export async function publishCallsignToLeaderboard(
   return (await res.json()) as {
     entries: LeaderboardEntry[];
     rank: number | null;
+    totalRankedPlayers?: number;
     progress: ServerProgressDTO;
+  };
+}
+
+export async function withdrawFromLeaderboard(
+  idToken: string
+): Promise<{
+  entries: LeaderboardEntry[];
+  rank: null;
+  totalRankedPlayers: number;
+  progress: ServerProgressDTO;
+  withdrawn: boolean;
+}> {
+  const res = await fetch('/api/leaderboard', {
+    method: 'DELETE',
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+  });
+  if (!res.ok) {
+    const err = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(err.error || 'Failed to remove score from leaderboard.');
+  }
+  return (await res.json()) as {
+    entries: LeaderboardEntry[];
+    rank: null;
+    totalRankedPlayers: number;
+    progress: ServerProgressDTO;
+    withdrawn: boolean;
   };
 }

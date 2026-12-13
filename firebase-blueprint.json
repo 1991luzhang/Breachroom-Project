@@ -408,6 +408,91 @@
         }
       },
       "required": ["snapshotId", "claimedByUid", "claimedAt"]
+    },
+    "ClientSavedChallenge": {
+      "title": "ClientSavedChallenge",
+      "description": "User-owned saved Dynamic Challenge record, draft state, and review summary persisted via client Firestore SDK on Starter Tier.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "domain": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard", "Expert"] },
+        "severity": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"] },
+        "environment": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "maxScore": { "type": "integer" },
+        "source": { "type": "string", "enum": ["live_generated", "offline_practice"] },
+        "status": { "type": "string", "enum": ["unfinished", "completed"] },
+        "solved": { "type": "boolean" },
+        "gaveUp": { "type": "boolean" },
+        "solutionUnlocked": { "type": "boolean" },
+        "bestScore": { "type": "integer" },
+        "bestScorePercent": { "type": "integer" },
+        "attemptsCount": { "type": "integer" },
+        "maxAttempts": { "type": "integer" },
+        "replayCount": { "type": "integer" },
+        "hintsRevealed": { "type": "integer" },
+        "favorite": { "type": "boolean" },
+        "hasDraft": { "type": "boolean" },
+        "generatedAt": { "type": "string", "maxLength": 64 },
+        "lastPlayedAt": { "type": "string", "maxLength": 64 },
+        "completedAt": { "type": "string", "maxLength": 64 },
+        "briefing": { "type": "string", "maxLength": 8000 },
+        "objective": { "type": "string", "maxLength": 2000 },
+        "lastSubmittedAnswer": { "type": "string", "maxLength": 12000 },
+        "evidence": { "type": "array" },
+        "topology": { "type": "object" },
+        "recommendedReportSections": { "type": "array" },
+        "revealedHints": { "type": "array" },
+        "draftState": { "type": "object" },
+        "latestEvaluation": { "type": "object" },
+        "solutionBreakdown": { "type": "object" },
+        "attemptHistory": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "challengeId",
+        "incidentId",
+        "title",
+        "domain",
+        "difficulty",
+        "severity",
+        "environment",
+        "maxScore",
+        "source",
+        "status",
+        "solved",
+        "gaveUp",
+        "solutionUnlocked",
+        "bestScore",
+        "bestScorePercent",
+        "attemptsCount",
+        "maxAttempts",
+        "replayCount",
+        "hintsRevealed",
+        "favorite",
+        "hasDraft",
+        "generatedAt",
+        "lastPlayedAt",
+        "briefing",
+        "objective",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -434,6 +519,10 @@
     "/users/{userId}/tutorThreads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/TutorMessage" },
       "description": "Owner-only immutable Ask Gemini conversation messages."
+    },
+    "/users/{userId}/savedChallenges/{challengeId}": {
+      "schema": { "$ref": "#/entities/ClientSavedChallenge" },
+      "description": "Owner-only Challenge Library entries, investigation drafts, and unlocked review snapshots."
     },
     "/dynamicSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/DynamicChallengeSession" },

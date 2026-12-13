@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, LogIn, RefreshCw, ShieldCheck, Trophy, Upload } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  EyeOff,
+  LogIn,
+  RefreshCw,
+  ShieldCheck,
+  Trash2,
+  Trophy,
+  Upload,
+} from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import type { LeaderboardEntry, PlayerProgress } from '../types/game';
 import { soundFX } from '../utils/sound';
@@ -7,6 +17,7 @@ import {
   computeSummaryStats,
   fetchLeaderboardOverview,
   publishCallsignToLeaderboard,
+  withdrawFromLeaderboard,
 } from '../utils/storage';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
@@ -14,25 +25,46 @@ const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
 interface Props {
   progress: PlayerProgress;
   onUpdateCallsign: (callsign: string) => void;
+  onLeaderboardPrivacyChange?: (leaderboardHidden: boolean, callsign?: string) => void;
   onRequestSignIn: () => void;
 }
 
-export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }: Props) {
+export function LeaderboardView({
+  progress,
+  onUpdateCallsign,
+  onLeaderboardPrivacyChange,
+  onRequestSignIn,
+}: Props) {
   const { user, getFreshToken } = useAuth();
   const [entries, setEntries] = useState<LeaderboardEntry[]>([]);
   const [userRank, setUserRank] = useState<number | null>(null);
+  const [isWithdrawn, setIsWithdrawn] = useState<boolean>(Boolean(progress.leaderboardHidden));
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [withdrawing, setWithdrawing] = useState(false);
+  const [confirmRemoveOpen, setConfirmRemoveOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [callsignInput, setCallsignInput] = useState(progress.callsign);
 
   const authEpochRef = useRef(0);
   const fetchAbortRef = useRef<AbortController | null>(null);
+  const getFreshTokenRef = useRef(getFreshToken);
+  getFreshTokenRef.current = getFreshToken;
+  const onLeaderboardPrivacyChangeRef = useRef(onLeaderboardPrivacyChange);
+  onLeaderboardPrivacyChangeRef.current = onLeaderboardPrivacyChange;
+  const leaderboardHiddenRef = useRef(Boolean(progress.leaderboardHidden));
+  leaderboardHiddenRef.current = Boolean(progress.leaderboardHidden);
 
   useEffect(() => {
     setCallsignInput(progress.callsign);
   }, [progress.callsign, user?.uid]);
+
+  useEffect(() => {
+    if (progress.leaderboardHidden !== undefined) {
+      setIsWithdrawn(Boolean(progress.leaderboardHidden));
+    }
+  }, [progress.leaderboardHidden]);
 
   const verifiedRooms: PlayerProgress['completedRooms'] = {};
   let unrankedRoomsCount = 0;
@@ -57,12 +89,18 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
     setLoading(true);
     setError(null);
     try {
-      const token = user ? await getFreshToken() : null;
+      const token = user ? await getFreshTokenRef.current() : null;
       if (controller.signal.aborted || authEpochRef.current !== epoch) return;
       const overview = await fetchLeaderboardOverview(token, controller.signal);
       if (controller.signal.aborted || authEpochRef.current !== epoch) return;
       setEntries(overview.entries);
       setUserRank(overview.userRank);
+      if (user && overview.userWithdrawn !== undefined) {
+        setIsWithdrawn(overview.userWithdrawn);
+        if (overview.userWithdrawn !== leaderboardHiddenRef.current) {
+          onLeaderboardPrivacyChangeRef.current?.(overview.userWithdrawn);
+        }
+      }
     } catch (err) {
       if (controller.signal.aborted || authEpochRef.current !== epoch) return;
       setError(err instanceof Error ? err.message : 'Unable to fetch leaderboard.');
@@ -71,12 +109,15 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
         setLoading(false);
       }
     }
-  }, [getFreshToken, user]);
+  }, [user?.uid]);
 
   useEffect(() => {
     authEpochRef.current += 1;
     fetchAbortRef.current?.abort();
     setUserRank(null);
+    setIsWithdrawn(leaderboardHiddenRef.current);
+    setConfirmRemoveOpen(false);
+    setWithdrawing(false);
     setStatusMessage(null);
     setError(null);
     setSubmitting(false);
@@ -85,6 +126,20 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
       fetchAbortRef.current?.abort();
     };
   }, [user?.uid, loadEntries]);
+
+  useEffect(() => {
+    if (!confirmRemoveOpen) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !withdrawing) {
+        setConfirmRemoveOpen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmRemoveOpen, withdrawing]);
+
+  const userRowInEntries = Boolean(user?.uid && entries.some((entry) => entry.uid === user.uid));
+  const isOnLeaderboard = Boolean(user?.uid && !isWithdrawn && (userRowInEntries || userRank !== null));
 
   const handleSubmitRun = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -117,19 +172,56 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
       if (authEpochRef.current !== epochAtSubmit) return;
       setEntries(result.entries);
       setUserRank(result.rank);
+      setIsWithdrawn(false);
+      onLeaderboardPrivacyChange?.(false, result.progress?.callsign || trimmed);
       setStatusMessage(
         result.rank
-          ? `Verified callsign published. Current Global Rank: #${result.rank}`
+          ? `Verified score published. Current Global Rank: #${result.rank}`
           : 'Verified callsign saved. Complete a campaign room while signed in to claim a global rank.'
       );
       soundFX.achievement();
     } catch (err) {
       if (authEpochRef.current !== epochAtSubmit) return;
       soundFX.error();
-      setError(err instanceof Error ? err.message : 'Failed to publish verified callsign.');
+      setError(err instanceof Error ? err.message : 'Failed to publish score to leaderboard.');
     } finally {
       if (authEpochRef.current === epochAtSubmit) {
         setSubmitting(false);
+      }
+    }
+  };
+
+  const handleConfirmWithdraw = async () => {
+    if (!user || withdrawing) return;
+    const epochAtConfirm = authEpochRef.current;
+    soundFX.click();
+    setWithdrawing(true);
+    setError(null);
+    setStatusMessage(null);
+
+    try {
+      const token = await getFreshToken();
+      if (authEpochRef.current !== epochAtConfirm) return;
+      if (!token) {
+        throw new Error('Sign in session expired. Please sign in again.');
+      }
+      const result = await withdrawFromLeaderboard(token);
+      if (authEpochRef.current !== epochAtConfirm) return;
+      setEntries(result.entries);
+      setUserRank(null);
+      setIsWithdrawn(true);
+      setConfirmRemoveOpen(false);
+      onLeaderboardPrivacyChange?.(true, result.progress?.callsign);
+      setStatusMessage(
+        'Your score has been removed from the global leaderboard. Your campaign progress, completed rooms, and earned scores remain preserved.'
+      );
+    } catch (err) {
+      if (authEpochRef.current !== epochAtConfirm) return;
+      soundFX.error();
+      setError(err instanceof Error ? err.message : 'Failed to remove score from leaderboard.');
+    } finally {
+      if (authEpochRef.current === epochAtConfirm) {
+        setWithdrawing(false);
       }
     }
   };
@@ -188,7 +280,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
             <div>
               <p className="text-xs text-slate-400">Your Global Rank</p>
               <p className="text-lg font-bold font-mono text-emerald-400 tabular-nums">
-                {userRank !== null ? `#${userRank}` : 'Unranked'}
+                {isWithdrawn ? 'Hidden' : userRank !== null ? `#${userRank}` : 'Unranked'}
               </p>
             </div>
           </div>
@@ -206,17 +298,36 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
               value={callsignInput}
               onChange={(e) => setCallsignInput(e.target.value)}
               maxLength={24}
+              aria-label="Verified callsign"
               placeholder="Verified callsign..."
               className="px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
             />
             <button
               type="submit"
-              disabled={submitting}
+              disabled={submitting || withdrawing}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Upload className="w-4 h-4" />
-              {submitting ? 'Publishing...' : 'Publish Verified Callsign'}
+              {submitting
+                ? 'Publishing...'
+                : isOnLeaderboard
+                  ? 'Update Callsign'
+                  : 'Publish My Score'}
             </button>
+            {isOnLeaderboard && !userRowInEntries && (
+              <button
+                type="button"
+                disabled={withdrawing}
+                onClick={() => {
+                  soundFX.click();
+                  setConfirmRemoveOpen(true);
+                }}
+                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold bg-slate-900 hover:bg-rose-950/60 border border-slate-700 hover:border-rose-700/70 text-rose-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+                Remove My Score
+              </button>
+            )}
           </div>
         ) : (
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0">
@@ -234,6 +345,24 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
           </div>
         )}
       </form>
+
+      {user && isWithdrawn && (
+        <div
+          role="region"
+          aria-label="Leaderboard privacy status"
+          className="flex items-start gap-3 p-4 rounded-xl border bg-slate-900/70 border-slate-700/80 text-slate-200 text-sm"
+        >
+          <EyeOff className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1">
+            <p className="font-semibold text-slate-100">
+              Your score is currently removed from the global leaderboard
+            </p>
+            <p className="text-xs text-slate-400 leading-relaxed">
+              Your campaign progress, completed rooms, and earned scores remain saved privately and will not be automatically republished. Select <span className="text-slate-200 font-medium">Publish My Score</span> whenever you want to rejoin the leaderboard.
+            </p>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
@@ -257,7 +386,7 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
             <Trophy className="w-8 h-8 text-slate-600 mx-auto" />
             <p className="text-sm font-medium text-slate-200">No verified runs published yet</p>
             <p className="text-xs text-slate-400">
-              Sign in, complete Campaign rooms, and publish your analyst callsign above to claim Rank #1 on the official Campaign Leaderboard.
+              Sign in, complete Campaign rooms, and publish your analyst score above to claim Rank #1 on the official Campaign Leaderboard.
             </p>
           </div>
         ) : (
@@ -270,6 +399,9 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
                   <th className="py-3 px-4 font-medium">Solved</th>
                   <th className="py-3 px-4 font-medium">Score</th>
                   <th className="py-3 px-4 font-medium">Hints</th>
+                  {userRowInEntries && (
+                    <th className="py-3 px-4 font-medium text-right">Privacy</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70">
@@ -300,6 +432,24 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
                       <td className="py-3 px-4 font-mono text-slate-400 tabular-nums">
                         {entry.hintsUsed}
                       </td>
+                      {userRowInEntries && (
+                        <td className="py-3 px-4 text-right">
+                          {isYou && (
+                            <button
+                              type="button"
+                              disabled={withdrawing}
+                              onClick={() => {
+                                soundFX.click();
+                                setConfirmRemoveOpen(true);
+                              }}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-900 hover:bg-rose-950/70 border border-slate-700 hover:border-rose-700/70 text-rose-300 rounded-lg transition-colors whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Remove My Score
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -308,6 +458,65 @@ export function LeaderboardView({ progress, onUpdateCallsign, onRequestSignIn }:
           </div>
         )}
       </div>
+
+      {confirmRemoveOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm"
+          role="presentation"
+          onClick={() => {
+            if (!withdrawing) setConfirmRemoveOpen(false);
+          }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="remove-score-dialog-title"
+            aria-describedby="remove-score-dialog-desc"
+            className="w-full max-w-md bg-slate-900 border border-slate-700 rounded-xl shadow-2xl p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-lg bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5 text-rose-400" />
+              </div>
+              <div className="space-y-1.5">
+                <h3 id="remove-score-dialog-title" className="text-lg font-bold text-slate-100">
+                  Remove Leaderboard Score
+                </h3>
+                <p
+                  id="remove-score-dialog-desc"
+                  className="text-sm text-slate-300 leading-relaxed"
+                >
+                  Remove your score from the global leaderboard? Your campaign progress, completed rooms, and earned scores will be preserved. You can publish your score again at any time.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2">
+              <button
+                type="button"
+                disabled={withdrawing}
+                onClick={() => {
+                  soundFX.click();
+                  setConfirmRemoveOpen(false);
+                }}
+                className="px-4 py-2 text-sm font-medium bg-slate-800 hover:bg-slate-700 disabled:opacity-60 text-slate-200 rounded-lg transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={withdrawing}
+                onClick={() => void handleConfirmWithdraw()}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-sm font-semibold bg-rose-600 hover:bg-rose-500 disabled:opacity-60 text-white rounded-lg transition-colors"
+              >
+                <Trash2 className="w-4 h-4" />
+                {withdrawing ? 'Removing...' : 'Remove Score'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

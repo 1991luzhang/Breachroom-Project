@@ -333,6 +333,147 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
     'seed'
   ),
   buildPoolScenarioFromGenerated(
+    'Easy',
+    {
+      incidentId: 'INC-POOL-E03',
+      environment: 'Enterprise CI/CD Build Runner & Internal Package Registry',
+      severity: 'High',
+      title: 'Unpinned Caret Dependency Pulling Compromised Package Version in CI',
+      domain: 'Supply Chain Security',
+      briefing:
+        'Fictional training scenario: Egress monitoring alerted on outbound HTTP requests from CI build runner ci-runner-04 to an unapproved external host during a routine build of the internal payments portal, while an adjacent linter package verification completed normally.',
+      objective:
+        'Determine how the unexpected code executed during the CI build, distinguish the benign linter check, and specify safe dependency-pinning, runner-egress, and verification controls.',
+      evidence: [
+        {
+          id: 'ev-1',
+          label: 'ci-runner-04 Build Pipeline Log',
+          category: 'CI/CD Log',
+          formatHint: 'syslog',
+          content: [
+            '2026-12-10T10:14:02Z ci-runner-04 build[4120]: Verified eslint@9.12.0 sha256=a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2 status=OK',
+            '2026-12-10T10:14:05Z ci-runner-04 build[4120]: Resolved auth-token-helper@^1.4.2 -> fetched version 1.4.9 from upstream-npm.example',
+            '2026-12-10T10:14:06Z ci-runner-04 build[4120]: Executing lifecycle hook postinstall in auth-token-helper@1.4.9',
+            '2026-12-10T10:14:07Z ci-runner-04 curl[4158]: POST http://198.51.100.66/collect env=CI_DEPLOY_TOKEN_REF status=200',
+          ].join('\n'),
+        },
+        {
+          id: 'ev-2',
+          label: 'Payments Portal Manifest & Runner Egress Rules',
+          category: 'Pipeline Config',
+          formatHint: 'config',
+          content: [
+            'dependency: "auth-token-helper": "^1.4.2"',
+            'install_command: npm install --no-audit',
+            'egress_rule_10: permit tcp 10.30.10.0/24 host 10.30.0.25 eq 443 # internal registry mirror',
+            'egress_rule_20: permit tcp 10.30.10.0/24 any eq 80,443 # temporary build egress',
+          ].join('\n'),
+        },
+      ],
+      topology: {
+        summary: 'CI runner 10.30.10.14 installing dependencies and reaching external HTTP host 198.51.100.66.',
+        nodes: [
+          { id: 'runner', label: 'ci-runner-04', type: 'server', ipOrCidr: '10.30.10.14', zone: 'Build Subnet', evidenceIds: ['ev-1', 'ev-2'] },
+          { id: 'mirror', label: 'Internal Registry Mirror', type: 'server', ipOrCidr: '10.30.0.25', zone: 'Core Services', evidenceIds: ['ev-2'] },
+          { id: 'ext', label: 'External HTTP Endpoint', type: 'cloud', ipOrCidr: '198.51.100.66', zone: 'Internet', evidenceIds: ['ev-1'] },
+        ],
+        links: [
+          { from: 'runner', to: 'mirror', label: 'Registry Pull', protocol: 'HTTPS/443' },
+          { from: 'runner', to: 'ext', label: 'Outbound HTTP', protocol: 'HTTP/80' },
+        ],
+      },
+      recommendedReportSections: [...DIFFICULTY_STANDARDS.Easy.recommendedSections],
+      hints: [
+        'Compare the manifest version range for auth-token-helper with the version actually installed in the CI log.',
+        'The caret range (^1.4.2) combined with npm install allowed unreviewed version 1.4.9 to run a postinstall lifecycle script that posted CI telemetry to 198.51.100.66 via egress_rule_20.',
+        'Revoke CI_DEPLOY_TOKEN_REF, pin dependencies via lockfile (npm ci --ignore-scripts), restrict runner egress to the internal registry mirror 10.30.0.25, and verify outbound HTTP to 198.51.100.66 is blocked.',
+      ],
+      expectedAnswer:
+        'The payments portal manifest uses an unpinned caret range ("auth-token-helper": "^1.4.2") with "npm install", allowing CI runner ci-runner-04 to pull unreviewed version 1.4.9 whose postinstall lifecycle hook sent a POST request with CI_DEPLOY_TOKEN_REF to external host 198.51.100.66 over permissive egress_rule_20 (whereas eslint@9.12.0 matched its SHA-256 digest cleanly). Contain by revoking/rotating CI_DEPLOY_TOKEN_REF, blocking outbound HTTP/HTTPS to 198.51.100.66, and removing auth-token-helper@1.4.9 from caches; remediate by pinning exact versions via lockfile ("npm ci --ignore-scripts"), enforcing internal vetted registry mirror 10.30.0.25, and tightening runner egress rules; verify clean checksum builds and blocked external egress.',
+      evaluationCriteria: [
+        'Identify unpinned caret dependency (^1.4.2 -> 1.4.9) + npm install postinstall script + permissive egress_rule_20 enabling outbound POST to 198.51.100.66.',
+        'Distinguish the verified eslint@9.12.0 package as benign.',
+        'Specify safe containment (rotate CI_DEPLOY_TOKEN_REF, block 198.51.100.66) and remediation (lockfile pinning with npm ci --ignore-scripts and scoping runner egress to 10.30.0.25) plus verification.',
+      ],
+      rubric: [
+        {
+          category: 'Root-cause identification',
+          weight: 40,
+          criteria: 'Identifies unpinned caret range (^1.4.2) resolving 1.4.9, lifecycle postinstall execution, and permissive egress_rule_20 while excluding eslint@9.12.0.',
+          evidenceRefs: ['ev-1', 'ev-2'],
+        },
+        {
+          category: 'Remediation & verification',
+          weight: 60,
+          criteria: 'Rotates CI_DEPLOY_TOKEN_REF, enforces lockfile pinning (npm ci --ignore-scripts) and internal registry mirror egress while verifying external HTTP fails.',
+          evidenceRefs: ['ev-1', 'ev-2'],
+          acceptedAlternatives: ['Pin exact version in package.json, enforce package-lock integrity with npm ci, disable lifecycle scripts globally, and remove egress_rule_20'],
+        },
+      ],
+      explanation:
+        'Using loose semver ranges like ^1.4.2 with npm install rather than lockfile-enforced npm ci lets upstream minor/patch updates execute arbitrary postinstall lifecycle scripts inside CI runners with access to build secrets and open egress.',
+      incidentSummary:
+        'During a payments portal build on ci-runner-04, an unpinned dependency resolved auth-token-helper@1.4.9 and executed a postinstall script that sent CI_DEPLOY_TOKEN_REF via HTTP POST to external endpoint 198.51.100.66, while eslint@9.12.0 passed SHA-256 verification normally.',
+      rootCause:
+        'The build manifest specifies an unpinned caret version range ("^1.4.2") installed via "npm install" rather than lockfile-locked "npm ci --ignore-scripts", while egress_rule_20 permits unrestricted outbound HTTP/HTTPS from 10.30.10.0/24. This allowed the newly resolved 1.4.9 package to execute its postinstall hook and reach 198.51.100.66.',
+      supportingEvidence: [
+        {
+          evidenceId: 'ev-1',
+          artifactLabel: 'ci-runner-04 Build Pipeline Log',
+          finding: 'Logs auth-token-helper@^1.4.2 resolving to 1.4.9, executing a postinstall lifecycle hook, and posting CI_DEPLOY_TOKEN_REF to 198.51.100.66, while eslint@9.12.0 passes SHA-256 verification.',
+          supportsConclusion: 'Proves the unpinned update introduced the unexpected outbound postinstall behavior and rules out eslint@9.12.0.',
+        },
+        {
+          evidenceId: 'ev-2',
+          artifactLabel: 'Payments Portal Manifest & Runner Egress Rules',
+          finding: 'Shows caret dependency "^1.4.2" installed via "npm install --no-audit" alongside temporary egress_rule_20 permitting any outbound TCP/80,443.',
+          supportsConclusion: 'Explains both why version 1.4.9 was pulled automatically with lifecycle scripts enabled and why the runner could reach 198.51.100.66.',
+        },
+      ],
+      stepByStepExplanation: [
+        'Examine ci-runner-04 Build Pipeline Log chronologically and confirm eslint@9.12.0 verified cleanly before auth-token-helper@^1.4.2 resolved to version 1.4.9.',
+        'Trace the 10:14:06Z postinstall lifecycle hook directly to the 10:14:07Z outbound HTTP POST from curl to 198.51.100.66 carrying CI_DEPLOY_TOKEN_REF.',
+        'Inspect Payments Portal Manifest & Runner Egress Rules to correlate the unpinned caret range and npm install command with permissive egress_rule_20.',
+      ],
+      containmentSteps: [
+        'Immediately revoke and rotate CI_DEPLOY_TOKEN_REF and any secrets exposed to ci-runner-04, and quarantine build artifacts produced by the affected run.',
+        'Block outbound traffic to 198.51.100.66 and remove auth-token-helper@1.4.9 from CI caches while preserving internal registry mirror access to 10.30.0.25.',
+      ],
+      remediationSteps: [
+        'Pin dependencies to exact vetted versions in a committed lockfile, replace "npm install" with "npm ci --ignore-scripts", and downgrade/verify auth-token-helper against a trusted checksum.',
+        'Remove temporary egress_rule_20 so build subnet 10.30.10.0/24 can only pull packages from vetted internal artifact mirror 10.30.0.25:443.',
+        'Enable automated SBOM integrity and unexpected lifecycle-script checks in CI before builds execute.',
+      ],
+      recoverySteps: [
+        'Rebuild ci-runner-04 from an immutable runner image, re-run the payments portal pipeline from the clean locked commit, and verify downstream deployments.',
+      ],
+      verificationSteps: [
+        'Run a test build using "npm ci --ignore-scripts" and confirm exact lockfile versions install with zero lifecycle hook execution.',
+        'Test outbound HTTP/HTTPS from 10.30.10.14 to 198.51.100.66 and confirm the egress firewall denies it while pulls from 10.30.0.25:443 succeed.',
+      ],
+      keyTakeaways: [
+        'Always enforce lockfile-pinned installations (npm ci) with lifecycle scripts disabled by default in CI/CD so floating version ranges cannot silently introduce unreviewed package code.',
+        'Restrict build-runner network egress strictly to vetted internal artifact mirrors to prevent compromised dependencies from exfiltrating CI credentials.',
+      ],
+      keyEvidenceSupportingSolution: [
+        'ci-runner-04 Build Pipeline Log: auth-token-helper@^1.4.2 -> 1.4.9 postinstall executing curl POST to 198.51.100.66.',
+        'Payments Portal Manifest & Runner Egress Rules: unpinned caret range, npm install, and egress_rule_20 permitting any TCP/80,443.',
+      ],
+      cybersecurityConcepts: [
+        'Software Supply Chain Security',
+        'Lockfile Pinning & Lifecycle Script Hardening',
+        'CI/CD Runner Egress Control',
+      ],
+      defensiveRecommendations: [
+        'Enforce "npm ci --ignore-scripts" and lockfile integrity checks across all CI pipelines.',
+        'Restrict build-runner egress strictly to vetted internal package mirrors.',
+        'Use short-lived OIDC workload identity instead of static CI deployment tokens.',
+      ],
+      tokensUsed: 0,
+    },
+    'seed'
+  ),
+  buildPoolScenarioFromGenerated(
     'Medium',
     {
       incidentId: 'INC-POOL-M02',

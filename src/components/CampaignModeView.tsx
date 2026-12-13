@@ -1,7 +1,6 @@
 import {
   ArrowLeft,
   ArrowRight,
-  Award,
   CheckCircle2,
   Lock,
   Shield,
@@ -15,10 +14,9 @@ import type { Difficulty, PlayerProgress } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from '../utils/achievements';
 import { soundFX } from '../utils/sound';
 import { computeSummaryStats } from '../utils/storage';
-import { CampaignPerformanceProfile } from './CampaignPerformanceProfile';
 import { LeaderboardView } from './LeaderboardView';
 
-export type CampaignSubView = 'rooms' | 'profile' | 'leaderboard';
+export type CampaignSubView = 'rooms' | 'leaderboard';
 
 interface Props {
   progress: PlayerProgress;
@@ -27,10 +25,9 @@ interface Props {
   difficultyFilter: 'All' | Difficulty;
   onChangeDifficultyFilter: (filter: 'All' | Difficulty) => void;
   highestUnlockedRoom: number;
-  globalRank?: number | null;
-  totalRankedPlayers?: number;
   onLaunchRoom: (roomId: number) => void;
   onUpdateCallsign: (callsign: string) => void;
+  onLeaderboardPrivacyChange?: (leaderboardHidden: boolean, callsign?: string) => void;
   onBackHome: () => void;
   onSwitchToDynamic: () => void;
   onRequestSignIn: () => void;
@@ -43,10 +40,9 @@ export function CampaignModeView({
   difficultyFilter,
   onChangeDifficultyFilter,
   highestUnlockedRoom,
-  globalRank = null,
-  totalRankedPlayers = 0,
   onLaunchRoom,
   onUpdateCallsign,
+  onLeaderboardPrivacyChange,
   onBackHome,
   onSwitchToDynamic,
   onRequestSignIn,
@@ -210,22 +206,6 @@ export function CampaignModeView({
           type="button"
           onClick={() => {
             soundFX.click();
-            onChangeSubView('profile');
-          }}
-          className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 ${
-            subView === 'profile'
-              ? 'border-sky-400 text-sky-300'
-              : 'border-transparent text-slate-400 hover:text-slate-100'
-          }`}
-        >
-          <Award className="w-3.5 h-3.5" />
-          Performance Profile
-        </button>
-
-        <button
-          type="button"
-          onClick={() => {
-            soundFX.click();
             onChangeSubView('leaderboard');
           }}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 ${
@@ -243,15 +223,7 @@ export function CampaignModeView({
         <LeaderboardView
           progress={progress}
           onUpdateCallsign={onUpdateCallsign}
-          onRequestSignIn={onRequestSignIn}
-        />
-      ) : subView === 'profile' ? (
-        <CampaignPerformanceProfile
-          progress={scopedProgress}
-          initialGlobalRank={globalRank}
-          initialTotalRankedPlayers={totalRankedPlayers}
-          onOpenLeaderboard={() => onChangeSubView('leaderboard')}
-          onLaunchRoom={onLaunchRoom}
+          onLeaderboardPrivacyChange={onLeaderboardPrivacyChange}
           onRequestSignIn={onRequestSignIn}
         />
       ) : (

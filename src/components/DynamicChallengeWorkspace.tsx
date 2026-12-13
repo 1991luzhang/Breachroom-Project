@@ -79,7 +79,18 @@ import {
   submitDynamicChallengeAnswer,
   toggleSavedChallengeFavorite,
 } from '../utils/dynamicChallenges';
-import { deleteTutorThreadFromFirestore } from '../utils/firestoreSync';
+import {
+  deleteSavedChallengeFromFirestore,
+  deleteTutorThreadFromFirestore,
+  filterAndPaginateSavedSummaries,
+  getSavedChallengeResumeFromFirestore,
+  getSavedChallengeReviewFromFirestore,
+  loadSavedChallengesFromFirestore,
+  saveChallengeToFirestore,
+  toggleSavedChallengeFavoriteInFirestore,
+  updateSavedChallengeDraftInFirestore,
+  updateSavedChallengeHintsInFirestore,
+} from '../utils/firestoreSync';
 import {
   deleteGuestChallenge,
   getGuestChallengeRecord,
@@ -581,7 +592,10 @@ export function DynamicChallengeWorkspace({
           setLibraryData(null);
           return;
         }
-        const data = await fetchChallengeLibrary(effectiveQuery, token, controller.signal);
+        const [backendResult, firestoreResult] = await Promise.allSettled([
+          fetchChallengeLibrary(effectiveQuery, token, controller.signal),
+          user ? loadSavedChallengesFromFirestore(user, effectiveQuery) : Promise.resolve(null),
+        ]);
         if (
           controller.signal.aborted ||
           authEpochRef.current !== epoch ||
@@ -589,7 +603,57 @@ export function DynamicChallengeWorkspace({
         ) {
           return;
         }
-        setLibraryData(data);
+        const backendData = backendResult.status === 'fulfilled' ? backendResult.value : null;
+        const firestoreData = firestoreResult.status === 'fulfilled' ? firestoreResult.value : null;
+
+        if (backendData && firestoreData && firestoreData.items.length > 0) {
+          const mergedById = new Map(firestoreData.items.map((item) => [item.challengeId, item]));
+          for (const item of backendData.items) {
+            const existing = mergedById.get(item.challengeId);
+            if (!existing) {
+              mergedById.set(item.challengeId, item);
+            } else {
+              // Prefer completed state or fresher lastPlayedAt
+              const preferExisting =
+                existing.status === 'completed' && item.status !== 'completed';
+              mergedById.set(item.challengeId, preferExisting ? existing : item);
+            }
+          }
+          const mergedAll = Array.from(mergedById.values());
+          const hasExtraFirestoreItems = mergedAll.length > backendData.items.length;
+          if (hasExtraFirestoreItems) {
+            const repaginated = filterAndPaginateSavedSummaries(mergedAll, {
+              ...effectiveQuery,
+              page: 1,
+            });
+            setLibraryData({
+              ...repaginated,
+              page: backendData.page,
+              totalFiltered: Math.max(backendData.totalFiltered, mergedAll.length),
+              summary: {
+                ...repaginated.summary,
+                total: Math.max(backendData.summary.total, firestoreData.summary.total, mergedAll.length),
+                unfinished: Math.max(backendData.summary.unfinished, firestoreData.summary.unfinished),
+                completed: Math.max(backendData.summary.completed, firestoreData.summary.completed),
+                favorites: Math.max(backendData.summary.favorites, firestoreData.summary.favorites),
+              },
+            });
+          } else {
+            setLibraryData(backendData);
+          }
+        } else if (backendData) {
+          setLibraryData(backendData);
+        } else if (firestoreData) {
+          setLibraryData(firestoreData);
+        } else {
+          const err =
+            backendResult.status === 'rejected'
+              ? backendResult.reason
+              : firestoreResult.status === 'rejected'
+              ? firestoreResult.reason
+              : new Error('Unable to load your saved challenges.');
+          throw err;
+        }
       } catch (err) {
         if (
           controller.signal.aborted ||
@@ -611,7 +675,7 @@ export function DynamicChallengeWorkspace({
         }
       }
     },
-    [authReady, getFreshToken, libraryQuery]
+    [authReady, getFreshToken, libraryQuery, user]
   );
 
   const refreshDynamicMetadata = useCallback(async () => {
@@ -707,18 +771,26 @@ export function DynamicChallengeWorkspace({
       };
       if (scopeAtEffect && challenge.challengeId && challenge.savedToLibrary) {
         setDraftSyncState('saving');
+        const opUser = user;
+        const targetChallengeId = challenge.challengeId;
         void getFreshToken()
           .then((token) =>
             token && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect
-              ? saveChallengeDraftToServer(challenge.challengeId!, payload, token)
+              ? saveChallengeDraftToServer(targetChallengeId, payload, token)
               : null
           )
           .then((res) => {
+            if (opUser && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
+              void updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload).catch(() => {});
+            }
             if (res && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
               setDraftSyncState('saved');
             }
           })
           .catch(() => {
+            if (opUser && authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
+              void updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload).catch(() => {});
+            }
             if (authEpochRef.current === epochAtEffect && uidScopeRef.current === scopeAtEffect) {
               setDraftSyncState('idle');
             }
@@ -736,6 +808,7 @@ export function DynamicChallengeWorkspace({
     challenge,
     isReviewMode,
     uidScope,
+    user,
     getFreshToken,
     answer,
     answerFormat,
@@ -900,6 +973,9 @@ export function DynamicChallengeWorkspace({
         setGuestSavedFlag(guestSave.saved ? 'saved' : guestSave.libraryFull ? 'full' : null);
       } else {
         setGuestSavedFlag(null);
+        if (user && next.challengeId) {
+          void saveChallengeToFirestore(user, { challenge: next }).catch(() => {});
+        }
       }
       setActiveSection('generate');
       setDraftSyncState('idle');
@@ -1013,6 +1089,13 @@ export function DynamicChallengeWorkspace({
           res.hintsRevealed,
           res.revealedHints
         );
+      } else if (user && challenge.challengeId) {
+        void updateSavedChallengeHintsInFirestore(
+          user,
+          challenge.challengeId,
+          res.hintsRevealed,
+          res.revealedHints
+        ).catch(() => {});
       }
       setActiveDraft((prev) =>
         prev.challenge
@@ -1102,6 +1185,18 @@ export function DynamicChallengeWorkspace({
           trimmed,
           result
         );
+      } else if (user && challenge.challengeId && !challenge.isReplay) {
+        void saveChallengeToFirestore(user, {
+          challenge: {
+            ...challenge,
+            attemptsUsed: result.attemptsUsed ?? (challenge.attemptsUsed ?? 0) + 1,
+            maxAttempts: result.maxAttempts ?? challenge.maxAttempts ?? 3,
+            attemptsRemaining: result.attemptsRemaining ?? 0,
+          },
+          latestEvaluation: result,
+          lastSubmittedAnswer: trimmed,
+          solutionBreakdown: result.solutionBreakdown ?? null,
+        }).catch(() => {});
       }
 
       if (result.dynamicStats) {
@@ -1186,6 +1281,17 @@ export function DynamicChallengeWorkspace({
           '',
           result
         );
+      } else if (user && challenge.challengeId && !challenge.isReplay) {
+        void saveChallengeToFirestore(user, {
+          challenge: {
+            ...challenge,
+            attemptsUsed: result.attemptsUsed ?? challenge.attemptsUsed ?? 0,
+            maxAttempts: result.maxAttempts ?? challenge.maxAttempts ?? 3,
+            attemptsRemaining: 0,
+          },
+          latestEvaluation: result,
+          solutionBreakdown: result.solutionBreakdown ?? null,
+        }).catch(() => {});
       }
 
       if (result.dynamicStats) {
@@ -1256,7 +1362,22 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       if (!token) throw new Error('Sign in to resume saved challenges.');
-      const data = await resumeSavedChallenge(challengeId, token);
+      let data;
+      try {
+        data = await resumeSavedChallenge(challengeId, token);
+        void saveChallengeToFirestore(user, {
+          challenge: data.challenge,
+          summary: data.entry,
+          draftState: data.draftState,
+          latestEvaluation: data.latestEvaluation,
+          lastSubmittedAnswer: data.lastSubmittedAnswer,
+          attemptHistory: data.attemptHistory,
+        }).catch(() => {});
+      } catch (serverErr) {
+        const fsResume = await getSavedChallengeResumeFromFirestore(user, challengeId).catch(() => null);
+        if (!fsResume) throw serverErr;
+        data = fsResume;
+      }
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       setActiveDraft((prev) => ({
         ...prev,
@@ -1391,7 +1512,23 @@ export function DynamicChallengeWorkspace({
       const token = await getFreshToken();
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       if (!token) throw new Error('Sign in to review saved challenges.');
-      const data = await reviewSavedChallenge(challengeId, token);
+      let data;
+      try {
+        data = await reviewSavedChallenge(challengeId, token);
+        void saveChallengeToFirestore(user, {
+          challenge: data.challenge,
+          summary: data.entry,
+          draftState: data.draftState,
+          latestEvaluation: data.latestEvaluation,
+          lastSubmittedAnswer: data.lastSubmittedAnswer,
+          solutionBreakdown: data.solutionBreakdown,
+          attemptHistory: data.attemptHistory,
+        }).catch(() => {});
+      } catch (serverErr) {
+        const fsReview = await getSavedChallengeReviewFromFirestore(user, challengeId).catch(() => null);
+        if (!fsReview) throw serverErr;
+        data = fsReview;
+      }
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       const evaluationWithSolution: DynamicChallengeEvaluation | null = data.latestEvaluation
         ? {
@@ -1467,10 +1604,17 @@ export function DynamicChallengeWorkspace({
     }
     const epochAtStart = authEpochRef.current;
     const scopeAtStart = uidScopeRef.current;
+    const opUser = user;
     try {
       const token = await getFreshToken();
       if (!token || authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
-      await toggleSavedChallengeFavorite(challengeId, favorite, token);
+      const [serverRes, fsRes] = await Promise.allSettled([
+        toggleSavedChallengeFavorite(challengeId, favorite, token),
+        toggleSavedChallengeFavoriteInFirestore(opUser, challengeId, favorite),
+      ]);
+      if (serverRes.status === 'rejected' && fsRes.status === 'rejected') {
+        throw serverRes.reason;
+      }
       if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
         void refreshLibrary();
       }
@@ -1498,7 +1642,13 @@ export function DynamicChallengeWorkspace({
     try {
       const token = await getFreshToken();
       if (!token || authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
-      await deleteSavedChallengeFromServer(challengeId, token);
+      const [serverDel, fsDel] = await Promise.allSettled([
+        deleteSavedChallengeFromServer(challengeId, token),
+        deleteSavedChallengeFromFirestore(opUser, challengeId),
+      ]);
+      if (serverDel.status === 'rejected' && fsDel.status === 'rejected') {
+        throw serverDel.reason;
+      }
       if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
       clearLocalTutorThread(tutorKey, opUser.uid);
       if (opUser.emailVerified) {

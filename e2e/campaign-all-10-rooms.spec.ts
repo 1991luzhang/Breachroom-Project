@@ -67,8 +67,7 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
       await page.getByRole('banner').getByRole('button', { name: 'Home' }).click();
     } else {
       const nav = page.getByRole('navigation', { name: 'Primary navigation' });
-      await nav.getByRole('button', { name: 'Performance Profile' }).click();
-      await expect(page.getByRole('region', { name: 'Campaign Performance Profile' })).toBeVisible();
+      await expect(nav.getByRole('button', { name: 'Performance Profile' })).toHaveCount(0);
       await nav.getByRole('button', { name: 'Leaderboard' }).click();
       await expect(page.getByRole('heading', { name: 'Campaign Leaderboard' })).toBeVisible();
       await nav.getByRole('button', { name: 'Dynamic Challenge' }).click();
@@ -109,13 +108,8 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
     await expect(page.getByText('The Poisoned Inbox')).toBeVisible();
     await expect(page.getByText('Core Vault Lockdown')).toBeVisible();
 
-    // Test Performance Profile sub-tab controls
-    await page.getByRole('button', { name: 'Performance Profile' }).last().click();
-    const profileRegion = page.getByRole('region', { name: 'Campaign Performance Profile' });
-    await expect(profileRegion).toBeVisible();
-    await profileRegion.getByRole('button', { name: 'Copy Profile Summary' }).click();
-    await profileRegion.getByRole('button', { name: 'Sign In to Verify' }).click();
-    await page.getByRole('button', { name: 'Close sign in dialog' }).click();
+    // Ensure Performance Profile sub-tab is removed
+    await expect(page.getByRole('button', { name: 'Performance Profile' })).toHaveCount(0);
 
     // Test Campaign Leaderboard sub-tab controls
     await page.getByRole('button', { name: 'Campaign Leaderboard' }).last().click();
@@ -294,7 +288,7 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
     expect(pageErrors).toEqual([]);
   });
 
-  test('completes all 10 standardized Campaign rooms sequentially (Rooms 01–10) and verifies scorecards, Performance Profile, and Leaderboard', async ({
+  test('completes all 10 standardized Campaign rooms sequentially (Rooms 01–10) and verifies scorecards and Leaderboard', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -426,15 +420,10 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
     await page.getByRole('button', { name: 'Campaign Leaderboard' }).click();
     await expect(page.getByRole('heading', { name: 'Campaign Leaderboard' })).toBeVisible();
 
-    // Check Performance Profile shows 10 / 10 completed, 10 solved, 90% first-attempt rate (9 of 10 on 1st try)
-    await page.getByRole('button', { name: 'Performance Profile' }).last().click();
-    const profile = page.getByRole('region', { name: 'Campaign Performance Profile' });
-    await expect(profile.getByText('10 / 10')).toBeVisible();
-    await expect(profile.getByText('90%')).toBeVisible();
-
-    // Return to Campaign Rooms view & verify Replay Campaign Rooms CTA
+    // Return to Campaign Rooms view & verify Campaign Mode Scorecard + Replay Campaign Rooms CTA
     await page.getByRole('button', { name: 'Campaign Rooms (10)' }).click();
     await expect(scorecard.getByText('10 / 10')).toBeVisible();
+    await expect(scorecard.getByText('90%')).toBeVisible();
     await expect(page.getByRole('button', { name: 'Replay Campaign Rooms' })).toBeVisible();
 
     expect(pageErrors).toEqual([]);
