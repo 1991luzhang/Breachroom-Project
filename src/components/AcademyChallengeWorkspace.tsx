@@ -54,6 +54,7 @@ import {
   applyAcademySubmissionResult,
   hasMeaningfulDraftContent,
 } from '../utils/academyStorage';
+import { generateIdempotencyKey } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
 import { buildAcademyTutorThreadKey } from '../utils/tutorStorage';
 import { AskGeminiButton } from './AskGeminiButton';
@@ -162,6 +163,23 @@ export function AcademyChallengeWorkspace({
   const submittingRef = useRef(false);
   const revealingHintRef = useRef(false);
   const revealingSolutionRef = useRef(false);
+  const submitOpIdRef = useRef(0);
+  const hintOpIdRef = useRef(0);
+  const solutionOpIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      submitOpIdRef.current += 1;
+      hintOpIdRef.current += 1;
+      solutionOpIdRef.current += 1;
+      submittingRef.current = false;
+      revealingHintRef.current = false;
+      revealingSolutionRef.current = false;
+    };
+  }, []);
 
   const cancelPendingDraftFlush = useCallback(() => {
     if (draftFlushTimerRef.current !== null) {
@@ -174,6 +192,9 @@ export function AcademyChallengeWorkspace({
   useEffect(() => {
     const controller = new AbortController();
     cancelPendingDraftFlush();
+    submitOpIdRef.current += 1;
+    hintOpIdRef.current += 1;
+    solutionOpIdRef.current += 1;
     submittingRef.current = false;
     revealingHintRef.current = false;
     revealingSolutionRef.current = false;
@@ -349,13 +370,19 @@ export function AcademyChallengeWorkspace({
     );
     if (nextIndex === undefined) return;
 
+    const opId = ++hintOpIdRef.current;
+    const isCurrentHintOp = () =>
+      isMountedRef.current &&
+      hintOpIdRef.current === opId &&
+      activeChallengeIdRef.current === targetChallengeId;
+
     soundFX.click();
     revealingHintRef.current = true;
     setRevealingHint(true);
     setHintError(null);
     try {
       const res = await revealAcademyHint(targetChallengeId, nextIndex);
-      if (activeChallengeIdRef.current !== targetChallengeId) return;
+      if (!isCurrentHintOp()) return;
       soundFX.hint();
       const updated = applyAcademyHintReveal(
         currentProgressRef.current,
@@ -367,12 +394,12 @@ export function AcademyChallengeWorkspace({
       currentProgressRef.current = updated;
       onUpdateProgress(updated);
     } catch (err) {
-      if (activeChallengeIdRef.current !== targetChallengeId) return;
+      if (!isCurrentHintOp()) return;
       soundFX.error();
       setHintError(err instanceof Error ? err.message : 'Unable to reveal hint.');
     } finally {
-      revealingHintRef.current = false;
-      if (activeChallengeIdRef.current === targetChallengeId) {
+      if (isCurrentHintOp()) {
+        revealingHintRef.current = false;
         setRevealingHint(false);
       }
     }
@@ -385,6 +412,11 @@ export function AcademyChallengeWorkspace({
     const targetChallengeId = challenge.challengeId;
     const submittedAnswers = { ...answersRef.current };
     const snap = draftSnapshotRef.current;
+    const opId = ++submitOpIdRef.current;
+    const isCurrentSubmitOp = () =>
+      isMountedRef.current &&
+      submitOpIdRef.current === opId &&
+      activeChallengeIdRef.current === targetChallengeId;
 
     // Cancel any pending debounced draft flush so stale pre-submit progress can never overwrite completion
     cancelPendingDraftFlush();
@@ -395,8 +427,9 @@ export function AcademyChallengeWorkspace({
     try {
       const result = await submitAcademyAttempt(targetChallengeId, submittedAnswers, {
         alreadyUnlockedSolution: Boolean(unlockedSolution || currentProgressRef.current.solutionViewed),
+        idempotencyKey: generateIdempotencyKey('acad'),
       });
-      if (activeChallengeIdRef.current !== targetChallengeId) return;
+      if (!isCurrentSubmitOp()) return;
 
       setEvaluation(result);
       setModifiedAfterEvalIds([]);
@@ -434,13 +467,13 @@ export function AcademyChallengeWorkspace({
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       }, 100);
     } catch (err) {
-      if (activeChallengeIdRef.current !== targetChallengeId) return;
+      if (!isCurrentSubmitOp()) return;
       soundFX.error();
       const msg = err instanceof Error ? err.message : 'Unable to grade submission.';
       setSubmitError(`${msg} Your answers were preserved and no attempt was recorded.`);
     } finally {
-      submittingRef.current = false;
-      if (activeChallengeIdRef.current === targetChallengeId) {
+      if (isCurrentSubmitOp()) {
+        submittingRef.current = false;
         setSubmitting(false);
       }
     }
@@ -449,13 +482,19 @@ export function AcademyChallengeWorkspace({
   const handleConfirmViewSolution = async () => {
     if (!challenge || revealingSolutionRef.current || revealingSolution) return;
     const targetChallengeId = challenge.challengeId;
+    const opId = ++solutionOpIdRef.current;
+    const isCurrentSolutionOp = () =>
+      isMountedRef.current &&
+      solutionOpIdRef.current === opId &&
+      activeChallengeIdRef.current === targetChallengeId;
+
     soundFX.click();
     revealingSolutionRef.current = true;
     setRevealingSolution(true);
     setSubmitError(null);
     try {
       const res = await revealAcademySolution(targetChallengeId);
-      if (activeChallengeIdRef.current !== targetChallengeId) return;
+      if (!isCurrentSolutionOp()) return;
       setUnlockedSolution(res.solutionBreakdown);
       setConfirmRevealSolution(false);
       const updated = applyAcademySolutionReveal(
@@ -466,12 +505,12 @@ export function AcademyChallengeWorkspace({
       currentProgressRef.current = updated;
       onUpdateProgress(updated);
     } catch (err) {
-      if (activeChallengeIdRef.current !== targetChallengeId) return;
+      if (!isCurrentSolutionOp()) return;
       soundFX.error();
       setSubmitError(err instanceof Error ? err.message : 'Unable to unlock solution.');
     } finally {
-      revealingSolutionRef.current = false;
-      if (activeChallengeIdRef.current === targetChallengeId) {
+      if (isCurrentSolutionOp()) {
+        revealingSolutionRef.current = false;
         setRevealingSolution(false);
       }
     }

@@ -797,7 +797,12 @@ export interface PersistenceStore {
     sessionTtlMs?: number;
     nowMs?: number;
   }): Promise<StartCampaignSessionResult>;
-  revealCampaignHint(sessionId: string, uid: string, nowMs?: number): Promise<CampaignHintResult>;
+  revealCampaignHint(
+    sessionId: string,
+    uid: string,
+    nowMs?: number,
+    targetHintsRevealed?: number
+  ): Promise<CampaignHintResult>;
   recordCampaignMistake(sessionId: string, uid: string, nowMs?: number): Promise<CampaignMistakeResult>;
   forfeitCampaignRoom(params: {
     uid: string;
@@ -3556,7 +3561,8 @@ export class LocalAtomicStore implements PersistenceStore {
   async revealCampaignHint(
     sessionId: string,
     uid: string,
-    nowMs = Date.now()
+    nowMs = Date.now(),
+    targetHintsRevealed?: number
   ): Promise<CampaignHintResult> {
     return this.runWithLock(`user:${uid}`, () =>
       this.runWithLock(`cs:${sessionId}`, () => {
@@ -3582,12 +3588,24 @@ export class LocalAtomicStore implements PersistenceStore {
               session.hintsRevealed,
               profile.activeRoomStates?.[session.roomId]?.hintsRevealed ?? 0
             );
+        const clampedTarget =
+          typeof targetHintsRevealed === 'number' && Number.isInteger(targetHintsRevealed)
+            ? Math.min(3, Math.max(1, targetHintsRevealed))
+            : null;
+        if (clampedTarget !== null && currentHints >= clampedTarget) {
+          session.hintsRevealed = currentHints;
+          this.persistCampaignSessions();
+          return { status: 'ok', hintsRevealed: currentHints };
+        }
         if (currentHints >= 3) {
           session.hintsRevealed = 3;
           this.persistCampaignSessions();
           return { status: 'all_revealed', hintsRevealed: 3 };
         }
-        const nextHints = currentHints + 1;
+        const nextHints =
+          clampedTarget !== null
+            ? Math.min(3, Math.max(currentHints, clampedTarget))
+            : currentHints + 1;
         session.hintsRevealed = nextHints;
         this.persistCampaignSessions();
 
@@ -5946,7 +5964,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
       };
     },
-    async revealCampaignHint(sessionId, uid, nowMs = Date.now()) {
+    async revealCampaignHint(sessionId, uid, nowMs = Date.now(), targetHintsRevealed) {
       const ref = db.collection('campaignSessions').doc(sessionId);
       const userRef = db.collection('userCampaignProgress').doc(uid);
       return db.runTransaction(async (tx) => {
@@ -5981,11 +5999,21 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
               session.hintsRevealed ?? 0,
               profile.activeRoomStates?.[session.roomId]?.hintsRevealed ?? 0
             );
+        const clampedTarget =
+          typeof targetHintsRevealed === 'number' && Number.isInteger(targetHintsRevealed)
+            ? Math.min(3, Math.max(1, targetHintsRevealed))
+            : null;
+        if (clampedTarget !== null && currentHints >= clampedTarget) {
+          return { status: 'ok', hintsRevealed: currentHints };
+        }
         if (currentHints >= 3) {
           tx.update(ref, { hintsRevealed: 3 });
           return { status: 'all_revealed', hintsRevealed: 3 };
         }
-        const nextHints = currentHints + 1;
+        const nextHints =
+          clampedTarget !== null
+            ? Math.min(3, Math.max(currentHints, clampedTarget))
+            : currentHints + 1;
         tx.update(ref, { hintsRevealed: nextHints });
         if (!isReplay) {
           const activeRoomStates = { ...(profile.activeRoomStates ?? {}) };

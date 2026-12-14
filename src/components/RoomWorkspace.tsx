@@ -26,6 +26,7 @@ import type {
 } from '../types/game';
 import { isSolvedRoomCompletion } from '../utils/achievements';
 import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
+import { generateIdempotencyKey, isTimeoutError } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
 import {
   CampaignApiError,
@@ -59,6 +60,7 @@ import { Room09CloudSsrf } from './puzzles/Room09CloudSsrf';
 import { Room10SupplyChain } from './puzzles/Room10SupplyChain';
 
 const MAX_ROOM_ATTEMPTS = 3;
+export const CAMPAIGN_HINT_DOUBLE_CLICK_GUARD_MS = 600;
 
 export interface RoomCompletionCallbackPayload {
   roomId: number;
@@ -166,7 +168,35 @@ export function RoomWorkspace({
   attemptsUsedRef.current = attemptsUsed;
   const finalizedGuardRef = useRef(false);
   const forfeitingRef = useRef(false);
+  const verifyingRef = useRef(false);
+  const revealingHintRef = useRef(false);
+  const lastHintRevealAtRef = useRef(0);
+  const hintCooldownTimerRef = useRef<number | null>(null);
+  const forfeitOpIdRef = useRef(0);
+  const verifyOpIdRef = useRef(0);
+  const hintOpIdRef = useRef(0);
+  const pendingVerifyKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const pendingForfeitKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const isMountedRef = useRef(true);
+  const [hintCooldownActive, setHintCooldownActive] = useState(false);
   const completedInCurrentMountRef = useRef<Record<number, boolean>>({});
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      forfeitOpIdRef.current += 1;
+      verifyOpIdRef.current += 1;
+      hintOpIdRef.current += 1;
+      if (hintCooldownTimerRef.current !== null) {
+        window.clearTimeout(hintCooldownTimerRef.current);
+        hintCooldownTimerRef.current = null;
+      }
+      forfeitingRef.current = false;
+      verifyingRef.current = false;
+      revealingHintRef.current = false;
+    };
+  }, []);
 
   const verifiedResultRef = useRef<{
     roomId: number;
@@ -181,6 +211,18 @@ export function RoomWorkspace({
   // Reset per-room state when switching rooms, accounts, or starting an educational replay
   useEffect(() => {
     const epoch = ++authEpochRef.current;
+    forfeitOpIdRef.current += 1;
+    verifyOpIdRef.current += 1;
+    hintOpIdRef.current += 1;
+    pendingVerifyKeyRef.current = null;
+    pendingForfeitKeyRef.current = null;
+    if (hintCooldownTimerRef.current !== null) {
+      window.clearTimeout(hintCooldownTimerRef.current);
+      hintCooldownTimerRef.current = null;
+    }
+    revealingHintRef.current = false;
+    lastHintRevealAtRef.current = 0;
+    setHintCooldownActive(false);
     const scopeAtEffect = uidScope;
     const prior =
       Boolean(completedInCurrentMountRef.current[room.id]) ||
@@ -208,6 +250,7 @@ export function RoomWorkspace({
     verifiedResultRef.current = null;
     finalizedGuardRef.current = false;
     forfeitingRef.current = false;
+    verifyingRef.current = false;
 
     if (!user) return;
     let cancelled = false;
@@ -399,10 +442,22 @@ export function RoomWorkspace({
   };
 
   const handleRevealHint = () => {
-    if (hintsRevealedRef.current >= 3) return;
+    const now = Date.now();
+    if (
+      hintsRevealedRef.current >= 3 ||
+      revealingHintRef.current ||
+      now - lastHintRevealAtRef.current < CAMPAIGN_HINT_DOUBLE_CLICK_GUARD_MS
+    ) {
+      return;
+    }
+    const opId = ++hintOpIdRef.current;
     const scopeAtStart = uidScopeRef.current;
     const epochAtStart = authEpochRef.current;
+    lastHintRevealAtRef.current = now;
+    revealingHintRef.current = true;
+    setHintCooldownActive(true);
     soundFX.hint();
+
     const nextHints = Math.min(3, hintsRevealedRef.current + 1);
     hintsRevealedRef.current = nextHints;
     setHintsRevealed(nextHints);
@@ -410,15 +465,56 @@ export function RoomWorkspace({
       saveLocalActiveCampaignRoomState(room.id, { hintsRevealed: nextHints }, scopeAtStart);
     }
 
+    let cooldownDone = false;
+    let requestDone = !(user && campaignSessionId);
+    const maybeReleaseLock = () => {
+      if (
+        cooldownDone &&
+        requestDone &&
+        isMountedRef.current &&
+        hintOpIdRef.current === opId &&
+        authEpochRef.current === epochAtStart &&
+        uidScopeRef.current === scopeAtStart
+      ) {
+        revealingHintRef.current = false;
+        setHintCooldownActive(false);
+      }
+    };
+
+    if (hintCooldownTimerRef.current !== null) {
+      window.clearTimeout(hintCooldownTimerRef.current);
+    }
+    hintCooldownTimerRef.current = window.setTimeout(() => {
+      hintCooldownTimerRef.current = null;
+      cooldownDone = true;
+      maybeReleaseLock();
+    }, CAMPAIGN_HINT_DOUBLE_CLICK_GUARD_MS);
+
     if (user && campaignSessionId) {
+      const targetSessionId = campaignSessionId;
+      const idempotencyKey = generateIdempotencyKey(`chint_${room.id}_${nextHints}`);
       void getFreshToken()
         .then((token) => {
-          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+          if (
+            !isMountedRef.current ||
+            hintOpIdRef.current !== opId ||
+            authEpochRef.current !== epochAtStart ||
+            uidScopeRef.current !== scopeAtStart
+          ) {
+            return;
+          }
           if (token) {
-            return revealServerCampaignHint(campaignSessionId, token);
+            return revealServerCampaignHint(targetSessionId, token, {
+              targetHintsRevealed: nextHints,
+              idempotencyKey,
+            });
           }
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          requestDone = true;
+          maybeReleaseLock();
+        });
     }
   };
 
@@ -523,8 +619,14 @@ export function RoomWorkspace({
 
   const handleConfirmViewSolution = async () => {
     if (forfeitingRef.current || forfeiting || finalizedGuardRef.current) return;
+    const opId = ++forfeitOpIdRef.current;
     const scopeAtStart = uidScopeRef.current;
     const epochAtStart = authEpochRef.current;
+    const isCurrentForfeitOp = () =>
+      isMountedRef.current &&
+      forfeitOpIdRef.current === opId &&
+      authEpochRef.current === epochAtStart &&
+      uidScopeRef.current === scopeAtStart;
     soundFX.click();
     setForfeitError(null);
 
@@ -535,12 +637,20 @@ export function RoomWorkspace({
     }
 
     if (user) {
+      const forfeitFingerprint = `${scopeAtStart ?? 'guest'}|${room.id}|${campaignSessionId ?? 'none'}`;
+      const idempotencyKey =
+        pendingForfeitKeyRef.current?.fingerprint === forfeitFingerprint
+          ? pendingForfeitKeyRef.current.key
+          : generateIdempotencyKey('cforf');
+      pendingForfeitKeyRef.current = { fingerprint: forfeitFingerprint, key: idempotencyKey };
+
       forfeitingRef.current = true;
       setForfeiting(true);
       try {
         const token = await getFreshTokenRef.current();
-        if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+        if (!isCurrentForfeitOp()) return;
         if (!token) {
+          pendingForfeitKeyRef.current = null;
           setForfeitError('Authentication session expired. Please sign in again to finalize this official room.');
           return;
         }
@@ -549,10 +659,12 @@ export function RoomWorkspace({
             roomId: room.id,
             sessionId: campaignSessionId,
             callsign,
+            idempotencyKey,
           },
           token
         );
-        if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+        if (!isCurrentForfeitOp()) return;
+        pendingForfeitKeyRef.current = null;
         finalizeUnsuccessfulCompetitiveRun({
           evaluatedAttempts: res.evaluatedAttempts,
           hintsUsed: res.hintsUsed,
@@ -562,13 +674,19 @@ export function RoomWorkspace({
           leaderboardRank: res.leaderboardRank,
         });
       } catch (err) {
-        if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) return;
+        if (!isCurrentForfeitOp()) return;
+        const keepKey =
+          isTimeoutError(err) ||
+          (err instanceof CampaignApiError && (err.status === 504 || err.status === 408));
+        if (!keepKey) {
+          pendingForfeitKeyRef.current = null;
+        }
         setForfeitError(
           err instanceof Error ? err.message : 'Unable to finalize solution reveal right now.'
         );
       } finally {
-        forfeitingRef.current = false;
-        if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
+        if (isCurrentForfeitOp()) {
+          forfeitingRef.current = false;
           setForfeiting(false);
         }
       }
@@ -598,11 +716,34 @@ export function RoomWorkspace({
       setVerifiedSolution(solution);
       return { ok: true };
     }
+    if (verifyingRef.current) {
+      return {
+        ok: false,
+        isApplicationError: true,
+        penaltyApplied: false,
+        error: 'Verification is already in progress. No extra attempt was deducted.',
+      };
+    }
+    const opId = ++verifyOpIdRef.current;
     const scopeAtStart = uidScopeRef.current;
     const epochAtStart = authEpochRef.current;
+    const isCurrentVerifyOp = () =>
+      isMountedRef.current &&
+      verifyOpIdRef.current === opId &&
+      authEpochRef.current === epochAtStart &&
+      uidScopeRef.current === scopeAtStart;
+
+    const solutionFingerprint = `${scopeAtStart ?? 'guest'}|${room.id}|${attemptsUsedRef.current}|${JSON.stringify(solution)}`;
+    const idempotencyKey =
+      pendingVerifyKeyRef.current?.fingerprint === solutionFingerprint
+        ? pendingVerifyKeyRef.current.key
+        : generateIdempotencyKey('ccomp');
+    pendingVerifyKeyRef.current = { fingerprint: solutionFingerprint, key: idempotencyKey };
+
+    verifyingRef.current = true;
     try {
       const token = await getFreshTokenRef.current();
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+      if (!isCurrentVerifyOp()) {
         return {
           ok: false,
           isApplicationError: true,
@@ -611,6 +752,7 @@ export function RoomWorkspace({
         };
       }
       if (!token) {
+        pendingVerifyKeyRef.current = null;
         return {
           ok: false,
           isApplicationError: true,
@@ -626,7 +768,7 @@ export function RoomWorkspace({
       }
       if (!activeSessionId) {
         const started = await startServerCampaignSession(room.id, token);
-        if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+        if (!isCurrentVerifyOp()) {
           return {
             ok: false,
             isApplicationError: true,
@@ -636,6 +778,7 @@ export function RoomWorkspace({
         }
         if (started.locked || !started.sessionId) {
           if (started.locked) setRoomLockedOnServer(true);
+          pendingVerifyKeyRef.current = null;
           return {
             ok: false,
             isApplicationError: true,
@@ -657,6 +800,7 @@ export function RoomWorkspace({
             sessionId: sid,
             solution,
             callsign,
+            idempotencyKey,
           },
           token
         );
@@ -668,7 +812,7 @@ export function RoomWorkspace({
         if (err instanceof CampaignApiError && (err.status === 410 || err.status === 404)) {
           // Transparently refresh expired or missing session; server activeRoomStates preserves attempts & hints
           const refreshed = await startServerCampaignSession(room.id, token);
-          if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+          if (!isCurrentVerifyOp()) {
             return {
               ok: false,
               isApplicationError: true,
@@ -677,6 +821,7 @@ export function RoomWorkspace({
             };
           }
           if (refreshed.locked || !refreshed.sessionId) {
+            pendingVerifyKeyRef.current = null;
             return {
               ok: false,
               isApplicationError: true,
@@ -688,7 +833,9 @@ export function RoomWorkspace({
           campaignSessionIdRef.current = freshId;
           setCampaignSessionId(freshId);
           for (let i = refreshed.hintsRevealed ?? 0; i < hintsRevealedRef.current; i += 1) {
-            await revealServerCampaignHint(freshId, token).catch(() => {});
+            await revealServerCampaignHint(freshId, token, {
+              targetHintsRevealed: i + 1,
+            }).catch(() => {});
           }
           const targetMistakes = Math.max(payload.mistakes ?? 0, attemptsUsedRef.current);
           for (let i = refreshed.attemptsUsed ?? 0; i < targetMistakes; i += 1) {
@@ -700,7 +847,7 @@ export function RoomWorkspace({
         }
       }
 
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+      if (!isCurrentVerifyOp()) {
         return {
           ok: false,
           isApplicationError: true,
@@ -708,11 +855,12 @@ export function RoomWorkspace({
           error: 'Account session changed. No attempt was deducted—please retry.',
         };
       }
+      pendingVerifyKeyRef.current = null;
       verifiedResultRef.current = { roomId: room.id, data: res };
       setVerifiedSolution(solution);
       return { ok: true };
     } catch (err) {
-      if (authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+      if (!isCurrentVerifyOp()) {
         return {
           ok: false,
           isApplicationError: true,
@@ -721,6 +869,7 @@ export function RoomWorkspace({
         };
       }
       if (err instanceof CampaignApiError && err.finalized && err.progress) {
+        pendingVerifyKeyRef.current = null;
         attemptsUsedRef.current = MAX_ROOM_ATTEMPTS;
         setAttemptsUsed(MAX_ROOM_ATTEMPTS);
         finalizeUnsuccessfulCompetitiveRun({
@@ -741,6 +890,7 @@ export function RoomWorkspace({
       }
       // HTTP 422 is an authoritative server rejection of an incorrect solution (attempt deducted on server)
       if (err instanceof CampaignApiError && err.status === 422) {
+        pendingVerifyKeyRef.current = null;
         const nextAttempts =
           typeof err.attemptsUsed === 'number'
             ? err.attemptsUsed
@@ -762,6 +912,13 @@ export function RoomWorkspace({
           error: err.message,
         };
       }
+      // Keep the idempotency key on uncertain timeouts (504/408/TimeoutError) so retry replays exact outcome without deducting a second attempt
+      const keepKey =
+        isTimeoutError(err) ||
+        (err instanceof CampaignApiError && (err.status === 504 || err.status === 408));
+      if (!keepKey) {
+        pendingVerifyKeyRef.current = null;
+      }
       // Network, 5xx, 401, 429, or other application errors MUST NOT deduct attempts or penalize scores
       const rawMessage =
         err instanceof Error ? err.message : 'Unable to reach verification server.';
@@ -771,6 +928,10 @@ export function RoomWorkspace({
         penaltyApplied: false,
         error: `${rawMessage} No attempt was deducted—please retry.`,
       };
+    } finally {
+      if (isCurrentVerifyOp()) {
+        verifyingRef.current = false;
+      }
     }
   };
 
@@ -978,7 +1139,7 @@ export function RoomWorkspace({
               <button
                 type="button"
                 onClick={handleRevealHint}
-                disabled={hintsRevealed >= 3}
+                disabled={hintsRevealed >= 3 || hintCooldownActive}
                 className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Lightbulb className="w-3.5 h-3.5" />
@@ -1454,7 +1615,7 @@ export function RoomWorkspace({
               <button
                 type="button"
                 onClick={handleRevealHint}
-                disabled={hintsRevealed >= 3}
+                disabled={hintsRevealed >= 3 || hintCooldownActive}
                 aria-label={hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
                 className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap"
               >

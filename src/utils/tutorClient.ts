@@ -1,271 +1,414 @@
 import type {
-  TutorChatStreamRequest,
+  TutorChallengeType,
   TutorConversationMode,
   TutorQuotaSummary,
+  TutorSelectedEvidence,
 } from '../types/game';
+import {
+  isAbortError,
+  isTimeoutError,
+  openManagedStream,
+} from './fetchWithTimeout';
+
+export type TutorQuotaInfo = TutorQuotaSummary;
+
+export interface TutorClientProgressPayload {
+  notes?: string;
+  answerDraft?: string;
+  revealedHintsCount?: number;
+  attemptsUsed?: number;
+  solvedProof?: Record<string, unknown> | string;
+}
+
+export interface TutorChatRequestPayload {
+  challengeType: TutorChallengeType;
+  mode?: TutorConversationMode;
+  question: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  roomId?: number;
+  sessionId?: string;
+  challengeId?: string;
+  academyChallengeId?: string;
+  sealedScenario?: string;
+  completionProof?: string;
+  clientSnapshot?: unknown;
+  selectedEvidence?: TutorSelectedEvidence;
+  currentAnswerDraft?: string;
+  clientProgress?: TutorClientProgressPayload;
+  lastEvaluationSummary?: {
+    scorePercent: number;
+    correct: boolean;
+    keyPointsMissed?: string[];
+  };
+  hintsRevealedCount?: number;
+  revealedHints?: string[];
+  stream?: boolean;
+}
+
+export interface TutorStreamMeta {
+  mode: TutorConversationMode;
+  challengeTitle?: string;
+  challengeType?: TutorChallengeType;
+  threadKey?: string;
+  quota?: TutorQuotaInfo;
+}
+
+export interface TutorStreamCallbacks {
+  onMeta?: (meta: TutorStreamMeta) => void;
+  onDelta?: (delta: string) => void;
+}
+
+export interface TutorStreamResult {
+  reply: string;
+  text: string;
+  mode: TutorConversationMode;
+  challengeTitle?: string;
+  challengeType?: TutorChallengeType;
+  threadKey?: string;
+  quota?: TutorQuotaInfo;
+  model?: string;
+}
 
 export class TutorClientError extends Error {
   public readonly status: number;
   public readonly errorCode?: string;
   public readonly retryable?: boolean;
+  public readonly retryAfterSeconds?: number;
+  public readonly quota?: TutorQuotaInfo;
 
   constructor(
     message: string,
     status: number,
-    options?: { errorCode?: string; retryable?: boolean }
+    options?: {
+      errorCode?: string;
+      retryable?: boolean;
+      retryAfterSeconds?: number;
+      quota?: TutorQuotaInfo;
+    }
   ) {
     super(message);
     this.name = 'TutorClientError';
     this.status = status;
     this.errorCode = options?.errorCode;
     this.retryable = options?.retryable;
+    this.retryAfterSeconds = options?.retryAfterSeconds;
+    this.quota = options?.quota;
   }
 }
 
-export interface TutorStreamDonePayload {
-  mode: TutorConversationMode;
-  challengeTitle: string;
-  challengeType: 'dynamic' | 'campaign' | 'academy';
-  threadKey: string;
-  reply: string;
-  model?: string;
-  tokensUsed?: number;
-  quota?: TutorQuotaSummary;
+export interface StreamTutorTimeoutOptions {
+  headerTimeoutMs?: number;
+  inactivityTimeoutMs?: number;
+  overallTimeoutMs?: number;
 }
 
-export interface StreamTutorCallbacks {
-  onMeta?: (meta: {
-    mode: TutorConversationMode;
-    challengeTitle: string;
-    challengeType: 'dynamic' | 'campaign' | 'academy';
-    quota?: TutorQuotaSummary;
-  }) => void;
-  onDelta?: (delta: string) => void;
+export interface StreamTutorOptions {
+  idToken?: string | null;
+  signal?: AbortSignal;
+  callbacks?: TutorStreamCallbacks;
+  timeoutOptions?: StreamTutorTimeoutOptions;
 }
 
 export async function streamTutorQuestion(
-  request: TutorChatStreamRequest,
-  options?: {
-    idToken?: string | null;
-    signal?: AbortSignal;
-    callbacks?: StreamTutorCallbacks;
-  }
-): Promise<TutorStreamDonePayload> {
+  payload: TutorChatRequestPayload,
+  options: StreamTutorOptions = {}
+): Promise<TutorStreamResult> {
+  const { idToken, signal, callbacks, timeoutOptions } = options;
+
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
+    Accept: 'text/event-stream, application/json',
   };
-  if (options?.idToken) {
-    headers.Authorization = `Bearer ${options.idToken}`;
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
   }
 
-  const res = await fetch('/api/tutor/chat', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ ...request, stream: request.stream !== false }),
-    signal: options?.signal,
-  });
+  let session: Awaited<ReturnType<typeof openManagedStream>>;
+  try {
+    session = await openManagedStream(
+      '/api/tutor/chat',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      },
+      {
+        headerTimeoutMs: timeoutOptions?.headerTimeoutMs ?? 20_000,
+        inactivityTimeoutMs: timeoutOptions?.inactivityTimeoutMs ?? 25_000,
+        overallTimeoutMs: timeoutOptions?.overallTimeoutMs ?? 70_000,
+        signal,
+        timeoutMessage:
+          'Ask Gemini timed out while waiting for a response. Please try again.',
+      }
+    );
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new TutorClientError(err.message, 504, {
+        errorCode: 'tutor_timeout',
+        retryable: true,
+      });
+    }
+    throw err;
+  }
 
-  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const { response: res, readNext, readFallbackText, cleanup } = session;
 
-  if (!res.ok) {
-    let payload: { error?: string; errorCode?: string; retryable?: boolean } = {};
-    try {
-      payload = (await res.json()) as {
+  try {
+    const contentType = res.headers?.get?.('content-type') || '';
+
+    if (!res.ok) {
+      let errData: {
         error?: string;
         errorCode?: string;
         retryable?: boolean;
-      };
-    } catch {
-      // Non-JSON error body
-    }
-    throw new TutorClientError(
-      payload.error || 'Ask Gemini is temporarily unavailable. Please try again.',
-      res.status,
-      { errorCode: payload.errorCode, retryable: payload.retryable }
-    );
-  }
-
-  // Non-streaming JSON response fallback
-  if (!contentType.includes('text/event-stream') || !res.body) {
-    const json = (await res.json()) as {
-      mode: TutorConversationMode;
-      challengeTitle: string;
-      challengeType: 'dynamic' | 'campaign' | 'academy';
-      threadKey: string;
-      reply?: string;
-      answer?: string;
-      model?: string;
-      tokensUsed?: number;
-      quota?: TutorQuotaSummary;
-      tutorQuota?: TutorQuotaSummary;
-    };
-    const finalReply = json.reply ?? json.answer ?? '';
-    if (finalReply && options?.callbacks?.onDelta) {
-      options.callbacks.onDelta(finalReply);
-    }
-    return {
-      mode: json.mode,
-      challengeTitle: json.challengeTitle,
-      challengeType: json.challengeType,
-      threadKey: json.threadKey,
-      reply: finalReply,
-      model: json.model,
-      tokensUsed: json.tokensUsed,
-      quota: json.quota ?? json.tutorQuota,
-    };
-  }
-
-  // SSE stream reader
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let currentEvent = 'message';
-  let currentDataLines: string[] = [];
-  let accumulatedReply = '';
-  let donePayload: TutorStreamDonePayload | null = null;
-  type MetaSnapshot = {
-    mode: TutorConversationMode;
-    challengeTitle: string;
-    challengeType: 'dynamic' | 'campaign' | 'academy';
-    threadKey?: string;
-    quota?: TutorQuotaSummary;
-  };
-  let lastMeta: MetaSnapshot | null = null;
-  const getLastMeta = (): MetaSnapshot | null => lastMeta;
-
-  const normalizeChallengeType = (
-    raw: unknown,
-    fallback: 'dynamic' | 'campaign' | 'academy' = 'dynamic'
-  ): 'dynamic' | 'campaign' | 'academy' => {
-    if (raw === 'campaign' || raw === 'academy' || raw === 'dynamic') return raw;
-    return fallback;
-  };
-
-  const processEvent = (eventName: string, rawData: string) => {
-    if (!rawData) return;
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = JSON.parse(rawData) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
-    if (eventName === 'meta') {
-      const meta: MetaSnapshot = {
-        mode: (parsed.mode === 'post_completion'
-          ? 'post_completion'
-          : 'active_learning') as TutorConversationMode,
-        challengeTitle: typeof parsed.challengeTitle === 'string' ? parsed.challengeTitle : '',
-        challengeType: normalizeChallengeType(parsed.challengeType, request.challengeType),
-        threadKey: typeof parsed.threadKey === 'string' ? parsed.threadKey : '',
-        quota: parsed.quota as TutorQuotaSummary | undefined,
-      };
-      lastMeta = meta;
-      options?.callbacks?.onMeta?.(meta);
-    } else if (eventName === 'delta') {
-      const delta = typeof parsed.text === 'string' ? parsed.text : '';
-      if (delta) {
-        accumulatedReply += delta;
-        options?.callbacks?.onDelta?.(delta);
+        retryAfterSeconds?: number;
+        quota?: TutorQuotaInfo;
+        tutorQuota?: TutorQuotaInfo;
+      } = {};
+      try {
+        const rawErr = await readFallbackText();
+        if (rawErr.trim()) {
+          errData = JSON.parse(rawErr) as typeof errData;
+        }
+      } catch (err) {
+        if (isTimeoutError(err)) {
+          throw new TutorClientError(err.message, 504, {
+            errorCode: 'tutor_timeout',
+            retryable: true,
+          });
+        }
+        if (isAbortError(err)) throw err;
       }
-    } else if (eventName === 'done') {
-      const reply =
-        typeof parsed.reply === 'string'
-          ? parsed.reply
-          : typeof parsed.answer === 'string'
-            ? parsed.answer
-            : accumulatedReply;
-      const metaSnap = getLastMeta();
-      donePayload = {
-        mode: (parsed.mode === 'post_completion'
-          ? 'post_completion'
-          : metaSnap?.mode ?? 'active_learning') as TutorConversationMode,
-        challengeTitle:
-          typeof parsed.challengeTitle === 'string'
-            ? parsed.challengeTitle
-            : metaSnap?.challengeTitle ?? '',
-        challengeType: normalizeChallengeType(
-          parsed.challengeType,
-          metaSnap?.challengeType ?? request.challengeType
-        ),
-        threadKey:
-          typeof parsed.threadKey === 'string'
-            ? parsed.threadKey
-            : metaSnap?.threadKey ?? '',
-        reply,
-        model: typeof parsed.model === 'string' ? parsed.model : undefined,
-        tokensUsed: typeof parsed.tokensUsed === 'number' ? parsed.tokensUsed : undefined,
-        quota: (parsed.quota ?? parsed.tutorQuota ?? metaSnap?.quota) as
-          | TutorQuotaSummary
-          | undefined,
-      };
-    } else if (eventName === 'error') {
       throw new TutorClientError(
-        typeof parsed.error === 'string'
-          ? parsed.error
-          : 'Ask Gemini response was interrupted.',
-        502,
+        errData.error || 'Ask Gemini is temporarily unavailable. Please try again.',
+        res.status,
         {
-          errorCode: typeof parsed.errorCode === 'string' ? parsed.errorCode : undefined,
-          retryable: typeof parsed.retryable === 'boolean' ? parsed.retryable : true,
+          errorCode: errData.errorCode,
+          retryable: errData.retryable,
+          retryAfterSeconds: errData.retryAfterSeconds,
+          quota: errData.tutorQuota ?? errData.quota,
         }
       );
     }
-  };
 
-  const processRawLine = (rawLine: string) => {
-    if (rawLine === '') {
-      if (currentDataLines.length > 0) {
-        processEvent(currentEvent, currentDataLines.join('\n'));
+    if (!contentType.includes('text/event-stream') || !res.body) {
+      let rawText: string;
+      try {
+        rawText = await readFallbackText();
+      } catch (err) {
+        if (isTimeoutError(err)) {
+          throw new TutorClientError(err.message, 504, {
+            errorCode: 'tutor_timeout',
+            retryable: true,
+          });
+        }
+        throw err;
       }
-      currentEvent = 'message';
-      currentDataLines = [];
-    } else if (rawLine.startsWith('event:')) {
-      currentEvent = rawLine.slice(6).trim() || 'message';
-    } else if (rawLine.startsWith('data:')) {
-      currentDataLines.push(rawLine.slice(5).trimStart());
-    }
-  };
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-
-      let newlineIndex: number;
-      while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
-        const rawLine = buffer.slice(0, newlineIndex).replace(/\r$/, '');
-        buffer = buffer.slice(newlineIndex + 1);
-        processRawLine(rawLine);
+      let data: Partial<TutorStreamResult> & {
+        answer?: string;
+        error?: string;
+        tutorQuota?: TutorQuotaInfo;
+      } = {};
+      try {
+        data = rawText.trim() ? (JSON.parse(rawText) as typeof data) : {};
+      } catch {
+        throw new TutorClientError(
+          'Received an incomplete response from Ask Gemini. Please try again.',
+          502,
+          { errorCode: 'malformed_json', retryable: true }
+        );
       }
+      const replyText = data.reply || data.answer || data.text || '';
+      if (!replyText) {
+        throw new TutorClientError(
+          data.error || 'Ask Gemini returned an empty response. Please retry.',
+          502,
+          { retryable: true }
+        );
+      }
+      const mode: TutorConversationMode = data.mode ?? payload.mode ?? 'active_learning';
+      const quota = data.tutorQuota ?? data.quota;
+      callbacks?.onMeta?.({
+        mode,
+        challengeTitle: data.challengeTitle,
+        challengeType: data.challengeType,
+        threadKey: data.threadKey,
+        quota,
+      });
+      callbacks?.onDelta?.(replyText);
+      return {
+        reply: replyText,
+        text: replyText,
+        mode,
+        challengeTitle: data.challengeTitle,
+        challengeType: data.challengeType,
+        threadKey: data.threadKey,
+        quota,
+        model: data.model,
+      };
     }
 
-    const tail = (buffer + decoder.decode()).replace(/\r$/, '');
-    if (tail.length > 0) {
-      processRawLine(tail);
-    }
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let accumulated = '';
+    let finalResult: TutorStreamResult | null = null;
+    let streamError: TutorClientError | null = null;
+    let lastMeta: TutorStreamMeta | null = null;
+    const getLastMeta = (): TutorStreamMeta | null => lastMeta;
+    const getFinalResult = (): TutorStreamResult | null => finalResult;
+    const getStreamError = (): TutorClientError | null => streamError;
 
-    if (currentDataLines.length > 0) {
-      processEvent(currentEvent, currentDataLines.join('\n'));
-    }
-  } finally {
-    reader.releaseLock?.();
-  }
+    const processEventBlock = (rawBlock: string) => {
+      const lines = rawBlock.split(/\r?\n/);
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const line of lines) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join('\n');
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = JSON.parse(rawData) as Record<string, unknown>;
+      } catch {
+        return;
+      }
 
-  if (donePayload) {
-    return donePayload;
-  }
-  const finalMeta = getLastMeta();
-  if (accumulatedReply) {
-    return {
-      mode: finalMeta?.mode ?? 'active_learning',
-      challengeTitle: finalMeta?.challengeTitle ?? '',
-      challengeType: finalMeta?.challengeType ?? request.challengeType,
-      threadKey: finalMeta?.threadKey ?? '',
-      reply: accumulatedReply,
-      quota: finalMeta?.quota,
+      if (eventName === 'meta') {
+        const mode = (parsed.mode as TutorConversationMode) ?? payload.mode ?? 'active_learning';
+        const quota = (parsed.tutorQuota ?? parsed.quota) as TutorQuotaInfo | undefined;
+        lastMeta = {
+          mode,
+          challengeTitle:
+            typeof parsed.challengeTitle === 'string' ? parsed.challengeTitle : undefined,
+          challengeType: parsed.challengeType as TutorChallengeType | undefined,
+          threadKey: typeof parsed.threadKey === 'string' ? parsed.threadKey : undefined,
+          quota,
+        };
+        callbacks?.onMeta?.(lastMeta);
+      } else if (eventName === 'delta') {
+        const delta = typeof parsed.text === 'string' ? parsed.text : '';
+        if (delta) {
+          accumulated += delta;
+          callbacks?.onDelta?.(delta);
+        }
+      } else if (eventName === 'done') {
+        const metaSnapshot = getLastMeta();
+        const candidateReply =
+          (typeof parsed.reply === 'string' && parsed.reply.trim() ? parsed.reply : '') ||
+          (typeof parsed.answer === 'string' && parsed.answer.trim() ? parsed.answer : '') ||
+          (typeof parsed.text === 'string' && parsed.text.trim() ? parsed.text : '') ||
+          accumulated;
+        const mode: TutorConversationMode =
+          (parsed.mode as TutorConversationMode) ??
+          metaSnapshot?.mode ??
+          payload.mode ??
+          'active_learning';
+        const quota =
+          ((parsed.tutorQuota ?? parsed.quota) as TutorQuotaInfo | undefined) ??
+          metaSnapshot?.quota;
+        finalResult = {
+          reply: candidateReply,
+          text: candidateReply,
+          mode,
+          challengeTitle:
+            (typeof parsed.challengeTitle === 'string' ? parsed.challengeTitle : undefined) ??
+            metaSnapshot?.challengeTitle,
+          challengeType:
+            (parsed.challengeType as TutorChallengeType | undefined) ?? metaSnapshot?.challengeType,
+          threadKey:
+            (typeof parsed.threadKey === 'string' ? parsed.threadKey : undefined) ??
+            metaSnapshot?.threadKey,
+          quota,
+          model: typeof parsed.model === 'string' ? parsed.model : undefined,
+        };
+      } else if (eventName === 'error') {
+        streamError = new TutorClientError(
+          typeof parsed.error === 'string'
+            ? parsed.error
+            : 'Ask Gemini is temporarily unavailable. Please try again.',
+          typeof parsed.status === 'number' ? parsed.status : 502,
+          {
+            errorCode: typeof parsed.errorCode === 'string' ? parsed.errorCode : undefined,
+            retryable: typeof parsed.retryable === 'boolean' ? parsed.retryable : true,
+            retryAfterSeconds:
+              typeof parsed.retryAfterSeconds === 'number'
+                ? parsed.retryAfterSeconds
+                : undefined,
+            quota: (parsed.tutorQuota ?? parsed.quota) as TutorQuotaInfo | undefined,
+          }
+        );
+      }
     };
+
+    try {
+      while (true) {
+        const { done, value } = await readNext(reader);
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let splitIdx = buffer.indexOf('\n\n');
+        while (splitIdx !== -1) {
+          const block = buffer.slice(0, splitIdx).trim();
+          buffer = buffer.slice(splitIdx + 2);
+          if (block) processEventBlock(block);
+          splitIdx = buffer.indexOf('\n\n');
+        }
+      }
+      // Flush trailing decoder bytes and any partial SSE block without trailing blank line
+      buffer += decoder.decode();
+      if (buffer.trim()) {
+        processEventBlock(buffer.trim());
+      }
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        throw new TutorClientError(err.message, 504, {
+          errorCode: 'tutor_timeout',
+          retryable: true,
+        });
+      }
+      throw err;
+    } finally {
+      try {
+        reader.releaseLock?.();
+      } catch {
+        // Ignore
+      }
+    }
+
+    const errSnapshot = getStreamError();
+    if (errSnapshot) {
+      throw errSnapshot;
+    }
+
+    const resultSnapshot = getFinalResult();
+    if (resultSnapshot) {
+      return resultSnapshot;
+    }
+
+    const metaSnapshot = getLastMeta();
+    if (accumulated.trim()) {
+      return {
+        reply: accumulated,
+        text: accumulated,
+        mode: metaSnapshot?.mode ?? payload.mode ?? 'active_learning',
+        challengeTitle: metaSnapshot?.challengeTitle,
+        challengeType: metaSnapshot?.challengeType,
+        threadKey: metaSnapshot?.threadKey,
+        quota: metaSnapshot?.quota,
+      };
+    }
+
+    throw new TutorClientError(
+      'Ask Gemini stream ended unexpectedly before returning an answer. Please retry.',
+      502,
+      { retryable: true }
+    );
+  } finally {
+    cleanup();
   }
-  throw new TutorClientError('Empty response from Ask Gemini.', 502, { retryable: true });
 }

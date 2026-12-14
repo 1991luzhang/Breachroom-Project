@@ -34,6 +34,7 @@ import {
   fetchFeedbackStatus,
   submitFeedback,
 } from '../utils/feedback';
+import { generateIdempotencyKey } from '../utils/fetchWithTimeout';
 
 interface FeedbackModalProps {
   open: boolean;
@@ -76,9 +77,22 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
 
   const openedAtRef = useRef<number>(Date.now());
   const titleInputRef = useRef<HTMLInputElement | null>(null);
+  const submitOpIdRef = useRef<number>(0);
+  const submittingRef = useRef<boolean>(false);
+  const pendingIdempotencyRef = useRef<{ fingerprint: string; key: string } | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      submitOpIdRef.current += 1;
+      submittingRef.current = false;
+      setSubmitting(false);
+      pendingIdempotencyRef.current = null;
+      return;
+    }
+    submitOpIdRef.current += 1;
+    submittingRef.current = false;
+    setSubmitting(false);
+    pendingIdempotencyRef.current = null;
     openedAtRef.current = Date.now();
     setTitle('');
     setDescription('');
@@ -251,7 +265,7 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
 
   const handleSubmit = async (event?: React.FormEvent) => {
     event?.preventDefault();
-    if (dailyLimitReached || submitting) return;
+    if (dailyLimitReached || submittingRef.current || submitting) return;
     setError(null);
     setFallbackPayload(null);
 
@@ -262,12 +276,31 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
     }
 
     const payload = buildPayload();
+    const fingerprint = JSON.stringify({
+      kind: payload.kind,
+      title: payload.title,
+      description: payload.description,
+      replyEmail: payload.replyEmail ?? '',
+    });
+    if (!pendingIdempotencyRef.current || pendingIdempotencyRef.current.fingerprint !== fingerprint) {
+      pendingIdempotencyRef.current = {
+        fingerprint,
+        key: generateIdempotencyKey('fb'),
+      };
+    }
+    const idempotencyKey = pendingIdempotencyRef.current.key;
+
+    const opId = ++submitOpIdRef.current;
+    submittingRef.current = true;
     setSubmitting(true);
     try {
       const token = user ? await getFreshToken().catch(() => null) : null;
-      const result = await submitFeedback(payload, token);
+      if (submitOpIdRef.current !== opId) return;
+      const result = await submitFeedback(payload, token, { idempotencyKey });
+      if (submitOpIdRef.current !== opId) return;
 
       if (result.ok && result.delivered) {
+        pendingIdempotencyRef.current = null;
         setDeliveredReceipt({
           subject: result.subject || buildFeedbackSubject(payload.kind, payload.title),
           messageId: result.messageId,
@@ -276,6 +309,7 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
       }
 
       if (result.dailyLimitReached) {
+        pendingIdempotencyRef.current = null;
         // Keep the user's completed form mounted and switch submission controls to mailto fallback.
         setDailyLimitReached(true);
         setDirectDeliveryEnabled(true);
@@ -295,7 +329,10 @@ export function FeedbackModal({ open, kind, context, onClose }: FeedbackModalPro
 
       setError(result.error);
     } finally {
-      setSubmitting(false);
+      if (submitOpIdRef.current === opId) {
+        submittingRef.current = false;
+        setSubmitting(false);
+      }
     }
   };
 

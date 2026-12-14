@@ -20,17 +20,30 @@ import type {
   SavedInvestigationDraft,
   SubmitDynamicChallengeRequest,
 } from '../types/game';
-import { fetchWithTimeout } from './fetchWithTimeout';
+import {
+  fetchJsonWithTimeout,
+  isAbortError,
+  isTimeoutError,
+  openManagedStream,
+} from './fetchWithTimeout';
 
+const DYNAMIC_READ_TIMEOUT_MS = 15_000;
 const DYNAMIC_MUTATION_TIMEOUT_MS = 45_000;
 const DYNAMIC_HINT_TIMEOUT_MS = 20_000;
+const DYNAMIC_GENERATE_TIMEOUT_MS = 65_000;
+const DYNAMIC_STREAM_HEADER_TIMEOUT_MS = 25_000;
+const DYNAMIC_STREAM_INACTIVITY_TIMEOUT_MS = 35_000;
+const DYNAMIC_STREAM_OVERALL_TIMEOUT_MS = 75_000;
 
-function buildHeaders(idToken?: string | null): Record<string, string> {
+function buildHeaders(idToken?: string | null, idempotencyKey?: string): Record<string, string> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
   if (idToken) {
     headers.Authorization = `Bearer ${idToken}`;
+  }
+  if (idempotencyKey) {
+    headers['X-Idempotency-Key'] = idempotencyKey;
   }
   return headers;
 }
@@ -350,15 +363,16 @@ export async function fetchDynamicStats(
   idToken?: string | null,
   signal?: AbortSignal
 ): Promise<DynamicChallengeStats> {
-  const response = await fetch('/api/dynamic-challenges/stats', {
+  const { response, data } = await fetchJsonWithTimeout<
+    Partial<DynamicChallengeStats> & { error?: string }
+  >('/api/dynamic-challenges/stats', {
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
     signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+    timeoutMessage: 'Loading dynamic challenge statistics timed out.',
   });
-  const data = (await response.json().catch(() => ({}))) as Partial<DynamicChallengeStats> & {
-    error?: string;
-  };
   if (!response.ok) {
-    throw new Error(data.error || 'Unable to load dynamic challenge statistics.');
+    throw new Error(data?.error || 'Unable to load dynamic challenge statistics.');
   }
   return normalizeDynamicStats(data) ?? EMPTY_DYNAMIC_STATS;
 }
@@ -367,15 +381,16 @@ export async function fetchAccountEntitlements(
   idToken?: string | null,
   signal?: AbortSignal
 ): Promise<AccountEntitlement> {
-  const response = await fetch('/api/account/entitlements', {
+  const { response, data } = await fetchJsonWithTimeout<
+    AccountEntitlement & { error?: string }
+  >('/api/account/entitlements', {
     headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
     signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+    timeoutMessage: 'Loading account quota timed out.',
   });
-  const data = (await response.json().catch(() => ({}))) as AccountEntitlement & {
-    error?: string;
-  };
-  if (!response.ok) {
-    throw new Error(data.error || 'Unable to load challenge quota and account tier.');
+  if (!response.ok || !data) {
+    throw new Error(data?.error || 'Unable to load challenge quota and account tier.');
   }
   return data;
 }
@@ -436,54 +451,63 @@ export class DynamicChallengeApiError extends Error {
 
 export async function generateDynamicChallenge(
   payload: GenerateDynamicChallengeRequest,
-  idToken?: string | null
+  idToken?: string | null,
+  options?: { signal?: AbortSignal; idempotencyKey?: string; timeoutMs?: number }
 ): Promise<DynamicChallengePublic> {
-  const response = await fetch('/api/dynamic-challenges/generate', {
-    method: 'POST',
-    headers: buildHeaders(idToken),
-    body: JSON.stringify(payload),
-  });
-
-  const data = (await response.json().catch(() => ({}))) as DynamicChallengePublic & {
-    error?: string;
-    errorCode?: string;
-    retryable?: boolean;
-    fallbackAvailable?: boolean;
-  };
-
-  if (!response.ok) {
-    throw new GenerateChallengeError(
-      data.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
-      {
-        status: response.status,
-        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
-        retryable: Boolean(data.retryable),
-        fallbackAvailable: Boolean(data.fallbackAvailable),
+  try {
+    const { response, data, parseError } = await fetchJsonWithTimeout<
+      DynamicChallengePublic & {
+        error?: string;
+        errorCode?: string;
+        retryable?: boolean;
+        fallbackAvailable?: boolean;
       }
-    );
+    >('/api/dynamic-challenges/generate', {
+      method: 'POST',
+      headers: buildHeaders(idToken, options?.idempotencyKey),
+      body: JSON.stringify(payload),
+      signal: options?.signal,
+      timeoutMs: options?.timeoutMs ?? DYNAMIC_GENERATE_TIMEOUT_MS,
+      timeoutMessage:
+        'Challenge generation timed out before receiving the full scenario. Please retry or play an available challenge.',
+    });
+
+    if (!response.ok) {
+      throw new GenerateChallengeError(
+        data?.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+        {
+          status: response.status,
+          errorCode: typeof data?.errorCode === 'string' ? data.errorCode : undefined,
+          retryable: Boolean(data?.retryable),
+          fallbackAvailable: Boolean(data?.fallbackAvailable),
+        }
+      );
+    }
+
+    if (parseError || !data) {
+      throw new GenerateChallengeError(
+        'Received an incomplete challenge response from the server. Please try again.',
+        {
+          status: 502,
+          errorCode: 'malformed_json',
+          retryable: true,
+          fallbackAvailable: true,
+        }
+      );
+    }
+
+    return normalizeChallengePublic(data);
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new GenerateChallengeError(err.message, {
+        status: 504,
+        errorCode: 'generation_timeout',
+        retryable: true,
+        fallbackAvailable: true,
+      });
+    }
+    throw err;
   }
-
-  const maxAttempts = typeof data.maxAttempts === 'number' ? data.maxAttempts : 3;
-  const attemptsUsed = typeof data.attemptsUsed === 'number' ? data.attemptsUsed : 0;
-
-  return {
-    ...data,
-    evidence: Array.isArray(data.evidence) ? data.evidence : [],
-    hintsTotal: typeof data.hintsTotal === 'number' ? data.hintsTotal : 3,
-    hintsRevealed: typeof data.hintsRevealed === 'number' ? data.hintsRevealed : 0,
-    revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : [],
-    hintPenaltyPerHint: typeof data.hintPenaltyPerHint === 'number' ? data.hintPenaltyPerHint : 75,
-    maxScore: typeof data.maxScore === 'number' ? data.maxScore : 1000,
-    attemptsUsed,
-    maxAttempts,
-    attemptsRemaining:
-      typeof data.attemptsRemaining === 'number'
-        ? data.attemptsRemaining
-        : Math.max(0, maxAttempts - attemptsUsed),
-    servedFromFallbackPool: Boolean(data.servedFromFallbackPool),
-    servedFromValidatedPool: Boolean(data.servedFromValidatedPool),
-    isOfflinePractice: Boolean(data.isOfflinePractice ?? data.servedFromFallbackPool),
-  };
 }
 
 export async function fetchPoolAvailability(
@@ -496,15 +520,15 @@ export async function fetchPoolAvailability(
     if (params.difficulty) qs.set('difficulty', params.difficulty);
     if (params.domain && params.domain !== 'Any Domain') qs.set('domain', params.domain);
     const query = qs.toString();
-    const response = await fetch(
+    const { response, data } = await fetchJsonWithTimeout<PoolAvailabilityResponse>(
       `/api/dynamic-challenges/pool-availability${query ? `?${query}` : ''}`,
       {
         headers: idToken ? { Authorization: `Bearer ${idToken}` } : {},
         signal,
+        timeoutMs: 10_000,
       }
     );
     if (!response.ok) return null;
-    const data = (await response.json().catch(() => null)) as PoolAvailabilityResponse | null;
     if (!data || typeof data.hasUnseenMatch !== 'boolean') return null;
     return data;
   } catch {
@@ -518,255 +542,434 @@ export async function generateDynamicChallengeStream(
   options?: {
     onProgress?: (event: GenerationProgressEvent) => void;
     signal?: AbortSignal;
+    idempotencyKey?: string;
+    headerTimeoutMs?: number;
+    inactivityTimeoutMs?: number;
+    overallTimeoutMs?: number;
   }
 ): Promise<DynamicChallengePublic> {
-  const response = await fetch('/api/dynamic-challenges/generate-stream', {
-    method: 'POST',
-    headers: {
-      ...buildHeaders(idToken),
-      Accept: 'text/event-stream, application/json',
-    },
-    body: JSON.stringify(payload),
-    signal: options?.signal,
-  });
-
-  const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
-
-  if (!response.ok) {
-    const data = (await response.json().catch(() => ({}))) as {
-      error?: string;
-      errorCode?: string;
-      retryable?: boolean;
-      fallbackAvailable?: boolean;
-    };
-    throw new GenerateChallengeError(data.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE, {
-      status: response.status,
-      errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
-      retryable: Boolean(data.retryable),
-      fallbackAvailable: Boolean(data.fallbackAvailable),
-    });
+  let session: Awaited<ReturnType<typeof openManagedStream>>;
+  try {
+    session = await openManagedStream(
+      '/api/dynamic-challenges/generate-stream',
+      {
+        method: 'POST',
+        headers: {
+          ...buildHeaders(idToken, options?.idempotencyKey),
+          Accept: 'text/event-stream, application/json',
+        },
+        body: JSON.stringify(payload),
+      },
+      {
+        headerTimeoutMs: options?.headerTimeoutMs ?? DYNAMIC_STREAM_HEADER_TIMEOUT_MS,
+        inactivityTimeoutMs: options?.inactivityTimeoutMs ?? DYNAMIC_STREAM_INACTIVITY_TIMEOUT_MS,
+        overallTimeoutMs: options?.overallTimeoutMs ?? DYNAMIC_STREAM_OVERALL_TIMEOUT_MS,
+        signal: options?.signal,
+        timeoutMessage:
+          'Challenge generation timed out before completing. Your quota is protected—please retry or play an available challenge.',
+      }
+    );
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new GenerateChallengeError(err.message, {
+        status: 504,
+        errorCode: 'generation_timeout',
+        retryable: true,
+        fallbackAvailable: true,
+      });
+    }
+    throw err;
   }
 
-  // Seamless JSON fallback (for environments or unit tests returning JSON directly)
-  if (!contentType.includes('text/event-stream') || !response.body) {
-    const data = (await response.json().catch(() => ({}))) as DynamicChallengePublic;
-    return normalizeChallengePublic(data);
-  }
+  const { response, readNext, readFallbackText, cleanup } = session;
 
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let completedPayload: DynamicChallengePublic | null = null;
-  let streamError: GenerateChallengeError | null = null;
+  try {
+    const contentType = (response.headers?.get?.('content-type') || '').toLowerCase();
 
-  const processFrame = (rawFrame: string) => {
-    const trimmed = rawFrame.trim();
-    if (!trimmed) return;
-    let eventName = 'message';
-    const dataLines: string[] = [];
-    for (const line of trimmed.split(/\r?\n/)) {
-      if (line.startsWith('event:')) {
-        eventName = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trim());
-      }
-    }
-    if (dataLines.length === 0) return;
-    const rawData = dataLines.join('\n');
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(rawData);
-    } catch {
-      return;
-    }
-
-    if (eventName === 'progress' && parsed && typeof parsed === 'object') {
-      const ev = parsed as GenerationProgressEvent;
-      if (typeof ev.stage === 'string' && typeof ev.label === 'string') {
-        options?.onProgress?.(ev);
-      }
-      return;
-    }
-
-    if (eventName === 'complete' && parsed && typeof parsed === 'object') {
-      completedPayload = normalizeChallengePublic(parsed as DynamicChallengePublic);
-      return;
-    }
-
-    if (eventName === 'error' && parsed && typeof parsed === 'object') {
-      const errObj = parsed as {
-        status?: number;
+    if (!response.ok) {
+      let data: {
         error?: string;
         errorCode?: string;
         retryable?: boolean;
         fallbackAvailable?: boolean;
-      };
-      streamError = new GenerateChallengeError(
-        errObj.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
-        {
-          status: typeof errObj.status === 'number' ? errObj.status : 503,
-          errorCode: typeof errObj.errorCode === 'string' ? errObj.errorCode : undefined,
-          retryable: Boolean(errObj.retryable),
-          fallbackAvailable: Boolean(errObj.fallbackAvailable),
+      } = {};
+      try {
+        const rawErr = await readFallbackText();
+        if (rawErr.trim()) {
+          data = JSON.parse(rawErr) as typeof data;
         }
-      );
+      } catch (err) {
+        if (isTimeoutError(err)) {
+          throw new GenerateChallengeError(err.message, {
+            status: 504,
+            errorCode: 'generation_timeout',
+            retryable: true,
+            fallbackAvailable: true,
+          });
+        }
+        if (isAbortError(err)) throw err;
+      }
+      throw new GenerateChallengeError(data.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE, {
+        status: response.status,
+        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
+        retryable: Boolean(data.retryable),
+        fallbackAvailable: Boolean(data.fallbackAvailable),
+      });
     }
-  };
 
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const frames = buffer.split(/\r?\n\r?\n/);
-      buffer = frames.pop() ?? '';
-      for (const frame of frames) {
-        processFrame(frame);
+    // Seamless JSON fallback (for environments or unit tests returning JSON directly)
+    if (!contentType.includes('text/event-stream') || !response.body) {
+      let rawText: string;
+      try {
+        rawText = await readFallbackText();
+      } catch (err) {
+        if (isTimeoutError(err)) {
+          throw new GenerateChallengeError(err.message, {
+            status: 504,
+            errorCode: 'generation_timeout',
+            retryable: true,
+            fallbackAvailable: true,
+          });
+        }
+        throw err;
       }
-      if (streamError) {
-        throw streamError;
+      try {
+        const data = JSON.parse(rawText) as DynamicChallengePublic;
+        return normalizeChallengePublic(data);
+      } catch {
+        throw new GenerateChallengeError(
+          'Received an incomplete scenario response from the server. Please retry.',
+          {
+            status: 502,
+            errorCode: 'malformed_json',
+            retryable: true,
+            fallbackAvailable: true,
+          }
+        );
       }
     }
-    if (buffer.trim()) {
-      processFrame(buffer);
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let completedPayload: DynamicChallengePublic | null = null;
+    let streamError: GenerateChallengeError | null = null;
+
+    const processFrame = (rawFrame: string) => {
+      const trimmed = rawFrame.trim();
+      if (!trimmed) return;
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const line of trimmed.split(/\r?\n/)) {
+        if (line.startsWith('event:')) {
+          eventName = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
+      }
+      if (dataLines.length === 0) return;
+      const rawData = dataLines.join('\n');
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(rawData);
+      } catch {
+        return;
+      }
+
+      if (eventName === 'progress' && parsed && typeof parsed === 'object') {
+        const ev = parsed as GenerationProgressEvent;
+        if (typeof ev.stage === 'string' && typeof ev.label === 'string') {
+          options?.onProgress?.(ev);
+        }
+        return;
+      }
+
+      if (eventName === 'complete' && parsed && typeof parsed === 'object') {
+        completedPayload = normalizeChallengePublic(parsed as DynamicChallengePublic);
+        return;
+      }
+
+      if (eventName === 'error' && parsed && typeof parsed === 'object') {
+        const errObj = parsed as {
+          status?: number;
+          error?: string;
+          errorCode?: string;
+          retryable?: boolean;
+          fallbackAvailable?: boolean;
+        };
+        streamError = new GenerateChallengeError(
+          errObj.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+          {
+            status: typeof errObj.status === 'number' ? errObj.status : 503,
+            errorCode: typeof errObj.errorCode === 'string' ? errObj.errorCode : undefined,
+            retryable: Boolean(errObj.retryable),
+            fallbackAvailable: Boolean(errObj.fallbackAvailable),
+          }
+        );
+      }
+    };
+
+    try {
+      while (true) {
+        const { value, done } = await readNext(reader);
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const frames = buffer.split(/\r?\n\r?\n/);
+        buffer = frames.pop() ?? '';
+        for (const frame of frames) {
+          processFrame(frame);
+        }
+        if (streamError) {
+          throw streamError;
+        }
+      }
+      if (buffer.trim()) {
+        processFrame(buffer);
+      }
+    } catch (err) {
+      if (isTimeoutError(err)) {
+        throw new GenerateChallengeError(err.message, {
+          status: 504,
+          errorCode: 'generation_timeout',
+          retryable: true,
+          fallbackAvailable: true,
+        });
+      }
+      throw err;
+    } finally {
+      try {
+        reader.releaseLock?.();
+      } catch {
+        // Ignore
+      }
     }
+
+    if (streamError) {
+      throw streamError;
+    }
+    if (!completedPayload) {
+      throw new GenerateChallengeError(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE, {
+        status: 503,
+        errorCode: 'service_outage',
+        retryable: true,
+        fallbackAvailable: true,
+      });
+    }
+    return completedPayload;
   } finally {
-    reader.releaseLock?.();
+    cleanup();
   }
+}
 
-  if (streamError) {
-    throw streamError;
+export interface DynamicRequestCallOptions {
+  signal?: AbortSignal;
+  idempotencyKey?: string;
+}
+
+function resolveCallOptions(
+  signalOrOptions?: AbortSignal | DynamicRequestCallOptions,
+  explicitIdempotencyKey?: string
+): { signal?: AbortSignal; idempotencyKey?: string } {
+  if (!signalOrOptions) {
+    return { signal: undefined, idempotencyKey: explicitIdempotencyKey };
   }
-  if (!completedPayload) {
-    throw new GenerateChallengeError(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE, {
-      status: 503,
-      errorCode: 'service_outage',
-      retryable: true,
-      fallbackAvailable: true,
-    });
+  if (typeof (signalOrOptions as AbortSignal).addEventListener === 'function') {
+    return {
+      signal: signalOrOptions as AbortSignal,
+      idempotencyKey: explicitIdempotencyKey,
+    };
   }
-  return completedPayload;
+  const opts = signalOrOptions as DynamicRequestCallOptions;
+  return {
+    signal: opts.signal,
+    idempotencyKey: explicitIdempotencyKey ?? opts.idempotencyKey,
+  };
 }
 
 export async function revealDynamicChallengeHint(
   sessionId: string,
   idToken?: string | null,
-  signal?: AbortSignal
+  signalOrOptions?: AbortSignal | DynamicRequestCallOptions,
+  idempotencyKey?: string
 ): Promise<DynamicHintRevealResponse> {
-  const response = await fetchWithTimeout(
-    `/api/dynamic-challenges/${encodeURIComponent(sessionId)}/hints`,
-    {
-      method: 'POST',
-      headers: buildHeaders(idToken),
-      body: JSON.stringify({}),
-      signal,
-      timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
-    }
-  );
-
-  const data = (await response.json().catch(() => ({}))) as DynamicHintRevealResponse & {
-    error?: string;
-    errorCode?: string;
-    attemptConsumed?: boolean;
-    answerPreserved?: boolean;
-  };
-
-  if (!response.ok) {
-    throw new DynamicChallengeApiError(
-      data.error || `Failed to reveal hint (${response.status}).`,
-      {
-        status: response.status,
-        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
-        attemptConsumed: typeof data.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
-        answerPreserved: typeof data.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+  const resolved = resolveCallOptions(signalOrOptions, idempotencyKey);
+  try {
+    const { response, data, parseError } = await fetchJsonWithTimeout<
+      DynamicHintRevealResponse & {
+        error?: string;
+        errorCode?: string;
+        attemptConsumed?: boolean;
+        answerPreserved?: boolean;
       }
-    );
-  }
+    >(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/hints`, {
+      method: 'POST',
+      headers: buildHeaders(idToken, resolved.idempotencyKey),
+      body: JSON.stringify({}),
+      signal: resolved.signal,
+      timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
+      timeoutMessage:
+        'Hint request timed out before completing. Retry safely—no extra hint will be charged.',
+    });
 
-  return {
-    ...data,
-    hintsTotal: typeof data.hintsTotal === 'number' ? data.hintsTotal : 3,
-    hintsRevealed: typeof data.hintsRevealed === 'number' ? data.hintsRevealed : 0,
-    revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : [],
-    hintPenalty: typeof data.hintPenalty === 'number' ? data.hintPenalty : 0,
-  };
+    if (!response.ok) {
+      throw new DynamicChallengeApiError(
+        data?.error || `Failed to reveal hint (${response.status}).`,
+        {
+          status: response.status,
+          errorCode: typeof data?.errorCode === 'string' ? data.errorCode : undefined,
+          attemptConsumed:
+            typeof data?.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
+          answerPreserved:
+            typeof data?.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+        }
+      );
+    }
+
+    if (parseError || !data) {
+      throw new DynamicChallengeApiError(
+        'Received an incomplete hint response. Please try again.',
+        { status: 502, errorCode: 'malformed_json', answerPreserved: true }
+      );
+    }
+
+    return {
+      ...data,
+      hintsTotal: typeof data.hintsTotal === 'number' ? data.hintsTotal : 3,
+      hintsRevealed: typeof data.hintsRevealed === 'number' ? data.hintsRevealed : 0,
+      revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : [],
+      hintPenalty: typeof data.hintPenalty === 'number' ? data.hintPenalty : 0,
+    };
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new DynamicChallengeApiError(err.message, {
+        status: 504,
+        errorCode: 'request_timeout',
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
+    }
+    throw err;
+  }
 }
 
 export async function submitDynamicChallengeAnswer(
   sessionId: string,
   payload: SubmitDynamicChallengeRequest,
   idToken?: string | null,
-  signal?: AbortSignal
+  signalOrOptions?: AbortSignal | DynamicRequestCallOptions,
+  idempotencyKey?: string
 ): Promise<DynamicChallengeEvaluation> {
-  const response = await fetchWithTimeout(
-    `/api/dynamic-challenges/${encodeURIComponent(sessionId)}/submit`,
-    {
-      method: 'POST',
-      headers: buildHeaders(idToken),
-      body: JSON.stringify({ answer: payload.answer }),
-      signal,
-      timeoutMs: DYNAMIC_MUTATION_TIMEOUT_MS,
-    }
-  );
-
-  const data = (await response.json().catch(() => ({}))) as DynamicChallengeEvaluation & {
-    error?: string;
-    errorCode?: string;
-    attemptConsumed?: boolean;
-    answerPreserved?: boolean;
-  };
-
-  if (!response.ok) {
-    throw new DynamicChallengeApiError(
-      data.error || `Failed to evaluate answer (${response.status}).`,
-      {
-        status: response.status,
-        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
-        attemptConsumed: typeof data.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
-        answerPreserved: typeof data.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+  const resolved = resolveCallOptions(signalOrOptions, idempotencyKey);
+  try {
+    const { response, data, parseError } = await fetchJsonWithTimeout<
+      DynamicChallengeEvaluation & {
+        error?: string;
+        errorCode?: string;
+        attemptConsumed?: boolean;
+        answerPreserved?: boolean;
       }
-    );
-  }
+    >(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/submit`, {
+      method: 'POST',
+      headers: buildHeaders(idToken, resolved.idempotencyKey),
+      body: JSON.stringify({ answer: payload.answer }),
+      signal: resolved.signal,
+      timeoutMs: DYNAMIC_MUTATION_TIMEOUT_MS,
+      timeoutMessage:
+        'Evaluation timed out before receiving the full result. Your answer is preserved—retrying will reuse this submission safely without consuming an extra attempt.',
+    });
 
-  return normalizeEvaluationResponse(data);
+    if (!response.ok) {
+      throw new DynamicChallengeApiError(
+        data?.error || `Failed to evaluate answer (${response.status}).`,
+        {
+          status: response.status,
+          errorCode: typeof data?.errorCode === 'string' ? data.errorCode : undefined,
+          attemptConsumed:
+            typeof data?.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
+          answerPreserved:
+            typeof data?.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+        }
+      );
+    }
+
+    if (parseError || !data) {
+      throw new DynamicChallengeApiError(
+        'Received an incomplete evaluation response. Your answer is preserved—please retry.',
+        { status: 502, errorCode: 'malformed_json', attemptConsumed: false, answerPreserved: true }
+      );
+    }
+
+    return normalizeEvaluationResponse(data);
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new DynamicChallengeApiError(err.message, {
+        status: 504,
+        errorCode: 'request_timeout',
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
+    }
+    throw err;
+  }
 }
 
 export async function giveUpDynamicChallenge(
   sessionId: string,
   idToken?: string | null,
-  signal?: AbortSignal
+  signalOrOptions?: AbortSignal | DynamicRequestCallOptions,
+  idempotencyKey?: string
 ): Promise<DynamicChallengeEvaluation> {
-  const response = await fetchWithTimeout(
-    `/api/dynamic-challenges/${encodeURIComponent(sessionId)}/give-up`,
-    {
-      method: 'POST',
-      headers: buildHeaders(idToken),
-      body: JSON.stringify({}),
-      signal,
-      timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
-    }
-  );
-
-  const data = (await response.json().catch(() => ({}))) as DynamicChallengeEvaluation & {
-    error?: string;
-    errorCode?: string;
-    attemptConsumed?: boolean;
-    answerPreserved?: boolean;
-  };
-
-  if (!response.ok) {
-    throw new DynamicChallengeApiError(
-      data.error || `Failed to end challenge (${response.status}).`,
-      {
-        status: response.status,
-        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
-        attemptConsumed: typeof data.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
-        answerPreserved: typeof data.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+  const resolved = resolveCallOptions(signalOrOptions, idempotencyKey);
+  try {
+    const { response, data, parseError } = await fetchJsonWithTimeout<
+      DynamicChallengeEvaluation & {
+        error?: string;
+        errorCode?: string;
+        attemptConsumed?: boolean;
+        answerPreserved?: boolean;
       }
-    );
-  }
+    >(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/give-up`, {
+      method: 'POST',
+      headers: buildHeaders(idToken, resolved.idempotencyKey),
+      body: JSON.stringify({}),
+      signal: resolved.signal,
+      timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
+      timeoutMessage: 'Loading the technical solution timed out. Please try again.',
+    });
 
-  return normalizeEvaluationResponse(data);
+    if (!response.ok) {
+      throw new DynamicChallengeApiError(
+        data?.error || `Failed to end challenge (${response.status}).`,
+        {
+          status: response.status,
+          errorCode: typeof data?.errorCode === 'string' ? data.errorCode : undefined,
+          attemptConsumed:
+            typeof data?.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
+          answerPreserved:
+            typeof data?.answerPreserved === 'boolean' ? data.answerPreserved : undefined,
+        }
+      );
+    }
+
+    if (parseError || !data) {
+      throw new DynamicChallengeApiError(
+        'Received an incomplete solution payload. Please try again.',
+        { status: 502, errorCode: 'malformed_json', answerPreserved: true }
+      );
+    }
+
+    return normalizeEvaluationResponse(data);
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new DynamicChallengeApiError(err.message, {
+        status: 504,
+        errorCode: 'request_timeout',
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
+    }
+    throw err;
+  }
 }
 
 function normalizeChallengePublic(data: DynamicChallengePublic): DynamicChallengePublic {
@@ -814,22 +1017,25 @@ export async function fetchChallengeLibrary(
   if (query.pageSize) params.set('pageSize', String(query.pageSize));
 
   const qs = params.toString();
-  const response = await fetch(`/api/dynamic-challenges/library${qs ? `?${qs}` : ''}`, {
+  const { response, data } = await fetchJsonWithTimeout<
+    SavedChallengeLibraryResponse & {
+      error?: string;
+      requestId?: string;
+    }
+  >(`/api/dynamic-challenges/library${qs ? `?${qs}` : ''}`, {
     headers: { Authorization: `Bearer ${idToken}` },
     signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+    timeoutMessage: 'Loading saved challenges timed out. Please try again.',
   });
-  const data = (await response.json().catch(() => ({}))) as SavedChallengeLibraryResponse & {
-    error?: string;
-    requestId?: string;
-  };
-  if (!response.ok) {
+  if (!response.ok || !data) {
     const headerRequestId = response.headers?.get?.('x-request-id') ?? undefined;
     throw new DynamicChallengeApiError(
-      data.error || `Unable to load saved challenges (${response.status}).`,
+      data?.error || `Unable to load saved challenges (${response.status}).`,
       {
         status: response.status,
         requestId:
-          typeof data.requestId === 'string' && data.requestId
+          typeof data?.requestId === 'string' && data.requestId
             ? data.requestId
             : headerRequestId,
       }
@@ -870,26 +1076,26 @@ export async function fetchMissingScenarioSeals(
   if (challengeIds.length === 0) {
     return { sealedById: {}, completionProofsById: {} };
   }
-  const response = await fetch('/api/dynamic-challenges/library/seal-missing', {
-    method: 'POST',
-    headers: buildHeaders(idToken),
-    body: JSON.stringify({ challengeIds: challengeIds.slice(0, 25) }),
-    signal,
-  });
-  const data = (await response.json().catch(() => ({}))) as {
+  const { response, data } = await fetchJsonWithTimeout<{
     sealedById?: Record<string, string>;
     completionProofsById?: Record<string, string>;
     error?: string;
     requestId?: string;
-  };
-  if (!response.ok) {
+  }>('/api/dynamic-challenges/library/seal-missing', {
+    method: 'POST',
+    headers: buildHeaders(idToken),
+    body: JSON.stringify({ challengeIds: challengeIds.slice(0, 25) }),
+    signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+  });
+  if (!response.ok || !data) {
     const headerRequestId = response.headers?.get?.('x-request-id') ?? undefined;
     throw new DynamicChallengeApiError(
-      data.error || `Unable to seal saved challenges (${response.status}).`,
+      data?.error || `Unable to seal saved challenges (${response.status}).`,
       {
         status: response.status,
         requestId:
-          typeof data.requestId === 'string' && data.requestId
+          typeof data?.requestId === 'string' && data.requestId
             ? data.requestId
             : headerRequestId,
       }
@@ -913,27 +1119,27 @@ export async function syncSavedChallengeFromServer(
   idToken: string,
   signal?: AbortSignal
 ): Promise<ReviewChallengeResponse> {
-  const response = await fetch(
-    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/sync`,
-    {
-      headers: { Authorization: `Bearer ${idToken}` },
-      signal,
+  const { response, data } = await fetchJsonWithTimeout<
+    ReviewChallengeResponse & {
+      error?: string;
+      code?: string;
+      requestId?: string;
     }
-  );
-  const data = (await response.json().catch(() => ({}))) as ReviewChallengeResponse & {
-    error?: string;
-    code?: string;
-    requestId?: string;
-  };
-  if (!response.ok) {
+  >(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/sync`, {
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+    timeoutMessage: 'Synchronizing saved challenge state timed out.',
+  });
+  if (!response.ok || !data) {
     const headerRequestId = response.headers?.get?.('x-request-id') ?? undefined;
     throw new DynamicChallengeApiError(
-      data.error || `Unable to synchronize saved challenge (${response.status}).`,
+      data?.error || `Unable to synchronize saved challenge (${response.status}).`,
       {
         status: response.status,
-        errorCode: data.code,
+        errorCode: data?.code,
         requestId:
-          typeof data.requestId === 'string' && data.requestId
+          typeof data?.requestId === 'string' && data.requestId
             ? data.requestId
             : headerRequestId,
       }
@@ -958,36 +1164,38 @@ export async function syncSavedChallengeFromServer(
 export async function resumeSavedChallenge(
   challengeId: string,
   idToken: string,
-  rehydration?: ChallengeRehydrationPayload
+  rehydration?: ChallengeRehydrationPayload,
+  signal?: AbortSignal
 ): Promise<ResumeChallengeResponse> {
-  const response = await fetch(
-    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/resume`,
-    {
-      method: 'POST',
-      headers: buildHeaders(idToken),
-      body: JSON.stringify(
-        rehydration?.sealedScenario
-          ? {
-              sealedScenario: rehydration.sealedScenario,
-              ...(rehydration.completionProof
-                ? { completionProof: rehydration.completionProof }
-                : {}),
-              ...(rehydration.clientSnapshot
-                ? { clientSnapshot: rehydration.clientSnapshot }
-                : {}),
-            }
-          : {}
-      ),
+  const { response, data } = await fetchJsonWithTimeout<
+    ResumeChallengeResponse & {
+      error?: string;
+      code?: string;
     }
-  );
-  const data = (await response.json().catch(() => ({}))) as ResumeChallengeResponse & {
-    error?: string;
-    code?: string;
-  };
-  if (!response.ok) {
+  >(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/resume`, {
+    method: 'POST',
+    headers: buildHeaders(idToken),
+    signal,
+    timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
+    timeoutMessage: 'Resuming saved challenge timed out. Please try again.',
+    body: JSON.stringify(
+      rehydration?.sealedScenario
+        ? {
+            sealedScenario: rehydration.sealedScenario,
+            ...(rehydration.completionProof
+              ? { completionProof: rehydration.completionProof }
+              : {}),
+            ...(rehydration.clientSnapshot
+              ? { clientSnapshot: rehydration.clientSnapshot }
+              : {}),
+          }
+        : {}
+    ),
+  });
+  if (!response.ok || !data) {
     throw new DynamicChallengeApiError(
-      data.error || `Unable to resume saved challenge (${response.status}).`,
-      { status: response.status, errorCode: data.code }
+      data?.error || `Unable to resume saved challenge (${response.status}).`,
+      { status: response.status, errorCode: data?.code }
     );
   }
   return {
@@ -1008,36 +1216,38 @@ export async function resumeSavedChallenge(
 export async function replaySavedChallenge(
   challengeId: string,
   idToken: string,
-  rehydration?: ChallengeRehydrationPayload
+  rehydration?: ChallengeRehydrationPayload,
+  signal?: AbortSignal
 ): Promise<ReplayChallengeResponse> {
-  const response = await fetch(
-    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/replay`,
-    {
-      method: 'POST',
-      headers: buildHeaders(idToken),
-      body: JSON.stringify(
-        rehydration?.sealedScenario
-          ? {
-              sealedScenario: rehydration.sealedScenario,
-              ...(rehydration.completionProof
-                ? { completionProof: rehydration.completionProof }
-                : {}),
-              ...(rehydration.clientSnapshot
-                ? { clientSnapshot: rehydration.clientSnapshot }
-                : {}),
-            }
-          : {}
-      ),
+  const { response, data } = await fetchJsonWithTimeout<
+    ReplayChallengeResponse & {
+      error?: string;
+      code?: string;
     }
-  );
-  const data = (await response.json().catch(() => ({}))) as ReplayChallengeResponse & {
-    error?: string;
-    code?: string;
-  };
-  if (!response.ok) {
+  >(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/replay`, {
+    method: 'POST',
+    headers: buildHeaders(idToken),
+    signal,
+    timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
+    timeoutMessage: 'Starting challenge replay timed out. Please try again.',
+    body: JSON.stringify(
+      rehydration?.sealedScenario
+        ? {
+            sealedScenario: rehydration.sealedScenario,
+            ...(rehydration.completionProof
+              ? { completionProof: rehydration.completionProof }
+              : {}),
+            ...(rehydration.clientSnapshot
+              ? { clientSnapshot: rehydration.clientSnapshot }
+              : {}),
+          }
+        : {}
+    ),
+  });
+  if (!response.ok || !data) {
     throw new DynamicChallengeApiError(
-      data.error || `Unable to start replay (${response.status}).`,
-      { status: response.status, errorCode: data.code }
+      data?.error || `Unable to start replay (${response.status}).`,
+      { status: response.status, errorCode: data?.code }
     );
   }
   return {
@@ -1049,15 +1259,24 @@ export async function replaySavedChallenge(
 export async function reviewSavedChallenge(
   challengeId: string,
   idToken: string,
-  rehydration?: ChallengeRehydrationPayload
+  rehydration?: ChallengeRehydrationPayload,
+  signal?: AbortSignal
 ): Promise<ReviewChallengeResponse> {
   const usePost = Boolean(rehydration?.sealedScenario);
-  const response = await fetch(
+  const { response, data } = await fetchJsonWithTimeout<
+    ReviewChallengeResponse & {
+      error?: string;
+      code?: string;
+    }
+  >(
     `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/review`,
     usePost
       ? {
           method: 'POST',
           headers: buildHeaders(idToken),
+          signal,
+          timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
+          timeoutMessage: 'Opening challenge review timed out. Please try again.',
           body: JSON.stringify({
             sealedScenario: rehydration?.sealedScenario,
             ...(rehydration?.completionProof
@@ -1070,16 +1289,15 @@ export async function reviewSavedChallenge(
         }
       : {
           headers: { Authorization: `Bearer ${idToken}` },
+          signal,
+          timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+          timeoutMessage: 'Opening challenge review timed out. Please try again.',
         }
   );
-  const data = (await response.json().catch(() => ({}))) as ReviewChallengeResponse & {
-    error?: string;
-    code?: string;
-  };
-  if (!response.ok) {
+  if (!response.ok || !data) {
     throw new DynamicChallengeApiError(
-      data.error || `Unable to open review (${response.status}).`,
-      { status: response.status, errorCode: data.code }
+      data?.error || `Unable to open review (${response.status}).`,
+      { status: response.status, errorCode: data?.code }
     );
   }
   return {
@@ -1102,55 +1320,53 @@ export async function saveChallengeDraftToServer(
   challengeId: string,
   draft: SavedInvestigationDraft,
   idToken: string,
-  activeSessionId?: string
+  activeSessionId?: string,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; updatedAt: string }> {
-  const response = await fetch(
-    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/draft`,
-    {
-      method: 'PUT',
-      headers: buildHeaders(idToken),
-      body: JSON.stringify({
-        ...draft,
-        ...(activeSessionId ? { activeSessionId } : {}),
-      }),
-    }
-  );
-  const data = (await response.json().catch(() => ({}))) as {
+  const { response, data } = await fetchJsonWithTimeout<{
     ok?: boolean;
     updatedAt?: string;
     error?: string;
-  };
+  }>(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/draft`, {
+    method: 'PUT',
+    headers: buildHeaders(idToken),
+    signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+    body: JSON.stringify({
+      ...draft,
+      ...(activeSessionId ? { activeSessionId } : {}),
+    }),
+  });
   if (!response.ok) {
     throw new DynamicChallengeApiError(
-      data.error || `Unable to save investigation draft (${response.status}).`,
+      data?.error || `Unable to save investigation draft (${response.status}).`,
       { status: response.status }
     );
   }
-  return { ok: true, updatedAt: data.updatedAt ?? new Date().toISOString() };
+  return { ok: true, updatedAt: data?.updatedAt ?? new Date().toISOString() };
 }
 
 export async function toggleSavedChallengeFavorite(
   challengeId: string,
   favorite: boolean,
-  idToken: string
+  idToken: string,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; favorite: boolean; entry: SavedChallengeSummary }> {
-  const response = await fetch(
-    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/favorite`,
-    {
-      method: 'PATCH',
-      headers: buildHeaders(idToken),
-      body: JSON.stringify({ favorite }),
-    }
-  );
-  const data = (await response.json().catch(() => ({}))) as {
+  const { response, data } = await fetchJsonWithTimeout<{
     ok?: boolean;
     favorite?: boolean;
     entry?: SavedChallengeSummary;
     error?: string;
-  };
-  if (!response.ok || !data.entry) {
+  }>(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/favorite`, {
+    method: 'PATCH',
+    headers: buildHeaders(idToken),
+    signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+    body: JSON.stringify({ favorite }),
+  });
+  if (!response.ok || !data?.entry) {
     throw new DynamicChallengeApiError(
-      data.error || `Unable to update favorite status (${response.status}).`,
+      data?.error || `Unable to update favorite status (${response.status}).`,
       { status: response.status }
     );
   }
@@ -1159,24 +1375,23 @@ export async function toggleSavedChallengeFavorite(
 
 export async function deleteSavedChallengeFromServer(
   challengeId: string,
-  idToken: string
+  idToken: string,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; deleted: boolean; challengeId: string }> {
-  const response = await fetch(
-    `/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}`,
-    {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${idToken}` },
-    }
-  );
-  const data = (await response.json().catch(() => ({}))) as {
+  const { response, data } = await fetchJsonWithTimeout<{
     ok?: boolean;
     deleted?: boolean;
     challengeId?: string;
     error?: string;
-  };
+  }>(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+  });
   if (!response.ok) {
     throw new DynamicChallengeApiError(
-      data.error || `Unable to delete saved challenge (${response.status}).`,
+      data?.error || `Unable to delete saved challenge (${response.status}).`,
       { status: response.status }
     );
   }

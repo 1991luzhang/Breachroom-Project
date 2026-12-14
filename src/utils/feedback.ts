@@ -7,164 +7,156 @@ import {
   type FeedbackSubmitErrorResponse,
   type FeedbackSubmitSuccessResponse,
 } from '../../shared/feedback';
-import { fetchWithTimeout } from './fetchWithTimeout';
+import { fetchJsonWithTimeout, isTimeoutError } from './fetchWithTimeout';
 
 export interface FeedbackContextInfo {
   currentPage: string;
-  mode: 'Home' | 'Campaign Mode' | 'Training Academy' | 'Dynamic Challenge Mode';
+  mode: string;
   roomOrChallengeId: string;
 }
 
-export function detectBrowserAndOs(userAgent?: string): { browser: string; os: string } {
-  const ua =
-    userAgent ??
-    (typeof navigator !== 'undefined' && typeof navigator.userAgent === 'string'
-      ? navigator.userAgent
-      : '');
+function detectBrowserName(ua: string): string {
+  if (/Edg\//i.test(ua)) return 'Microsoft Edge';
+  if (/OPR\//i.test(ua) || /Opera/i.test(ua)) return 'Opera';
+  if (/Firefox\//i.test(ua)) return 'Mozilla Firefox';
+  if (/Chrome\//i.test(ua) && !/Edg\//i.test(ua)) return 'Google Chrome';
+  if (/Safari\//i.test(ua) && !/Chrome\//i.test(ua)) return 'Apple Safari';
+  return 'Web Browser';
+}
 
-  let browser = 'Unknown Browser';
-  const edgeMatch = ua.match(/Edg(?:A|iOS)?\/(\d+(?:\.\d+)?)/);
-  const oprMatch = ua.match(/(?:OPR|Opera)\/(\d+(?:\.\d+)?)/);
-  const firefoxMatch = ua.match(/Firefox\/(\d+(?:\.\d+)?)/);
-  const chromeMatch = ua.match(/(?:Chrome|CriOS)\/(\d+(?:\.\d+)?)/);
-  const safariMatch = ua.match(/Version\/(\d+(?:\.\d+)?).*Safari\//);
-
-  if (edgeMatch) {
-    browser = `Edge ${edgeMatch[1]}`;
-  } else if (oprMatch) {
-    browser = `Opera ${oprMatch[1]}`;
-  } else if (firefoxMatch) {
-    browser = `Firefox ${firefoxMatch[1]}`;
-  } else if (chromeMatch) {
-    browser = `Chrome ${chromeMatch[1]}`;
-  } else if (safariMatch) {
-    browser = `Safari ${safariMatch[1]}`;
-  }
-
-  let os = 'Unknown OS';
-  if (/Windows NT/i.test(ua)) {
-    os = 'Windows';
-  } else if (/iPhone|iPad|iPod/i.test(ua)) {
-    os = 'iOS';
-  } else if (/Android/i.test(ua)) {
-    os = 'Android';
-  } else if (/Mac OS X|Macintosh/i.test(ua)) {
-    os = 'macOS';
-  } else if (/CrOS/i.test(ua)) {
-    os = 'ChromeOS';
-  } else if (/Linux/i.test(ua)) {
-    os = 'Linux';
-  }
-
-  return { browser, os };
+function detectOsName(ua: string, platform: string): string {
+  const source = `${ua} ${platform}`;
+  if (/Windows NT/i.test(source) || /Win/i.test(platform)) return 'Windows';
+  if (/Android/i.test(source)) return 'Android';
+  if (/iPhone|iPad|iPod/i.test(source)) return 'iOS';
+  if (/Mac OS X|Macintosh|MacIntel/i.test(source)) return 'macOS';
+  if (/CrOS/i.test(source)) return 'ChromeOS';
+  if (/Linux/i.test(source)) return 'Linux';
+  return 'Unknown OS';
 }
 
 export function collectFeedbackDiagnostics(context: FeedbackContextInfo): FeedbackDiagnostics {
-  const { browser, os } = detectBrowserAndOs();
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  const platform = typeof navigator !== 'undefined' ? navigator.platform || '' : '';
   return {
     appVersion: APP_VERSION,
-    currentPage: context.currentPage || 'Home',
-    mode: context.mode || 'Home',
-    roomOrChallengeId: context.roomOrChallengeId || 'None',
-    browser,
-    os,
+    currentPage: context.currentPage || 'Breachroom',
+    mode: context.mode || 'Breachroom',
+    roomOrChallengeId: context.roomOrChallengeId || 'N/A',
+    browser: detectBrowserName(ua),
+    os: detectOsName(ua, platform),
     timestamp: new Date().toISOString(),
   };
 }
 
-export async function fetchFeedbackStatus(): Promise<FeedbackStatusResponse> {
+export async function fetchFeedbackStatus(signal?: AbortSignal): Promise<FeedbackStatusResponse> {
   try {
-    const res = await fetchWithTimeout('/api/feedback/status', {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      timeoutMs: 12_000,
-    });
-    if (!res.ok) {
-      return {
-        directDeliveryEnabled: false,
-        dailyLimitReached: false,
-        contactEmail: FEEDBACK_CONTACT_EMAIL,
-      };
+    const { response, data } = await fetchJsonWithTimeout<Partial<FeedbackStatusResponse>>(
+      '/api/feedback/status',
+      {
+        signal,
+        timeoutMs: 10_000,
+        timeoutMessage: 'Unable to check feedback service status right now.',
+      }
+    );
+    if (!response.ok || !data) {
+      return { directDeliveryEnabled: false, contactEmail: FEEDBACK_CONTACT_EMAIL };
     }
-    const data = (await res.json()) as Partial<FeedbackStatusResponse>;
     return {
-      directDeliveryEnabled: data.directDeliveryEnabled === true,
-      dailyLimitReached: data.dailyLimitReached === true,
-      contactEmail: FEEDBACK_CONTACT_EMAIL,
+      directDeliveryEnabled: Boolean(data.directDeliveryEnabled),
+      dailyLimitReached: Boolean(data.dailyLimitReached),
+      contactEmail:
+        typeof data.contactEmail === 'string' && data.contactEmail
+          ? data.contactEmail
+          : FEEDBACK_CONTACT_EMAIL,
     };
   } catch {
-    return {
-      directDeliveryEnabled: false,
-      dailyLimitReached: false,
-      contactEmail: FEEDBACK_CONTACT_EMAIL,
-    };
+    return { directDeliveryEnabled: false, contactEmail: FEEDBACK_CONTACT_EMAIL };
   }
 }
 
-export type FeedbackSubmitResult =
+export type FeedbackSubmitClientResult =
   | (FeedbackSubmitSuccessResponse & { status: number })
-  | (FeedbackSubmitErrorResponse & { ok: false; status: number });
+  | (FeedbackSubmitErrorResponse & { status: number });
 
 export async function submitFeedback(
   payload: FeedbackSubmissionPayload,
-  idToken?: string | null
-): Promise<FeedbackSubmitResult> {
-  try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-    };
-    if (idToken) {
-      headers.Authorization = `Bearer ${idToken}`;
-    }
+  idToken?: string | null,
+  options?: { signal?: AbortSignal; idempotencyKey?: string }
+): Promise<FeedbackSubmitClientResult> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+  };
+  if (idToken) {
+    headers.Authorization = `Bearer ${idToken}`;
+  }
+  if (options?.idempotencyKey) {
+    headers['X-Idempotency-Key'] = options.idempotencyKey;
+  }
 
-    const res = await fetchWithTimeout('/api/feedback', {
+  try {
+    const { response, data, parseError } = await fetchJsonWithTimeout<
+      Partial<FeedbackSubmitSuccessResponse> & Partial<FeedbackSubmitErrorResponse>
+    >('/api/feedback', {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
+      signal: options?.signal,
       timeoutMs: 20_000,
+      timeoutMessage:
+        'Feedback submission timed out. Please retry or use the pre-filled email option below.',
     });
 
-    const data = (await res.json().catch(() => ({}))) as {
-      ok?: boolean;
-      delivered?: boolean;
-      dailyLimitReached?: boolean;
-      messageId?: string;
-      subject?: string;
-      fallbackMode?: 'mailto';
-      retryAfterSeconds?: number;
-      error?: string;
-    };
-
-    if (res.ok && data.delivered === true && typeof data.messageId === 'string') {
+    if (response.ok && data?.delivered && data.messageId) {
       return {
         ok: true,
         delivered: true,
         messageId: data.messageId,
-        subject: data.subject ?? '',
-        status: res.status,
+        subject: typeof data.subject === 'string' ? data.subject : '',
+        status: response.status,
+      };
+    }
+
+    if (parseError && response.ok) {
+      return {
+        ok: false,
+        delivered: false,
+        fallbackMode: 'mailto',
+        error: 'Received an incomplete response from the server. Please retry.',
+        status: 502,
       };
     }
 
     return {
       ok: false,
       delivered: false,
-      dailyLimitReached: data.dailyLimitReached === true,
-      fallbackMode: data.fallbackMode,
-      retryAfterSeconds: data.retryAfterSeconds,
+      dailyLimitReached: Boolean(data?.dailyLimitReached),
+      fallbackMode: data?.fallbackMode,
+      retryAfterSeconds: data?.retryAfterSeconds,
       error:
-        data.error ||
-        (res.status === 503
-          ? 'Direct email delivery is not configured on this server. Use the pre-filled email option below.'
-          : 'Unable to submit feedback right now. Please try again or use the email option below.'),
-      status: res.status,
+        typeof data?.error === 'string' && data.error
+          ? data.error
+          : 'Unable to deliver your feedback directly right now. You can retry or send it with your email app below.',
+      status: response.status,
     };
-  } catch {
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      return {
+        ok: false,
+        delivered: false,
+        fallbackMode: 'mailto',
+        error: err.message,
+        status: 504,
+      };
+    }
     return {
       ok: false,
       delivered: false,
       fallbackMode: 'mailto',
-      error: 'Network error while reaching the feedback service. You can send your report via your email app below.',
+      error:
+        err instanceof Error
+          ? err.message
+          : 'Unable to deliver your feedback directly right now. You can retry or send it with your email app below.',
       status: 0,
     };
   }

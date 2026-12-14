@@ -127,6 +127,10 @@ export function AskGeminiPanel({
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
 
   const activeAbortRef = useRef<AbortController | null>(null);
+  const tutorOpIdRef = useRef(0);
+  const cloudLoadOpIdRef = useRef(0);
+  const streamingRef = useRef(false);
+  const isMountedRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
   const getFreshTokenRef = useRef(getFreshToken);
@@ -188,18 +192,23 @@ export function AskGeminiPanel({
 
   const loadCloudThread = useCallback(
     async (opUser: NonNullable<typeof user>, opThreadKey: string, opScopeUid: string | null, expectedScopeKey: string) => {
+      const loadOpId = ++cloudLoadOpIdRef.current;
+      const isCurrentLoad = () =>
+        isMountedRef.current &&
+        cloudLoadOpIdRef.current === loadOpId &&
+        activeScopeKeyRef.current === expectedScopeKey;
       setCloudSyncStatus('syncing');
       setCloudSyncError(null);
       try {
         const res = await loadTutorThreadFromFirestore(opUser, opThreadKey);
-        if (activeScopeKeyRef.current !== expectedScopeKey) return;
+        if (!isCurrentLoad()) return;
         if (res.messages.length > 0) {
           setMessages(res.messages);
           saveLocalTutorThread(opThreadKey, res.messages, opScopeUid);
         }
         setCloudSyncStatus('synced');
       } catch (err) {
-        if (activeScopeKeyRef.current !== expectedScopeKey) return;
+        if (!isCurrentLoad()) return;
         setCloudSyncStatus('error');
         setCloudSyncError(
           err instanceof Error
@@ -218,8 +227,11 @@ export function AskGeminiPanel({
   useEffect(() => {
     if (isDrawer && !open) return;
 
+    tutorOpIdRef.current += 1;
+    cloudLoadOpIdRef.current += 1;
     activeAbortRef.current?.abort();
     activeAbortRef.current = null;
+    streamingRef.current = false;
     pendingCloudRetryRef.current = [];
     setStreaming(false);
     setStreamingText('');
@@ -273,8 +285,14 @@ export function AskGeminiPanel({
 
   // Clean up any in-flight stream on unmount
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      tutorOpIdRef.current += 1;
+      cloudLoadOpIdRef.current += 1;
+      streamingRef.current = false;
       activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
     };
   }, []);
 
@@ -344,8 +362,10 @@ export function AskGeminiPanel({
 
   const submitQuestion = async (rawQuestion: string) => {
     const trimmed = rawQuestion.trim();
-    if (!trimmed || streaming) return;
+    if (!trimmed || streamingRef.current || streaming) return;
 
+    const opId = ++tutorOpIdRef.current;
+    streamingRef.current = true;
     soundFX.click();
     setError(null);
     setRetryable(false);
@@ -360,8 +380,14 @@ export function AskGeminiPanel({
     const opScopeUid = scopeUid;
     const opThreadKey = threadKey;
     const opUser = user;
+    activeAbortRef.current?.abort();
     const controller = new AbortController();
     activeAbortRef.current = controller;
+
+    const isCurrentTutorOp = () =>
+      isMountedRef.current &&
+      tutorOpIdRef.current === opId &&
+      activeScopeKeyRef.current === scopeAtStart;
 
     const evidenceSnapshot = selectedEvidence ? { ...selectedEvidence } : null;
     const historySnapshot = messages.slice(-12).map((m) => ({
@@ -374,7 +400,7 @@ export function AskGeminiPanel({
 
     try {
       const token = await getFreshTokenRef.current();
-      if (controller.signal.aborted || activeScopeKeyRef.current !== scopeAtStart) return;
+      if (controller.signal.aborted || !isCurrentTutorOp()) return;
       const validSessionId =
         sessionId && UUID_REGEX.test(sessionId.trim()) ? sessionId.trim() : undefined;
       const result = await streamTutorQuestion(
@@ -410,14 +436,14 @@ export function AskGeminiPanel({
           signal: controller.signal,
           callbacks: {
             onMeta: (meta) => {
-              if (activeScopeKeyRef.current !== scopeAtStart) return;
+              if (!isCurrentTutorOp()) return;
               if (meta.quota) {
                 setLocalQuota(meta.quota);
                 onQuotaUpdate?.(meta.quota);
               }
             },
             onDelta: (delta) => {
-              if (activeScopeKeyRef.current !== scopeAtStart) return;
+              if (!isCurrentTutorOp()) return;
               receivedAnyDelta = true;
               accumulated += delta;
               setStreamingText(accumulated);
@@ -426,7 +452,7 @@ export function AskGeminiPanel({
         }
       );
 
-      if (activeScopeKeyRef.current !== scopeAtStart) return;
+      if (!isCurrentTutorOp()) return;
 
       if (result.quota) {
         setLocalQuota(result.quota);
@@ -493,7 +519,7 @@ export function AskGeminiPanel({
           });
       }
     } catch (err) {
-      if (activeScopeKeyRef.current !== scopeAtStart) return;
+      if (!isCurrentTutorOp()) return;
       const isAbort =
         controller.signal.aborted ||
         (err instanceof DOMException && err.name === 'AbortError') ||
@@ -570,7 +596,9 @@ export function AskGeminiPanel({
       if (activeAbortRef.current === controller) {
         activeAbortRef.current = null;
       }
-      if (activeScopeKeyRef.current === scopeAtStart) {
+      // CRITICAL: Only the active tutor operation may clear streaming state
+      if (isCurrentTutorOp()) {
+        streamingRef.current = false;
         setStreaming(false);
         setStreamingText('');
       }
@@ -579,11 +607,18 @@ export function AskGeminiPanel({
 
   const handleStopStream = () => {
     soundFX.click();
+    tutorOpIdRef.current += 1;
     activeAbortRef.current?.abort();
+    activeAbortRef.current = null;
+    streamingRef.current = false;
+    setStreaming(false);
+    setStreamingText('');
   };
 
   const handleConfirmClear = async () => {
-    if (streaming || clearing) return;
+    if (streamingRef.current || streaming || clearing) return;
+    tutorOpIdRef.current += 1;
+    cloudLoadOpIdRef.current += 1;
     const scopeAtStart = activeScopeKey;
     const opScopeUid = scopeUid;
     const opThreadKey = threadKey;

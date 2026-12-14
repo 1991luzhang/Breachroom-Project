@@ -7,6 +7,7 @@ import type {
   RoomCompletionRecord,
 } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from './achievements';
+import { fetchJsonWithTimeout, isTimeoutError } from './fetchWithTimeout';
 
 const LEGACY_STORAGE_KEY = 'breachroom_progress_v1';
 const LEGACY_ACTIVE_CAMPAIGN_KEY = 'breachroom_active_campaign_rooms_v1';
@@ -461,19 +462,20 @@ export async function fetchAccountProgress(
   leaderboardRank: number | null;
   totalRankedPlayers: number;
 }> {
-  const res = await fetch('/api/account/progress', {
-    headers: { Authorization: `Bearer ${idToken}` },
-    signal,
-  });
-  const data = (await res.json().catch(() => ({}))) as {
+  const { response: res, data } = await fetchJsonWithTimeout<{
     progress?: ServerProgressDTO;
     entitlement?: AccountEntitlement;
     leaderboardRank?: number | null;
     totalRankedPlayers?: number;
     error?: string;
-  };
-  if (!res.ok || !data.progress || !data.entitlement) {
-    throw new Error(data.error || 'Unable to load account progress.');
+  }>('/api/account/progress', {
+    headers: { Authorization: `Bearer ${idToken}` },
+    signal,
+    timeoutMs: 15_000,
+    timeoutMessage: 'Loading account progress timed out. Please try again.',
+  });
+  if (!res.ok || !data?.progress || !data?.entitlement) {
+    throw new Error(data?.error || 'Unable to load account progress.');
   }
   return {
     progress: data.progress,
@@ -496,13 +498,22 @@ export async function migrateLocalProgressToServer(
   skippedRoomsCount: number;
   alreadyMigrated: boolean;
 }> {
-  const res = await fetch('/api/account/migrate-progress', {
+  const { response: res, data } = await fetchJsonWithTimeout<{
+    progress?: ServerProgressDTO;
+    importedRoomsCount?: number;
+    skippedRoomsCount?: number;
+    alreadyMigrated?: boolean;
+    error?: string;
+    errorCode?: string;
+  }>('/api/account/migrate-progress', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
     signal: options?.signal,
+    timeoutMs: 15_000,
+    timeoutMessage: 'Migrating local progress timed out. Please try again.',
     body: JSON.stringify({
       callsign: localProgress.callsign.trim(),
       completedRooms: localProgress.completedRooms,
@@ -510,19 +521,11 @@ export async function migrateLocalProgressToServer(
       ...(options?.guestSnapshotId ? { guestSnapshotId: options.guestSnapshotId } : {}),
     }),
   });
-  const data = (await res.json().catch(() => ({}))) as {
-    progress?: ServerProgressDTO;
-    importedRoomsCount?: number;
-    skippedRoomsCount?: number;
-    alreadyMigrated?: boolean;
-    error?: string;
-    errorCode?: string;
-  };
-  if (!res.ok || !data.progress) {
+  if (!res.ok || !data?.progress) {
     throw new CampaignApiError(
-      data.error || 'Unable to migrate local progress.',
+      data?.error || 'Unable to migrate local progress.',
       res.status,
-      typeof data.errorCode === 'string' ? data.errorCode : undefined
+      typeof data?.errorCode === 'string' ? data.errorCode : undefined
     );
   }
   return {
@@ -547,20 +550,10 @@ export interface StartedCampaignSessionResponse {
 
 export async function startServerCampaignSession(
   roomId: number,
-  idToken: string
+  idToken: string,
+  signal?: AbortSignal
 ): Promise<StartedCampaignSessionResponse> {
-  const res = await fetch(`/api/campaign/rooms/${roomId}/session`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({}),
-  });
-  if (res.status === 403) {
-    return { locked: true };
-  }
-  const data = (await res.json().catch(() => ({}))) as {
+  const { response: res, data } = await fetchJsonWithTimeout<{
     sessionId?: string;
     hintsRevealed?: number;
     mistakes?: number;
@@ -570,9 +563,22 @@ export async function startServerCampaignSession(
     isReplay?: boolean;
     finalizedRecord?: RoomCompletionRecord | null;
     error?: string;
-  };
-  if (!res.ok || !data.sessionId) {
-    throw new Error(data.error || 'Unable to start campaign room session.');
+  }>(`/api/campaign/rooms/${roomId}/session`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    signal,
+    timeoutMs: 15_000,
+    timeoutMessage: 'Starting campaign room session timed out. Please try again.',
+    body: JSON.stringify({}),
+  });
+  if (res.status === 403) {
+    return { locked: true };
+  }
+  if (!res.ok || !data?.sessionId) {
+    throw new Error(data?.error || 'Unable to start campaign room session.');
   }
   return {
     locked: false,
@@ -587,15 +593,34 @@ export async function startServerCampaignSession(
   };
 }
 
-export async function revealServerCampaignHint(sessionId: string, idToken: string): Promise<void> {
-  await fetch(`/api/campaign/sessions/${encodeURIComponent(sessionId)}/hints`, {
+export async function revealServerCampaignHint(
+  sessionId: string,
+  idToken: string,
+  options?: { targetHintsRevealed?: number; idempotencyKey?: string; signal?: AbortSignal }
+): Promise<{ hintsRevealed?: number; locked?: boolean } | null> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
+  };
+  if (options?.idempotencyKey) {
+    headers['X-Idempotency-Key'] = options.idempotencyKey;
+  }
+  const { response: res, data } = await fetchJsonWithTimeout<{
+    hintsRevealed?: number;
+    locked?: boolean;
+  }>(`/api/campaign/sessions/${encodeURIComponent(sessionId)}/hints`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({}),
+    headers,
+    signal: options?.signal,
+    timeoutMs: 12_000,
+    body: JSON.stringify(
+      typeof options?.targetHintsRevealed === 'number'
+        ? { targetHintsRevealed: options.targetHintsRevealed }
+        : {}
+    ),
   });
+  if (!res.ok || !data) return null;
+  return data;
 }
 
 export interface ServerCampaignMistakeResponse {
@@ -613,19 +638,26 @@ export interface ServerCampaignMistakeResponse {
 
 export async function recordServerCampaignMistake(
   sessionId: string,
-  idToken: string
+  idToken: string,
+  options?: { idempotencyKey?: string; signal?: AbortSignal }
 ): Promise<ServerCampaignMistakeResponse | null> {
-  const res = await fetch(`/api/campaign/sessions/${encodeURIComponent(sessionId)}/mistake`, {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
+  };
+  if (options?.idempotencyKey) {
+    headers['X-Idempotency-Key'] = options.idempotencyKey;
+  }
+  const { response: res, data } = await fetchJsonWithTimeout<
+    Partial<ServerCampaignMistakeResponse>
+  >(`/api/campaign/sessions/${encodeURIComponent(sessionId)}/mistake`, {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
+    headers,
+    signal: options?.signal,
+    timeoutMs: 15_000,
     body: JSON.stringify({}),
   });
-  if (!res.ok) return null;
-  const data = (await res.json().catch(() => null)) as Partial<ServerCampaignMistakeResponse> | null;
-  if (!data) return null;
+  if (!res.ok || !data) return null;
   const mistakes = data.mistakes ?? 0;
   const attemptsUsed = data.attemptsUsed ?? mistakes;
   const maxAttempts = data.maxAttempts ?? 3;
@@ -659,41 +691,58 @@ export async function forfeitServerCampaignRoom(
     roomId: number;
     sessionId?: string | null;
     callsign?: string;
+    idempotencyKey?: string;
   },
-  idToken: string
+  idToken: string,
+  signal?: AbortSignal
 ): Promise<ServerForfeitRoomResponse> {
-  const res = await fetch(`/api/campaign/rooms/${params.roomId}/forfeit`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      ...(params.sessionId ? { sessionId: params.sessionId } : {}),
-      ...(params.callsign?.trim() ? { callsign: params.callsign.trim() } : {}),
-    }),
-  });
-  const data = (await res.json().catch(() => ({}))) as Partial<ServerForfeitRoomResponse> & {
-    error?: string;
-    errorCode?: string;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
   };
-  if (!res.ok || !data.progress) {
-    throw new CampaignApiError(
-      data.error || 'Unable to reveal solution for this campaign room.',
-      res.status,
-      typeof data.errorCode === 'string' ? data.errorCode : undefined
-    );
+  if (params.idempotencyKey) {
+    headers['X-Idempotency-Key'] = params.idempotencyKey;
   }
-  return {
-    progress: data.progress,
-    roomScore: data.roomScore ?? 0,
-    hintsUsed: data.hintsUsed ?? 0,
-    evaluatedAttempts: data.evaluatedAttempts ?? 0,
-    outcome: data.outcome ?? 'unsuccessful',
-    forfeited: data.forfeited ?? true,
-    alreadyFinalized: Boolean(data.alreadyFinalized),
-    leaderboardRank: data.leaderboardRank ?? null,
-  };
+  try {
+    const { response: res, data } = await fetchJsonWithTimeout<
+      Partial<ServerForfeitRoomResponse> & {
+        error?: string;
+        errorCode?: string;
+      }
+    >(`/api/campaign/rooms/${params.roomId}/forfeit`, {
+      method: 'POST',
+      headers,
+      signal,
+      timeoutMs: 15_000,
+      timeoutMessage: 'Revealing the campaign room solution timed out. Please try again.',
+      body: JSON.stringify({
+        ...(params.sessionId ? { sessionId: params.sessionId } : {}),
+        ...(params.callsign?.trim() ? { callsign: params.callsign.trim() } : {}),
+      }),
+    });
+    if (!res.ok || !data?.progress) {
+      throw new CampaignApiError(
+        data?.error || 'Unable to reveal solution for this campaign room.',
+        res.status,
+        typeof data?.errorCode === 'string' ? data.errorCode : undefined
+      );
+    }
+    return {
+      progress: data.progress,
+      roomScore: data.roomScore ?? 0,
+      hintsUsed: data.hintsUsed ?? 0,
+      evaluatedAttempts: data.evaluatedAttempts ?? 0,
+      outcome: data.outcome ?? 'unsuccessful',
+      forfeited: data.forfeited ?? true,
+      alreadyFinalized: Boolean(data.alreadyFinalized),
+      leaderboardRank: data.leaderboardRank ?? null,
+    };
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new CampaignApiError(err.message, 504, 'request_timeout');
+    }
+    throw err;
+  }
 }
 
 export class CampaignApiError extends Error {
@@ -756,81 +805,101 @@ export async function recordServerRoomCompletion(
     sessionId: string;
     solution: Record<string, unknown>;
     callsign?: string;
+    idempotencyKey?: string;
   },
-  idToken: string
+  idToken: string,
+  signal?: AbortSignal
 ): Promise<ServerVerifiedCompletionResponse> {
-  const res = await fetch(`/api/campaign/rooms/${params.roomId}/complete`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${idToken}`,
-    },
-    body: JSON.stringify({
-      sessionId: params.sessionId,
-      solution: params.solution,
-      callsign: params.callsign?.trim() || undefined,
-    }),
-  });
-  const data = (await res.json().catch(() => ({}))) as Partial<ServerVerifiedCompletionResponse> & {
-    error?: string;
-    errorCode?: string;
-    finalized?: boolean;
-    attemptsUsed?: number;
-    attemptsRemaining?: number | null;
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${idToken}`,
   };
-  if (!res.ok || !data.progress) {
-    throw new CampaignApiError(
-      data.error || 'Unable to verify room completion.',
-      res.status,
-      typeof data.errorCode === 'string' ? data.errorCode : undefined,
-      {
-        finalized: Boolean(data.finalized),
-        progress: data.progress,
-        leaderboardRank: data.leaderboardRank ?? null,
-        mistakes: typeof data.mistakes === 'number' ? data.mistakes : undefined,
-        attemptsUsed: typeof data.attemptsUsed === 'number' ? data.attemptsUsed : undefined,
-        attemptsRemaining:
-          typeof data.attemptsRemaining === 'number' || data.attemptsRemaining === null
-            ? data.attemptsRemaining
-            : undefined,
-        isReplay: typeof data.isReplay === 'boolean' ? data.isReplay : undefined,
-      }
-    );
+  if (params.idempotencyKey) {
+    headers['X-Idempotency-Key'] = params.idempotencyKey;
   }
-  return {
-    progress: data.progress,
-    roomScore: data.roomScore ?? 0,
-    pointsAwarded: data.pointsAwarded ?? data.roomScore ?? 0,
-    isReplay: Boolean(data.isReplay),
-    outcome: data.outcome ?? 'solved',
-    evaluatedAttempts: data.evaluatedAttempts,
-    firstAttemptSuccess: data.firstAttemptSuccess,
-    elapsedSeconds: data.elapsedSeconds,
-    hintsUsed: data.hintsUsed ?? 0,
-    mistakes: data.mistakes ?? 0,
-    newlyUnlocked: data.newlyUnlocked ?? [],
-    leaderboardRank: data.leaderboardRank ?? null,
-  };
+  try {
+    const { response: res, data } = await fetchJsonWithTimeout<
+      Partial<ServerVerifiedCompletionResponse> & {
+        error?: string;
+        errorCode?: string;
+        finalized?: boolean;
+        attemptsUsed?: number;
+        attemptsRemaining?: number | null;
+      }
+    >(`/api/campaign/rooms/${params.roomId}/complete`, {
+      method: 'POST',
+      headers,
+      signal,
+      timeoutMs: 20_000,
+      timeoutMessage:
+        'Verification timed out before receiving the server response. Please retry—duplicate attempts will not be charged.',
+      body: JSON.stringify({
+        sessionId: params.sessionId,
+        solution: params.solution,
+        callsign: params.callsign?.trim() || undefined,
+      }),
+    });
+    if (!res.ok || !data?.progress) {
+      throw new CampaignApiError(
+        data?.error || 'Unable to verify room completion.',
+        res.status,
+        typeof data?.errorCode === 'string' ? data.errorCode : undefined,
+        {
+          finalized: Boolean(data?.finalized),
+          progress: data?.progress,
+          leaderboardRank: data?.leaderboardRank ?? null,
+          mistakes: typeof data?.mistakes === 'number' ? data.mistakes : undefined,
+          attemptsUsed: typeof data?.attemptsUsed === 'number' ? data.attemptsUsed : undefined,
+          attemptsRemaining:
+            typeof data?.attemptsRemaining === 'number' || data?.attemptsRemaining === null
+              ? data.attemptsRemaining
+              : undefined,
+          isReplay: typeof data?.isReplay === 'boolean' ? data.isReplay : undefined,
+        }
+      );
+    }
+    return {
+      progress: data.progress,
+      roomScore: data.roomScore ?? 0,
+      pointsAwarded: data.pointsAwarded ?? data.roomScore ?? 0,
+      isReplay: Boolean(data.isReplay),
+      outcome: data.outcome ?? 'solved',
+      evaluatedAttempts: data.evaluatedAttempts,
+      firstAttemptSuccess: data.firstAttemptSuccess,
+      elapsedSeconds: data.elapsedSeconds,
+      hintsUsed: data.hintsUsed ?? 0,
+      mistakes: data.mistakes ?? 0,
+      newlyUnlocked: data.newlyUnlocked ?? [],
+      leaderboardRank: data.leaderboardRank ?? null,
+    };
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new CampaignApiError(err.message, 504, 'request_timeout');
+    }
+    throw err;
+  }
 }
 
 export async function markServerIntelRead(
   intelId: string,
-  idToken: string
+  idToken: string,
+  signal?: AbortSignal
 ): Promise<ServerProgressDTO> {
-  const res = await fetch(`/api/campaign/intel/${encodeURIComponent(intelId)}/read`, {
+  const { response: res, data } = await fetchJsonWithTimeout<{
+    progress?: ServerProgressDTO;
+    error?: string;
+  }>(`/api/campaign/intel/${encodeURIComponent(intelId)}/read`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
+    signal,
+    timeoutMs: 12_000,
     body: JSON.stringify({}),
   });
-  const data = (await res.json().catch(() => ({}))) as {
-    progress?: ServerProgressDTO;
-    error?: string;
-  };
-  if (!res.ok || !data.progress) {
-    throw new Error(data.error || 'Unable to record reviewed brief.');
+  if (!res.ok || !data?.progress) {
+    throw new Error(data?.error || 'Unable to record reviewed brief.');
   }
   return data.progress;
 }
@@ -839,13 +908,17 @@ export async function fetchLeaderboard(
   idToken?: string | null,
   signal?: AbortSignal
 ): Promise<LeaderboardEntry[]> {
-  const res = await fetch('/api/leaderboard', {
-    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
-    signal,
-  });
+  const { response: res, data } = await fetchJsonWithTimeout<{ entries?: LeaderboardEntry[] }>(
+    '/api/leaderboard',
+    {
+      headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+      signal,
+      timeoutMs: 15_000,
+      timeoutMessage: 'Loading leaderboard timed out.',
+    }
+  );
   if (!res.ok) throw new Error('Unable to load leaderboard.');
-  const data = (await res.json()) as { entries?: LeaderboardEntry[] };
-  return Array.isArray(data.entries) ? data.entries : [];
+  return Array.isArray(data?.entries) ? data.entries : [];
 }
 
 export async function fetchLeaderboardOverview(
@@ -858,24 +931,26 @@ export async function fetchLeaderboardOverview(
   userWithdrawn?: boolean;
   hasCallsign?: boolean;
 }> {
-  const res = await fetch('/api/leaderboard', {
-    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
-    signal,
-  });
-  if (!res.ok) throw new Error('Unable to load leaderboard.');
-  const data = (await res.json()) as {
+  const { response: res, data } = await fetchJsonWithTimeout<{
     entries?: LeaderboardEntry[];
     userRank?: number | null;
     totalRankedPlayers?: number;
     userWithdrawn?: boolean;
     hasCallsign?: boolean;
-  };
+  }>('/api/leaderboard', {
+    headers: idToken ? { Authorization: `Bearer ${idToken}` } : undefined,
+    signal,
+    timeoutMs: 15_000,
+    timeoutMessage: 'Loading leaderboard timed out.',
+  });
+  if (!res.ok) throw new Error('Unable to load leaderboard.');
   return {
-    entries: Array.isArray(data.entries) ? data.entries : [],
-    userRank: data.userRank ?? null,
-    totalRankedPlayers: data.totalRankedPlayers ?? (Array.isArray(data.entries) ? data.entries.length : 0),
-    userWithdrawn: typeof data.userWithdrawn === 'boolean' ? data.userWithdrawn : undefined,
-    hasCallsign: typeof data.hasCallsign === 'boolean' ? data.hasCallsign : undefined,
+    entries: Array.isArray(data?.entries) ? data.entries : [],
+    userRank: data?.userRank ?? null,
+    totalRankedPlayers:
+      data?.totalRankedPlayers ?? (Array.isArray(data?.entries) ? data.entries.length : 0),
+    userWithdrawn: typeof data?.userWithdrawn === 'boolean' ? data.userWithdrawn : undefined,
+    hasCallsign: typeof data?.hasCallsign === 'boolean' ? data.hasCallsign : undefined,
   };
 }
 
@@ -889,23 +964,30 @@ export async function publishCallsignToLeaderboard(
   progress: ServerProgressDTO;
 }> {
   const trimmed = typeof callsign === 'string' ? callsign.trim() : '';
-  const res = await fetch('/api/leaderboard', {
+  const { response: res, data } = await fetchJsonWithTimeout<{
+    entries?: LeaderboardEntry[];
+    rank?: number | null;
+    totalRankedPlayers?: number;
+    progress?: ServerProgressDTO;
+    error?: string;
+  }>('/api/leaderboard', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${idToken}`,
     },
+    timeoutMs: 15_000,
+    timeoutMessage: 'Publishing score to leaderboard timed out. Please try again.',
     body: JSON.stringify(trimmed ? { callsign: trimmed } : {}),
   });
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || 'Failed to publish score to leaderboard.');
+  if (!res.ok || !data?.progress) {
+    throw new Error(data?.error || 'Failed to publish score to leaderboard.');
   }
-  return (await res.json()) as {
-    entries: LeaderboardEntry[];
-    rank: number | null;
-    totalRankedPlayers?: number;
-    progress: ServerProgressDTO;
+  return {
+    entries: Array.isArray(data.entries) ? data.entries : [],
+    rank: data.rank ?? null,
+    totalRankedPlayers: data.totalRankedPlayers,
+    progress: data.progress,
   };
 }
 
@@ -918,21 +1000,29 @@ export async function withdrawFromLeaderboard(
   progress: ServerProgressDTO;
   withdrawn: boolean;
 }> {
-  const res = await fetch('/api/leaderboard', {
+  const { response: res, data } = await fetchJsonWithTimeout<{
+    entries?: LeaderboardEntry[];
+    rank?: null;
+    totalRankedPlayers?: number;
+    progress?: ServerProgressDTO;
+    withdrawn?: boolean;
+    error?: string;
+  }>('/api/leaderboard', {
     method: 'DELETE',
     headers: {
       Authorization: `Bearer ${idToken}`,
     },
+    timeoutMs: 15_000,
+    timeoutMessage: 'Removing score from leaderboard timed out. Please try again.',
   });
-  if (!res.ok) {
-    const err = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(err.error || 'Failed to remove score from leaderboard.');
+  if (!res.ok || !data?.progress) {
+    throw new Error(data?.error || 'Failed to remove score from leaderboard.');
   }
-  return (await res.json()) as {
-    entries: LeaderboardEntry[];
-    rank: null;
-    totalRankedPlayers: number;
-    progress: ServerProgressDTO;
-    withdrawn: boolean;
+  return {
+    entries: Array.isArray(data.entries) ? data.entries : [],
+    rank: null,
+    totalRankedPlayers: data.totalRankedPlayers ?? 0,
+    progress: data.progress,
+    withdrawn: Boolean(data.withdrawn),
   };
 }

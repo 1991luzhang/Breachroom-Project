@@ -60,6 +60,7 @@ import {
   redactSensitiveTokens,
   validateAndSanitizeFeedbackPayload,
 } from './feedback';
+import { extractIdempotencyKey, IdempotencyStore } from './idempotency';
 import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logger';
 import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
 import {
@@ -371,7 +372,42 @@ export async function createApp(deps: AppDependencies = {}) {
   const authMw = createAuthMiddleware(tokenVerifier, logger);
   const optionalAuth = asyncHandler(authMw.optionalAuth);
   const requireAuth = asyncHandler(authMw.requireAuth);
-  const inFlightGenerations = new Set<string>();
+  const inFlightGenerations = new Map<string, { requestId: string; aborted: boolean }>();
+  const idempotency = new IdempotencyStore({ ttlMs: 15 * 60_000, maxEntries: 2000 });
+
+  const beginJsonIdempotency = async (
+    scope: string,
+    req: Request,
+    res: Response
+  ): Promise<{ handled: boolean; compositeKey: string | null }> => {
+    const key = extractIdempotencyKey(req);
+    if (!key) return { handled: false, compositeKey: null };
+
+    const begun = idempotency.begin(scope, key);
+    if (begun.status === 'completed') {
+      res.setHeader('X-Idempotent-Replay', 'true');
+      res.status(begun.response.statusCode).json(begun.response.body);
+      return { handled: true, compositeKey: null };
+    }
+    if (begun.status === 'in_flight') {
+      const settled = await Promise.race([
+        begun.promise,
+        new Promise<'wait_timeout'>((resolve) => setTimeout(() => resolve('wait_timeout'), 25_000)),
+      ]);
+      if (settled && settled !== 'wait_timeout') {
+        res.setHeader('X-Idempotent-Replay', 'true');
+        res.status(settled.statusCode).json(settled.body);
+        return { handled: true, compositeKey: null };
+      }
+      res.status(409).json({
+        error: 'An identical request is currently being processed. Please wait a moment.',
+        errorCode: 'idempotent_in_flight',
+        retryable: true,
+      });
+      return { handled: true, compositeKey: null };
+    }
+    return { handled: false, compositeKey: begun.compositeKey };
+  };
   const poolManager = new ValidatedPoolManager({ config, store, gemini, logger });
   if (config.poolAutoReplenishEnabled) {
     poolManager.startBackgroundTimer();
@@ -477,129 +513,144 @@ export async function createApp(deps: AppDependencies = {}) {
     optionalAuth,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
-      // Preserves per-user rate limit (5/min) for all actors including admins and developers
-      const rl = await store.consumeRateLimit(
-        `feedback:${actor.subjectKey}`,
-        config.rateLimitFeedbackPerMin,
-        60_000
-      );
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({
-          delivered: false,
-          error: 'Too many feedback submissions. Please wait a minute before trying again.',
-          retryAfterSeconds: rl.retryAfterSeconds,
-        });
-        return;
-      }
+      const idem = await beginJsonIdempotency(`feedback:${actor.subjectKey}`, req, res);
+      if (idem.handled) return;
 
-      let validated: ReturnType<typeof validateAndSanitizeFeedbackPayload>;
+      let committedIdem = false;
       try {
-        validated = validateAndSanitizeFeedbackPayload(req.body, {
-          minDwellMs: config.feedbackMinDwellMs,
-        });
-      } catch (err) {
-        if (err instanceof FeedbackValidationError) {
-          logger.warn('feedback_validation_rejected', {
-            actorType: actor.ownerType,
-            reason: err.message,
-          });
-          res.status(err.status).json({
+        // Preserves per-user rate limit (5/min) for all actors including admins and developers
+        const rl = await store.consumeRateLimit(
+          `feedback:${actor.subjectKey}`,
+          config.rateLimitFeedbackPerMin,
+          60_000
+        );
+        if (!rl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          res.status(429).json({
             delivered: false,
-            error: err.message,
+            error: 'Too many feedback submissions. Please wait a minute before trying again.',
+            retryAfterSeconds: rl.retryAfterSeconds,
           });
           return;
         }
-        throw err;
-      }
 
-      if (!feedbackDuplicateGuard.tryAcquire(actor.subjectKey, validated.fingerprint)) {
-        res.status(429).json({
-          delivered: false,
-          error: 'An identical feedback submission was already received recently.',
-          retryAfterSeconds: 60,
-        });
-        return;
-      }
+        let validated: ReturnType<typeof validateAndSanitizeFeedbackPayload>;
+        try {
+          validated = validateAndSanitizeFeedbackPayload(req.body, {
+            minDwellMs: config.feedbackMinDwellMs,
+          });
+        } catch (err) {
+          if (err instanceof FeedbackValidationError) {
+            logger.warn('feedback_validation_rejected', {
+              actorType: actor.ownerType,
+              reason: err.message,
+            });
+            res.status(err.status).json({
+              delivered: false,
+              error: err.message,
+            });
+            return;
+          }
+          throw err;
+        }
 
-      let delivered = false;
-      let reservation: Awaited<ReturnType<typeof store.reserveGlobalFeedbackQuota>> | null = null;
-      try {
-        if (!feedbackMailer.isConfigured()) {
-          res.status(503).json({
+        if (!feedbackDuplicateGuard.tryAcquire(actor.subjectKey, validated.fingerprint)) {
+          res.status(429).json({
+            delivered: false,
+            error: 'An identical feedback submission was already received recently.',
+            retryAfterSeconds: 60,
+          });
+          return;
+        }
+
+        let delivered = false;
+        let reservation: Awaited<ReturnType<typeof store.reserveGlobalFeedbackQuota>> | null = null;
+        try {
+          if (!feedbackMailer.isConfigured()) {
+            res.status(503).json({
+              delivered: false,
+              fallbackMode: 'mailto',
+              error:
+                'Direct email delivery is not configured on this server. Use the pre-filled email option below to send your feedback.',
+            });
+            return;
+          }
+
+          // Global daily quota (no admin/developer bypass) reserved atomically BEFORE provider call
+          reservation = await store.reserveGlobalFeedbackQuota(config.feedbackGlobalDailyLimit);
+          if (!reservation.allowed) {
+            metrics.rateLimitBlocked += 1;
+            res.setHeader('Retry-After', String(reservation.retryAfterSeconds));
+            res.status(429).json({
+              delivered: false,
+              dailyLimitReached: true,
+              fallbackMode: 'mailto',
+              retryAfterSeconds: reservation.retryAfterSeconds,
+              error: FEEDBACK_DAILY_LIMIT_MESSAGE,
+            });
+            return;
+          }
+
+          const delivery = await feedbackMailer.send({
+            to: FEEDBACK_RECIPIENT_EMAIL,
+            subject: validated.subject,
+            text: validated.text,
+            ...(validated.replyTo ? { replyTo: validated.replyTo } : {}),
+          });
+          delivered = true;
+          feedbackDuplicateGuard.markDelivered(actor.subjectKey, validated.fingerprint);
+          logger.info('feedback_delivered', {
+            kind: validated.payload.kind,
+            actorType: actor.ownerType,
+            provider: delivery.provider,
+            messageId: delivery.messageId,
+            dailyDate: reservation.dailyDate,
+            dailyUsed: reservation.used,
+            dailyLimit: reservation.limit,
+          });
+          const successBody = {
+            ok: true,
+            delivered: true,
+            messageId: delivery.messageId,
+            subject: validated.subject,
+          };
+          if (idem.compositeKey) {
+            idempotency.commit(idem.compositeKey, 200, successBody);
+            committedIdem = true;
+          }
+          res.json(successBody);
+        } catch (err) {
+          let quotaRefunded = false;
+          if (reservation?.allowed && isDefinitiveFeedbackDeliveryFailure(err)) {
+            const refund = await store
+              .refundGlobalFeedbackQuota(reservation.dailyDate)
+              .catch(() => ({ refunded: false }));
+            quotaRefunded = refund.refunded;
+          }
+          logger.error('feedback_delivery_failed', {
+            kind: validated.payload.kind,
+            actorType: actor.ownerType,
+            quotaRefunded,
+            error:
+              err instanceof Error
+                ? redactSensitiveTokens(err.message)
+                : 'Email provider rejected request',
+          });
+          res.status(502).json({
             delivered: false,
             fallbackMode: 'mailto',
             error:
-              'Direct email delivery is not configured on this server. Use the pre-filled email option below to send your feedback.',
+              'Unable to deliver your feedback directly right now. You can retry or send it with your email app below.',
           });
-          return;
+        } finally {
+          if (!delivered) {
+            feedbackDuplicateGuard.releaseInFlight(actor.subjectKey, validated.fingerprint);
+          }
         }
-
-        // Global daily quota (no admin/developer bypass) reserved atomically BEFORE provider call
-        reservation = await store.reserveGlobalFeedbackQuota(config.feedbackGlobalDailyLimit);
-        if (!reservation.allowed) {
-          metrics.rateLimitBlocked += 1;
-          res.setHeader('Retry-After', String(reservation.retryAfterSeconds));
-          res.status(429).json({
-            delivered: false,
-            dailyLimitReached: true,
-            fallbackMode: 'mailto',
-            retryAfterSeconds: reservation.retryAfterSeconds,
-            error: FEEDBACK_DAILY_LIMIT_MESSAGE,
-          });
-          return;
-        }
-
-        const delivery = await feedbackMailer.send({
-          to: FEEDBACK_RECIPIENT_EMAIL,
-          subject: validated.subject,
-          text: validated.text,
-          ...(validated.replyTo ? { replyTo: validated.replyTo } : {}),
-        });
-        delivered = true;
-        feedbackDuplicateGuard.markDelivered(actor.subjectKey, validated.fingerprint);
-        logger.info('feedback_delivered', {
-          kind: validated.payload.kind,
-          actorType: actor.ownerType,
-          provider: delivery.provider,
-          messageId: delivery.messageId,
-          dailyDate: reservation.dailyDate,
-          dailyUsed: reservation.used,
-          dailyLimit: reservation.limit,
-        });
-        res.json({
-          ok: true,
-          delivered: true,
-          messageId: delivery.messageId,
-          subject: validated.subject,
-        });
-      } catch (err) {
-        let quotaRefunded = false;
-        if (reservation?.allowed && isDefinitiveFeedbackDeliveryFailure(err)) {
-          const refund = await store
-            .refundGlobalFeedbackQuota(reservation.dailyDate)
-            .catch(() => ({ refunded: false }));
-          quotaRefunded = refund.refunded;
-        }
-        logger.error('feedback_delivery_failed', {
-          kind: validated.payload.kind,
-          actorType: actor.ownerType,
-          quotaRefunded,
-          error:
-            err instanceof Error
-              ? redactSensitiveTokens(err.message)
-              : 'Email provider rejected request',
-        });
-        res.status(502).json({
-          delivered: false,
-          fallbackMode: 'mailto',
-          error:
-            'Unable to deliver your feedback directly right now. You can retry or send it with your email app below.',
-        });
       } finally {
-        if (!delivered) {
-          feedbackDuplicateGuard.releaseInFlight(actor.subjectKey, validated.fingerprint);
+        if (idem.compositeKey && !committedIdem) {
+          idempotency.release(idem.compositeKey);
         }
       }
     })
@@ -1031,38 +1082,63 @@ export async function createApp(deps: AppDependencies = {}) {
     requireAuth,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
-      const rl = await store.consumeRateLimit(`campaign-hint:${uid}`, 30, 60_000);
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({ error: 'Too many hint requests. Please wait a moment.' });
-        return;
-      }
-
       const sessionId = sanitizeText(req.params.sessionId, 64);
       if (!UUID_REGEX.test(sessionId)) {
         res.status(400).json({ error: 'Invalid campaign session ID format.' });
         return;
       }
 
-      const result = await store.revealCampaignHint(sessionId, uid);
-      if (result.status === 'not_found' || result.status === 'expired') {
-        res.status(result.status === 'expired' ? 410 : 404).json({
-          error: 'Campaign room session expired or not found.',
-          errorCode: result.status === 'expired' ? 'session_expired' : undefined,
-        });
-        return;
-      }
-      if (result.status === 'forbidden') {
-        res.status(403).json({ error: 'You do not have access to this campaign session.' });
-        return;
-      }
+      const idem = await beginJsonIdempotency(`campaign-hint:${uid}:${sessionId}`, req, res);
+      if (idem.handled) return;
 
-      res.json({
-        sessionId,
-        hintsRevealed: result.hintsRevealed ?? 0,
-        locked: result.status === 'locked',
-      });
+      let committedIdem = false;
+      try {
+        const rl = await store.consumeRateLimit(`campaign-hint:${uid}`, 30, 60_000);
+        if (!rl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          res.status(429).json({ error: 'Too many hint requests. Please wait a moment.' });
+          return;
+        }
+
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const rawTarget = Number(body.targetHintsRevealed);
+        const targetHintsRevealed =
+          Number.isInteger(rawTarget) && rawTarget >= 1 && rawTarget <= 3 ? rawTarget : undefined;
+
+        const result = await store.revealCampaignHint(
+          sessionId,
+          uid,
+          Date.now(),
+          targetHintsRevealed
+        );
+        if (result.status === 'not_found' || result.status === 'expired') {
+          res.status(result.status === 'expired' ? 410 : 404).json({
+            error: 'Campaign room session expired or not found.',
+            errorCode: result.status === 'expired' ? 'session_expired' : undefined,
+          });
+          return;
+        }
+        if (result.status === 'forbidden') {
+          res.status(403).json({ error: 'You do not have access to this campaign session.' });
+          return;
+        }
+
+        const payload = {
+          sessionId,
+          hintsRevealed: result.hintsRevealed ?? 0,
+          locked: result.status === 'locked',
+        };
+        if (idem.compositeKey) {
+          idempotency.commit(idem.compositeKey, 200, payload);
+          committedIdem = true;
+        }
+        res.json(payload);
+      } finally {
+        if (idem.compositeKey && !committedIdem) {
+          idempotency.release(idem.compositeKey);
+        }
+      }
     })
   );
 
@@ -1071,48 +1147,63 @@ export async function createApp(deps: AppDependencies = {}) {
     requireAuth,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
-      const rl = await store.consumeRateLimit(`campaign-mistake:${uid}`, 60, 60_000);
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({ error: 'Too many mistake updates. Please wait a moment.' });
-        return;
-      }
-
       const sessionId = sanitizeText(req.params.sessionId, 64);
       if (!UUID_REGEX.test(sessionId)) {
         res.status(400).json({ error: 'Invalid campaign session ID format.' });
         return;
       }
 
-      const result = await store.recordCampaignMistake(sessionId, uid);
-      if (result.status === 'not_found' || result.status === 'expired') {
-        res.status(result.status === 'expired' ? 410 : 404).json({
-          error: 'Campaign room session expired or not found.',
-          errorCode: result.status === 'expired' ? 'session_expired' : undefined,
-        });
-        return;
-      }
-      if (result.status === 'forbidden') {
-        res.status(403).json({ error: 'You do not have access to this campaign session.' });
-        return;
-      }
+      const idem = await beginJsonIdempotency(`campaign-mistake:${uid}:${sessionId}`, req, res);
+      if (idem.handled) return;
 
-      const finalized = result.status === 'finalized_unsuccessful';
-      res.json({
-        sessionId,
-        mistakes: result.mistakes ?? 0,
-        attemptsUsed: result.attemptsUsed ?? result.mistakes ?? 0,
-        attemptsRemaining: result.attemptsRemaining ?? null,
-        maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
-        isReplay: Boolean(result.isReplay),
-        locked: result.status === 'locked' || finalized,
-        finalized,
-        outcome: finalized ? 'unsuccessful' : undefined,
-        roomScore: finalized ? 0 : undefined,
-        progress: result.progress,
-        leaderboardRank: result.leaderboardRank ?? null,
-      });
+      let committedIdem = false;
+      try {
+        const rl = await store.consumeRateLimit(`campaign-mistake:${uid}`, 60, 60_000);
+        if (!rl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          res.status(429).json({ error: 'Too many mistake updates. Please wait a moment.' });
+          return;
+        }
+
+        const result = await store.recordCampaignMistake(sessionId, uid);
+        if (result.status === 'not_found' || result.status === 'expired') {
+          res.status(result.status === 'expired' ? 410 : 404).json({
+            error: 'Campaign room session expired or not found.',
+            errorCode: result.status === 'expired' ? 'session_expired' : undefined,
+          });
+          return;
+        }
+        if (result.status === 'forbidden') {
+          res.status(403).json({ error: 'You do not have access to this campaign session.' });
+          return;
+        }
+
+        const finalized = result.status === 'finalized_unsuccessful';
+        const payload = {
+          sessionId,
+          mistakes: result.mistakes ?? 0,
+          attemptsUsed: result.attemptsUsed ?? result.mistakes ?? 0,
+          attemptsRemaining: result.attemptsRemaining ?? null,
+          maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          isReplay: Boolean(result.isReplay),
+          locked: result.status === 'locked' || finalized,
+          finalized,
+          outcome: finalized ? 'unsuccessful' : undefined,
+          roomScore: finalized ? 0 : undefined,
+          progress: result.progress,
+          leaderboardRank: result.leaderboardRank ?? null,
+        };
+        if (idem.compositeKey) {
+          idempotency.commit(idem.compositeKey, 200, payload);
+          committedIdem = true;
+        }
+        res.json(payload);
+      } finally {
+        if (idem.compositeKey && !committedIdem) {
+          idempotency.release(idem.compositeKey);
+        }
+      }
     })
   );
 
@@ -1121,57 +1212,72 @@ export async function createApp(deps: AppDependencies = {}) {
     requireAuth,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
-      const rl = await store.consumeRateLimit(`campaign:${uid}`, 30, 60_000);
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({ error: 'Too many room actions. Please wait a moment.' });
-        return;
-      }
-
       const roomId = Number(req.params.roomId);
       if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
         res.status(400).json({ error: 'Invalid campaign room ID.' });
         return;
       }
 
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const rawSessionId = sanitizeText(body.sessionId, 64);
-      const sessionId = rawSessionId && UUID_REGEX.test(rawSessionId) ? rawSessionId : undefined;
-      const callsign =
-        typeof body.callsign === 'string' && isValidCallsign(body.callsign)
-          ? body.callsign.trim()
-          : undefined;
+      const idem = await beginJsonIdempotency(`campaign-forfeit:${uid}:${roomId}`, req, res);
+      if (idem.handled) return;
 
-      const result = await store.forfeitCampaignRoom({
-        uid,
-        roomId,
-        sessionId,
-        callsign,
-      });
+      let committedIdem = false;
+      try {
+        const rl = await store.consumeRateLimit(`campaign:${uid}`, 30, 60_000);
+        if (!rl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          res.status(429).json({ error: 'Too many room actions. Please wait a moment.' });
+          return;
+        }
 
-      if (result.status === 'invalid_room') {
-        res.status(400).json({ error: 'Invalid campaign room ID.' });
-        return;
-      }
-      if (result.status === 'locked') {
-        res.status(403).json({
-          error: 'Finalize the preceding campaign room before accessing this room.',
+        const body = (req.body ?? {}) as Record<string, unknown>;
+        const rawSessionId = sanitizeText(body.sessionId, 64);
+        const sessionId = rawSessionId && UUID_REGEX.test(rawSessionId) ? rawSessionId : undefined;
+        const callsign =
+          typeof body.callsign === 'string' && isValidCallsign(body.callsign)
+            ? body.callsign.trim()
+            : undefined;
+
+        const result = await store.forfeitCampaignRoom({
+          uid,
+          roomId,
+          sessionId,
+          callsign,
         });
-        return;
-      }
 
-      res.json({
-        progress: result.progress,
-        roomScore: result.roomScore ?? 0,
-        pointsAwarded: 0,
-        outcome: result.outcome ?? 'unsuccessful',
-        forfeited: Boolean(result.forfeited),
-        alreadyFinalized: result.status === 'already_finalized',
-        hintsUsed: result.hintsUsed ?? 0,
-        attemptsUsed: result.attemptsUsed ?? 0,
-        leaderboardRank: result.leaderboardRank ?? null,
-      });
+        if (result.status === 'invalid_room') {
+          res.status(400).json({ error: 'Invalid campaign room ID.' });
+          return;
+        }
+        if (result.status === 'locked') {
+          res.status(403).json({
+            error: 'Finalize the preceding campaign room before accessing this room.',
+          });
+          return;
+        }
+
+        const payload = {
+          progress: result.progress,
+          roomScore: result.roomScore ?? 0,
+          pointsAwarded: 0,
+          outcome: result.outcome ?? 'unsuccessful',
+          forfeited: Boolean(result.forfeited),
+          alreadyFinalized: result.status === 'already_finalized',
+          hintsUsed: result.hintsUsed ?? 0,
+          attemptsUsed: result.attemptsUsed ?? 0,
+          leaderboardRank: result.leaderboardRank ?? null,
+        };
+        if (idem.compositeKey) {
+          idempotency.commit(idem.compositeKey, 200, payload);
+          committedIdem = true;
+        }
+        res.json(payload);
+      } finally {
+        if (idem.compositeKey && !committedIdem) {
+          idempotency.release(idem.compositeKey);
+        }
+      }
     })
   );
 
@@ -1181,14 +1287,6 @@ export async function createApp(deps: AppDependencies = {}) {
     requireAuth,
     asyncHandler(async (req, res) => {
       const uid = req.authUser!.uid;
-      const rl = await store.consumeRateLimit(`campaign:${uid}`, 30, 60_000);
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({ error: 'Too many room completion submissions. Slow down and try again.' });
-        return;
-      }
-
       const roomId = Number(req.params.roomId);
       if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
         res.status(400).json({ error: 'Invalid campaign room ID.' });
@@ -1202,91 +1300,133 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const verification = verifyCampaignRoomSolution(roomId, body.solution);
-      const callsign =
-        typeof body.callsign === 'string' && isValidCallsign(body.callsign)
-          ? body.callsign.trim()
-          : undefined;
+      const idem = await beginJsonIdempotency(
+        `campaign-complete:${uid}:${roomId}:${sessionId}`,
+        req,
+        res
+      );
+      if (idem.handled) return;
 
-      const result = await store.completeVerifiedCampaignSession({
-        uid,
-        roomId,
-        sessionId,
-        callsign,
-        solutionValid: verification.valid,
-      });
+      let committedIdem = false;
+      try {
+        const rl = await store.consumeRateLimit(`campaign:${uid}`, 30, 60_000);
+        if (!rl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          res.status(429).json({
+            error: 'Too many room completion submissions. Slow down and try again.',
+          });
+          return;
+        }
 
-      if (result.status === 'not_found') {
-        res.status(404).json({ error: 'Campaign room session does not exist.' });
-        return;
-      }
-      if (result.status === 'expired') {
-        res.status(410).json({
-          error: 'Your security session timed out. Refreshing session so you can continue without losing progress.',
-          errorCode: 'session_expired',
+        const verification = verifyCampaignRoomSolution(roomId, body.solution);
+        const callsign =
+          typeof body.callsign === 'string' && isValidCallsign(body.callsign)
+            ? body.callsign.trim()
+            : undefined;
+
+        const result = await store.completeVerifiedCampaignSession({
+          uid,
+          roomId,
+          sessionId,
+          callsign,
+          solutionValid: verification.valid,
         });
-        return;
-      }
-      if (result.status === 'forbidden' || result.status === 'locked') {
-        res.status(403).json({ error: 'You are not authorized to complete this campaign session.' });
-        return;
-      }
-      if (result.status === 'room_mismatch') {
-        res.status(400).json({ error: 'Campaign session does not match the requested room.' });
-        return;
-      }
-      if (result.status === 'already_completed') {
-        res.status(409).json({ error: 'This campaign session has already been completed and rewarded.' });
-        return;
-      }
-      if (result.status === 'finalized_unsuccessful') {
-        res.status(422).json({
-          error:
-            verification.reason ||
-            'Maximum of 3 evaluated attempts reached. Room finalized as unsuccessful with 0 competitive points.',
-          errorCode: 'attempts_exhausted',
-          finalized: true,
-          outcome: 'unsuccessful',
-          roomScore: 0,
-          pointsAwarded: 0,
-          mistakes: result.mistakes ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
-          attemptsUsed: result.attemptsUsed ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
-          attemptsRemaining: 0,
-          maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
-          hintsUsed: result.hintsUsed ?? 0,
+
+        if (result.status === 'not_found') {
+          res.status(404).json({ error: 'Campaign room session does not exist.' });
+          return;
+        }
+        if (result.status === 'expired') {
+          res.status(410).json({
+            error:
+              'Your security session timed out. Refreshing session so you can continue without losing progress.',
+            errorCode: 'session_expired',
+          });
+          return;
+        }
+        if (result.status === 'forbidden' || result.status === 'locked') {
+          res.status(403).json({ error: 'You are not authorized to complete this campaign session.' });
+          return;
+        }
+        if (result.status === 'room_mismatch') {
+          res.status(400).json({ error: 'Campaign session does not match the requested room.' });
+          return;
+        }
+        if (result.status === 'already_completed') {
+          res.status(409).json({
+            error: 'This campaign session has already been completed and rewarded.',
+          });
+          return;
+        }
+        if (result.status === 'finalized_unsuccessful') {
+          const payload = {
+            error:
+              verification.reason ||
+              'Maximum of 3 evaluated attempts reached. Room finalized as unsuccessful with 0 competitive points.',
+            errorCode: 'attempts_exhausted',
+            finalized: true,
+            outcome: 'unsuccessful',
+            roomScore: 0,
+            pointsAwarded: 0,
+            mistakes: result.mistakes ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            attemptsUsed: result.attemptsUsed ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            attemptsRemaining: 0,
+            maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            hintsUsed: result.hintsUsed ?? 0,
+            progress: result.progress,
+            leaderboardRank: result.leaderboardRank ?? null,
+          };
+          if (idem.compositeKey) {
+            idempotency.commit(idem.compositeKey, 422, payload);
+            committedIdem = true;
+          }
+          res.status(422).json(payload);
+          return;
+        }
+        if (result.status === 'invalid_solution') {
+          const payload = {
+            error: verification.reason || 'Submitted puzzle solution did not pass verification.',
+            mistakes: result.mistakes ?? 0,
+            attemptsUsed: result.attemptsUsed ?? result.mistakes ?? 0,
+            attemptsRemaining: result.attemptsRemaining ?? null,
+            maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            isReplay: Boolean(result.isReplay),
+          };
+          if (idem.compositeKey) {
+            idempotency.commit(idem.compositeKey, 422, payload);
+            committedIdem = true;
+          }
+          res.status(422).json(payload);
+          return;
+        }
+
+        const payload = {
           progress: result.progress,
-          leaderboardRank: result.leaderboardRank ?? null,
-        });
-        return;
-      }
-      if (result.status === 'invalid_solution') {
-        res.status(422).json({
-          error: verification.reason || 'Submitted puzzle solution did not pass verification.',
-          mistakes: result.mistakes ?? 0,
-          attemptsUsed: result.attemptsUsed ?? result.mistakes ?? 0,
-          attemptsRemaining: result.attemptsRemaining ?? null,
-          maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          roomScore: result.roomScore,
+          pointsAwarded: result.pointsAwarded,
           isReplay: Boolean(result.isReplay),
-        });
-        return;
+          outcome: result.outcome ?? 'solved',
+          firstAttemptSuccess: Boolean(result.firstAttemptSuccess),
+          attemptsUsed: result.attemptsUsed ?? 1,
+          attemptsRemaining: result.attemptsRemaining ?? 0,
+          maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          elapsedSeconds: result.elapsedSeconds,
+          hintsUsed: result.hintsUsed,
+          mistakes: result.mistakes,
+          newlyUnlocked: result.newlyUnlocked,
+          leaderboardRank: result.leaderboardRank,
+        };
+        if (idem.compositeKey) {
+          idempotency.commit(idem.compositeKey, 200, payload);
+          committedIdem = true;
+        }
+        res.json(payload);
+      } finally {
+        if (idem.compositeKey && !committedIdem) {
+          idempotency.release(idem.compositeKey);
+        }
       }
-
-      res.json({
-        progress: result.progress,
-        roomScore: result.roomScore,
-        pointsAwarded: result.pointsAwarded,
-        isReplay: Boolean(result.isReplay),
-        outcome: result.outcome ?? 'solved',
-        firstAttemptSuccess: Boolean(result.firstAttemptSuccess),
-        attemptsUsed: result.attemptsUsed ?? 1,
-        attemptsRemaining: result.attemptsRemaining ?? 0,
-        maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
-        elapsedSeconds: result.elapsedSeconds,
-        hintsUsed: result.hintsUsed,
-        mistakes: result.mistakes,
-        newlyUnlocked: result.newlyUnlocked,
-        leaderboardRank: result.leaderboardRank,
-      });
     })
   );
 
@@ -1510,8 +1650,59 @@ export async function createApp(deps: AppDependencies = {}) {
       return;
     }
 
-    // Prevent duplicate concurrent generation requests per actor (e.g., repeated rapid button clicks)
-    if (inFlightGenerations.has(actor.subjectKey)) {
+    const sendReplayPayload = (payload: unknown) => {
+      res.setHeader('X-Idempotent-Replay', 'true');
+      if (options.stream) {
+        res.status(200);
+        res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+        res.setHeader('Cache-Control', 'no-cache, no-transform');
+        res.setHeader('Connection', 'keep-alive');
+        res.setHeader('X-Accel-Buffering', 'no');
+        res.flushHeaders?.();
+        res.write(`event: complete\ndata: ${JSON.stringify(payload)}\n\n`);
+        if (!res.writableEnded) res.end();
+      } else {
+        res.json(payload);
+      }
+    };
+
+    const rawIdemKey = extractIdempotencyKey(req);
+    let genIdemCompositeKey: string | null = null;
+    let genIdemCommitted = false;
+    if (rawIdemKey) {
+      const begun = idempotency.begin(`dynamic-gen:${actor.subjectKey}`, rawIdemKey);
+      if (begun.status === 'completed') {
+        sendReplayPayload(begun.response.body);
+        return;
+      }
+      if (begun.status === 'in_flight') {
+        const settled = await Promise.race([
+          begun.promise,
+          new Promise<'wait_timeout'>((resolve) =>
+            setTimeout(() => resolve('wait_timeout'), 30_000)
+          ),
+        ]);
+        if (settled && settled !== 'wait_timeout') {
+          sendReplayPayload(settled.body);
+          return;
+        }
+        res.status(409).json({
+          error: 'A challenge is already being generated. Please wait.',
+          errorCode: 'generation_in_progress',
+          retryable: true,
+        });
+        return;
+      }
+      genIdemCompositeKey = begun.compositeKey;
+    }
+
+    // Prevent duplicate concurrent generation requests per actor (e.g., repeated rapid button clicks),
+    // while allowing an immediate replacement request if a prior stream was cancelled/closed.
+    const existingInFlight = inFlightGenerations.get(actor.subjectKey);
+    if (existingInFlight && !existingInFlight.aborted) {
+      if (genIdemCompositeKey) {
+        idempotency.release(genIdemCompositeKey);
+      }
       res.status(409).json({
         error: 'A challenge is already being generated. Please wait.',
         errorCode: 'generation_in_progress',
@@ -1519,12 +1710,17 @@ export async function createApp(deps: AppDependencies = {}) {
       });
       return;
     }
-    inFlightGenerations.add(actor.subjectKey);
+    const genLockEntry = { requestId: req.requestId || crypto.randomUUID(), aborted: false };
+    inFlightGenerations.set(actor.subjectKey, genLockEntry);
 
     let sseOpened = false;
     const clientAbort = new AbortController();
     const onResponseClose = () => {
       if (!res.writableEnded) {
+        genLockEntry.aborted = true;
+        if (inFlightGenerations.get(actor.subjectKey)?.requestId === genLockEntry.requestId) {
+          inFlightGenerations.delete(actor.subjectKey);
+        }
         clientAbort.abort();
       }
     };
@@ -1555,10 +1751,14 @@ export async function createApp(deps: AppDependencies = {}) {
     };
 
     const sendJsonOrSseComplete = (payload: unknown) => {
+      if (genIdemCompositeKey && !genIdemCommitted) {
+        idempotency.commit(genIdemCompositeKey, 200, payload);
+        genIdemCommitted = true;
+      }
       if (options.stream) {
         sendSseEvent('complete', payload);
         if (!res.writableEnded) res.end();
-      } else {
+      } else if (!res.writableEnded) {
         res.json(payload);
       }
     };
@@ -1567,7 +1767,7 @@ export async function createApp(deps: AppDependencies = {}) {
       if (options.stream && sseOpened) {
         sendSseEvent('error', { status, ...payload });
         if (!res.writableEnded) res.end();
-      } else {
+      } else if (!res.writableEnded) {
         res.status(status).json(payload);
       }
     };
@@ -2192,7 +2392,12 @@ export async function createApp(deps: AppDependencies = {}) {
       if (options.stream) {
         res.off('close', onResponseClose);
       }
-      inFlightGenerations.delete(actor.subjectKey);
+      if (genIdemCompositeKey && !genIdemCommitted) {
+        idempotency.release(genIdemCompositeKey);
+      }
+      if (inFlightGenerations.get(actor.subjectKey)?.requestId === genLockEntry.requestId) {
+        inFlightGenerations.delete(actor.subjectKey);
+      }
     }
   };
 
@@ -3168,65 +3373,84 @@ export async function createApp(deps: AppDependencies = {}) {
     optionalAuth,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
-      const rl = await store.consumeRateLimit(
-        `hint:${actor.subjectKey}`,
-        config.rateLimitHintPerMin,
-        60_000
-      );
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({ error: 'Too many hint requests. Please wait a moment.' });
-        return;
-      }
-
       const sessionId = sanitizeText(req.params.sessionId, 64);
       if (!UUID_REGEX.test(sessionId)) {
         res.status(400).json({ error: 'Invalid challenge session ID format.' });
         return;
       }
 
-      const result = await store.revealDynamicHint(sessionId, actor.ownerType, actor.ownerId);
-      if (result.status === 'not_found' || result.status === 'expired') {
-        res.status(result.status === 'expired' ? 410 : 404).json({
-          error:
-            result.status === 'expired'
-              ? 'Your security session timed out. Resume this saved challenge to continue without losing progress.'
-              : 'Challenge session does not exist. Start or resume a challenge.',
-          errorCode: result.status === 'expired' ? 'session_expired' : 'session_not_found',
-          attemptConsumed: false,
-          answerPreserved: true,
-        });
-        return;
-      }
-      if (result.status === 'forbidden') {
-        res.status(403).json({ error: 'You do not have access to this challenge session.' });
-        return;
-      }
+      const idem = await beginJsonIdempotency(
+        `dynamic-hint:${actor.subjectKey}:${sessionId}`,
+        req,
+        res
+      );
+      if (idem.handled) return;
 
-      if (result.status === 'ok' && actor.uid) {
-        const session = await store
-          .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
-          .catch(() => null);
-        if (session?.challengeId && !session.isReplay && session.runMode !== 'replay') {
-          await store
-            .recordSavedChallengeHintReveal(
-              actor.uid,
-              session.challengeId,
-              result.hintsRevealed ?? 0
-            )
-            .catch(() => {});
+      let committedIdem = false;
+      try {
+        const rl = await store.consumeRateLimit(
+          `hint:${actor.subjectKey}`,
+          config.rateLimitHintPerMin,
+          60_000
+        );
+        if (!rl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          res.status(429).json({ error: 'Too many hint requests. Please wait a moment.' });
+          return;
+        }
+
+        const result = await store.revealDynamicHint(sessionId, actor.ownerType, actor.ownerId);
+        if (result.status === 'not_found' || result.status === 'expired') {
+          res.status(result.status === 'expired' ? 410 : 404).json({
+            error:
+              result.status === 'expired'
+                ? 'Your security session timed out. Resume this saved challenge to continue without losing progress.'
+                : 'Challenge session does not exist. Start or resume a challenge.',
+            errorCode: result.status === 'expired' ? 'session_expired' : 'session_not_found',
+            attemptConsumed: false,
+            answerPreserved: true,
+          });
+          return;
+        }
+        if (result.status === 'forbidden') {
+          res.status(403).json({ error: 'You do not have access to this challenge session.' });
+          return;
+        }
+
+        if (result.status === 'ok' && actor.uid) {
+          const session = await store
+            .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
+            .catch(() => null);
+          if (session?.challengeId && !session.isReplay && session.runMode !== 'replay') {
+            await store
+              .recordSavedChallengeHintReveal(
+                actor.uid,
+                session.challengeId,
+                result.hintsRevealed ?? 0
+              )
+              .catch(() => {});
+          }
+        }
+
+        const payload = {
+          sessionId,
+          hintsTotal: 3,
+          hintsRevealed: result.hintsRevealed ?? 0,
+          revealedHints: result.revealedHints ?? [],
+          hintPenalty: result.hintPenalty ?? 0,
+          locked: result.status === 'locked',
+        };
+        if (idem.compositeKey) {
+          idempotency.commit(idem.compositeKey, 200, payload);
+          committedIdem = true;
+        }
+        res.json(payload);
+      } finally {
+        if (idem.compositeKey && !committedIdem) {
+          idempotency.release(idem.compositeKey);
         }
       }
-
-      res.json({
-        sessionId,
-        hintsTotal: 3,
-        hintsRevealed: result.hintsRevealed ?? 0,
-        revealedHints: result.revealedHints ?? [],
-        hintPenalty: result.hintPenalty ?? 0,
-        locked: result.status === 'locked',
-      });
     })
   );
 
@@ -3236,6 +3460,21 @@ export async function createApp(deps: AppDependencies = {}) {
     optionalAuth,
     asyncHandler(async (req, res) => {
     const actor = resolveActor(req);
+    const sessionId = sanitizeText(req.params.sessionId, 64);
+    if (!UUID_REGEX.test(sessionId)) {
+      res.status(400).json({ error: 'Invalid challenge session ID format.' });
+      return;
+    }
+
+    const idem = await beginJsonIdempotency(
+      `dynamic-submit:${actor.subjectKey}:${sessionId}`,
+      req,
+      res
+    );
+    if (idem.handled) return;
+
+    let committedIdem = false;
+    try {
     const rl = await store.consumeRateLimit(
       `eval:${actor.subjectKey}`,
       config.rateLimitEvalPerMin,
@@ -3247,12 +3486,6 @@ export async function createApp(deps: AppDependencies = {}) {
       res.status(429).json({
         error: `Rate limit exceeded. Wait ${rl.retryAfterSeconds}s before submitting again.`,
       });
-      return;
-    }
-
-    const sessionId = sanitizeText(req.params.sessionId, 64);
-    if (!UUID_REGEX.test(sessionId)) {
-      res.status(400).json({ error: 'Invalid challenge session ID format.' });
       return;
     }
 
@@ -3523,11 +3756,16 @@ export async function createApp(deps: AppDependencies = {}) {
           });
       }
       const dynamicStats = await store.getDynamicStats(actor.subjectKey);
-      res.json({
+      const responsePayload = {
         ...evaluation,
         dynamicStats,
         ...(completionProof ? { completionProof } : {}),
-      });
+      };
+      if (idem.compositeKey) {
+        idempotency.commit(idem.compositeKey, 200, responsePayload);
+        committedIdem = true;
+      }
+      res.json(responsePayload);
     } catch (err) {
       if (manualReservation) {
         metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
@@ -3594,6 +3832,11 @@ export async function createApp(deps: AppDependencies = {}) {
         answerPreserved: true,
       });
     }
+    } finally {
+      if (idem.compositeKey && !committedIdem) {
+        idempotency.release(idem.compositeKey);
+      }
+    }
     })
   );
 
@@ -3603,86 +3846,105 @@ export async function createApp(deps: AppDependencies = {}) {
     optionalAuth,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
-      const rl = await store.consumeRateLimit(
-        `giveup:${actor.subjectKey}`,
-        30,
-        60_000
-      );
-      if (!rl.allowed) {
-        metrics.rateLimitBlocked += 1;
-        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
-        res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
-        return;
-      }
-
       const sessionId = sanitizeText(req.params.sessionId, 64);
       if (!UUID_REGEX.test(sessionId)) {
         res.status(400).json({ error: 'Invalid challenge session ID format.' });
         return;
       }
 
-      const result = await store.giveUpDynamicSession(sessionId, actor.ownerType, actor.ownerId);
-      if (result.status === 'not_found') {
-        res.status(404).json({ error: 'Challenge session does not exist. Start a new challenge.' });
-        return;
-      }
-      if (result.status === 'expired') {
-        res.status(410).json({
-          error:
-            'Your security session timed out. Resume this saved challenge to continue without losing progress.',
-          errorCode: 'session_expired',
-          attemptConsumed: false,
-          answerPreserved: true,
-        });
-        return;
-      }
-      if (result.status === 'forbidden') {
-        res.status(403).json({ error: 'You do not have access to this challenge session.' });
-        return;
-      }
-      if (result.status === 'in_progress') {
-        res.status(409).json({ error: 'Submission is currently being graded. Please wait a moment.' });
-        return;
-      }
+      const idem = await beginJsonIdempotency(
+        `dynamic-giveup:${actor.subjectKey}:${sessionId}`,
+        req,
+        res
+      );
+      if (idem.handled) return;
 
-      let completionProof: string | undefined;
-      if (actor.uid && result.evaluation) {
-        const session = await store
-          .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
-          .catch(() => null);
-        if (session?.challengeId) {
-          const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
-          if (!isReplay && (result.evaluation.completed || result.evaluation.gaveUp)) {
-            try {
-              completionProof = signCompletionProof(actor.uid, session.challengeId, config);
-            } catch {
-              completionProof = undefined;
+      let committedIdem = false;
+      try {
+        const rl = await store.consumeRateLimit(
+          `giveup:${actor.subjectKey}`,
+          30,
+          60_000
+        );
+        if (!rl.allowed) {
+          metrics.rateLimitBlocked += 1;
+          res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+          res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+          return;
+        }
+
+        const result = await store.giveUpDynamicSession(sessionId, actor.ownerType, actor.ownerId);
+        if (result.status === 'not_found') {
+          res.status(404).json({ error: 'Challenge session does not exist. Start a new challenge.' });
+          return;
+        }
+        if (result.status === 'expired') {
+          res.status(410).json({
+            error:
+              'Your security session timed out. Resume this saved challenge to continue without losing progress.',
+            errorCode: 'session_expired',
+            attemptConsumed: false,
+            answerPreserved: true,
+          });
+          return;
+        }
+        if (result.status === 'forbidden') {
+          res.status(403).json({ error: 'You do not have access to this challenge session.' });
+          return;
+        }
+        if (result.status === 'in_progress') {
+          res.status(409).json({ error: 'Submission is currently being graded. Please wait a moment.' });
+          return;
+        }
+
+        let completionProof: string | undefined;
+        if (actor.uid && result.evaluation) {
+          const session = await store
+            .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
+            .catch(() => null);
+          if (session?.challengeId) {
+            const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
+            if (!isReplay && (result.evaluation.completed || result.evaluation.gaveUp)) {
+              try {
+                completionProof = signCompletionProof(actor.uid, session.challengeId, config);
+              } catch {
+                completionProof = undefined;
+              }
+            }
+            if (!result.evaluation.alreadySubmitted) {
+              await store
+                .recordSavedChallengeAttempt({
+                  uid: actor.uid,
+                  challengeId: session.challengeId,
+                  sessionId,
+                  runMode: isReplay ? 'replay' : 'primary',
+                  attemptNumber: session.attemptsUsed ?? 0,
+                  submittedAnswer: '',
+                  evaluation: result.evaluation,
+                  isFinal: true,
+                  gaveUp: true,
+                })
+                .catch(() => {});
             }
           }
-          if (!result.evaluation.alreadySubmitted) {
-            await store
-              .recordSavedChallengeAttempt({
-                uid: actor.uid,
-                challengeId: session.challengeId,
-                sessionId,
-                runMode: isReplay ? 'replay' : 'primary',
-                attemptNumber: session.attemptsUsed ?? 0,
-                submittedAnswer: '',
-                evaluation: result.evaluation,
-                isFinal: true,
-                gaveUp: true,
-              })
-              .catch(() => {});
-          }
+        }
+
+        const dynamicStats = await store.getDynamicStats(actor.subjectKey);
+        const payload = {
+          ...result.evaluation,
+          dynamicStats,
+          ...(completionProof ? { completionProof } : {}),
+        };
+        if (idem.compositeKey) {
+          idempotency.commit(idem.compositeKey, 200, payload);
+          committedIdem = true;
+        }
+        res.json(payload);
+      } finally {
+        if (idem.compositeKey && !committedIdem) {
+          idempotency.release(idem.compositeKey);
         }
       }
-
-      const dynamicStats = await store.getDynamicStats(actor.subjectKey);
-      res.json({
-        ...result.evaluation,
-        dynamicStats,
-        ...(completionProof ? { completionProof } : {}),
-      });
     })
   );
 

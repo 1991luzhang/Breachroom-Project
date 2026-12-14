@@ -7,6 +7,7 @@ import {
   limit,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
   setDoc,
   Timestamp,
@@ -341,6 +342,31 @@ export async function syncRoomCompletionToFirestore(
   }
 }
 
+export function mergeCampaignSummaryMonotonically(
+  existing: { readIntelIds?: unknown; unlockedAchievements?: unknown; muted?: unknown } | null,
+  incoming: { readIntelIds: string[]; unlockedAchievements: string[]; muted: boolean }
+): { readIntelIds: string[]; unlockedAchievements: string[]; muted: boolean } {
+  const prevIntel = Array.isArray(existing?.readIntelIds)
+    ? existing.readIntelIds.filter((s): s is string => typeof s === 'string')
+    : [];
+  const prevAch = Array.isArray(existing?.unlockedAchievements)
+    ? existing.unlockedAchievements.filter((s): s is string => typeof s === 'string')
+    : [];
+
+  const mergedIntel = Array.from(new Set([...prevIntel, ...incoming.readIntelIds]))
+    .slice(0, 10)
+    .map((s) => s.slice(0, 32));
+  const mergedAch = Array.from(new Set([...prevAch, ...incoming.unlockedAchievements]))
+    .slice(0, 12)
+    .map((s) => s.slice(0, 64));
+
+  return {
+    readIntelIds: mergedIntel,
+    unlockedAchievements: mergedAch,
+    muted: Boolean(incoming.muted),
+  };
+}
+
 export async function syncCampaignSummaryToFirestore(
   user: User,
   params: {
@@ -353,27 +379,34 @@ export async function syncCampaignSummaryToFirestore(
   const path = `users/${user.uid}/progress/campaign`;
   const ref = doc(db, 'users', user.uid, 'progress', 'campaign');
 
-  const boundedIntel = params.readIntelIds.slice(0, 10).map((s) => s.slice(0, 32));
-  const boundedAch = params.unlockedAchievements.slice(0, 12).map((s) => s.slice(0, 64));
-
   try {
-    const snap = await getDoc(ref);
-    if (!snap.exists()) {
-      await setDoc(ref, {
-        uid: user.uid,
-        readIntelIds: boundedIntel,
-        unlockedAchievements: boundedAch,
-        muted: Boolean(params.muted),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        readIntelIds: boundedIntel,
-        unlockedAchievements: boundedAch,
-        muted: Boolean(params.muted),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(ref);
+      const existingData = snap.exists()
+        ? (snap.data() as {
+            readIntelIds?: unknown;
+            unlockedAchievements?: unknown;
+            muted?: unknown;
+          })
+        : null;
+      const merged = mergeCampaignSummaryMonotonically(existingData, params);
+      if (!snap.exists()) {
+        tx.set(ref, {
+          uid: user.uid,
+          readIntelIds: merged.readIntelIds,
+          unlockedAchievements: merged.unlockedAchievements,
+          muted: merged.muted,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(ref, {
+          readIntelIds: merged.readIntelIds,
+          unlockedAchievements: merged.unlockedAchievements,
+          muted: merged.muted,
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
   } catch (err) {
     if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -988,6 +1021,89 @@ export function filterAndPaginateSavedSummaries(
   };
 }
 
+export function mergeSavedChallengeDocMonotonically(
+  existingData: Record<string, unknown> | null,
+  incoming: {
+    status: 'unfinished' | 'completed';
+    solved: boolean;
+    gaveUp: boolean;
+    solutionUnlocked: boolean;
+    bestScore: number;
+    bestScorePercent: number;
+    attemptsCount: number;
+    replayCount: number;
+    hintsRevealed: number;
+    revealedHints: string[];
+    favorite?: boolean;
+    lastPlayedAt: string;
+    completedAt: string | null;
+  }
+): {
+  status: 'unfinished' | 'completed';
+  solved: boolean;
+  gaveUp: boolean;
+  solutionUnlocked: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  replayCount: number;
+  hintsRevealed: number;
+  revealedHints: string[];
+  favorite: boolean;
+  lastPlayedAt: string;
+  completedAt: string | null;
+} {
+  const prevStatus = existingData?.status === 'completed' ? 'completed' : 'unfinished';
+  const prevSolved = Boolean(existingData?.solved);
+  const prevGaveUp = Boolean(existingData?.gaveUp);
+  const prevSolutionUnlocked = Boolean(existingData?.solutionUnlocked);
+  const prevBestScore = clampInt(existingData?.bestScore, 0, 5000, 0);
+  const prevBestPercent = clampInt(existingData?.bestScorePercent, 0, 100, 0);
+  const prevAttempts = clampInt(existingData?.attemptsCount, 0, 20, 0);
+  const prevHints = clampInt(existingData?.hintsRevealed, 0, 3, 0);
+  const prevFavorite = Boolean(existingData?.favorite);
+  const prevReplay = clampInt(existingData?.replayCount, 0, 500, 0);
+  const prevRevealedHints = Array.isArray(existingData?.revealedHints)
+    ? existingData.revealedHints.filter((h): h is string => typeof h === 'string')
+    : [];
+  const prevLastPlayedAt =
+    typeof existingData?.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
+  const prevCompletedAt =
+    typeof existingData?.completedAt === 'string' && existingData.completedAt
+      ? existingData.completedAt
+      : null;
+
+  const status: 'unfinished' | 'completed' =
+    prevStatus === 'completed' || incoming.status === 'completed' ? 'completed' : 'unfinished';
+  const revealedHints = Array.from(new Set([...prevRevealedHints, ...incoming.revealedHints]))
+    .slice(0, 3)
+    .map((h) => h.slice(0, 1000));
+  const lastPlayedAt =
+    prevLastPlayedAt && prevLastPlayedAt > incoming.lastPlayedAt
+      ? prevLastPlayedAt
+      : incoming.lastPlayedAt;
+
+  return {
+    status,
+    solved: prevSolved || incoming.solved,
+    gaveUp: prevGaveUp || incoming.gaveUp,
+    solutionUnlocked:
+      status === 'completed' && (prevSolutionUnlocked || incoming.solutionUnlocked),
+    bestScore: clampInt(Math.max(prevBestScore, incoming.bestScore), 0, 5000, 0),
+    bestScorePercent: clampInt(Math.max(prevBestPercent, incoming.bestScorePercent), 0, 100, 0),
+    attemptsCount: clampInt(Math.max(prevAttempts, incoming.attemptsCount), 0, 20, 0),
+    replayCount: clampInt(Math.max(prevReplay, incoming.replayCount), 0, 500, 0),
+    hintsRevealed: clampInt(Math.max(prevHints, incoming.hintsRevealed, revealedHints.length), 0, 3, 0),
+    revealedHints,
+    favorite: typeof incoming.favorite === 'boolean' ? incoming.favorite : prevFavorite,
+    lastPlayedAt: lastPlayedAt.slice(0, 64),
+    completedAt:
+      status === 'completed'
+        ? (prevCompletedAt || incoming.completedAt || incoming.lastPlayedAt).slice(0, 64)
+        : null,
+  };
+}
+
 export async function saveChallengeToFirestore(
   user: User,
   params: {
@@ -1012,255 +1128,224 @@ export async function saveChallengeToFirestore(
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', challengeId);
 
   try {
-    const existingSnap = params.isNewCreation ? null : await getDoc(docRef);
-    const nowIso = new Date().toISOString();
-    const s = params.summary;
-    const ch = params.challenge;
-    const evalObj = params.latestEvaluation ?? null;
-    const incomingProof =
-      typeof params.completionProof === 'string' && params.completionProof.trim()
-        ? params.completionProof.trim().slice(0, 160)
-        : typeof evalObj?.completionProof === 'string' && evalObj.completionProof.trim()
-        ? evalObj.completionProof.trim().slice(0, 160)
-        : null;
-    const incomingSealed =
-      typeof ch.sealedScenario === 'string' && ch.sealedScenario.trim()
-        ? ch.sealedScenario.trim().slice(0, 65_536)
-        : null;
+    await runTransaction(db, async (tx) => {
+      const existingSnap = await tx.get(docRef);
+      const nowIso = new Date().toISOString();
+      const s = params.summary;
+      const ch = params.challenge;
+      const evalObj = params.latestEvaluation ?? null;
+      const incomingProof =
+        typeof params.completionProof === 'string' && params.completionProof.trim()
+          ? params.completionProof.trim().slice(0, 160)
+          : typeof evalObj?.completionProof === 'string' && evalObj.completionProof.trim()
+          ? evalObj.completionProof.trim().slice(0, 160)
+          : null;
+      const incomingSealed =
+        typeof ch.sealedScenario === 'string' && ch.sealedScenario.trim()
+          ? ch.sealedScenario.trim().slice(0, 65_536)
+          : null;
 
-    const status: 'unfinished' | 'completed' =
-      s?.status === 'completed' ||
-      Boolean(evalObj && (evalObj.completed || evalObj.gaveUp || evalObj.canRetry === false))
-        ? 'completed'
-        : 'unfinished';
+      const incomingStatus: 'unfinished' | 'completed' =
+        s?.status === 'completed' ||
+        Boolean(evalObj && (evalObj.completed || evalObj.gaveUp || evalObj.canRetry === false))
+          ? 'completed'
+          : 'unfinished';
 
-    const existingData =
-      existingSnap && existingSnap.exists()
+      const existingData = existingSnap.exists()
         ? (existingSnap.data() as Record<string, unknown>)
         : null;
 
-    if (existingData && existingData.status === 'completed') {
-      // Terminal State Locking: update allowed metadata fields separately from one-time seal/proof backfill
-      const prevReplay = clampInt(existingData.replayCount, 0, 500, 0);
-      const nextReplay = clampInt(s?.replayCount, 0, 500, prevReplay);
-      await updateDoc(docRef, {
-        ...(typeof s?.favorite === 'boolean' ? { favorite: s.favorite } : {}),
-        replayCount: Math.max(prevReplay, nextReplay),
-        lastPlayedAt: (s?.lastPlayedAt || nowIso).slice(0, 64),
-        updatedAt: serverTimestamp(),
-      });
-
-      const needsSealedBackfill =
-        Boolean(incomingSealed) &&
-        (typeof existingData.sealedScenario !== 'string' || !existingData.sealedScenario);
-      const needsProofBackfill =
-        Boolean(incomingProof) &&
-        (typeof existingData.completionProof !== 'string' || !existingData.completionProof);
-      if (needsSealedBackfill || needsProofBackfill) {
-        await updateDoc(docRef, {
+      if (existingData && existingData.status === 'completed') {
+        // Terminal State Locking: update allowed metadata fields & one-time seal/proof backfill atomically
+        const prevReplay = clampInt(existingData.replayCount, 0, 500, 0);
+        const nextReplay = clampInt(s?.replayCount, 0, 500, prevReplay);
+        const needsSealedBackfill =
+          Boolean(incomingSealed) &&
+          (typeof existingData.sealedScenario !== 'string' || !existingData.sealedScenario);
+        const needsProofBackfill =
+          Boolean(incomingProof) &&
+          (typeof existingData.completionProof !== 'string' || !existingData.completionProof);
+        tx.update(docRef, {
+          ...(typeof s?.favorite === 'boolean' ? { favorite: s.favorite } : {}),
+          replayCount: Math.max(prevReplay, nextReplay),
+          lastPlayedAt: (s?.lastPlayedAt || nowIso).slice(0, 64),
           ...(needsSealedBackfill ? { sealedScenario: incomingSealed } : {}),
           ...(needsProofBackfill ? { completionProof: incomingProof } : {}),
           updatedAt: serverTimestamp(),
         });
+        return;
       }
-      return;
-    }
 
-    const prevSolved = Boolean(existingData?.solved);
-    const prevGaveUp = Boolean(existingData?.gaveUp);
-    const prevBestScore = clampInt(existingData?.bestScore, 0, 5000, 0);
-    const prevBestPercent = clampInt(existingData?.bestScorePercent, 0, 100, 0);
-    const prevAttempts = clampInt(existingData?.attemptsCount, 0, 20, 0);
-    const prevHints = clampInt(existingData?.hintsRevealed, 0, 3, 0);
-    const prevFavorite = Boolean(existingData?.favorite);
-    const prevReplay = clampInt(existingData?.replayCount, 0, 500, 0);
-    const prevSealed =
-      typeof existingData?.sealedScenario === 'string' && existingData.sealedScenario
-        ? existingData.sealedScenario
-        : null;
-    const prevProof =
-      typeof existingData?.completionProof === 'string' && existingData.completionProof
-        ? existingData.completionProof
-        : null;
+      const rawSolution = params.solutionBreakdown ?? evalObj?.solutionBreakdown ?? null;
+      const incomingRevealedHints = (Array.isArray(ch.revealedHints) ? ch.revealedHints : [])
+        .filter((h): h is string => typeof h === 'string')
+        .slice(0, 3)
+        .map((h) => h.slice(0, 1000));
 
-    const solved = prevSolved || Boolean(s?.solved ?? evalObj?.correct);
-    const gaveUp = prevGaveUp || Boolean(s?.gaveUp ?? evalObj?.gaveUp);
-    const rawSolution = params.solutionBreakdown ?? evalObj?.solutionBreakdown ?? null;
-    const solutionUnlocked =
-      status === 'completed' && Boolean(s?.solutionUnlocked || rawSolution);
-    const safeSolutionBreakdown =
-      status === 'completed' && solutionUnlocked && rawSolution
-        ? stripUndefinedDeep(rawSolution)
-        : null;
-
-    const bestScore = clampInt(
-      Math.max(prevBestScore, s?.bestScore ?? 0, evalObj?.score ?? 0),
-      0,
-      5000,
-      0
-    );
-    const bestScorePercent = clampInt(
-      Math.max(prevBestPercent, s?.bestScorePercent ?? 0, evalObj?.scorePercent ?? 0),
-      0,
-      100,
-      0
-    );
-    const attemptsCount = clampInt(
-      Math.max(prevAttempts, s?.attemptsCount ?? ch.attemptsUsed ?? evalObj?.attemptsUsed ?? 0),
-      0,
-      20,
-      0
-    );
-    const hintsRevealed = clampInt(
-      Math.max(prevHints, s?.hintsRevealed ?? ch.hintsRevealed ?? 0),
-      0,
-      3,
-      0
-    );
-    const revealedHints = (Array.isArray(ch.revealedHints) ? ch.revealedHints : [])
-      .filter((h): h is string => typeof h === 'string')
-      .slice(0, 3)
-      .map((h) => h.slice(0, 1000));
-
-    const draftState =
-      params.draftState !== undefined
-        ? params.draftState
-        : ((existingData?.draftState as SavedInvestigationDraft | null | undefined) ?? null);
-    const hasDraft = Boolean(s?.hasDraft || hasDraftContent(draftState));
-
-    const lastPlayedAt = (s?.lastPlayedAt || nowIso).slice(0, 64);
-    const completedAt =
-      status === 'completed'
-        ? (
-            s?.completedAt ||
-            (typeof existingData?.completedAt === 'string' ? existingData.completedAt : null) ||
-            nowIso
-          ).slice(0, 64)
-        : null;
-
-    const lastSubmittedAnswer =
-      typeof params.lastSubmittedAnswer === 'string'
-        ? params.lastSubmittedAnswer.slice(0, 12000)
-        : typeof existingData?.lastSubmittedAnswer === 'string'
-        ? existingData.lastSubmittedAnswer.slice(0, 12000)
-        : null;
-
-    const attemptHistory = Array.isArray(params.attemptHistory)
-      ? stripUndefinedDeep(params.attemptHistory.slice(-20))
-      : Array.isArray(existingData?.attemptHistory)
-      ? stripUndefinedDeep((existingData.attemptHistory as SavedChallengeAttemptRecord[]).slice(-20))
-      : [];
-
-    const effectiveSealed = incomingSealed ?? prevSealed;
-    const effectiveProof = incomingProof ?? prevProof;
-
-    if (!existingData) {
-      const incidentId =
-        (s?.incidentId || ch.incidentId || `INC-${challengeId.slice(0, 6).toUpperCase()}`).slice(
-          0,
-          64
-        ) || 'INC-001';
-      const title =
-        (s?.title || ch.title || 'Untitled Challenge').slice(0, 200) || 'Untitled Challenge';
-      const domain =
-        (s?.domain || ch.domain || 'Security Operations').slice(0, 120) || 'Security Operations';
-      const environment =
-        (s?.environment || ch.environment || 'Enterprise Production Network').slice(0, 300) ||
-        'Enterprise Production Network';
-      const briefing =
-        (ch.briefing || 'Incident briefing available in workspace.').slice(0, 8000) ||
-        'Incident briefing.';
-      const objective =
-        (
-          ch.objective || 'Investigate the incident evidence and provide root cause and remediation.'
-        ).slice(0, 2000) || 'Investigate the incident.';
-      const evidence = stripUndefinedDeep(
-        (Array.isArray(ch.evidence) ? ch.evidence : []).slice(0, 12)
-      );
-      const topology = ch.topology ? stripUndefinedDeep(ch.topology) : null;
-      const recommendedReportSections = Array.isArray(ch.recommendedReportSections)
-        ? ch.recommendedReportSections
-            .filter((x): x is string => typeof x === 'string')
-            .slice(0, 10)
-            .map((x) => x.slice(0, 120))
-        : [];
-
-      const createPayload = fitSavedChallengePayloadWithinLimit({
-        uid: user.uid,
-        challengeId,
-        incidentId,
-        title,
-        domain,
-        difficulty: normalizeDifficulty(s?.difficulty ?? ch.difficulty),
-        severity: normalizeSeverity(s?.severity ?? ch.severity),
-        environment,
-        maxScore: clampInt(s?.maxScore ?? ch.maxScore, 250, 5000, 1000),
-        source:
-          s?.source === 'offline_practice' || ch.isOfflinePractice || ch.servedFromFallbackPool
-            ? 'offline_practice'
-            : 'live_generated',
-        status,
-        solved,
-        gaveUp,
-        solutionUnlocked,
-        bestScore,
-        bestScorePercent,
-        attemptsCount,
-        maxAttempts: clampInt(s?.maxAttempts ?? ch.maxAttempts, 1, 10, 3),
+      const merged = mergeSavedChallengeDocMonotonically(existingData, {
+        status: incomingStatus,
+        solved: Boolean(s?.solved ?? evalObj?.correct),
+        gaveUp: Boolean(s?.gaveUp ?? evalObj?.gaveUp),
+        solutionUnlocked: Boolean(s?.solutionUnlocked || rawSolution),
+        bestScore: Math.max(s?.bestScore ?? 0, evalObj?.score ?? 0),
+        bestScorePercent: Math.max(s?.bestScorePercent ?? 0, evalObj?.scorePercent ?? 0),
+        attemptsCount: s?.attemptsCount ?? ch.attemptsUsed ?? evalObj?.attemptsUsed ?? 0,
         replayCount: clampInt(s?.replayCount, 0, 500, 0),
-        hintsRevealed,
-        favorite: Boolean(s?.favorite),
-        hasDraft,
-        generatedAt: (s?.generatedAt || ch.generatedAt || nowIso).slice(0, 64),
-        lastPlayedAt,
-        completedAt,
-        briefing,
-        objective,
-        lastSubmittedAnswer,
-        evidence,
-        topology,
-        recommendedReportSections,
-        revealedHints,
-        draftState: draftState ? stripUndefinedDeep(draftState) : null,
-        latestEvaluation: evalObj ? stripUndefinedDeep(evalObj) : null,
-        solutionBreakdown: safeSolutionBreakdown,
-        attemptHistory,
-        ...(effectiveSealed ? { sealedScenario: effectiveSealed } : {}),
-        ...(effectiveProof ? { completionProof: effectiveProof } : {}),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        hintsRevealed: s?.hintsRevealed ?? ch.hintsRevealed ?? 0,
+        revealedHints: incomingRevealedHints,
+        favorite: typeof s?.favorite === 'boolean' ? s.favorite : undefined,
+        lastPlayedAt: (s?.lastPlayedAt || nowIso).slice(0, 64),
+        completedAt: s?.completedAt ?? null,
       });
 
-      await setDoc(docRef, createPayload);
-    } else {
-      const updatePayload = fitSavedChallengePayloadWithinLimit({
-        status,
-        solved,
-        gaveUp,
-        solutionUnlocked,
-        bestScore,
-        bestScorePercent,
-        attemptsCount,
-        replayCount: Math.max(prevReplay, clampInt(s?.replayCount, 0, 500, 0)),
-        hintsRevealed,
-        favorite: typeof s?.favorite === 'boolean' ? s.favorite : prevFavorite,
-        hasDraft,
-        lastPlayedAt,
-        completedAt,
-        lastSubmittedAnswer,
-        revealedHints,
-        draftState: draftState ? stripUndefinedDeep(draftState) : null,
-        latestEvaluation: evalObj
-          ? stripUndefinedDeep(evalObj)
-          : (existingData?.latestEvaluation ?? null),
-        solutionBreakdown: safeSolutionBreakdown,
-        attemptHistory,
-        ...(effectiveSealed ? { sealedScenario: effectiveSealed } : {}),
-        ...(effectiveProof ? { completionProof: effectiveProof } : {}),
-        updatedAt: serverTimestamp(),
-      });
-      await updateDoc(docRef, updatePayload);
-    }
+      const prevSealed =
+        typeof existingData?.sealedScenario === 'string' && existingData.sealedScenario
+          ? existingData.sealedScenario
+          : null;
+      const prevProof =
+        typeof existingData?.completionProof === 'string' && existingData.completionProof
+          ? existingData.completionProof
+          : null;
+
+      const safeSolutionBreakdown =
+        merged.status === 'completed' && merged.solutionUnlocked && rawSolution
+          ? stripUndefinedDeep(rawSolution)
+          : merged.status === 'completed' && existingData?.solutionBreakdown
+            ? existingData.solutionBreakdown
+            : null;
+
+      const draftState =
+        params.draftState !== undefined
+          ? params.draftState
+          : ((existingData?.draftState as SavedInvestigationDraft | null | undefined) ?? null);
+      const hasDraft = Boolean(s?.hasDraft || hasDraftContent(draftState));
+
+      const lastSubmittedAnswer =
+        typeof params.lastSubmittedAnswer === 'string'
+          ? params.lastSubmittedAnswer.slice(0, 12000)
+          : typeof existingData?.lastSubmittedAnswer === 'string'
+          ? existingData.lastSubmittedAnswer.slice(0, 12000)
+          : null;
+
+      const prevHistory = Array.isArray(existingData?.attemptHistory)
+        ? (existingData.attemptHistory as SavedChallengeAttemptRecord[])
+        : [];
+      const incomingHistory = Array.isArray(params.attemptHistory) ? params.attemptHistory : [];
+      const attemptHistory = stripUndefinedDeep(
+        (incomingHistory.length >= prevHistory.length ? incomingHistory : prevHistory).slice(-20)
+      );
+
+      const effectiveSealed = incomingSealed ?? prevSealed;
+      const effectiveProof = incomingProof ?? prevProof;
+
+      if (!existingData) {
+        const incidentId =
+          (s?.incidentId || ch.incidentId || `INC-${challengeId.slice(0, 6).toUpperCase()}`).slice(
+            0,
+            64
+          ) || 'INC-001';
+        const title =
+          (s?.title || ch.title || 'Untitled Challenge').slice(0, 200) || 'Untitled Challenge';
+        const domain =
+          (s?.domain || ch.domain || 'Security Operations').slice(0, 120) || 'Security Operations';
+        const environment =
+          (s?.environment || ch.environment || 'Enterprise Production Network').slice(0, 300) ||
+          'Enterprise Production Network';
+        const briefing =
+          (ch.briefing || 'Incident briefing available in workspace.').slice(0, 8000) ||
+          'Incident briefing.';
+        const objective =
+          (
+            ch.objective || 'Investigate the incident evidence and provide root cause and remediation.'
+          ).slice(0, 2000) || 'Investigate the incident.';
+        const evidence = stripUndefinedDeep(
+          (Array.isArray(ch.evidence) ? ch.evidence : []).slice(0, 12)
+        );
+        const topology = ch.topology ? stripUndefinedDeep(ch.topology) : null;
+        const recommendedReportSections = Array.isArray(ch.recommendedReportSections)
+          ? ch.recommendedReportSections
+              .filter((x): x is string => typeof x === 'string')
+              .slice(0, 10)
+              .map((x) => x.slice(0, 120))
+          : [];
+
+        const createPayload = fitSavedChallengePayloadWithinLimit({
+          uid: user.uid,
+          challengeId,
+          incidentId,
+          title,
+          domain,
+          difficulty: normalizeDifficulty(s?.difficulty ?? ch.difficulty),
+          severity: normalizeSeverity(s?.severity ?? ch.severity),
+          environment,
+          maxScore: clampInt(s?.maxScore ?? ch.maxScore, 250, 5000, 1000),
+          source:
+            s?.source === 'offline_practice' || ch.isOfflinePractice || ch.servedFromFallbackPool
+              ? 'offline_practice'
+              : 'live_generated',
+          status: merged.status,
+          solved: merged.solved,
+          gaveUp: merged.gaveUp,
+          solutionUnlocked: merged.solutionUnlocked,
+          bestScore: merged.bestScore,
+          bestScorePercent: merged.bestScorePercent,
+          attemptsCount: merged.attemptsCount,
+          maxAttempts: clampInt(s?.maxAttempts ?? ch.maxAttempts, 1, 10, 3),
+          replayCount: merged.replayCount,
+          hintsRevealed: merged.hintsRevealed,
+          favorite: merged.favorite,
+          hasDraft,
+          generatedAt: (s?.generatedAt || ch.generatedAt || nowIso).slice(0, 64),
+          lastPlayedAt: merged.lastPlayedAt,
+          completedAt: merged.completedAt,
+          briefing,
+          objective,
+          lastSubmittedAnswer,
+          evidence,
+          topology,
+          recommendedReportSections,
+          revealedHints: merged.revealedHints,
+          draftState: draftState ? stripUndefinedDeep(draftState) : null,
+          latestEvaluation: evalObj ? stripUndefinedDeep(evalObj) : null,
+          solutionBreakdown: safeSolutionBreakdown,
+          attemptHistory,
+          ...(effectiveSealed ? { sealedScenario: effectiveSealed } : {}),
+          ...(effectiveProof ? { completionProof: effectiveProof } : {}),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        tx.set(docRef, createPayload);
+      } else {
+        const updatePayload = fitSavedChallengePayloadWithinLimit({
+          status: merged.status,
+          solved: merged.solved,
+          gaveUp: merged.gaveUp,
+          solutionUnlocked: merged.solutionUnlocked,
+          bestScore: merged.bestScore,
+          bestScorePercent: merged.bestScorePercent,
+          attemptsCount: merged.attemptsCount,
+          replayCount: merged.replayCount,
+          hintsRevealed: merged.hintsRevealed,
+          favorite: merged.favorite,
+          hasDraft,
+          lastPlayedAt: merged.lastPlayedAt,
+          completedAt: merged.completedAt,
+          lastSubmittedAnswer,
+          revealedHints: merged.revealedHints,
+          draftState: draftState ? stripUndefinedDeep(draftState) : null,
+          latestEvaluation: evalObj
+            ? stripUndefinedDeep(evalObj)
+            : (existingData?.latestEvaluation ?? null),
+          solutionBreakdown: safeSolutionBreakdown,
+          attemptHistory,
+          ...(effectiveSealed ? { sealedScenario: effectiveSealed } : {}),
+          ...(effectiveProof ? { completionProof: effectiveProof } : {}),
+          updatedAt: serverTimestamp(),
+        });
+        tx.update(docRef, updatePayload);
+      }
+    });
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return;
     throw toFirestoreSyncError(err, OperationType.WRITE, docPath);
@@ -1555,39 +1640,39 @@ export async function deleteSavedChallengeFromFirestore(
   const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
 
   try {
-    const tombstoneSnap = await getDoc(tombstoneRef);
-    const existingIds: string[] = [];
-    if (tombstoneSnap.exists()) {
-      const raw = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
-      if (Array.isArray(raw)) {
-        for (const item of raw) {
-          if (typeof item === 'string' && VALID_SAVED_CHALLENGE_ID_REGEX.test(item)) {
-            existingIds.push(item);
+    return await runTransaction(db, async (tx) => {
+      const tombstoneSnap = await tx.get(tombstoneRef);
+      const existingIds: string[] = [];
+      if (tombstoneSnap.exists()) {
+        const raw = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+        if (Array.isArray(raw)) {
+          for (const item of raw) {
+            if (typeof item === 'string' && VALID_SAVED_CHALLENGE_ID_REGEX.test(item)) {
+              existingIds.push(item);
+            }
           }
         }
       }
-    }
-    const nextDeletedIds = Array.from(new Set([...existingIds, safeId])).slice(
-      -MAX_DELETED_TOMBSTONE_IDS
-    );
+      const nextDeletedIds = Array.from(new Set([...existingIds, safeId])).slice(
+        -MAX_DELETED_TOMBSTONE_IDS
+      );
 
-    const batch = writeBatch(db);
-    batch.delete(docRef);
-    if (!tombstoneSnap.exists()) {
-      batch.set(tombstoneRef, {
-        uid: user.uid,
-        deletedIds: nextDeletedIds,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      batch.update(tombstoneRef, {
-        deletedIds: nextDeletedIds,
-        updatedAt: serverTimestamp(),
-      });
-    }
-    await batch.commit();
-    return nextDeletedIds;
+      tx.delete(docRef);
+      if (!tombstoneSnap.exists()) {
+        tx.set(tombstoneRef, {
+          uid: user.uid,
+          deletedIds: nextDeletedIds,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(tombstoneRef, {
+          deletedIds: nextDeletedIds,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return nextDeletedIds;
+    });
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return [];
     throw toFirestoreSyncError(err, OperationType.DELETE, docPath);
