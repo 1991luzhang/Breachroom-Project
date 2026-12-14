@@ -126,7 +126,7 @@ export const ROOMS: RoomDefinition[] = [
         'Adversaries register visually deceptive lookalike domains ("rn" replacing "m") and send lures from unauthorized mail relays. Note that even a newly registered lookalike domain can pass SPF/DKIM if the attacker configures DNS records for their own domain—analysts must inspect both authentication alignment AND domain authenticity.',
       indicators: [
         'Unauthorized sending IP causing SPF=FAIL and missing DKIM signatures',
-        'Visual lookalike domain rnicrosoft-sso.com in login redirect URI',
+        'Visual homoglyph/lookalike SSO domain ("rn" mimicking "m") in login redirect URI',
         'Misaligned Return-Path and Reply-To headers across unrelated external domains',
       ],
       defenseTakeaway:
@@ -144,8 +144,8 @@ export const ROOMS: RoomDefinition[] = [
           supportsConclusion: 'Confirms a homoglyph credential-harvesting lure targeting executive SSO logins.',
         },
         {
-          artifactLabel: 'Messages 03 & 04 — Wire Transfer & Shared Document Notices',
-          finding: 'Exhibit mismatched Return-Path and Reply-To headers routed through unrelated external domains.',
+          artifactLabel: 'Messages 03 & 04 — Cloud Vendor Billing & Wallet Account Protection',
+          finding: 'Exhibit mismatched Return-Path and Reply-To headers routed through unrelated external domains and a digit-substituted lookalike domain (paypa1-verify.org).',
           supportsConclusion: 'Proves both messages are spoofed external fraud lures rather than internal corporate correspondence.',
         },
         {
@@ -364,7 +364,7 @@ export const ROOMS: RoomDefinition[] = [
       observedDate: 'Fictional Lab',
       severity: 'High',
       summary:
-        'Observed evidence: Frame #2 maps gateway 10.10.1.1 to 00:1a:2b:3c:4d:01, Frame #5 sends a gratuitous ARP reply mapping 10.10.1.1 to 02:42:ac:11:99:02, and Frame #6 transmits a cleartext HTTP POST containing override_key to destination MAC 02:42:ac:11:99:02. Inferred behavior: an on-path host poisoned the workstation ARP cache to intercept unencrypted internal traffic.',
+        'In an ARP cache poisoning attack, an on-path host broadcasts or unicasts an unsolicited ARP reply binding the default gateway IP to a rogue MAC address. Subsequent client traffic shifts its Ethernet destination MAC to the interceptor, exposing any unencrypted Layer 7 protocols such as cleartext HTTP POST requests.',
       indicators: [
         'Conflicting MAC address claiming the default gateway IP (10.10.1.1)',
         'Workstation Ethernet destination MAC switching to the new MAC on subsequent frames',
@@ -469,13 +469,13 @@ export const ROOMS: RoomDefinition[] = [
         },
         {
           artifactLabel: 'Stage 1 Authentication Bypass Reproduction',
-          finding: 'Payloads such as \' OR \'1\'=\'1, \' OR 1=1 --, or admin\' -- alter query logic to evaluate true or comment out password verification.',
+          finding: 'Payloads such as \' OR \'1\'=\'1, \' OR 1=1 --, or admin\' -- alter the WHERE clause to evaluate true or comment out the status=\'active\' predicate.',
           supportsConclusion: 'Demonstrates deterministic authentication bypass caused by raw SQL string interpolation.',
         },
       ],
       stepByStepSolution: [
-        'Inspect how the staging login query constructs its WHERE clause around single-quoted username and password literals.',
-        'Validate exploitability by supplying syntax-altering input (tautology, comment truncation, or UNION payload) that breaks out of the string literal and bypasses password verification.',
+        'Inspect how the staging login query constructs its WHERE clause around the single-quoted username literal and status=\'active\' check.',
+        'Validate exploitability by supplying syntax-altering input (tautology, comment truncation, or UNION payload) that breaks out of the string literal and forces an unauthorized row match.',
         'Compare candidate fixes to distinguish parser-level parameterization (positional ? or named :username bindings) from incomplete blocklist filtering.',
       ],
       containment: [
@@ -510,9 +510,9 @@ export const ROOMS: RoomDefinition[] = [
     objective:
       'Assign the right action to Captures A, B, and C, and submit at least the first 8 hex characters (or full 64-hex digest) of the verified SHA-256 certificate fingerprint.',
     hints: [
-      'Capture A resolves to the expected internal RFC 1918 IP, but presents an expired self-signed certificate with a mismatched SAN (*.evil-proxy.net) -> Reject Rogue Certificate.',
-      'Capture B shows corroborating DNS poisoning: vault.corp.internal is an internal-only split-horizon zone (10.20.4.15), yet an unauthorized forwarder injected external documentation IP 198.51.100.44 with an invalid public-CA cert -> Quarantine Poisoned DNS.',
-      'Capture C validates end-to-end against the Corporate Internal Root CA, matching SAN, and validity window; copy at least the first 8 hex chars (7c4a8d09) from its 64-character SHA-256 fingerprint.',
+      'Capture A resolves to the expected internal RFC 1918 IP, but presents an expired self-signed certificate with a mismatched SAN (*.evil-proxy.example) -> Reject Rogue Certificate.',
+      'Capture B shows corroborating DNS poisoning: vault.corp.internal is an internal-only split-horizon zone (10.20.4.15), yet an unauthorized forwarder (198.51.100.53) injected external documentation IP 198.51.100.44 with TTL 30s and an untrusted external CA cert -> Quarantine Poisoned DNS.',
+      'Capture C validates end-to-end against Acme Corp Internal Root CA v3, matching SAN, and validity window; copy at least the first 8 hex chars (7c4a8d09) from its 64-character SHA-256 fingerprint.',
     ],
     threatIntel: {
       id: 'intel-06',
@@ -535,29 +535,29 @@ export const ROOMS: RoomDefinition[] = [
     },
     solutionAnalysis: {
       incidentSummary:
-        'Correlation of three gateway telemetry captures for internal-only endpoint vault.corp.internal uncovered both a rogue self-signed certificate on the expected internal IP (Capture A) and a poisoned split-horizon DNS response redirecting traffic externally (Capture B), while Capture C validated cleanly against Corporate Internal Root CA.',
+        'Correlation of three gateway telemetry captures for internal-only endpoint vault.corp.internal uncovered both a rogue self-signed certificate on the expected internal IP (Capture A) and a poisoned split-horizon DNS response redirecting traffic externally (Capture B), while Capture C validated cleanly against Acme Corp Internal Root CA v3.',
       rootCause:
-        'An unauthorized recursive DNS forwarder overwrote an internal-only split-horizon zone with an external IP (198.51.100.44), while a separate rogue endpoint served an expired self-signed certificate with a mismatched SAN (*.evil-proxy.net) without strict client TLS trust enforcement.',
+        'An unauthorized recursive DNS forwarder (198.51.100.53) overwrote an internal-only split-horizon zone with an external IP (198.51.100.44, TTL 30s), while a separate rogue endpoint served an expired self-signed certificate with a mismatched SAN (*.evil-proxy.example) without strict client TLS trust enforcement.',
       supportingEvidence: [
         {
           artifactLabel: 'Gateway Telemetry — Capture A',
-          finding: 'Resolves to expected RFC 1918 space but presents an expired self-signed certificate with mismatched SAN (*.evil-proxy.net).',
+          finding: 'Resolves to expected RFC 1918 space (10.20.4.15) but presents an expired self-signed certificate with mismatched SAN (*.evil-proxy.example).',
           supportsConclusion: 'Confirms TLS impersonation on the internal IP despite a plausible DNS answer, requiring certificate rejection.',
         },
         {
           artifactLabel: 'Gateway Telemetry — Capture B',
-          finding: 'Returns external documentation IP 198.51.100.44 from an unauthorized forwarder for internal-only zone vault.corp.internal paired with an invalid public-CA cert.',
+          finding: 'Returns external documentation IP 198.51.100.44 from unauthorized forwarder 198.51.100.53 (TTL 30s vs policy 3600s) for internal-only zone vault.corp.internal, paired with an untrusted external CA cert.',
           supportsConclusion: 'Proves split-horizon DNS cache poisoning redirecting internal requests off-network.',
         },
         {
           artifactLabel: 'Gateway Telemetry — Capture C',
-          finding: 'Resolves to internal IP 10.20.4.15 and chains cleanly to Corporate Internal Root CA with matching SAN, valid dates, and SHA-256 fingerprint prefix 7c4a8d09.',
+          finding: 'Resolves to internal IP 10.20.4.15 and chains cleanly to Acme Corp Internal Root CA v3 with matching SAN, valid dates, and SHA-256 fingerprint prefix 7c4a8d09.',
           supportsConclusion: 'Identifies the sole legitimate endpoint and authoritative certificate fingerprint.',
         },
       ],
       stepByStepSolution: [
         'Check each capture’s resolved IP and forwarder against the split-horizon policy for internal-only zone vault.corp.internal (10.20.4.15).',
-        'Inspect each TLS certificate’s issuer trust chain, Subject Alternative Name (SAN), and validity dates to separate Capture A (rogue expired self-signed cert) from Capture B (poisoned external DNS) and Capture C (valid Corporate Internal Root CA chain).',
+        'Inspect each TLS certificate’s issuer trust chain, Subject Alternative Name (SAN), and validity dates to separate Capture A (rogue expired self-signed cert) from Capture B (poisoned external DNS) and Capture C (valid Acme Corp Internal Root CA v3 chain).',
         'Extract the verified SHA-256 certificate fingerprint (prefix 7c4a8d09 or full 64-hex digest) from Capture C.',
       ],
       containment: [
@@ -697,9 +697,9 @@ export const ROOMS: RoomDefinition[] = [
       summary:
         'Incident responders must inspect raw process trees and peer connections rather than relying on simplistic alert labels. Isolating a Domain Controller carries severe business impact (disrupting Kerberos/LDAP authentication) and must be balanced with secondary-DC failover, forensic memory capture, and verified immutable backup restoration.',
       indicators: [
-        'mshta.exe / encoded PowerShell spawning from email attachment on Workstation-04',
-        'PsExec and remote WMI execution pivoting from JumpHost-02 to FileShare-01 and DC-Primary',
-        'vssadmin.exe delete shadows /all /quiet and ntdsutil IFM extraction attempts',
+        'LOLBin script execution (e.g., mshta / encoded PowerShell) spawning from an email client on an initial user endpoint',
+        'Administrative lateral movement via PsExec and remote WMI pivoting from a bastion host into file storage and directory infrastructure',
+        'Volume Shadow Copy deletion commands and directory database IFM extraction attempts',
       ],
       defenseTakeaway:
         'Correlate process lineage and network peers before isolating hosts, preserve volatile memory/evidence prior to remediation, plan safe DC containment/krbtgt rotation, and validate immutable backups before restoring services.',
@@ -872,9 +872,9 @@ export const ROOMS: RoomDefinition[] = [
       summary:
         'When a malicious package runs inside CI/CD and production containers, simply sinkholing a single C2 domain leaves backdoored code running and stolen pipeline/runtime secrets exposed. True containment requires artifact quarantine, full secret rotation, affected deployment identification, and clean rebuilds from verified provenance.',
       indicators: [
-        '64-hex SHA-256 mismatch between signed SBOM lockfile and published tarball',
-        'Missing SLSA attestation and unauthorized external CI runner publishing auth-helper-2.4.1.tgz with a new postinstall hook',
-        'Base64-encoded TXT DNS beacons originating from auth-api-prod and billing-worker-prod',
+        '64-hex SHA-256 mismatch between signed SBOM lockfile and published build tarball',
+        'Missing SLSA attestation and unauthorized external CI runner publishing a tampered dependency with a new postinstall hook',
+        'Base64-encoded TXT DNS beacons originating from production application workloads',
       ],
       defenseTakeaway:
         'Verify cryptographic lockfiles and SLSA/Sigstore provenance in CI, disable untrusted lifecycle scripts, quarantine tampered packages, rotate all exposed CI/CD and runtime credentials, rebuild affected workloads from trusted source, and sinkhole C2 egress.',

@@ -243,6 +243,7 @@ export interface AcademyChallengeSummary {
   estimatedMinutes: number;
   tags: string[];
   learningObjectives: string[];
+  contentVersion?: string;
 }
 
 export interface AcademyChallengePublic {
@@ -271,6 +272,7 @@ export interface AcademyChallengePublic {
    */
   references?: Array<{ title: string; identifier: string }>;
   mitreTechniques?: string[];
+  contentVersion?: string;
 }
 
 export interface AcademyCatalogResponse {

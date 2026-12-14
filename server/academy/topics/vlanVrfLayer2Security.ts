@@ -54,7 +54,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
     ],
     topology: null,
     hints: [
-      'Notice `Operational Mode: trunk` on user access port Gi1/0/8 in ev-2 despite `switchport access vlan 10`.',
+      'Compare `Administrative Mode` vs `Operational Mode` across user access ports in ev-2 to identify which port negotiated a trunk.',
       'Because `switchport mode dynamic desirable` keeps DTP negotiation active, sending a DTP Desired/Auto frame caused the port to form an 802.1Q trunk passing ALL VLANs including VLAN 20.',
       'Force `switchport mode access` and `switchport nonegotiate` on all end-user ports.',
     ],
@@ -96,7 +96,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         options: [
           { id: 'disable_dtp', label: 'Add `switchport nonegotiate` on access and legitimate trunk ports' },
           { id: 'restrict_trunk_vlans', label: 'Explicitly prune `switchport trunk allowed vlan` on actual uplink trunks instead of leaving 1-4094' },
-          { id: 'set_dynamic_auto', label: 'Change the affected interface to `switchport mode dynamic auto` instead' },
+          { id: 'set_dynamic_auto', label: 'Change the affected access port to `switchport mode dynamic auto` instead' },
         ],
       },
     ],
@@ -169,6 +169,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'CIS Cisco IOS Switch Benchmark — Disable DTP & Access Mode Enforcement', identifier: 'CIS-IOS-DTP' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         compromised_port: 'GigabitEthernet1/0/8',
@@ -195,7 +196,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       'Remediate by moving trunk native VLAN to a dedicated unused VLAN and enabling native VLAN tagging',
     ],
     briefing:
-      'Finance an investigated host (VLAN 20) received one-way crafted UDP control payloads matching no internal VLAN 20 hosts. Edge switch ports on sw-acc-01 enforce `switchport mode access` and `nonegotiate`, yet packets crossed from VLAN 1 into VLAN 20.',
+      'A finance server in VLAN 20 received one-way crafted UDP control payloads matching no internal VLAN 20 hosts. Edge switch ports on sw-acc-01 enforce `switchport mode access` and `nonegotiate`, yet packets crossed from VLAN 1 into VLAN 20.',
     objective:
       'Inspect the access-to-distribution trunk configuration and packet capture to explain why double-tagged frames crossed the trunk and specify the remediation.',
     evidence: [
@@ -269,7 +270,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         options: [
           {
             id: 'native_matches_access_vlan',
-            label: 'sw-acc-01 stripped the outer the identified resource/setting tag on Te1/1/1 because Native the identified resource/setting matched the attacker’s access VLAN',
+            label: 'sw-acc-01 stripped the outer 802.1Q tag on Te1/1/1 because the trunk Native VLAN matched the attacker’s access VLAN',
           },
           {
             id: 'dtp_trunk_opened',
@@ -281,7 +282,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
           },
           {
             id: 'vrf_leak',
-            label: 'A VRF route-target imported VLAN 20 into the identified resource/setting',
+            label: 'A VRF route-target imported VLAN 20 into the default native VLAN',
           },
         ],
       },
@@ -294,9 +295,9 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         required: true,
         options: [
           { id: 'dedicated_unused_native', label: 'Move trunk native VLAN to a dedicated unused VLAN (e.g., 999) not assigned to any access port' },
-          { id: 'move_users_off_vlan1', label: 'Migrate workstation access ports off default the identified resource/setting into dedicated access VLANs (e.g., 10)' },
+          { id: 'move_users_off_vlan1', label: 'Migrate workstation access ports off the default native VLAN into dedicated access VLANs (e.g., 10)' },
           { id: 'tag_native_global', label: 'Enable `vlan dot1q tag native` globally across trunks' },
-          { id: 'keep_users_on_vlan1', label: 'Keep users on the identified resource/setting and remove `switchport nonegotiate`' },
+          { id: 'keep_users_on_vlan1', label: 'Keep users on the default native VLAN and remove `switchport nonegotiate`' },
         ],
       },
     ],
@@ -373,6 +374,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'CIS Cisco IOS Benchmark — Unused Native VLAN & Tagging', identifier: 'CIS-IOS-NATIVE-VLAN' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         abused_native_vlan: 'VLAN 1',
@@ -399,7 +401,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       'Configure DHCP snooping globally and per-VLAN to drop rogue DHCPOFFER frames',
     ],
     briefing:
-      'Workstations in Sales VLAN 30 (10.30.10.0/24) suddenly report slow web browsing and TLS certificate warnings. Helpdesk noticed client workstations are receiving default gateway the flagged host instead of the authorized gateway `10.30.10.1`.',
+      'Workstations in Sales VLAN 30 (10.30.10.0/24) suddenly report slow web browsing and TLS certificate warnings. Helpdesk noticed client workstations are receiving an unauthorized default gateway instead of the authorized gateway `10.30.10.1`.',
     objective:
       'Analyze the switch configuration, client lease details, and DHCP packet capture to pinpoint the rogue DHCP server IP/port and apply safe DHCP Snooping controls.',
     evidence: [
@@ -449,7 +451,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
     ],
     topology: null,
     hints: [
-      'In ev-3, Frame 23 shows DHCPOFFER coming from access port `Gi2/0/14` with server IP `10.30.10.250`, winning the DHCP race before legitimate uplink `Gi2/0/1`.',
+      'Compare the two DHCPOFFER frames in ev-3 to distinguish the rogue server answering from an access port from the legitimate server arriving over the distribution uplink.',
       'Enabling `ip dhcp snooping` + `ip dhcp snooping vlan 30` marks every port untrusted by default, blocking DHCPOFFER/DHCPACK from access ports.',
       'Critical step: you MUST also add `ip dhcp snooping trust` on uplink `Gi2/0/1`, otherwise legitimate DHCP responses from 10.10.4.10 get dropped too!',
     ],
@@ -490,9 +492,9 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         required: true,
         options: [
           { id: 'enable_global_and_vlan', label: 'Enable `ip dhcp snooping` and `ip dhcp snooping vlan 30` globally' },
-          { id: 'trust_uplink_only', label: 'Configure `ip dhcp snooping trust` ONLY on uplink the affected interface (leaving access ports untrusted)' },
-          { id: 'rate_limit_access', label: 'Apply `ip dhcp snooping limit rate` on untrusted access ports and disconnect the affected interface device' },
-          { id: 'trust_all_ports', label: 'Configure `ip dhcp snooping trust` on the affected interface as well' },
+          { id: 'trust_uplink_only', label: 'Configure `ip dhcp snooping trust` ONLY on the legitimate distribution uplink (leaving access ports untrusted)' },
+          { id: 'rate_limit_access', label: 'Apply `ip dhcp snooping limit rate` on untrusted access ports and disconnect the rogue server port' },
+          { id: 'trust_all_ports', label: 'Configure `ip dhcp snooping trust` on the rogue access port as well' },
         ],
       },
     ],
@@ -570,6 +572,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'CIS Cisco IOS Benchmark — DHCP Snooping Configuration', identifier: 'CIS-IOS-DHCPSNOOP' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         rogue_dhcp_ip: '10.30.10.250',
@@ -672,7 +675,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       ],
     },
     hints: [
-      'Cross-reference the MAC `00-50-56-88-99-ff` claiming `10.40.2.1` in ev-3 against the DHCP snooping table in ev-2: it belongs to `10.40.2.88` on `Gi1/0/18`.',
+      'Cross-reference the MAC address claiming default gateway `10.40.2.1` in ev-3 against the DHCP snooping binding table in ev-2 to trace the spoofing workstation and port.',
       'Enabling `ip arp inspection vlan 40` validates ARP packets against the DHCP Snooping binding table and drops any spoofed `10.40.2.1` claim from untrusted ports.',
       'Careful with static printer `10.40.2.250` on `Gi1/0/9`: since it has NO DHCP snooping entry, enabling DAI without a static `arp access-list` (or `ip arp inspection filter`) would break printing!',
     ],
@@ -715,7 +718,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
           { id: 'trust_uplink_dai', label: 'Configure `ip arp inspection trust` on uplink TenGigabitEthernet1/0/1' },
           { id: 'static_arp_acl_printer', label: 'Create a static `arp access-list` for printer 10.40.2.250 (`001b.78aa.2210`) and bind via `ip arp inspection filter ... vlan 40`' },
           { id: 'enable_dai_validation', label: 'Enable `ip arp inspection validate src-mac dst-mac ip` and rate-limit untrusted ports' },
-          { id: 'trust_all_access_dai', label: 'Configure `ip arp inspection trust` on the affected interface too' },
+          { id: 'trust_all_access_dai', label: 'Configure `ip arp inspection trust` on the spoofing access port too' },
         ],
       },
     ],
@@ -792,6 +795,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'CIS Cisco IOS Benchmark — Dynamic ARP Inspection', identifier: 'CIS-IOS-DAI' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         spoofing_host_ip: '10.40.2.88',
@@ -888,7 +892,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       ],
     },
     hints: [
-      'Inspect `show spanning-tree vlan 15` in ev-2: the Root Port points to `Gi1/0/19` with Root Priority `0` (`0 + 15`) instead of core switch `sw-core-01` (4111).',
+      'Inspect `show spanning-tree vlan 15` in ev-2 to see which access port became the Root Port advertising Root Priority `0` instead of core switch `sw-core-01`.',
       'Look at `Gi1/0/19` in ev-1: `spanning-tree portfast` skips listening/learning states for fast boot, yet `bpduguard` is missing.',
       'Enable `spanning-tree portfast bpduguard default` globally (or `spanning-tree bpduguard enable` on access ports) AND put `spanning-tree guard root` on distribution/core downlinks toward access switches.',
     ],
@@ -1009,6 +1013,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'CIS Cisco IOS Benchmark — BPDU Guard & Root Guard', identifier: 'CIS-IOS-STP' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         hijack_port: 'GigabitEthernet1/0/19',
@@ -1110,7 +1115,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       ],
     },
     hints: [
-      'Look at ev-2: 8,148 out of 8,192 CAM entries came from a single port (`Gi1/0/11`).',
+      'Inspect the MAC address-table summary in ev-2 to find which single access port exhausted over 99% of the switch CAM table.',
       'When a switch MAC table hits 0 free entries, valid hosts aged out cannot be re-learned—turning the switch into a hub for unknown-unicast traffic.',
       'Enable `switchport port-security`, `switchport port-security maximum 2`, and `switchport port-security violation restrict` (or `shutdown`).',
     ],
@@ -1150,9 +1155,9 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 30,
         required: true,
         options: [
-          { id: 'enable_portsec', label: 'Enable the hardened configuration directive on all access ports' },
-          { id: 'cap_max_macs', label: 'Set `the hardened configuration directive maximum 2` (or 1 if no IP phone)' },
-          { id: 'set_violation_action', label: 'Set `the hardened configuration directive violation restrict` or `shutdown` + `aging time`' },
+          { id: 'enable_portsec', label: 'Enable Port Security on all access ports' },
+          { id: 'cap_max_macs', label: 'Cap the maximum learned MAC addresses per access port to 2 (or 1 if no IP phone)' },
+          { id: 'set_violation_action', label: 'Set a Port Security violation action (`restrict` or `shutdown`) with MAC aging time' },
           { id: 'enable_protect_high_max', label: 'Set maximum to 10000 MACs per port' },
         ],
       },
@@ -1229,6 +1234,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'CIS Cisco IOS Benchmark — Port Security Configuration', identifier: 'CIS-IOS-PORTSEC' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         flooding_port: 'GigabitEthernet1/0/11',
@@ -1393,7 +1399,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 35,
         required: true,
         options: [
-          { id: 'remove_200_from_guest', label: 'Remove `route-target import the identified resource/setting` from `VRF_GUEST`' },
+          { id: 'remove_200_from_guest', label: 'Remove the unauthorized Finance route-target import from `VRF_GUEST`' },
           { id: 'remove_900_from_payments', label: 'Remove `route-target import 65000:900` from `VRF_PAYMENTS`' },
           { id: 'preserve_shared_50', label: 'Keep `route-target import 65000:50` on both VRFs and verify export-map filtering on VRF_SHARED_SVC' },
           { id: 'remove_50_all', label: 'Remove `route-target import 65000:50` so DNS/NTP fails too' },
@@ -1474,6 +1480,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'RFC 4364 — BGP/MPLS IP Virtual Private Networks Route-Target Filtering', identifier: 'RFC-4364' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         leaked_payment_prefix: '10.72.4.0/24',
@@ -1845,7 +1852,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       ],
     },
     hints: [
-      'Check `show ip interface brief` (ev-2): `Vlan660` belongs to `<default>` (global RIB) instead of `VRF_DEV`!',
+      'Check `show ip interface brief` (ev-2) to see which Dev SVI remained in `<default>` (global RIB) instead of `VRF_DEV`.',
       'Moreover, ev-1 contains TWO cross-table static routes (`ip route vrf VRF_PCI ... global` and `ip route 10.88.10.0 ... Vlan880`) completing bidirectional reachability.',
       'Note the IOS-XE gotcha in ev-6: binding `vrf forwarding VRF_DEV` removes the interface IP automatically, so you must re-apply `ip address` right afterward during maintenance.',
     ],
@@ -1894,10 +1901,10 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 20,
         required: true,
         options: [
-          { id: 'bind_vrf_reapply_ip', label: 'Apply the hardened configuration directive on the affected interface and immediately re-configure `ip address 10.66.20.1 255.255.255.0`' },
+          { id: 'bind_vrf_reapply_ip', label: 'Bind the unmapped Dev SVI to `VRF_DEV` and immediately re-configure `ip address 10.66.20.1 255.255.255.0`' },
           { id: 'remove_cross_routes', label: 'Delete both cross-VRF static routes (`no ip route vrf VRF_PCI 10.66.20.0...` and `no ip route 10.88.10.0...`)' },
-          { id: 'verify_global_clean', label: 'Confirm `show ip route` (global RIB) contains neither 10.66.20.0/24 nor the affected IP/subnet' },
-          { id: 'bind_vrf_no_ip_restore', label: 'Run the hardened configuration directive only and skip re-entering the IP address' },
+          { id: 'verify_global_clean', label: 'Confirm `show ip route` (global RIB) contains neither 10.66.20.0/24 nor the leaked PCI subnet' },
+          { id: 'bind_vrf_no_ip_restore', label: 'Bind the SVI to `VRF_DEV` only and skip re-entering the IP address' },
         ],
       },
     ],
@@ -1923,7 +1930,8 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       {
         fieldId: 'vrf_bind_cmd',
         canonicalAnswer: 'vrf forwarding VRF_DEV',
-        acceptedPatterns: ['vrf\\s+forwarding\\s+VRF_DEV'],
+        acceptedAlternatives: ['ip vrf forwarding VRF_DEV'],
+        acceptedPatterns: ['(?:ip\\s+)?vrf\\s+forwarding\\s+VRF_DEV'],
         missedGuidance: 'Re-examine the evidence artifacts to determine the exact vendor configuration directive required to safely remediate this condition.',
       },
       {
@@ -1981,6 +1989,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'Cisco IOS-XE VRF-Lite & Global Route Leaking Caveats', identifier: 'CISCO-VRF-LITE' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         unmapped_svi: 'Vl660',
@@ -2049,7 +2058,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         timezone: 'UTC',
         content: [
           '2026-12-12T02:14:09Z ARP_MON: Endpoint on Gi1/0/22 (IP 10.71.0.88 MAC 0200.dead.7100) sent gratuitous ARP claiming VRF_PARTNER gateway 10.71.0.1',
-          '2026-12-12T02:15:30Z HSRP_NOTE: Scheduled VRRP/HSRP preemption test on unrelated VLAN 99 completed cleanly (benign)',
+          '2026-12-12T02:15:30Z HSRP_NOTE: Scheduled VRRP/HSRP preemption test on VLAN 99 completed cleanly',
         ].join('\n'),
       },
       {
@@ -2132,7 +2141,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
       ],
     },
     hints: [
-      'Layer 2 Entry: `Gi1/0/22` had `switchport mode dynamic auto` (ev-1), allowing DTP trunking onto VLAN 710 (ev-2).',
+      'Layer 2 Entry: Check which access port in ev-1 still used `switchport mode dynamic auto`, allowing DTP trunking onto VLAN 710 (ev-2).',
       'Layer 2 Control-Plane Hijack: Missing `bpduguard` allowed Priority-0 STP Root takeover on VLAN 710 (ev-2, ev-8), and missing DAI allowed ARP spoofing of `10.71.0.1` (ev-3).',
       'Layer 3 Pivot: `VRF_PARTNER` imported `65100:10` (`VRF_CORP`) and `VRF_CORP` imported `65100:710` (ev-4, ev-5), giving `10.71.0.88` direct routed access to `10.95.2.30:445` (ev-6).',
     ],
@@ -2181,7 +2190,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         weight: 35,
         required: true,
         options: [
-          { id: 'lock_access_no_dtp', label: 'Shut/isolate the affected interface and enforce `switchport mode access` + `switchport nonegotiate` on all access ports' },
+          { id: 'lock_access_no_dtp', label: 'Shut/isolate the compromised access port and enforce `switchport mode access` + `switchport nonegotiate` on all access ports' },
           { id: 'enable_bpduguard_dai', label: 'Enable `spanning-tree portfast bpduguard default` and `ip arp inspection vlan 700,710` (with trusted uplinks)' },
           { id: 'remove_vrf_leaks', label: 'Remove `route-target import 65100:10` from VRF_PARTNER and `route-target import 65100:710` from VRF_CORP' },
           { id: 'audit_execshare', label: 'Contain compromised credentials/files on fs-corp-01 ExecShare' },
@@ -2276,6 +2285,7 @@ export const VLAN_VRF_LAYER2_CHALLENGES: readonly AcademyServerChallengeDefiniti
         { title: 'CIS Cisco IOS Benchmark — Complete Layer 2 & VRF Hardening', identifier: 'CIS-IOS-L2-VRF' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         compromised_access_port: 'GigabitEthernet1/0/22',

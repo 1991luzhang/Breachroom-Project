@@ -41,6 +41,7 @@ export function toAcademyChallengeSummary(
     estimatedMinutes: ch.estimatedMinutes,
     tags: [...ch.tags],
     learningObjectives: [...ch.learningObjectives],
+    contentVersion: ch.contentVersion ?? '1.0',
   };
 }
 
@@ -81,6 +82,7 @@ export function toAcademyChallengePublic(
       ...(f.options ? { options: f.options.map((o) => ({ ...o })) } : {}),
     })),
     hintsTotal: ch.hints.length,
+    contentVersion: ch.contentVersion ?? '1.0',
   };
 }
 

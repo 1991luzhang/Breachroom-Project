@@ -70,6 +70,10 @@ export interface AcademyServerChallengeDefinition {
   gradingRules: AcademyFieldGradingRule[];
   solution: AcademySolutionBreakdown;
   /**
+   * Semantic content revision version (e.g. '1.0' baseline, '2.0' post-audit revision).
+   */
+  contentVersion?: string;
+  /**
    * Alternative complete submission maps validated by the QA harness to confirm
    * equivalent valid solutions pass deterministically.
    */

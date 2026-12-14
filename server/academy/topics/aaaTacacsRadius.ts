@@ -18,7 +18,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       'Replace unsafe fallback methods with encrypted local credentials while keeping console recovery safe',
     ],
     briefing:
-      'During a scheduled maintenance reboot of TACACS+ an investigated host, monitoring logged an unauthenticated SSH session gaining exec access to distribution switch sw-dist-01 (10.10.2.15) without entering any valid username or password.',
+      'During a scheduled maintenance reboot of the primary TACACS+ server, monitoring logged an unauthenticated SSH session gaining exec access to distribution switch sw-dist-01 (10.10.2.15) without entering any valid username or password.',
     objective:
       'Examine the switch AAA configuration and syslog events to pinpoint the misconfigured method list, the unreachable AAA server IP, and the safe IOS-XE replacement command.',
     evidence: [
@@ -60,7 +60,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     ],
     topology: null,
     hints: [
-      'Look at the second token in `aaa authentication login VTY_LOGIN group tacacs+ none`.',
+      'Inspect the AAA login method list bound to `line vty 0 15` in ev-1 and examine its fallback method after `group tacacs+`.',
       'When server 10.10.5.50 timed out during maintenance, IOS-XE moved to the next method in VTY_LOGIN ("none"), allowing login with zero verification.',
       'Replace `none` with `local` (matching the existing `netadmin` secret) so fallback always requires valid local authentication.',
     ],
@@ -180,6 +180,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'Cisco IOS-XE AAA Security Configuration — Method Lists', identifier: 'CISCO-AAA-METHODS' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         vulnerable_method_list: 'VTY_LOGIN',
@@ -201,12 +202,12 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     estimatedMinutes: 10,
     tags: ['radius', 'shared-secret', 'pap', 'radsec'],
     learningObjectives: [
-      'Identify weak RADIUS shared secrets and insecure PAP transport over the affected value',
+      'Identify weak RADIUS shared secrets and insecure PAP transport over legacy UDP RADIUS',
       'Spot RADIUS client/server misconfigurations allowing offline password recovery',
       'Recommend RadSec and strong secret hygiene',
     ],
     briefing:
-      'During a wireless network packet inspection on the management segment, analysts discovered RADIUS authentication frames toward NPS an investigated host carrying weakly obfuscated user credentials and an easily guessed shared secret.',
+      'During a wireless network packet inspection on the management segment, analysts discovered RADIUS authentication frames toward the NPS authentication server carrying weakly obfuscated user credentials and an easily guessed shared secret.',
     objective:
       'Review the WLC RADIUS profile and packet capture decode to identify the RADIUS port, weak secret flaw, and the encrypted transport replacement.',
     evidence: [
@@ -280,9 +281,9 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         required: true,
         options: [
           { id: 'rotate_secret', label: 'Replace "radius123" with a high-entropy 32+ char secret stored as encrypted type 6/8' },
-          { id: 'enable_radsec', label: 'Enable the affected service port (TLS) on the affected service port and migrate away from PAP / legacy UDP 1812' },
+          { id: 'enable_radsec', label: 'Enable encrypted RadSec (RADIUS over TLS) and migrate away from cleartext PAP over legacy UDP' },
           { id: 'reset_user_pw', label: 'Force password reset for exposed user m.patel' },
-          { id: 'keep_pap_udp', label: 'Keep the affected service port PAP and shorten key length to 6 chars' },
+          { id: 'keep_pap_udp', label: 'Keep legacy UDP PAP authentication and shorten key length to 6 chars' },
         ],
       },
     ],
@@ -361,6 +362,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'RFC 6614 — Transport Layer Security (TLS) Encryption for RADIUS (RadSec)', identifier: 'RFC-6614' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         radius_server_ip: '10.10.5.60',
@@ -387,9 +389,9 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       'Require TACACS+ exec authorization (`aaa authorization exec default group tacacs+ local`)',
     ],
     briefing:
-      'Read-only NOC intern account `intern_ro` is restricted on the TACACS+ server to privilege level 1. However, switch audit alerts show `intern_ro` entered `configure terminal` on core switch sw-acc-04.',
+      'A read-only NOC intern account is restricted on the TACACS+ server to privilege level 1. However, switch audit alerts show that account entered `configure terminal` on core switch sw-acc-04.',
     objective:
-      'Review the switch AAA config, TACACS+ server attribute policy, and CLI audit logs to identify how `intern_ro` escalated from privilege level 1 to 15.',
+      'Review the switch AAA config, TACACS+ server attribute policy, and CLI audit logs to identify the escalating account and how it elevated from privilege level 1 to 15.',
     evidence: [
       {
         id: 'ev-1',
@@ -439,7 +441,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     ],
     topology: null,
     hints: [
-      'Notice two issues in ev-1: `aaa authorization exec default none` skips pushing `priv-lvl`, AND `aaa authentication enable default enable` relies on a shared local `enable secret`.',
+      'Compare the exec authorization and enable authentication lines in ev-1 against the TACACS+ policy in ev-2 to see which check was bypassed.',
       'If an operator shares or guesses the static enable secret, anyone logged in at Level 1 can jump to Level 15 locally without consulting TACACS+.',
       'Configure `aaa authorization exec default group tacacs+ local` and `aaa authentication enable default group tacacs+ enable` (plus per-user command authorization).',
     ],
@@ -576,6 +578,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'NIST SP 800-53 AC-3 / AC-6 — Least Privilege & Central Authorization', identifier: 'NIST-AC-6' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         escalating_user: 'intern_ro',
@@ -599,7 +602,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     learningObjectives: [
       'Diagnose why changing or omitting `ip tacacs source-interface` breaks NAD matching on TACACS+ servers',
       'Correlate ISE rejection logs with router fallback to local break-glass accounts',
-      'Restore consistent the affected value source addressing without losing emergency management access',
+      'Restore consistent loopback source addressing without losing emergency management access',
     ],
     briefing:
       'SOC received a high-severity alert that the emergency local break-glass account `breakglass_adm` was used on router rtr-wan-03. ISE team reports zero TACACS+ logins for that engineer—only repeated "Unknown Network Access Device (NAD)" drops.',
@@ -800,6 +803,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'Cisco IOS-XE ip tacacs source-interface Command Reference', identifier: 'CISCO-TACACS-SRC' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         expected_nad_ip: '10.255.0.14',
@@ -823,7 +827,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     learningObjectives: [
       'Audit RADIUS Change-of-Authorization (`aaa server radius dynamic-author`) client trust settings',
       'Detect spoofed Disconnect-Request / CoA-Request frames arriving from non-NAC subnets',
-      'Lock down dynamic-author to explicit NAC PSN IPs and firewall the affected value',
+      'Lock down dynamic-author to explicit NAC PSN IPs and firewall the RADIUS CoA port',
     ],
     briefing:
       'Corporate endpoints on floor 3 repeatedly got bounced or silently reassigned into an unrestricted guest/permit VLAN. Network Access Control (NAC) appliance ise-psn-01 (10.10.5.70) logs show it never issued any Change of Authorization (CoA) commands.',
@@ -1012,6 +1016,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'RFC 5176 — Dynamic Authorization Extensions to RADIUS', identifier: 'RFC-5176' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         spoofed_client_ip: '10.40.8.77',
@@ -1038,7 +1043,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       'Write strict read-only command sets rejecting `configure` and `debug` cleanly',
     ],
     briefing:
-      'External contractor account `c.mason` belongs to `NET-AUDIT-RO`, which should only execute `show` and `ping` diagnostics on core routers. However, TACACS+ accounting reveals `c.mason` executed `configure terminal` and changed a static route on rtr-core-02.',
+      'An external contractor account belonging to `NET-AUDIT-RO` should only execute `show` and `ping` diagnostics on core routers. However, TACACS+ accounting reveals that account executed `configure terminal` and changed a static route on rtr-core-02.',
     objective:
       'Analyze the router AAA config, ISE TACACS+ Command Set JSON, and TACACS+ accounting log to uncover why command authorization permitted `configure terminal`.',
     evidence: [
@@ -1175,7 +1180,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         options: [
           { id: 'delete_wildcard_permit', label: 'Delete rule #3 (`PERMIT *`) so unmatched commands hit implicit deny (permitUnmatchedCommands=false)' },
           { id: 'place_denies_first', label: 'Keep explicit DENY rules above any permitted command wildcards' },
-          { id: 'remove_malicious_route', label: 'Remove the injected the affected IP/subnet static route and revoke the identified resource/setting access' },
+          { id: 'remove_malicious_route', label: 'Remove the injected static route and revoke the contractor account access' },
           { id: 'enable_unmatched_permit', label: 'Set permitUnmatchedCommands to true so read-only users stay unrestricted' },
         ],
       },
@@ -1185,6 +1190,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         fieldId: 'matched_rule_order',
         canonicalAnswer: '3',
         acceptedAlternatives: ['rule 3', 'CMD_AUDIT_RO#3', '#3'],
+        critical: true,
         missedGuidance: 'Read `authz_rule=` in ev-3 and rule `order` in ev-2.',
       },
       {
@@ -1254,6 +1260,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'Cisco ISE TACACS+ Command Sets Configuration Guide', identifier: 'ISE-CMD-SET' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         matched_rule_order: 'rule 3',
@@ -1423,8 +1430,8 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         weight: 25,
         required: true,
         options: [
-          { id: 'remove_vpn_support_policy', label: 'Remove AD\\the identified resource/setting from Switch-Admin-Access so only NetOps-Admins receive switch access' },
-          { id: 'migrate_to_tacacs', label: 'Migrate leaf-dc-07 CLI authentication, command authorization, and command accounting to the affected service port' },
+          { id: 'remove_vpn_support_policy', label: 'Remove the misconfigured support AD group from Switch-Admin-Access so only NetOps-Admins receive switch access' },
+          { id: 'migrate_to_tacacs', label: 'Migrate leaf-dc-07 CLI authentication, command authorization, and command accounting to TACACS+' },
           { id: 'audit_leaf_diff', label: 'Inspect leaf-dc-07 running-config archive to reverse unauthorized BGP/config changes' },
           { id: 'keep_radius_add_pap', label: 'Keep RADIUS UDP/1812 and switch authentication to PAP' },
         ],
@@ -1508,6 +1515,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'RFC 8907 — Terminal Access Controller Access-Control System Plus (TACACS+)', identifier: 'RFC-8907' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         culprit_ad_group: 'AD\\VPN-Support',
@@ -1669,7 +1677,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         options: [
           {
             id: 'blastradius_md5_collision',
-            label: 'On-path MITM exploited missing the identified resource/setting via MD5 chosen-prefix collision to forge Access-Accept from Access-Reject',
+            label: 'On-path MITM exploited missing response integrity protection via MD5 chosen-prefix collision to forge Access-Accept from Access-Reject',
           },
           {
             id: 'shared_secret_bruteforce',
@@ -1695,7 +1703,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         options: [
           { id: 'migrate_radsec', label: 'Migrate RADIUS transport from UDP/1812 to RadSec (TLS over TCP/2083)' },
           { id: 'enforce_msg_auth', label: 'Patch and enforce require_message_authenticator=yes and limit_proxy_state=yes on both NAS and server' },
-          { id: 'contain_mitm_and_dai', label: 'Isolate the affected IP/subnet, enforce DAI on VLAN 105, and kill guest_temp VPN session' },
+          { id: 'contain_mitm_and_dai', label: 'Isolate the ARP-spoofing host, enforce DAI on VLAN 105, and kill guest_temp VPN session' },
           { id: 'disable_msg_auth_everywhere', label: 'Keep require_message_authenticator=no for performance' },
         ],
       },
@@ -1790,6 +1798,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'CVE-2024-3596 (BlastRADIUS) Security Advisory & RFC Errata', identifier: 'CVE-2024-3596' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         vulnerability_cve: 'BlastRADIUS',
@@ -1819,7 +1828,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     briefing:
       'Monitoring indicates read-only operator `ops_view` (authenticated earlier at privilege 15 with strict command set) dumped running configs and cleared IPSec SAs on rtr-agg-01 at 21:14 UTC. Oddly, TACACS+ server `10.10.5.50` reported brief connection saturation right at 21:13:55 UTC.',
     objective:
-      'Inspect the router AAA config, TACACS+ health telemetry, CoPP/syslog records, and CLI accounting gap to trace how server timeout triggered an `if-authenticated` fail-open bypass.',
+      'Inspect the router AAA config, TACACS+ health telemetry, CoPP/syslog records, and CLI accounting gap to trace how server timeout triggered a fail-open command authorization bypass.',
     evidence: [
       {
         id: 'ev-1',
@@ -1964,9 +1973,9 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         weight: 20,
         required: true,
         options: [
-          { id: 'remove_if_auth', label: 'Remove the identified resource/setting from VTY_CMD and use group TAC_DC local (with local priv-15 limited)' },
-          { id: 'add_redundant_tacacs', label: 'Add a secondary the affected service port server (ISE-TAC-02) to server group TAC_DC' },
-          { id: 'acl_tacacs_plane', label: 'Restrict the affected service port access to 10.10.5.50 strictly to network NAD IP addresses via management ACL' },
+          { id: 'remove_if_auth', label: 'Remove the fail-open authorization fallback keyword from VTY_CMD and use group TAC_DC local (with local priv-15 limited)' },
+          { id: 'add_redundant_tacacs', label: 'Add a secondary TACACS+ server (ISE-TAC-02) to server group TAC_DC' },
+          { id: 'acl_tacacs_plane', label: 'Restrict TACACS+ management access to 10.10.5.50 strictly to network NAD IP addresses via management ACL' },
           { id: 'grant_ro_no_authz', label: 'Disable command authorization on VTY lines entirely' },
         ],
       },
@@ -2060,6 +2069,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'Cisco IOS-XE AAA Authorization Command Authorization Failover', identifier: 'CISCO-AAA-IFAUTH' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         fail_open_keyword: 'if-authenticated',
@@ -2089,7 +2099,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
     briefing:
       'At 04:00 UTC, an attacker pivoted from a building IoT/guest segment (`10.55.20.0/24`) onto core switch `sw-core-05`, extracted local break-glass configurations, and escalated network access across multiple switches. Security logs show `ise-node-02` had an expired RadSec certificate earlier in the night, triggering unexpected fallback policies across the campus.',
     objective:
-      'Correlate all 8 artifacts—spanning RadSec daemon logs, switch AAA/type-7 configs, CoA logs, ISE policies, packet captures, and an unrelated NTP noise alert—to reconstruct all three AAA weaknesses and specify complete remediation.',
+      'Correlate all 8 artifacts—spanning RadSec daemon logs, switch AAA and local credential configs, CoA logs, ISE policies, packet captures, and NTP telemetry—to reconstruct all three AAA weaknesses and specify complete remediation.',
     evidence: [
       {
         id: 'ev-1',
@@ -2133,7 +2143,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         content: [
           'Frame 1204: 10.55.0.5 -> 10.10.5.72:1812 UDP RADIUS Access-Request User-Name="svc_netmon" (cleartext fallback after RadSec TLS fail)',
           'Frame 1205: Offline crack note — legacy fallback key "LegacyFallback26" exposed svc_netmon password in 14s.',
-          'Frame 1310: 10.10.2.199:123 -> 10.55.0.5:123 NTP symmetric mode poll ignored (benign time drift check)',
+          'Frame 1310: 10.10.2.199:123 -> 10.55.0.5:123 NTP symmetric mode poll (Stratum 2 sync)',
         ].join('\n'),
       },
       {
@@ -2170,7 +2180,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         sourceDevice: 'sw-core-05',
         timezone: 'UTC',
         content: [
-          '2026-12-12T03:54:02Z sw-core-05 %AAA-3-SERVFAIL: TAC_CORE unreachable (attacker blocked tcp/49 from 10.55.0.5 using CoA-pushed ACL)',
+          '2026-12-12T03:54:02Z sw-core-05 %AAA-3-SERVFAIL: TAC_CORE unreachable (TCP/49 egress from 10.55.0.5 dropped by active CoA dACL)',
           '2026-12-12T03:54:12Z sw-core-05 Authenticated emerg_ops locally with privilege 15; disabled VTY ACLs.',
         ].join('\n'),
       },
@@ -2213,7 +2223,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       ],
     },
     hints: [
-      'Stage 1: Expired RadSec cert on ise-node-02 (ev-2) triggered `fallback-udp auth-port 1812` (ev-1), exposing `svc_netmon` via weak key `LegacyFallback26` (ev-3).',
+      'Stage 1: Trace why sw-core-05 stopped using encrypted RadSec on ise-node-02 (ev-2) and inspect the resulting fallback authentication capture (ev-3).',
       'Stage 2: `svc_netmon` ran `show running-config` (ev-5), revealing reversible `password 7` for `emerg_ops` (ev-7).',
       'Stage 3: 10.55.20.44 used the rogue dynamic-author entry `10.55.20.0/24` to CoA-block TAC_CORE (ev-4, ev-6), forcing `VTY_AUTH` local fallback where `emerg_ops` logged in at privilege 15.',
     ],
@@ -2263,8 +2273,8 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         required: true,
         options: [
           { id: 'renew_cert_remove_udp', label: 'Renew ise-node-02 TLS certificate, add secondary RadSec node, and remove `fallback-udp` completely' },
-          { id: 'upgrade_type9_secret', label: 'Replace `emerg_ops` the identified resource/setting with type 8/9 `secret` and rotate svc_netmon credentials' },
-          { id: 'prune_coa_subnet', label: 'Delete `client 10.55.20.0/24` from dynamic-author and isolate the affected IP/subnet' },
+          { id: 'upgrade_type9_secret', label: 'Replace `emerg_ops` reversible local password with type 8/9 `secret` and rotate svc_netmon credentials' },
+          { id: 'prune_coa_subnet', label: 'Delete `client 10.55.20.0/24` from dynamic-author and isolate the unauthorized CoA sender' },
           { id: 'restrict_show_run', label: 'Remove `show running-config` from svc_netmon TACACS+ command set' },
           { id: 'block_ntp_noise', label: 'Ignore AAA configs and focus only on NTP peer 10.10.2.199' },
         ],
@@ -2364,6 +2374,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
         { title: 'Cisco IOS Password Encryption Types (Type 7 vs Type 8/9)', identifier: 'CISCO-PWD-TYPES' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         attacker_ip: '10.55.20.44',

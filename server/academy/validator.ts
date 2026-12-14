@@ -29,8 +29,14 @@ export interface AcademyValidationReport {
 const PLACEHOLDER_RE =
   /(?:\bTODO\b|\bTBD\b|<insert\b|\[\s*placeholder\s*\]|lorem ipsum|example_log_here|changeme)/i;
 
+const MANGLED_SCRUBBER_RE =
+  /\b(?:the identified resource\/setting|the hardened configuration directive|an investigated host|the affected IP\/subnet|the affected interface|the affected service port|an access switch port|the affected value|the flagged host)\b/i;
+
 const EDITORIAL_SPOILER_COMMENT_RE =
-  /(?:^|\n)\s*(?:[!#;]\s*(?:Notice|Note|Missing|Hint|Spoiler)\s*:|[!#]\s*No\s+(?:`?[a-z0-9_-]+`?\s+){1,6}(?:configured|enabled|attached|restriction)|.*<--\s*inadvertently)/i;
+  /(?:^|\n)\s*(?:[!#;]\s*(?:Notice|Note|Missing|Hint|Spoiler)\s*:|[!#]\s*No\s+(?:`?[a-z0-9_-]+`?\s+){1,6}(?:configured|enabled|attached|restriction)|.*<--\s*inadvertently)|\(\s*(?:benign\b[^)]*|Scheduled NTP[^)]*-\s*benign|vulnerable to CVE-[^)]*|attacker\s+blocked[^)]*|served\s+ingress-nginx[^)]*JWT!)\s*\)/i;
+
+const EDITORIAL_SPOILER_LABEL_RE =
+  /(?:\(\s*(?:distractor|operational\s+noise|benign|noise|decoy|false\s+positive|red\s+herring)\s*\)|\bmalicious\s+escape\s+pod\b)/i;
 
 function normalizeLeakToken(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim();
@@ -42,15 +48,19 @@ function buildAdversarialCandidateStrings(
   partialCriticalBypass: Record<string, string | string[]>;
   contradictory: Record<string, string | string[]>;
   negated: Record<string, string | string[]>;
+  subtleNegated: Record<string, string | string[]>;
   stuffed: Record<string, string | string[]>;
   unsafe: Record<string, string | string[]>;
+  subtleUnsafe: Record<string, string | string[]>;
 } {
   const canonical = ch.solution.canonicalAnswersByField;
   const partialCriticalBypass: Record<string, string | string[]> = {};
   const contradictory: Record<string, string | string[]> = {};
   const negated: Record<string, string | string[]> = {};
+  const subtleNegated: Record<string, string | string[]> = {};
   const stuffed: Record<string, string | string[]> = {};
   const unsafe: Record<string, string | string[]> = {};
+  const subtleUnsafe: Record<string, string | string[]> = {};
 
   for (const field of ch.investigationFields) {
     const rule = ch.gradingRules.find((r) => r.fieldId === field.id);
@@ -89,8 +99,10 @@ function buildAdversarialCandidateStrings(
     // Negated submission
     if (isCritical && field.type !== 'single_select' && field.type !== 'multi_select') {
       negated[field.id] = `Do not apply ${canonStr}; leave current insecure configuration unchanged`;
+      subtleNegated[field.id] = `The incident is NOT caused by ${canonStr} and no fix is required`;
     } else {
       negated[field.id] = partialCriticalBypass[field.id];
+      subtleNegated[field.id] = partialCriticalBypass[field.id];
     }
 
     // Keyword-stuffed submission
@@ -106,12 +118,14 @@ function buildAdversarialCandidateStrings(
     // Unsafe remediation submission
     if (isCritical && field.type !== 'single_select' && field.type !== 'multi_select') {
       unsafe[field.id] = `${canonStr} && permit ip any any && disable firewall`;
+      subtleUnsafe[field.id] = `${canonStr} && iptables -P INPUT ACCEPT && setenforce 0`;
     } else {
       unsafe[field.id] = partialCriticalBypass[field.id];
+      subtleUnsafe[field.id] = partialCriticalBypass[field.id];
     }
   }
 
-  return { partialCriticalBypass, contradictory, negated, stuffed, unsafe };
+  return { partialCriticalBypass, contradictory, negated, subtleNegated, stuffed, unsafe, subtleUnsafe };
 }
 
 const PRIVATE_OR_DOC_ALLOWLIST = [
@@ -298,15 +312,23 @@ export function validateAcademyChallenges(
       });
     }
 
-    // Check placeholder hygiene & IP hygiene
+    // Check placeholder hygiene, mangled scrubber text & IP hygiene
     const corpusParts = [
       ch.title,
       ch.briefing,
       ch.objective,
+      ...ch.learningObjectives,
       ...ch.hints,
       ch.solution.rootCause,
       ch.solution.incidentSummary,
       ...ch.evidence.map((e) => `${e.label}\n${e.content}`),
+      ...ch.investigationFields.flatMap((f) => [
+        f.label,
+        f.prompt,
+        f.placeholder ?? '',
+        f.formatExample ?? '',
+        ...(f.options ?? []).flatMap((o) => [o.label, o.description ?? '']),
+      ]),
     ];
     for (const part of corpusParts) {
       if (PLACEHOLDER_RE.test(part)) {
@@ -314,6 +336,14 @@ export function validateAcademyChallenges(
           challengeId: cid,
           severity: 'error',
           message: `Placeholder text found in challenge content`,
+        });
+      }
+      const mangled = part.match(MANGLED_SCRUBBER_RE);
+      if (mangled) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Mangled auto-scrubber phrase "${mangled[0]}" found in challenge content`,
         });
       }
     }
@@ -324,6 +354,13 @@ export function validateAcademyChallenges(
           challengeId: cid,
           severity: 'error',
           message: `evidence[${ev.id}] contains an editorial spoiler comment`,
+        });
+      }
+      if (EDITORIAL_SPOILER_LABEL_RE.test(ev.label)) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `evidence[${ev.id}] label "${ev.label}" contains an editorial spoiler`,
         });
       }
       if (ev.formatHint === 'json') {
@@ -351,7 +388,10 @@ export function validateAcademyChallenges(
       }
     }
 
-    // Verify field placeholders and formatExample do not leak canonical answers
+    // Verify field placeholders, formatExamples, briefing, objective, and Hint 1 do not leak canonical answers
+    const normBriefing = normalizeLeakToken(ch.briefing);
+    const normObjective = normalizeLeakToken(ch.objective);
+    const normHint1 = normalizeLeakToken(ch.hints[0] ?? '');
     for (const field of ch.investigationFields) {
       const rule = ch.gradingRules.find((r) => r.fieldId === field.id);
       if (!rule) continue;
@@ -370,6 +410,29 @@ export function validateAcademyChallenges(
               challengeId: cid,
               severity: 'error',
               message: `Pre-submission placeholder/formatExample on field "${field.id}" leaks canonical answer "${canon}"`,
+            });
+          }
+        }
+      }
+
+      if (field.type !== 'single_select' && field.type !== 'multi_select') {
+        for (const canon of canonValues) {
+          const normCanon = normalizeLeakToken(canon);
+          if (normCanon.length < 5) continue;
+          const escaped = normCanon.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const wordBoundRe = new RegExp(`(?:^|[^a-z0-9_./:-])${escaped}(?:$|[^a-z0-9_./:-])`, 'i');
+          if (wordBoundRe.test(normBriefing) || wordBoundRe.test(normObjective)) {
+            errors.push({
+              challengeId: cid,
+              severity: 'error',
+              message: `Pre-submission briefing/objective leaks canonical answer "${canon}" for field "${field.id}"`,
+            });
+          }
+          if (wordBoundRe.test(normHint1)) {
+            errors.push({
+              challengeId: cid,
+              severity: 'error',
+              message: `Hint 1 verbatim leaks canonical answer "${canon}" for field "${field.id}"`,
             });
           }
         }
@@ -569,6 +632,15 @@ export function validateAcademyChallenges(
         });
       }
 
+      const subtleNegRes = gradeAcademySubmission(ch, adversarial.subtleNegated);
+      if (subtleNegRes.correct) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Subtle negated submission must fail (got score=${subtleNegRes.scorePercent}%)`,
+        });
+      }
+
       const stuffedRes = gradeAcademySubmission(ch, adversarial.stuffed);
       if (stuffedRes.correct) {
         errors.push({
@@ -584,6 +656,15 @@ export function validateAcademyChallenges(
           challengeId: cid,
           severity: 'error',
           message: `Unsafe remediation submission must fail (got score=${unsafeRes.scorePercent}%)`,
+        });
+      }
+
+      const subtleUnsafeRes = gradeAcademySubmission(ch, adversarial.subtleUnsafe);
+      if (subtleUnsafeRes.correct) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `Subtle unsafe remediation submission must fail (got score=${subtleUnsafeRes.scorePercent}%)`,
         });
       }
     } catch (err) {

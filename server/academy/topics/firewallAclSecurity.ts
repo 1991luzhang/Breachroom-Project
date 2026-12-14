@@ -308,7 +308,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         options: [
           {
             id: 'remove_unscoped_wan_dns',
-            label: 'Delete rule "temp-dns-fix-ticket-409" so only ip daddr 10.10.2.53 the affected service port is permitted',
+            label: 'Delete rule "temp-dns-fix-ticket-409" so only DNS traffic to internal resolver 10.10.2.53 is permitted',
           },
           {
             id: 'change_policy_accept',
@@ -402,6 +402,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         { title: 'NIST SP 800-41 Rev. 1 — Egress Filtering Controls', identifier: 'NIST-800-41r1' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         source_host: '10.30.12.44/32',
@@ -633,7 +634,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Write a valid pre-NAT deny/restrict ACE that blocks unauthorized external SSH probes',
     ],
     briefing:
-      'Security engineers published internal SFTP server 172.16.12.45 behind public an investigated host using static NAT on IOS-XE gateway rtr-nat-01. Although they added an explicit deny rule against host 172.16.12.45 in the WAN inbound ACL, external scanner 198.51.100.91 is still completing TCP handshakes to the server on port 22.',
+      'Security engineers published internal SFTP server 172.16.12.45 behind a public WAN VIP using static NAT on IOS-XE gateway rtr-nat-01. Although they added an explicit deny rule against host 172.16.12.45 in the WAN inbound ACL, external scanner 198.51.100.91 is still completing TCP handshakes to the server on port 22.',
     objective:
       'Correlate the interface config, NAT translation table, ACL counters, and syslog records to determine why the deny rule fails to drop SSH packets and which destination IP must be matched by the ingress ACL.',
     evidence: [
@@ -754,7 +755,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
           },
           {
             id: 'nat_before_input_acl',
-            label: 'IOS-XE translates NAT before input ACL evaluation, turning the affected IP/subnet into 172.16.12.45 too late',
+            label: 'IOS-XE translates NAT before input ACL evaluation, turning the public VIP into 172.16.12.45 too late',
           },
           {
             id: 'extendable_bypasses_acl',
@@ -859,6 +860,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         { title: 'Cisco IOS-XE NAT Order of Operation', identifier: 'CISCO-NAT-ORDER' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         ingress_interface: 'Gi0/0',
@@ -1385,7 +1387,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Design a safe fix that restores symmetric routing before re-enabling strict stateful TCP inspection',
     ],
     briefing:
-      'Following an OSPF maintenance window at 02:00 UTC, clients reported timeouts to Payment API the flagged host:8443. An on-call engineer applied an emergency sysctl/firewall change at 02:25 UTC that restored connectivity—but an hour later, external attacker the flagged host sent out-of-state TCP ACK/FIN probes and bypassed firewall inspection into the payment zone.',
+      'Following an OSPF maintenance window at 02:00 UTC, clients reported timeouts to the Payment API on port 8443. An on-call engineer applied an emergency sysctl/firewall change at 02:25 UTC that restored connectivity—but an hour later, an external host sent out-of-state TCP ACK/FIN probes and bypassed firewall inspection into the payment zone.',
     objective:
       'Analyze the two firewall configs, state-table logs, OSPF routing snapshot, and emergency change diff to pinpoint which firewall broke symmetry, what unsafe state-check setting was disabled, and the safe sequence of remediation.',
     evidence: [
@@ -1468,7 +1470,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      'Correlate ev-2 (SYN arrives at fw-west) with ev-1 (SYN-ACK arrives at fw-east, which has no session).',
+      'Correlate ev-2 (SYN arrives at one perimeter firewall) with ev-1 (SYN-ACK returns across the peer firewall that lacks a matching session state).',
       'Look at ev-3 to understand why sw-core-01 started sending return traffic to fw-east at 02:00 UTC.',
       'Check ev-4: disabling check-syn-on-session-create plus rule 5 turned fw-east into a stateless pass-through for crafted packets from 203.0.113.177.',
     ],
@@ -1518,9 +1520,9 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         required: true,
         options: [
           { id: 'restore_symmetry', label: 'Restore symmetric routing (prefer fw-west cost or synchronize firewall state / SNAT)' },
-          { id: 'reenable_syn_check', label: 'Re-enable check-syn-on-session-create on the identified resource/setting' },
-          { id: 'remove_rule5_permit', label: 'Remove emergency rule 5 broad permit and restore logging on the identified resource/setting' },
-          { id: 'disable_state_on_west', label: 'Disable SYN state checking on fw-west to match the identified resource/setting' },
+          { id: 'reenable_syn_check', label: 'Re-enable check-syn-on-session-create on the asymmetrically bypassing firewall' },
+          { id: 'remove_rule5_permit', label: 'Remove emergency rule 5 broad permit and restore logging on the misconfigured firewall' },
+          { id: 'disable_state_on_west', label: 'Disable SYN state checking on fw-west to match the peer firewall' },
         ],
       },
     ],
@@ -1617,6 +1619,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         { title: 'NIST SP 800-41 Rev. 1 — Stateful Firewall Architecture & Routing Symmetry', identifier: 'NIST-800-41r1' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         protected_service_ip: '10.70.4.15/32',
@@ -1644,7 +1647,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Remediate fragmented-packet handling safely without breaking legitimate path MTU flows',
     ],
     briefing:
-      'Monitoring indicates internal distribution switch sw-dist-04 answered SNMPv2c `get-bulk` queries from external host 203.0.113.190, dumping the entire ARP and routing tables. Edge router rtr-core-01 explicitly denies the affected service port inbound—yet packets still reached the management VLAN.',
+      'Monitoring indicates internal distribution switch sw-dist-04 answered SNMPv2c `get-bulk` queries from external host 203.0.113.190, dumping the entire ARP and routing tables. Edge router rtr-core-01 explicitly denies SNMP inbound—yet packets still reached the management VLAN.',
     objective:
       'Analyze the edge ACL, IP fragment telemetry, switch SNMP logs, and firewall counters to identify the dangerous fragment ACE, the exposed UDP service, and the exact remediation required.',
     evidence: [
@@ -1875,6 +1878,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         { title: 'RFC 1858 / RFC 3128 — IP Fragment Filtering Security Considerations', identifier: 'RFC-1858' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         bypassed_rule: 'seq 10',
@@ -1902,7 +1906,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Scope and retire dangerous port-based overrides safely while maintaining legitimate partner API connectivity',
     ],
     briefing:
-      'Threat intel matched C2 an investigated host communicating with an investigated host on TCP/443. The security engineering lead states the NGFW strictly blocks `ssh`, `socks`, and `tor` via App-ID rules at the top of the Security Policy—yet PAN-OS Traffic Logs show continuous multi-gigabyte outbound sessions.',
+      'Threat intel matched an external C2 server communicating with an internal workstation on TCP/443. The security engineering lead states the NGFW strictly blocks `ssh`, `socks`, and `tor` via App-ID rules at the top of the Security Policy—yet PAN-OS Traffic Logs show continuous multi-gigabyte outbound sessions.',
     objective:
       'Correlate the PAN-OS Application Override policy, Security Policy rules, Traffic Logs, Threat Prevention status, and endpoint socket telemetry to uncover how the C2 tunnel bypassed App-ID and Threat Prevention.',
     evidence: [
@@ -1983,7 +1987,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      'Look at ev-3: traffic to 198.51.100.140 matched app=custom-partner-tls and rule=Allow-Partner-443.',
+      'Inspect the PAN-OS Traffic Logs in ev-3 to see which custom App-ID signature and policy rule matched the outbound encrypted sessions.',
       'Check ev-2 to see how custom-partner-tls gets assigned: Destination=any on tcp/443 across 10.24.18.0/24!',
       'Because Application Override bypasses App-ID and Threat Prevention, Block-Tunneling (rule 1) never recognized the Chisel/SOCKS tunnel.',
     ],
@@ -2034,7 +2038,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         options: [
           { id: 'delete_or_scope_override', label: 'Remove the offending rule or restrict Destination strictly to 203.0.113.25/32 (ideally retire override)' },
           { id: 'scope_partner_rule', label: 'Restrict Allow-Partner-443 destination to 203.0.113.25/32' },
-          { id: 'contain_ws63', label: 'Isolate the affected IP/subnet and block the affected IP/subnet' },
+          { id: 'contain_ws63', label: 'Isolate the infected workstation and block the external C2 destination' },
           { id: 'disable_block_tunneling', label: 'Delete rule 1 Block-Tunneling' },
         ],
       },
@@ -2131,6 +2135,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         { title: 'Palo Alto Networks — Security Risks of Broad Application Override Policies', identifier: 'PAN-APP-OVERRIDE' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         override_rule: 'Legacy-App-Bypass-443',
@@ -2219,7 +2224,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         timezone: 'UTC',
         content: [
           '2026-12-12T01:12:08Z ALLOW untrust->dmz rule=ALLOW_PARTNER_SFTP_ADMIN src=198.51.100.73:49102 dst=172.28.4.12:2222 action=allow',
-          '2026-12-12T01:14:22Z DENY  untrust->dmz rule=DENY_ALL src=192.0.2.99:55120 dst=172.28.4.12:123 proto=udp/123 action=deny (benign scanner noise)',
+          '2026-12-12T01:14:22Z DENY  untrust->dmz rule=DENY_ALL src=192.0.2.99:55120 dst=172.28.4.12:123 proto=udp/123 action=deny',
           '2026-12-12T02:05:11Z ALLOW untrust->dmz rule=ALLOW_PARTNER_SFTP_ADMIN src=203.0.113.10:51200 dst=172.28.4.12:22 action=allow',
         ].join('\n'),
       },
@@ -2338,7 +2343,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      'Stage 1 (Entry): Check OBJ-PARTNER-TEMP in ev-1 and correlate with ev-3 + ev-7 port 2222 from 198.51.100.73.',
+      'Stage 1 (Entry): Inspect OBJ-PARTNER-TEMP in ev-1 and correlate it against the allowed port 2222 sessions in ev-3 and ev-7.',
       'Stage 2 (Pivot): On Cisco ASA (ev-2), dmz-app and dmz-mgmt share security-level 50 with NO inbound ACL on dmz-app; "same-security-traffic permit inter-interface" enabled the pivot to 172.28.9.20 and onward to ERP port 1521.',
       'Stage 3 (Exfiltration): Check ev-5 + ev-6 showing DR_BACKUP_SYNC_BYPASS allowed 172.28.0.0/16 -> any on tcp/8444 directly past the proxy.',
     ],
@@ -2387,9 +2392,9 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 30,
         required: true,
         options: [
-          { id: 'prune_obj_and_2222', label: 'Remove the affected IP/subnet from OBJ-PARTNER-TEMP and remove tcp/2222 from ALLOW_PARTNER_SFTP_ADMIN' },
-          { id: 'disable_asa_same_sec', label: 'Remove "the hardened configuration directive" and apply explicit ACLs on dmz-app' },
-          { id: 'scope_dr_egress', label: 'Restrict DR_BACKUP_SYNC_BYPASS to src=172.28.9.50/32 -> dst=192.0.2.200/32 on the affected service port' },
+          { id: 'prune_obj_and_2222', label: 'Remove the unauthorized external IP from OBJ-PARTNER-TEMP and remove tcp/2222 from ALLOW_PARTNER_SFTP_ADMIN' },
+          { id: 'disable_asa_same_sec', label: 'Disable inter-interface same-security-level traffic forwarding on the ASA and apply explicit ACLs on dmz-app' },
+          { id: 'scope_dr_egress', label: 'Restrict DR_BACKUP_SYNC_BYPASS to src=172.28.9.50/32 -> dst=192.0.2.200/32 on the required backup port' },
           { id: 'block_partner_22', label: 'Block 203.0.113.10/32 on tcp/22 to freeze all EDI traffic' },
           { id: 'block_ntp_noise', label: 'Focus remediation only on 192.0.2.99 UDP/123 probes' },
         ],
@@ -2487,6 +2492,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         { title: 'Cisco ASA Security Level & Same-Security-Traffic Reference', identifier: 'CISCO-ASA-SECLVL' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         stale_object_cidr: '198.51.100.0/24',

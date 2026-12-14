@@ -90,8 +90,8 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 40,
         required: true,
         options: [
-          { id: 'inbound_prefix_list', label: 'Apply an inbound `prefix-list` denying internal 10.99.0.0/16 space from the affected IP/subnet' },
-          { id: 'bgp_auth', label: 'Enable BGP session authentication (`password` / TCP-AO) on neighbor the affected IP/subnet' },
+          { id: 'inbound_prefix_list', label: 'Apply an inbound `prefix-list` denying internal 10.99.0.0/16 space from the external eBGP peer' },
+          { id: 'bgp_auth', label: 'Enable BGP session authentication (`password` / TCP-AO) on the external eBGP neighbor' },
           { id: 'redistribute_connected', label: 'Add `redistribute connected` under OSPF to override eBGP' },
           { id: 'disable_log_changes', label: 'Remove `bgp log-neighbor-changes` to reduce CPU overhead' },
         ],
@@ -153,6 +153,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         { title: 'NIST SP 800-53 SC-7 Boundary Protection', identifier: 'NIST SC-7' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         peer_ip: '198.51.100.2/32',
@@ -178,9 +179,9 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Upgrade OSPF neighbor authentication to HMAC-SHA-256 using an IOS key chain',
     ],
     briefing:
-      'Hosts across Campus Core VLAN 100 suddenly lost internet egress after an unexpected OSPF External Type-2 default route (0.0.0.0/0) appeared from an external/untrusted host on shared a router interface.',
+      'Hosts across Campus Core VLAN 100 suddenly lost internet egress after an unexpected OSPF External Type-2 default route (0.0.0.0/0) appeared from an untrusted host on a shared broadcast segment.',
     objective:
-      'Identify the weak OSPF authentication mode configured on Gi0/1, the offending OSPF router ID injecting 0.0.0.0/0, and the cryptographic replacement command.',
+      'Identify the affected OSPF router interface, the offending OSPF router ID injecting 0.0.0.0/0, and the cryptographic authentication replacement command.',
     evidence: [
       {
         id: 'ev-1',
@@ -313,6 +314,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         { title: 'CIS Cisco IOS-XE Benchmark - OSPF Auth', identifier: 'CIS IOS-XE' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         rogue_router_id: '10.10.10.250',
@@ -338,7 +340,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       'Configure warning thresholds and tear-down protections on BGP neighbors',
     ],
     briefing:
-      'Internal Route Reflector rr-01 began dropping BGP sessions and logging %BGP-3-MAXPFX_MEM memory alerts right after Partner an investigated host surged from 120 prefixes to 480,000 prefixes.',
+      'Internal Route Reflector rr-01 began dropping BGP sessions and logging %BGP-3-MAXPFX_MEM memory alerts right after a partner BGP neighbor surged from 120 prefixes to 480,000 prefixes.',
     objective:
       'Identify the flooding BGP neighbor, the missing BGP neighbor safeguard command, and safe warning/restart parameters.',
     evidence: [
@@ -373,7 +375,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
     ],
     topology: null,
     hints: [
-      'Compare `State/PfxRcd` across neighbors in ev-1: 10.10.255.14 jumped to 481,920 prefixes.',
+      'Compare `State/PfxRcd` across BGP neighbors in ev-1 to identify which peer suddenly jumped to more than 480,000 prefixes.',
       'In ev-2, `ACCEPT-ALL` accepts every route without `maximum-prefix` protection.',
       'Configure `maximum-prefix <limit> <warning-pct> restart <minutes>` alongside a strict prefix-filter.',
     ],
@@ -467,6 +469,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         { title: 'MANRS Routing Security Action 1', identifier: 'MANRS-1' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         flooding_neighbor: '10.10.255.14',
@@ -605,7 +608,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 25,
         required: true,
         options: [
-          { id: 'add_match_clauses', label: 'Add `match ip address prefix-list OUR-ORIGIN-NETS` and `match as-path` (`^$`) to the identified resource/setting' },
+          { id: 'add_match_clauses', label: 'Add `match ip address prefix-list OUR-ORIGIN-NETS` and `match as-path` (`^$`) to the outbound route-map' },
           { id: 'enable_next_hop_self', label: 'Configure `neighbor 198.51.100.5 next-hop-self`' },
           { id: 'disable_bgp_network', label: 'Remove `network 192.0.2.0 mask 255.255.255.0`' },
         ],
@@ -675,6 +678,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         { title: 'RFC 9234 - Route Leak Prevention Using Roles in UPDATEs', identifier: 'RFC 9234' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         leaky_routemap: 'export-isp-b',
@@ -773,7 +777,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       ],
     },
     hints: [
-      'Notice the `I*>` flag on `203.0.113.128/25` in ev-3: `I` means RPKI Invalid (origin AS 65499 != ROA 65400 AND /25 > Maxlen 24), yet `*>` means best path.',
+      'Inspect the RPKI validation state flags (`I*>`) in ev-3 to find which more-specific prefix has an RPKI Invalid origin AS yet still won BGP best-path selection.',
       'Why was an `Invalid` path chosen as `best`? Look at `bgp bestpath prefix-validate allow-invalid` in ev-1.',
       'Remove `allow-invalid` (enable ROV rejection) and explicitly `deny` `match rpki invalid` in `INBOUND-PEER`.',
     ],
@@ -813,7 +817,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 25,
         required: true,
         options: [
-          { id: 'remove_allow_invalid', label: 'Remove the hardened configuration directive (enforce default/strict ROV rejection)' },
+          { id: 'remove_allow_invalid', label: 'Remove the RPKI invalid-route override so strict ROV rejection drops Invalid prefixes' },
           { id: 'deny_rpki_invalid_rm', label: 'Add a `route-map INBOUND-PEER deny` clause matching `rpki invalid`' },
           { id: 'disable_rtr_3323', label: 'Remove `bgp rpki server tcp 10.40.1.50` so state stays NotFound' },
           { id: 'force_localpref_200', label: 'Increase `local-preference 200` on AS 65499' },
@@ -885,6 +889,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         { title: 'RFC 8210 - RPKI to Router Protocol (RTR)', identifier: 'RFC 8210' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         invalid_prefix: '203.0.113.128/25',
@@ -1219,7 +1224,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       ],
     },
     hints: [
-      'Inspect `Community: 65001:999` on the route received from `198.51.100.22` in ev-2.',
+      'Inspect the `Community:` attribute attached to the route received from `198.51.100.22` in ev-2 and compare it to the internal community list in ev-1.',
       'In `route-map PARTNER-IN`, sequence 10 matches `INTERNAL-GOLD` (`65001:999`) BEFORE setting default `local-preference 80`, elevating an external peer to `localpref 250`.',
       'Strip internal `65001:*` communities at eBGP ingress and remove `match community INTERNAL-GOLD` from untrusted partner policies.',
     ],
@@ -1260,7 +1265,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         required: true,
         options: [
           { id: 'scrub_internal_comms', label: 'Strip all internal `65001:*` communities at eBGP ingress (`set comm-list ... delete`)' },
-          { id: 'remove_gold_from_partner', label: 'Remove `match community INTERNAL-GOLD` from `PARTNER-IN` so external peers cannot trigger the identified resource/setting' },
+          { id: 'remove_gold_from_partner', label: 'Remove `match community INTERNAL-GOLD` from `PARTNER-IN` so external peers cannot trigger elevated internal local-preference' },
           { id: 'enable_send_community', label: 'Add `send-community both` toward 198.51.100.22' },
           { id: 'lower_mpls_localpref', label: 'Change MPLS core `local-preference` from 150 to 50' },
         ],
@@ -1270,6 +1275,8 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       {
         fieldId: 'poisoned_community',
         canonicalAnswer: '65001:999',
+        acceptedAlternatives: ['community 65001:999'],
+        acceptedPatterns: ['\\b65001:999\\b'],
         missedGuidance: 'Check the `Community:` line in ev-2 and `INTERNAL-GOLD` in ev-1.',
       },
       {
@@ -1329,6 +1336,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         { title: 'Blackholing & Community Hijack Advisories', identifier: 'RFC 7999' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         poisoned_community: '65001:999',
@@ -1700,7 +1708,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         weight: 20,
         required: true,
         options: [
-          { id: 'route_exists_via_upstream', label: '`203.0.113.0/24` exists in the FIB via Te0/0/0, so loose uRPF passes it even though it arrived on the affected interface' },
+          { id: 'route_exists_via_upstream', label: '`203.0.113.0/24` exists in the FIB via Te0/0/0, so loose uRPF passes it even though it arrived on the customer-facing interface' },
           { id: 'loose_drops_rfc1918', label: 'Loose uRPF only drops RFC 1918 prefixes' },
           { id: 'loose_disables_bgp', label: 'Loose uRPF disables BGP prefix-lists' },
         ],
@@ -1771,6 +1779,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         { title: 'RFC 3704 / BCP 84 - Ingress Filtering for Multihomed Networks', identifier: 'BCP 84' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         customer_iface: 'TenGigabitEthernet0/1/0',
@@ -1916,7 +1925,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       ],
     },
     hints: [
-      'Stage 1: `198.51.100.34` sent `203.0.113.10/32` tagged `65000:666`. Because `allow-invalid` is set and `PARTNER-65410-IN` matches `RTBH-BLACKHOLE` BEFORE checking ownership or RPKI, our own edge router rewrote the next-hop to `Null0` (`192.0.2.254`).',
+      'Stage 1: Inspect the `/32` prefix and BGP community tag received from `198.51.100.34` in ev-3, and trace how `PARTNER-65410-IN` rewrote its next-hop to `Null0` before checking ownership or RPKI.',
       'Stage 2: Without an inbound prefix-list, `198.51.100.34` also announced `10.60.0.0/16`, which `rtr-edge-01` sent to `rtr-core-01`.',
       'Stage 3: `rtr-core-01` ran `redistribute bgp 65000 subnets` unconditionally, poisoning internal OSPF routers with `10.60.0.0/16`.',
     ],
@@ -1968,6 +1977,8 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
       {
         fieldId: 'rtbh_community',
         canonicalAnswer: '65000:666',
+        acceptedAlternatives: ['community 65000:666'],
+        acceptedPatterns: ['\\b65000:666\\b'],
         missedGuidance: 'Review ev-1 and ev-3 to identify the exact technical indicator, setting, or value documented in the telemetry.',
       },
       {
@@ -2038,6 +2049,7 @@ export const ROUTING_BGP_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         { title: 'RFC 7454 - BGP Operations and Security', identifier: 'RFC 7454' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         rtbh_community: '65000:666',

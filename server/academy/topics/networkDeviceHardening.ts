@@ -373,7 +373,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       'Upgrade to SNMPv3 `authPriv` with explicit NMS ACL restrictions',
     ],
     briefing:
-      'SIEM correlated an unexpected TFTP config upload from distribution switch sw-dist-03 (10.22.1.5) to an investigated host immediately after SNMP activity on the affected service port.',
+      'SIEM correlated an unexpected TFTP config upload from distribution switch sw-dist-03 (10.22.1.5) to an unauthorized workstation immediately after unexpected SNMP write activity.',
     objective:
       'Review the SNMP configuration, SNMP audit log, and TFTP transfer alert to pinpoint the abused community string, offending host IP, and required SNMP hardening controls.',
     evidence: [
@@ -414,7 +414,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
     ],
     topology: null,
     hints: [
-      'Inspect `snmp-server community rw_ops26 RW` in ev-1: it lacks an ACL and permits writes (`RW`).',
+      'Inspect the SNMP community definitions in ev-1 to spot which one lacks an ACL and permits write access (`RW`).',
       'In ev-2, host 10.22.14.90 invoked `CISCO-CONFIG-COPY-MIB` to copy `running-config` to itself via TFTP.',
       'Remove the RW community (`no snmp-server community rw_ops26`) and deploy SNMPv3 `authPriv` scoped to 10.10.6.20.',
     ],
@@ -454,7 +454,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         weight: 30,
         required: true,
         options: [
-          { id: 'remove_rw_comm', label: 'Run `no snmp-server community the identified resource/setting` (and deprecate SNMPv2c)' },
+          { id: 'remove_rw_comm', label: 'Remove the exposed Read-Write SNMP community string (and deprecate SNMPv2c)' },
           { id: 'deploy_snmpv3_acl', label: 'Configure SNMPv3 authPriv (SHA-256 + AES) restricted by ACL 10 (10.10.6.20)' },
           { id: 'rotate_config_secrets', label: 'Rotate any keys/passwords exposed in the exfiltrated running-config' },
           { id: 'attach_acl_keep_rw', label: 'Keep SNMPv2c RW community active globally for quick troubleshooting' },
@@ -535,6 +535,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         { title: 'RFC 3414 / CIS Cisco IOS Benchmark — SNMPv3 authPriv', identifier: 'CIS-IOS-SNMP' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         abused_community: 'rw_ops26',
@@ -630,7 +631,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       ],
     },
     hints: [
-      'Notice "SSH Enabled - version 1.99" in ev-2 means SSHv1 fallback is still enabled because `ip ssh version 2` was never set.',
+      'Notice "SSH Enabled - version 1.99" in ev-2 means SSHv1 compatibility fallback is still active because strict protocol version enforcement was never configured.',
       'Compare ev-2 algorithms (`aes128-cbc`, `3des-cbc`, `hmac-md5`, `hmac-sha1`, `DH 1024`) against ev-4 baseline.',
       'Enforce `ip ssh version 2`, `ip ssh dh min size 2048`, CTR/GCM ciphers, SHA-2 MACs, and tighten retries/timeout.',
     ],
@@ -744,6 +745,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         { title: 'NIST SP 800-131A Rev. 2 — Cryptographic Algorithm Transitions', identifier: 'NIST-800-131Ar2' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         target_device_ip: '10.99.0.14',
@@ -790,8 +792,6 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
           ' exec-timeout 0 0',
           ' login local',
           'line aux 0',
-          ' no exec',
-          '! Wait — check aux line config carefully on actual audit below:',
           ' transport input all',
           ' password 7 070C285F4D06',
           ' login',
@@ -970,6 +970,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         { title: 'CIS Cisco IOS Benchmark — Passwords, AUX & Console Timeout', identifier: 'CIS-IOS-HARDENING' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         backup_protocol: '69/udp',
@@ -996,7 +997,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       'Spot downstream attacks triggered by harvested firmware/management plane metadata',
     ],
     briefing:
-      'Lobby guest monitoring detected an unknown device attached to wall jack an access switch port harvesting infrastructure topology—followed 20 minutes later by targeted SSH and IOS-XE version-specific exploit probes aimed at management an investigated host.',
+      'Lobby guest monitoring detected an unknown device attached to a public lobby wall jack harvesting infrastructure topology—followed 20 minutes later by targeted SSH and IOS-XE version-specific exploit probes aimed at the switch management IP.',
     objective:
       'Analyze the switch configuration, LLDP/CDP packet decode captured at the lobby port, and switch syslog to pinpoint the leaked management plane attributes and apply per-interface hardening.',
     evidence: [
@@ -1034,7 +1035,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
           'Frame 12: 00:1a:2b:3c:4d:01 -> 01:00:0c:cc:cc:cc (CDP v2)',
           '  Device-ID: sw-lobby-01.corp.internal',
           '  Management-Address: 10.90.0.12',
-          '  Platform: cisco C9300-48P | IOS-XE Software Version 17.3.1 (vulnerable to CVE-2023-20198 if HTTP enabled)',
+          '  Platform: cisco C9300-48P | IOS-XE Software Version 17.3.1',
           '  Native VLAN: 1 | Port-ID: GigabitEthernet1/0/24',
           'Frame 19: 00:1a:2b:3c:4d:01 -> 01:80:c2:00:00:0e (LLDP)',
           '  System Name: sw-lobby-01 | Mgmt IP: 10.90.0.12 | System Desc: C9300 IOS-XE 17.3.1',
@@ -1065,7 +1066,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       },
     ],
     topology: {
-      summary: 'Lobby access switch sw-lobby-02 connects guest wall jacks, VoIP phones, and the management subnet.',
+      summary: 'Lobby access switch sw-lobby-01 connects guest wall jacks, VoIP phones, and the management subnet.',
       nodes: [
         { id: 'guest', label: 'Lobby Guest Device', type: 'endpoint', ipOrCidr: '192.168.90.55', zone: 'VLAN 900 Guest', evidenceIds: ['ev-2', 'ev-3'] },
         { id: 'sw', label: 'sw-lobby-01', type: 'switch', ipOrCidr: '10.90.0.12', zone: 'Lobby IDF', evidenceIds: ['ev-1', 'ev-2', 'ev-3'] },
@@ -1075,7 +1076,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       ],
     },
     hints: [
-      'Examine ev-2 to see how a passive listener on Gi1/0/24 learned the exact IOS-XE version `17.3.1` and management IP `10.90.0.12`.',
+      'Examine the wire capture in ev-2 to see which switch port broadcasted passive CDP/LLDP frames disclosing the IOS-XE version and management address.',
       'Check ev-4 before recommending a global `no cdp run`: VoIP phones on Gi1/0/12 require CDP/LLDP-MED!',
       'Therefore, harden interface `Gi1/0/24` individually with `no cdp enable`, `no lldp transmit`, and `no lldp receive` (plus isolate guest VLAN 900 from reaching management IP 10.90.0.12).',
     ],
@@ -1115,8 +1116,8 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         weight: 25,
         required: true,
         options: [
-          { id: 'disable_cdp_int', label: 'Configure the hardened configuration directive under interface the affected interface' },
-          { id: 'disable_lldp_int', label: 'Configure `no lldp transmit` and `no lldp receive` under interface the affected interface' },
+          { id: 'disable_cdp_int', label: 'Disable CDP per-interface on the public lobby guest port' },
+          { id: 'disable_lldp_int', label: 'Configure `no lldp transmit` and `no lldp receive` on the public lobby guest port' },
           { id: 'acl_guest_to_mgmt', label: 'Block VLAN 900 guest subnet from reaching management subnet 10.90.0.0/24' },
           { id: 'global_no_cdp_lldp', label: 'Run global `no cdp run` and `no lldp run` across the switch' },
         ],
@@ -1196,6 +1197,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         { title: 'CIS Cisco IOS Benchmark — Disable CDP/LLDP on Untrusted Interfaces', identifier: 'CIS-IOS-CDP' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         leaking_interface: 'GigabitEthernet1/0/24',
@@ -1300,7 +1302,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       },
     ],
     topology: {
-      summary: 'Internet border router rtr-inet-01 peers with upstream ISP BGP router while receiving external internet traffic.',
+      summary: 'Peering border router rtr-pe-02 peers with upstream ISP BGP router while receiving external internet traffic.',
       nodes: [
         { id: 'atk', label: 'External Host (198.51.100.210)', type: 'endpoint', ipOrCidr: '198.51.100.210', zone: 'External ISP', evidenceIds: ['ev-4'] },
         { id: 'peer', label: 'eBGP Peer', type: 'router', ipOrCidr: '198.51.100.1', zone: 'Upstream ISP', evidenceIds: ['ev-1', 'ev-5'] },
@@ -1312,7 +1314,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       ],
     },
     hints: [
-      'Inspect `COPP_POLICY` in ev-1 and packet drop stats in ev-3: `class class-default` has NO `police` rate-limiter!',
+      'Inspect `COPP_POLICY` in ev-1 and packet drop stats in ev-3 to find which catch-all class lacks a `police` rate-limiter.',
       'Because `class-default` dropped 0 of 4.8 million punted packets from 198.51.100.210, RP CPU hit 99% (`IP Input`), causing BGP keepalives to miss hold timers (ev-5).',
       'Notice also why BGP peers must remain in `CM_COPP_CRITICAL` (matching `198.51.100.1` on `tcp/179`): if you carelessly drop `class-default` completely without isolating legitimate protocols (OSPF, ARP, SSH, BGP), you can break routing.',
     ],
@@ -1361,9 +1363,9 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         weight: 20,
         required: true,
         options: [
-          { id: 'classify_legit_first', label: 'Explicitly classify critical routing (BGP peers, IGP), management SSH, and ICMP into prioritized CoPP classes before the identified resource/setting' },
-          { id: 'police_class_default', label: 'Add strict rate-limiting (`police ... exceed-action drop`) to the identified resource/setting and TTL-expired/receive-punt classes' },
-          { id: 'enable_gtsm_ttl', label: 'Enable BGP GTSM (`ttl-security hops`) so spoofed off-path the affected service port packets drop in hardware' },
+          { id: 'classify_legit_first', label: 'Explicitly classify critical routing (BGP peers, IGP), management SSH, and ICMP into prioritized CoPP classes before the default catch-all class' },
+          { id: 'police_class_default', label: 'Add strict rate-limiting (`police ... exceed-action drop`) to the default catch-all class and TTL-expired/receive-punt classes' },
+          { id: 'enable_gtsm_ttl', label: 'Enable BGP GTSM (`ttl-security hops`) so spoofed off-path BGP packets drop in hardware' },
           { id: 'remove_copp_policy', label: 'Remove `service-policy input COPP_POLICY` from control-plane entirely' },
         ],
       },
@@ -1450,6 +1452,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         { title: 'Cisco IOS-XE Control Plane Policing (CoPP) Implementation Guide', identifier: 'CISCO-COPP' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         flood_source_ip: '198.51.100.210',
@@ -1563,7 +1566,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       ],
     },
     hints: [
-      'Check ev-3 + ev-4: whenever NetOps exits configuration mode (`SYS-5-CONFIG_I`), EEM applet `RESTORE_ACCESS` runs and re-adds `username sysdiag`!',
+      'Check ev-3 and ev-4: whenever NetOps exits configuration mode (`SYS-5-CONFIG_I`), an Embedded Event Manager applet automatically fires and re-adds `username sysdiag`.',
       'Check ev-1 + ev-2: `BOOT variable` lists `cat9k-custom-diag.bin` first, which failed signature verification (`%SIGNATURE_ERROR`). If the switch reloads tonight, it would boot a trojanized image.',
       'To eradicate completely: delete the EEM applet FIRST (`no event manager applet RESTORE_ACCESS`), THEN delete `username sysdiag`, restore `boot system flash:packages.conf`, and delete `cat9k-custom-diag.bin`.',
     ],
@@ -1612,8 +1615,8 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         weight: 20,
         required: true,
         options: [
-          { id: 'remove_eem_then_user', label: 'Remove EEM applet the identified resource/setting first, then delete username sysdiag' },
-          { id: 'reset_boot_delete_bin', label: 'Clear boot variable back to packages.conf (`no boot system` -> the hardened configuration directive) and delete the identified resource/setting' },
+          { id: 'remove_eem_then_user', label: 'Remove the persistence EEM applet first, then delete username sysdiag' },
+          { id: 'reset_boot_delete_bin', label: 'Clear the boot variable back to signed `packages.conf` and delete the unsigned binary from `bootflash:`' },
           { id: 'verify_rommon_and_reload', label: 'Verify Cisco signed software authenticity and hardware trust anchor / ROMMON before reload' },
           { id: 'reload_immediately_first', label: 'Reload immediately without changing the BOOT variable' },
         ],
@@ -1703,6 +1706,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         { title: 'Cisco IOS-XE Software Image Signature Verification & Trust Anchor', identifier: 'CISCO-IMAGE-SIG' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         rogue_image_file: 'bootflash:cat9k-custom-diag.bin',
@@ -1730,7 +1734,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       'Disable directed-broadcast, proxy-arp, and enable strict/loose uRPF safely',
     ],
     briefing:
-      'Upstream ISP security notified you that your campus prefix is sourcing 40x amplified ICMP Echo Reply DDoS traffic targeting external an investigated host. Strangely, endpoint EDR reports none of the 200 workstations in VLAN 50 (10.50.50.0/24) initiated outbound pings.',
+      'Upstream ISP security notified you that your campus prefix is sourcing 40x amplified ICMP Echo Reply DDoS traffic targeting an external host. Strangely, endpoint EDR reports none of the 200 workstations in the campus lab VLAN (10.50.50.0/24) initiated outbound pings.',
     objective:
       'Correlate the router SVI configuration, ISP abuse flow sample, internal interface capture, and ARP/ICMP statistics to uncover how external spoofed packets amplified across your internal LAN.',
     evidence: [
@@ -1799,7 +1803,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       },
     ],
     topology: {
-      summary: 'Perimeter router rtr-edge-02 connects upstream ISP transit to internal campus VLAN 50.',
+      summary: 'Campus border router rtr-campus-01 connects upstream ISP transit to internal campus VLAN 50.',
       nodes: [
         { id: 'isp', label: 'Upstream Peering / Victim 192.0.2.80', type: 'cloud', ipOrCidr: '192.0.2.80', zone: 'External', evidenceIds: ['ev-2', 'ev-3'] },
         { id: 'rtr', label: 'rtr-campus-01', type: 'router', ipOrCidr: '198.51.100.18', zone: 'Border', evidenceIds: ['ev-1', 'ev-4', 'ev-5'] },
@@ -1811,7 +1815,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
       ],
     },
     hints: [
-      'Check `interface Vlan50` in ev-1: `ip directed-broadcast` translates packets aimed at 10.50.50.255 into Layer 2 broadcasts (`ff:ff:ff:ff:ff:ff`), hitting all 200 hosts simultaneously!',
+      'Check the LAN SVI configuration in ev-1: a broadcast-forwarding directive translates packets aimed at 10.50.50.255 into Layer 2 broadcasts (`ff:ff:ff:ff:ff:ff`), hitting all 200 hosts simultaneously.',
       'Spoofed packets carrying victim IP 192.0.2.80 forced all 200 hosts to send ICMP Echo Replies back to 192.0.2.80 (classic Smurf amplification).',
       'Fix both `no ip directed-broadcast` (and `no ip proxy-arp`) on Vlan50, AND harden edge ingress with RFC 1918 blocking + uRPF on access/LAN interfaces.',
     ],
@@ -1851,7 +1855,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         weight: 35,
         required: true,
         options: [
-          { id: 'disable_directed_bcast', label: 'Configure the hardened configuration directive and `no ip proxy-arp` on the affected interface and all SVIs' },
+          { id: 'disable_directed_bcast', label: 'Disable directed-broadcast forwarding and `no ip proxy-arp` on the affected SVI and all campus SVIs' },
           { id: 'enable_urpf_lan', label: 'Enable strict uRPF (`ip verify unicast source reachable-via rx`) on single-homed LAN/Vlan interfaces (anti-spoofing)' },
           { id: 'filter_rfc1918_edge', label: 'Block inbound traffic targeting private/RFC1918 addresses (e.g., 10.50.50.255) on WAN Gi0/0 ingress ACL' },
           { id: 'enable_directed_bcast_all', label: 'Enable `ip directed-broadcast` globally across all core interfaces' },
@@ -1932,6 +1936,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         { title: 'RFC 2644 / BCP 38 — Changing the Default for Directed Broadcasts & Ingress Filtering', identifier: 'RFC-2644' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         amplified_interface: 'Vlan50',
@@ -1960,7 +1965,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
     briefing:
       'Threat hunting detected encrypted outbound beacons leaving core switch `sw-core-09` (10.255.0.9) on TCP/443 toward an external host—even though the switch itself holds no active client SSH/HTTPS sessions. At the same time, SNMP compliance flagged a sudden security-level downgrade on management monitoring.',
     objective:
-      'Correlate all 8 artifacts—including `iox`/`guestshell` app-hosting stats, VTY line splits, SNMPv3 group definitions, EEM hooks, NAT/VRF virtual port forwarding, NetFlow logs, and a benign NTP drift log—to uncover every hidden implant and restore full device integrity.',
+      'Correlate all 8 artifacts—including app-hosting stats, VTY line splits, SNMPv3 group definitions, EEM hooks, NAT/VRF virtual port forwarding, NetFlow logs, and NTP sync logs—to uncover every hidden implant and restore full device integrity.',
     evidence: [
       {
         id: 'ev-1',
@@ -2031,7 +2036,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         timezone: 'UTC',
         content: [
           '2026-12-12T05:10:02Z NAT-XLATE: 192.168.250.2:41902 -> Global 10.255.0.9:41902 -> Dst 198.51.100.188:443 proto=tcp (bytes=14200912)',
-          '2026-12-12T05:11:00Z PERMIT UDP 10.255.0.9:123 -> 10.10.1.123:123 (Scheduled NTP Stratum-2 poll - benign)',
+          '2026-12-12T05:11:00Z PERMIT UDP 10.255.0.9:123 -> 10.10.1.123:123 (Scheduled NTP Stratum-2 poll)',
         ].join('\n'),
       },
       {
@@ -2133,10 +2138,10 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         weight: 30,
         required: true,
         options: [
-          { id: 'kill_eem_guestshell', label: 'Remove EEM GS_WATCHDOG, destroy the identified resource/setting (`the identified resource/setting destroy`), and run `no iox`' },
+          { id: 'kill_eem_guestshell', label: 'Remove EEM GS_WATCHDOG, destroy the rogue app-hosting container, and run `no iox`' },
           { id: 'unify_vty_0_15', label: 'Apply `transport input ssh` and `access-class MGMT_ACL in` uniformly across ALL lines (`line vty 0 15`)' },
           { id: 'restore_snmpv3_priv', label: 'Rebuild SNMPv3 group NMS_GRP with `v3 priv access 99` (SHA-256 + AES-128) and rotate user keys' },
-          { id: 'contain_pivot_and_c2', label: 'Block the affected IP/subnet, isolate 10.255.8.40, and disable/rotate `ops_temp`' },
+          { id: 'contain_pivot_and_c2', label: 'Block the external C2 destination, isolate 10.255.8.40, and disable/rotate `ops_temp`' },
           { id: 'block_ntp_123', label: 'Focus on blocking legitimate NTP server 10.10.1.123:123' },
         ],
       },
@@ -2235,6 +2240,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         { title: 'Cisco IOS-XE App-Hosting (IOx/Guestshell) & VTY Security Best Practices', identifier: 'CISCO-IOX-SEC' },
       ],
     },
+    contentVersion: '2.0',
     verifiedAlternativeSubmissions: [
       {
         c2_external_ip: '198.51.100.188',

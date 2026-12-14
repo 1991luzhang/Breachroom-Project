@@ -169,6 +169,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-02',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-02',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 2,
@@ -249,7 +250,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       },
       {
         id: 'imds_fix_setting',
-        label: 'EC2 `MetadataOptions.HttpTokens` Value Required to Mandate IMDSv2',
+        label: 'Hardened EC2 `MetadataOptions.HttpTokens` Setting for IMDSv2',
         prompt: 'What value must `HttpTokens` be set to in order to disable IMDSv1?',
         type: 'short_text',
         weight: 30,
@@ -264,7 +265,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 40,
         required: true,
         options: [
-          { id: 'enforce_imdsv2', label: 'Set the identified resource/setting (IMDSv2) and `HttpPutResponseHopLimit: 1` across EC2 instances' },
+          { id: 'enforce_imdsv2', label: 'Configure `MetadataOptions.HttpTokens` to enforce IMDSv2 and set `HttpPutResponseHopLimit: 1` across EC2 instances' },
           { id: 'revoke_and_rotate', label: 'Revoke active sessions for `ec2-web-prod-role`, rotate `prod/db/master-creds`, and patch the `/fetch` SSRF endpoint' },
           { id: 'disable_cloudtrail', label: 'Suppress GuardDuty `InstanceCredentialExfiltration` alerts' },
           { id: 'allow_imds_v1_hop5', label: 'Increase `HttpPutResponseHopLimit` to `5` while keeping `HttpTokens: optional`' },
@@ -336,6 +337,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-03',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-03',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 3,
@@ -351,7 +353,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Enforce unique cryptographically random tenant-binding conditions in IAM trust policies',
     ],
     briefing:
-      'Security review of our third-party SaaS telemetry integration found another customer of the SaaS vendor could trick the vendor platform into assuming our `SaaSBillingReadRole` across account boundary `444455556666`. Audit the IAM trust policy and CloudTrail.',
+      'Security review of our third-party SaaS telemetry integration found another customer of the SaaS vendor could trick the vendor platform into assuming our `SaaSBillingReadRole` across the cross-account trust boundary. Audit the IAM trust policy and CloudTrail.',
     objective:
       'Analyze the IAM trust policy and CloudTrail `AssumeRole` event to identify the missing condition key and remediate the Confused Deputy flaw.',
     evidence: [
@@ -404,7 +406,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
     ],
     topology: null,
     hints: [
-      'Account `444455556666` is a shared multi-tenant SaaS vendor account. Without an `ExternalId` secret specific to our tenant, any customer who knows our Role ARN (`arn:aws:iam::111122223333:role/SaaSBillingReadRole`) can register it in their SaaS dashboard!',
+      'The trusted AWS account in ev-1 belongs to a shared multi-tenant SaaS vendor. Without an `ExternalId` secret specific to our tenant, any customer who knows our Role ARN (`arn:aws:iam::111122223333:role/SaaSBillingReadRole`) can register it in their SaaS dashboard.',
       'Notice `Condition: {}` in ev-1 and `No ExternalId supplied` in ev-2.',
       'Add a `Condition` requiring `StringEquals: { "sts:ExternalId": "<vendor-assigned-unique-id>" }` and narrow `Principal` from `:root` to the vendor’s specific collector role ARN.',
     ],
@@ -435,7 +437,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 30,
         required: true,
         options: [
-          { id: 'require_external_id', label: 'Require `Condition: { "StringEquals": { "the identified resource/setting": "<unique-secret>" } }` provided by the SaaS vendor' },
+          { id: 'require_external_id', label: 'Require a `Condition` enforcing `StringEquals` on the vendor-assigned tenant isolation key (`<unique-secret>`)' },
           { id: 'narrow_principal', label: 'Scope `Principal` from `:root` to the vendor’s explicit collector role ARN (not whole account) where supported' },
           { id: 'set_principal_star', label: 'Change `Principal` to `"*"` with `roleSessionName` filter' },
         ],
@@ -506,6 +508,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-04',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-04',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 4,
@@ -521,7 +524,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Scope sensitive IAM role-passing `Resource` ARNs and enforce `iam:PermissionsBoundary`',
     ],
     briefing:
-      'Junior CI role `dev-ci-deployer` had ZERO `iam:*UserPolicy` permissions directly attached, yet CloudTrail reveals an unauthorized user `backdoor-ops` just received `AdministratorAccess`. Trace how `dev-ci-deployer` escalated privileges.',
+      'Junior CI role `dev-ci-deployer` had ZERO `iam:*UserPolicy` permissions directly attached, yet CloudTrail reveals an unauthorized IAM user just received `AdministratorAccess`. Trace how `dev-ci-deployer` escalated privileges.',
     objective:
       'Correlate the IAM policy of `dev-ci-deployer`, the Lambda execution role, and CloudTrail logs to pinpoint the exact privilege-escalation path and fix it.',
     evidence: [
@@ -614,7 +617,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      '`iam:PassRole` on `Resource: "*"` lets `dev-ci-deployer` pass ANY role trusted by `lambda.amazonaws.com`—including `AdminAutomationRole` (`AdministratorAccess`)—into a custom Lambda function and invoke it!',
+      'Inspect the second statement in `dev-ci-deployer`’s inline policy (ev-1): a wildcard `Resource: "*"` role-passing permission combined with Lambda create/invoke lets the role attach any Lambda-trusted admin role to a new function and execute arbitrary IAM calls.',
       'Check ev-2: `dev-ci-deployer` created `tmp-maint-job` using `AdminAutomationRole`, invoked it, and the Lambda executed `AttachUserPolicy` for `backdoor-ops`.',
       'Restrict `iam:PassRole` `Resource` strictly to a dedicated scoped role (e.g., `arn:aws:iam::111122223333:role/dev-lambda-*`), add `Condition: { "StringEquals": { "iam:PassedToService": "lambda.amazonaws.com" } }`, and enforce IAM `PermissionsBoundary`.',
     ],
@@ -654,10 +657,10 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 30,
         required: true,
         options: [
-          { id: 'scope_passrole_arn', label: 'Restrict the identified resource/setting `Resource` solely to specific non-admin app execution roles + `iam:PassedToService: lambda.amazonaws.com`' },
-          { id: 'clean_backdoor_and_fn', label: 'Delete `tmp-maint-job`, revoke `AdministratorAccess` / remove unauthorized the identified resource/setting user, and rotate `dev-ci-deployer` credentials' },
+          { id: 'scope_passrole_arn', label: 'Restrict the role-passing permission `Resource` solely to specific non-admin app execution roles + `iam:PassedToService: lambda.amazonaws.com`' },
+          { id: 'clean_backdoor_and_fn', label: 'Delete `tmp-maint-job`, revoke `AdministratorAccess` / remove the unauthorized IAM user, and rotate `dev-ci-deployer` credentials' },
           { id: 'add_perm_boundary', label: 'Enforce IAM `PermissionsBoundary` on developer/CI roles and block passing admin roles to compute services' },
-          { id: 'deny_invoke_only', label: 'Keep the identified resource/setting on `*` and remove only `lambda:UpdateFunctionCode`' },
+          { id: 'deny_invoke_only', label: 'Keep wildcard role-passing on `*` and remove only `lambda:UpdateFunctionCode`' },
         ],
       },
     ],
@@ -677,6 +680,8 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       {
         fieldId: 'backdoor_user',
         canonicalAnswer: 'backdoor-ops',
+        acceptedAlternatives: ['arn:aws:iam::111122223333:user/backdoor-ops'],
+        acceptedPatterns: ['\\bbackdoor-ops\\b'],
         missedGuidance: 'Check `userName` in `AttachUserPolicy` (ev-2).',
       },
       {
@@ -733,6 +738,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-05',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-05',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 5,
@@ -748,7 +754,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Enforce cryptographic signed-JWT assertions and mTLS between IAP and backend services',
     ],
     briefing:
-      'Internal payroll backend `payroll-svc` (`10.70.10.20:8080`) sits behind Zero Trust Identity-Aware Proxy `iap-gw-01` (`10.70.1.10`). Yet audit logs show unauthorized salary exports executed under `a a forged identity header originating from compromised dev pod the flagged host without ever hitting the IAP.',
+      'Internal payroll backend `payroll-svc` (`10.70.10.20:8080`) sits behind Zero Trust Identity-Aware Proxy `iap-gw-01` (`10.70.1.10`). Yet audit logs show unauthorized salary exports executed under a forged identity header originating from a compromised dev pod without ever hitting the IAP.',
     objective:
       'Correlate backend auth middleware, network security groups, and traffic logs to explain the Zero Trust bypass and enforce cryptographic Zero Trust verification.',
     evidence: [
@@ -818,7 +824,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      'A classic Zero Trust anti-pattern ("castle-and-moat inside the VPC"): `payroll-svc` trusted raw `X-Forwarded-User` headers assuming only `iap-gw-01` could reach `tcp/8080`.',
+      'A classic Zero Trust anti-pattern ("castle-and-moat inside the VPC"): `payroll-svc` trusted a raw unsigned HTTP proxy header in ev-1 assuming only `iap-gw-01` could reach `tcp/8080`.',
       'Because `sg-payroll-backend` permitted `10.70.0.0/16` (ev-2), `10.70.4.12` connected directly to `10.70.10.20:8080` and forged `X-Forwarded-User: cfo@corp.example` (ev-3).',
       'Require `payroll-svc` to cryptographically validate a signed IAP JWT (`aud`/`iss`/`exp` via JWKS) AND enforce mTLS + SG restriction allowing ONLY `iap-gw-01`.',
     ],
@@ -849,10 +855,10 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 50,
         required: true,
         options: [
-          { id: 'verify_signed_jwt', label: 'Verify a cryptographically signed IAP assertion JWT (signature, `iss`, `aud`, `exp`) instead of trusting the identified resource/setting' },
+          { id: 'verify_signed_jwt', label: 'Verify a cryptographically signed IAP assertion JWT (signature, `iss`, `aud`, `exp`) instead of trusting the unsigned identity header' },
           { id: 'enforce_mtls_iap', label: 'Enforce mTLS between `iap-gw-01` and `payroll-svc` so unauthenticated direct peers fail handshake' },
           { id: 'tighten_sg_to_iap', label: 'Replace `10.70.0.0/16` in `sg-payroll-backend` with only `sg-iap-gw-01` (`10.70.1.10/32`)' },
-          { id: 'keep_header_check_rename', label: 'Rename the identified resource/setting to `X-Internal-Secret-User` without signing or mTLS' },
+          { id: 'keep_header_check_rename', label: 'Rename the unsigned identity header to `X-Internal-Secret-User` without signing or mTLS' },
         ],
       },
     ],
@@ -922,6 +928,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-06',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-06',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 6,
@@ -937,9 +944,9 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Enforce explicit KMS Key Policy separation and `kms:EncryptionContext` conditions',
     ],
     briefing:
-      'Finance encrypted `s3://corp-finance-pii` using dedicated KMS CMK `key-fin-pii`. However, CloudTrail shows Tier-1 Helpdesk role `SupportReadOnlyRole` decrypted finance files. Inspect both IAM and KMS policies to find how the boundary failed.',
+      'Finance encrypted `s3://corp-finance-pii` using dedicated KMS CMK `key-fin-pii`. However, CloudTrail shows a Tier-1 Helpdesk IAM role decrypted finance files. Inspect both IAM and KMS policies to find how the boundary failed.',
     objective:
-      'Correlate the KMS Key Policy, IAM policy on `SupportReadOnlyRole`, and CloudTrail logs to diagnose the KMS access bypass and fix it.',
+      'Correlate the KMS Key Policy, IAM policy on the helpdesk role, and CloudTrail logs to diagnose the KMS access bypass and fix it.',
     evidence: [
       {
         id: 'ev-1',
@@ -1027,7 +1034,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      'In AWS KMS, `Principal: arn:aws:iam::111122223333:root` with `kms:*` delegates authority to EVERY IAM policy in the account! So `SupportReadOnlyRole`’s wildcard `kms:Decrypt` on `Resource: "*"` unlocked `key-fin-pii`!',
+      'In AWS KMS, `Principal: arn:aws:iam::111122223333:root` with `kms:*` delegates authority to EVERY IAM policy in the account—so any IAM role holding wildcard `kms:Decrypt` on `Resource: "*"` can unlock `key-fin-pii`.',
       'Notice also `SupportReadOnlyRole` has `s3:GetObject` on `Resource: "*"` instead of support buckets only.',
       'Fix BOTH layers: scope `SupportReadOnlyRole` IAM policy strictly to non-finance buckets/keys, AND restrict `key-fin-pii` Key Policy `kms:Decrypt` solely to `FinanceETLRole` (with `kms:ViaService` / `EncryptionContext` or explicit `Deny` for non-Finance principals, reserving `:root` admin management without broad decrypt if needed).',
     ],
@@ -1043,13 +1050,13 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       },
       {
         id: 'delegation_mechanism',
-        label: 'Why KMS Encryption Failed to Block `SupportReadOnlyRole`',
+        label: 'Why KMS Encryption Failed to Block the Helpdesk Role',
         prompt: 'Select the accurate technical explanation.',
         type: 'single_select',
         weight: 35,
         required: true,
         options: [
-          { id: 'root_delegated_to_wildcard_iam', label: 'The KMS Key Policy trusted `:root` (`kms:*`), delegating permission to the identified resource/setting’s wildcard `s3:GetObject` + `kms:Decrypt` (`Resource: "*"`)' },
+          { id: 'root_delegated_to_wildcard_iam', label: 'The KMS Key Policy trusted `:root` (`kms:*`), delegating permission to the helpdesk role’s wildcard `s3:GetObject` + `kms:Decrypt` (`Resource: "*"`)' },
           { id: 'kms_ignores_iam', label: 'SSE-KMS automatically decrypts files for anyone with `s3:ListBucket`' },
           { id: 'cloudtrail_decrypted', label: 'CloudTrail decrypted the object before writing logs' },
         ],
@@ -1062,7 +1069,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 40,
         required: true,
         options: [
-          { id: 'scope_support_iam', label: 'Remove wildcard `Resource: "*"` from the identified resource/setting (`s3:GetObject` & `kms:Decrypt`), scoping strictly to support buckets/keys' },
+          { id: 'scope_support_iam', label: 'Remove wildcard `Resource: "*"` from the helpdesk role (`s3:GetObject` & `kms:Decrypt`), scoping strictly to support buckets/keys' },
           { id: 'explicit_key_policy_deny', label: 'Restrict `kms:Decrypt` in `key-fin-pii` Key Policy (using explicit `FinanceETLRole` allow + `kms:EncryptionContext` / `NotPrincipal` or condition-based `Deny`) rather than blanket `kms:*` for all IAM users' },
           { id: 'scope_finance_s3_policy', label: 'Add explicit bucket policy on `corp-finance-pii` denying non-Finance principals' },
           { id: 'switch_to_sse_s3', label: 'Downgrade `corp-finance-pii` encryption from SSE-KMS to SSE-S3' },
@@ -1134,6 +1141,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-07',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-07',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 7,
@@ -1248,7 +1256,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      'Check `StringLike` in ev-1: `"token.actions.githubusercontent.com:sub": "repo:*"` matches EVERY GitHub repository on the entire internet (`random-ext-user/free-runner-exploit`)!',
+      'Check the `StringLike` condition on `token.actions.githubusercontent.com:sub` in ev-1: an unconstrained wildcard matches EVERY GitHub repository on the entire internet (`random-ext-user/free-runner-exploit`).',
       'Look at `ev-2`: an unrelated public GitHub repository minted a real GitHub OIDC token with `aud=sts.amazonaws.com` and assumed `ProdTerraformDeployRole`.',
       'Pin `StringEquals` (not loose wildcard `StringLike`) to `"repo:acme-corp/infra-prod:environment:production"`, remove `tf-emergency-sync`, and audit Terraform state / AWS account resources.',
     ],
@@ -1288,7 +1296,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 25,
         required: true,
         options: [
-          { id: 'pin_org_repo_env', label: 'Replace `StringLike the identified resource/setting` with exact `StringEquals` pinning the identified resource/setting (protected by required reviewers)' },
+          { id: 'pin_org_repo_env', label: 'Replace the wildcard `StringLike` subject condition with exact `StringEquals` pinning the approved org/repo/environment (protected by required reviewers)' },
           { id: 'purge_backdoor_user', label: 'Delete rogue IAM user `tf-emergency-sync`, revoke active `ProdTerraformDeployRole` sessions, and audit account changes since 02:14Z' },
           { id: 'scp_audit_oidc', label: 'Add SCP/Config guardrails banning wildcard `sub` values lacking an explicit org prefix on OIDC roles' },
           { id: 'change_to_repo_acme_star', label: 'Change `sub` to `repo:acme-corp/*` even if PR branches/unprotected forks can trigger' },
@@ -1369,6 +1377,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-08',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-08',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 8,
@@ -1484,7 +1493,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      'Look at the `Condition` in `ProtectCloudTrail` (ev-1): `ArnNotLike: { "aws:PrincipalArn": "arn:aws:iam::*:role/*Admin*" }`! Because `WorkloadAppAdmin` matches `*Admin*`, it completely bypassed `DenyTrailTamper` and called `StopLogging` (ev-2).',
+      'Look at the `ArnNotLike` `Condition` on `aws:PrincipalArn` inside `ProtectCloudTrail` (ev-1): any member-account role whose name matches that wildcard exclusion completely bypasses `DenyTrailTamper` and can call `StopLogging` (ev-2).',
       'Even worse, ev-3 shows there was NO centralized Organization Trail (`org-central-trail`) shipping immutably to a separate `LogArchive` account—only a local trail inside the member account.',
       'Enable an immutable Organization Trail managed strictly from the Management/Delegated-Admin account shipping to an isolated `LogArchive` account (with Object Lock), and tighten the SCP without loose `*Admin*` wildcards.',
     ],
@@ -1516,9 +1525,9 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         required: true,
         options: [
           { id: 'enable_org_trail_logarchive', label: 'Enable an AWS Organization Trail managed from the Org/Security account delivering logs to an isolated `LogArchive` account with S3 Object Lock' },
-          { id: 'remove_wildcard_admin_exception', label: 'Remove the identified resource/setting from the SCP (deny `StopLogging`/`DeleteTrail` across member accounts unconditionally, or limit strictly to an Org Security break-glass role path/ARN)' },
+          { id: 'remove_wildcard_admin_exception', label: 'Remove the wildcard PrincipalArn exclusion from the SCP (deny `StopLogging`/`DeleteTrail` across member accounts unconditionally, or limit strictly to an Org Security break-glass role path/ARN)' },
           { id: 'attach_scp_at_root', label: 'Attach audit-protection SCPs at the Organization Root/all workload OUs so no member OU escapes protection' },
-          { id: 'rename_role_only', label: 'Keep the identified resource/setting and ask developers not to put `Admin` in role names' },
+          { id: 'rename_role_only', label: 'Keep the wildcard PrincipalArn exclusion and ask developers not to put `Admin` in role names' },
         ],
       },
     ],
@@ -1600,6 +1609,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-09',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-09',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 9,
@@ -1615,7 +1625,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       'Enforce Continuous Access Evaluation (CAE), token binding / device-bound mTLS certs, and refresh posture checks',
     ],
     briefing:
-      'Employee `elena.vance` authenticated cleanly with FIDO2 MFA from her managed MDM laptop (`10.20.4.55`) at 09:00Z. At 18:10Z, unmanaged an investigated host accessed `erp.corp.internal` using her session without re-prompting for MFA or device compliance.',
+      'Employee `elena.vance` authenticated cleanly with FIDO2 MFA from her managed MDM laptop (`10.20.4.55`) at 09:00Z. At 18:10Z, an unmanaged external host accessed `erp.corp.internal` using her session without re-prompting for MFA or device compliance.',
     objective:
       'Correlate the Conditional Access policy, IdP token refresh log, and ZTNA gateway telemetry to explain why the unmanaged device passed and harden continuous verification.',
     evidence: [
@@ -1727,7 +1737,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         required: true,
         options: [
           { id: 'revoke_token_isolate', label: 'Revoke all active refresh/access tokens (`rt_991a`) for `elena.vance` and quarantine `MDM-MAC-8812` (`10.20.4.55`)' },
-          { id: 'enforce_refresh_posture', label: 'Require MDM compliance & risk re-evaluation on EVERY the identified resource/setting exchange + enable Continuous Access Evaluation (CAE)' },
+          { id: 'enforce_refresh_posture', label: 'Require MDM compliance & risk re-evaluation on EVERY token refresh exchange + enable Continuous Access Evaluation (CAE)' },
           { id: 'bind_tokens_mtls_dpop', label: 'Require device-bound mTLS client certificates / DPoP proof-of-possession at both IdP and `ztna-gw-01` instead of portable bearer tokens' },
           { id: 'extend_refresh_365d', label: 'Increase `RefreshTokenLifetimeDays` to 365 days so users sign in less often' },
         ],
@@ -1737,6 +1747,8 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       {
         fieldId: 'replayed_grant_type',
         canonicalAnswer: 'refresh_token',
+        acceptedAlternatives: ['grant_type=refresh_token', 'oauth refresh_token'],
+        acceptedPatterns: ['\\brefresh_token\\b'],
         missedGuidance: 'Check `grant_type=` at `18:10:04Z` in ev-2.',
       },
       {
@@ -1799,6 +1811,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
   },
   {
     challengeId: 'cld-10',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-CLD-10',
     topicSlug: 'cloud-iam-zero-trust',
     orderInTopic: 10,
@@ -1920,7 +1933,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       ],
     },
     hints: [
-      'Stage 1: `198.51.100.165` exploited `/api/preview?u=...` SSRF against IMDSv1 (`HttpTokens=optional`) to steal `ec2-frontend-role` STS keys.',
+      'Stage 1: `198.51.100.165` exploited `/api/preview?u=...` SSRF against IMDSv1 (`HttpTokens=optional`) in ev-1 to steal the attached EC2 instance profile STS keys.',
       'Stage 2: `ec2-frontend-role` used `iam:PassRole` on `*` + `glue:CreateJob` (`etl-sync-helper`) to attach `GlueAdminRole` (`AdministratorAccess`).',
       'Stage 3 & 4: Matching `*Admin*` bypassed the SCP so `GlueAdminRole` stopped `prod-audit-trail` and used delegated `:root` KMS access to read `s3://corp-backups-kms`.',
     ],
@@ -1960,9 +1973,9 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 40,
         required: true,
         options: [
-          { id: 'imdsv2_and_ssrf_fix', label: 'Enforce IMDSv2 (`HttpTokens: required`, hop limit 1) across EC2, fix `/api/preview` SSRF, and revoke the identified resource/setting/the identified resource/setting sessions' },
-          { id: 'restrict_passrole_glue', label: 'Remove wildcard `iam:PassRole` & `glue:CreateJob` from the identified resource/setting; scope `PassRole` strictly with `iam:PassedToService` and `PermissionsBoundary`' },
-          { id: 'org_trail_no_admin_bypass', label: 'Deploy an Organization Trail to isolated `LogArchive` (Object Lock), re-enable the identified resource/setting, and remove `*Admin*` SCP exclusions' },
+          { id: 'imdsv2_and_ssrf_fix', label: 'Enforce IMDSv2 (`HttpTokens: required`, hop limit 1) across EC2, fix `/api/preview` SSRF, and revoke compromised EC2/Glue role sessions' },
+          { id: 'restrict_passrole_glue', label: 'Remove wildcard `iam:PassRole` & `glue:CreateJob` from the EC2 instance role; scope `PassRole` strictly with `iam:PassedToService` and `PermissionsBoundary`' },
+          { id: 'org_trail_no_admin_bypass', label: 'Deploy an Organization Trail to isolated `LogArchive` (Object Lock), re-enable the stopped local CloudTrail, and remove `*Admin*` SCP exclusions' },
           { id: 'harden_kms_policy', label: 'Restrict `key-prod-backups` KMS Key Policy (`kms:Decrypt`) explicitly to backup service roles + `EncryptionContext`, not blanket `:root` `kms:*`' },
           { id: 'keep_imdsv1_for_monitoring', label: 'Leave `HttpTokens: optional` enabled so monitoring agents work easily' },
         ],
@@ -1972,6 +1985,8 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       {
         fieldId: 'stolen_ec2_role',
         canonicalAnswer: 'ec2-frontend-role',
+        acceptedAlternatives: ['arn:aws:iam::111122223333:role/ec2-frontend-role'],
+        acceptedPatterns: ['\\bec2-frontend-role\\b'],
         missedGuidance: 'Check the URL in `web-ec2-04` proxy log (ev-1).',
       },
       {
@@ -1983,6 +1998,8 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
       {
         fieldId: 'disabled_trail',
         canonicalAnswer: 'prod-audit-trail',
+        acceptedAlternatives: ['arn:aws:cloudtrail:us-east-1:111122223333:trail/prod-audit-trail'],
+        acceptedPatterns: ['\\bprod-audit-trail\\b'],
         missedGuidance: 'Check `requestParameters.name` in `StopLogging` (ev-3).',
       },
       {

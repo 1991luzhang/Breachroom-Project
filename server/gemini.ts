@@ -4097,33 +4097,16 @@ export function createGeminiGateway(
                   reviewDetails.category === 'provider_rpm_limit' ||
                   reviewDetails.category === 'provider_token_limit';
 
-                const isTransientCapacityUnavailable =
-                  (reviewErr instanceof AllModelsUnavailableError &&
-                    reviewErr.category !== 'provider_daily_quota') ||
-                  isTransientUpstreamUnavailable(reviewErr) ||
-                  reviewDetails.category === 'provider_rpm_limit' ||
-                  reviewDetails.category === 'provider_token_limit' ||
-                  reviewDetails.category === 'service_outage';
-
-                const blindSolvePassed =
-                  blindSolve !== null &&
-                  blindSolve.solvableFromEvidenceAlone &&
-                  blindSolve.confidence !== 'low';
-
                 if (isModelUnavailable && !config.strictQualityGate) {
                   logger.warn('scenario_ai_review_skipped_model_unavailable', {
                     difficulty,
                     qcAttempt: qcAttempt + 1,
                     category: reviewDetails.category,
                   });
-                } else if (isTransientCapacityUnavailable && blindSolvePassed && blindSolve) {
-                  logger.warn('scenario_holistic_review_skipped_capacity', {
-                    difficulty,
-                    qcAttempt: qcAttempt + 1,
-                    category: reviewDetails.category,
-                    blindSolveConfidence: blindSolve.confidence,
-                  });
                 } else {
+                  // Under strictQualityGate (default in production), NEVER bypass holistic technical
+                  // review due to quota, timeout, or capacity errors — fail cleanly so the route can
+                  // degrade to pre-validated pool scenarios or report clean unavailability.
                   throw reviewErr;
                 }
               }

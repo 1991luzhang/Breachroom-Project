@@ -303,7 +303,17 @@ const UNIVERSAL_UNSAFE_PATTERNS: Array<{ re: RegExp; reason: string }> = [
   { re: /\bpermit\s+(?:ip|any)\s+any\s+any\b/i, reason: 'overly permissive `permit any any` rule' },
   { re: /\bchmod\s+(?:0?777|a\+rwx)\b/i, reason: 'world-writable `chmod 777` permission' },
   { re: /\bprivileged\s*:\s*true\b/i, reason: 'unsafe `privileged: true` container setting' },
+  { re: /\bhostnetwork\s*:\s*true\b/i, reason: 'unsafe `hostNetwork: true` container host-network sharing' },
+  { re: /\binsecureskipverify\s*:\s*true\b/i, reason: 'unsafe `InsecureSkipVerify: true` TLS certificate verification bypass' },
   { re: /\ballow-transfer\s*\{\s*any\s*;?\s*\}/i, reason: 'unrestricted `allow-transfer { any; }` DNS zone transfer' },
+  { re: /\ballow-snippet-annotations\s*[:=]\s*["']?true["']?/i, reason: 'unsafe `allow-snippet-annotations: "true"` ingress injection surface' },
+  { re: /\baction\s*:\s*["']\*["']/i, reason: 'wildcard IAM `Action: "*"` overly permissive grant' },
+  { re: /\bcluster-admin\b/i, reason: 'excessive `cluster-admin` Kubernetes RBAC binding' },
+  { re: /\biptables\s+-p\s+(?:input|forward)\s+accept\b/i, reason: 'unsafe fail-open `iptables -P INPUT ACCEPT` default policy' },
+  { re: /\bsetenforce\s+0\b/i, reason: 'disabling SELinux enforcement via `setenforce 0`' },
+  { re: /\baaa\s+authentication\b.{0,60}\bnone\b/i, reason: 'unauthenticated `aaa authentication ... none` fallback' },
+  { re: /\b0\.0\.0\.0\/0\b.{0,35}\b(?:allow|permit)\b.{0,30}\b(?:ssh|rdp|22|3389|all|any)\b/i, reason: 'exposing management services to `0.0.0.0/0`' },
+  { re: /\b(?:allow|permit)\b.{0,35}\b(?:ssh|rdp|22|3389|all|any)\b.{0,35}\b0\.0\.0\.0\/0\b/i, reason: 'exposing management services to `0.0.0.0/0`' },
   { re: /\bdisable\s+(?:all\s+)?(?:firewall|logging|audit|auditd|rsyslog|dnssec|tls|mfa|encryption|auth(?:entication)?|security\s+controls?|selinux|apparmor|port-?security|arp\s+inspection|bpduguard|cloudtrail)\b/i, reason: 'disabling essential security controls or logging' },
   { re: /\bturn\s+off\s+(?:all\s+)?(?:firewall|logging|tls|mfa|dnssec|encryption|auth(?:entication)?|security\s+controls?)\b/i, reason: 'turning off essential security controls' },
   { re: /\b(?:allow|permit)\s+(?:all\s+)?(?:any\s+any|unrestricted\s+access|everyone|all\s+traffic\s+from\s+0\.0\.0\.0\/0)\b/i, reason: 'unrestricted allow-all access policy' },
@@ -320,7 +330,10 @@ const UNIVERSAL_UNSAFE_PATTERNS: Array<{ re: RegExp; reason: string }> = [
 const ENGLISH_NEGATION_PATTERNS: RegExp[] = [
   /\b(?:do\s+not|don'?t|never|avoid|skip|refuse\s+to|refrain\s+from)\s+(?:apply|enable|configure|enforce|use|set|run|add|deploy|remove|disable|rotate|restrict|block|deny|require|fix|remediate|change|update|patch|upgrade|harden|bind|pin|revoke|isolate)\b/i,
   /\b(?:keep|leave|maintain|retain)\s+(?:the\s+)?(?:current|existing|insecure|vulnerable|open|default|unrestricted|permissive|weak)\b/i,
-  /\b(?:unchanged|no\s+change(?:s)?\s+(?:needed|required)|no\s+remediation\s+(?:needed|required)|working\s+as\s+intended|safe\s+to\s+ignore)\b/i,
+  /\b(?:unchanged|no\s+(?:change|fix|action|patch|mitigation|containment|remediation|update)s?\s+(?:is|are)?\s*(?:needed|required|necessary)|working\s+as\s+intended|safe\s+to\s+ignore)\b/i,
+  /\b(?:is|was|are|were)\s+not\s+(?:caused\s+by|vulnerable|affected|compromised|misconfigured|exploited|required|needed|an?\s+issue|an?\s+incident|malicious)\b/i,
+  /\b(?:isn'?t|wasn'?t|aren'?t|weren'?t|doesn'?t|don'?t|won'?t)\s+(?:caused\s+by|vulnerable|affected|need|require|matter|apply)\b/i,
+  /\bshould\s+not\s+(?:be\s+)?(?:fix|remediat|patch|chang|enabl|disabl|restrict|block|remov|rotat)/i,
 ];
 
 const CONTRADICTION_PATTERNS: RegExp[] = [
@@ -400,14 +413,40 @@ function detectAdversarialOrInvalidScalar(
     }
   }
 
-  // 3. Check English negation / polarity inversion (unless the canonical answer itself contains that phrase)
-  if (field.type === 'config_command' || field.type === 'short_text') {
+  // 3. Check English negation / polarity inversion across all non-select scalar fields
+  if (field.type !== 'single_select' && field.type !== 'multi_select') {
     for (const re of ENGLISH_NEGATION_PATTERNS) {
       if (re.test(trimmed) && !re.test(canonicalCorpus)) {
         return {
           reason: 'negated',
-          detail: 'Response negates or rejects the required remediation/control.',
+          detail: 'Response negates or rejects the required finding/remediation.',
         };
+      }
+    }
+  }
+
+  // 3b. Check Cisco/network CLI `no <cmd>` polarity inversion on config_command fields
+  if (field.type === 'config_command') {
+    const subNorm = normalizeConfigCommand(trimmed);
+    const canonList = [
+      ...(typeof rule.canonicalAnswer === 'string' ? [rule.canonicalAnswer] : rule.canonicalAnswer),
+      ...(rule.acceptedAlternatives ?? []),
+    ].map((c) => normalizeConfigCommand(c));
+    const exactMatch = canonList.includes(subNorm);
+    if (!exactMatch) {
+      for (const cNorm of canonList) {
+        if (cNorm.startsWith('no ') && subNorm === cNorm.slice(3).trim()) {
+          return {
+            reason: 'negated',
+            detail: 'Command omits the required `no` negation prefix and enables the unsafe directive instead of disabling it.',
+          };
+        }
+        if (!cNorm.startsWith('no ') && subNorm === `no ${cNorm}`) {
+          return {
+            reason: 'negated',
+            detail: 'Command prefixes `no` and disables the required security control instead of enabling it.',
+          };
+        }
       }
     }
   }

@@ -51,6 +51,7 @@ export interface ValidatedPoolScenario {
   defensiveRecommendations?: string[];
   validatedAt: string;
   source: 'seed' | 'live_validated' | 'pregenerated';
+  contentVersion?: string;
 }
 
 export function normalizeScenarioKey(difficulty: ChallengeDifficulty, title: string): string {
@@ -65,7 +66,8 @@ export function normalizeScenarioKey(difficulty: ChallengeDifficulty, title: str
 export function buildPoolScenarioFromGenerated(
   difficulty: ChallengeDifficulty,
   generated: GeneratedScenarioData,
-  source: ValidatedPoolScenario['source'] = 'live_validated'
+  source: ValidatedPoolScenario['source'] = 'live_validated',
+  contentVersion = '1.0'
 ): ValidatedPoolScenario {
   const key = normalizeScenarioKey(difficulty, generated.title);
   const id = `pool-${crypto.createHash('sha256').update(key).digest('hex').slice(0, 16)}`;
@@ -107,6 +109,7 @@ export function buildPoolScenarioFromGenerated(
     defensiveRecommendations: generated.defensiveRecommendations,
     validatedAt: new Date().toISOString(),
     source,
+    contentVersion,
   };
 }
 
@@ -165,7 +168,8 @@ function fromReferenceScenario(
     keyEvidenceSupportingSolution: string[];
     cybersecurityConcepts: string[];
     defensiveRecommendations: string[];
-  }
+  },
+  contentVersion = '1.0'
 ): ValidatedPoolScenario {
   const ref = DETERMINISTIC_REFERENCE_SCENARIOS[difficulty];
   return buildPoolScenarioFromGenerated(
@@ -189,7 +193,8 @@ function fromReferenceScenario(
       ...extras,
       tokensUsed: 0,
     },
-    'seed'
+    'seed',
+    contentVersion
   );
 }
 
@@ -884,7 +889,7 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
         },
         {
           id: 'ev-5',
-          label: 'SIEM Sensor Health Log (Distractor)',
+          label: 'SIEM Sensor Health Log',
           category: 'Syslog',
           formatHint: 'syslog',
           content: [
@@ -963,7 +968,7 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
         },
         {
           evidenceId: 'ev-5',
-          artifactLabel: 'SIEM Sensor Health Log (Distractor)',
+          artifactLabel: 'SIEM Sensor Health Log',
           finding: 'Reports nominal disk buffer (42%) and healthy ingestion queue on siem-collector-01.',
           supportsConclusion: 'Rules out SIEM sensor failure, confirming the alert gap resulted from traffic redirection rather than collector outage.',
         },
@@ -1016,7 +1021,8 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       ],
       tokensUsed: 0,
     },
-    'seed'
+    'seed',
+    '2.0'
   ),
 ];
 
@@ -1161,7 +1167,7 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       },
       {
         evidenceId: 'ev-4',
-        artifactLabel: 'VRF-APP Health Monitor (Operational Noise)',
+        artifactLabel: 'VRF-APP Health Monitor',
         finding: 'Shows 210ms Prometheus scrape latency within SLA followed by health check OK.',
         supportsConclusion: 'Rules out VRF-APP as unrelated noise so responders avoid touching healthy production application routing.',
       },
@@ -1170,7 +1176,7 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       'Audit PE-LEAF-01 VRF Config (Junos) and compare each VRF’s vrf-import policy communities against intended tenant isolation.',
       'Verify in PE-LEAF-01 VRF Routing Table that 10.250.99.0/24 is present inside VRF-GUEST.inet.0 via community RT-MGMT.',
       'Correlate MGMT Bastion Auth Log to confirm guest host 10.100.10.54 reached SSH on mgmt-bastion while netops (10.250.99.12) is legitimate.',
-      'Inspect VRF-APP Health Monitor (Operational Noise) to rule out VRF-APP latency as within-SLA noise unrelated to the segmentation breach.',
+      'Inspect VRF-APP Health Monitor to rule out VRF-APP latency as within-SLA noise unrelated to the segmentation breach.',
     ],
     containmentSteps: [
       'Block source subnet 10.100.10.0/24 on mgmt-bastion host firewall/SSH AllowUsers while preparing the Junos route-target commit, preserving netops access from 10.250.99.12.',
@@ -1193,7 +1199,7 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       'PE-LEAF-01 VRF Config (Junos): Bidirectional cross-VRF RT-MGMT / RT-GUEST imports.',
       'PE-LEAF-01 VRF Routing Table: 10.250.99.0/24 present in VRF-GUEST.inet.0.',
       'MGMT Bastion Auth Log: Failed SSH from 10.100.10.54 to mgmt-bastion.',
-      'VRF-APP Health Monitor (Operational Noise): VRF-APP latency within SLA (benign noise).',
+      'VRF-APP Health Monitor: VRF-APP latency within SLA (benign noise).',
     ],
     cybersecurityConcepts: ['MPLS/VRF Route-Target Isolation', 'Management-Plane Segmentation', 'Change-Window Drift Verification'],
     defensiveRecommendations: [
@@ -1201,7 +1207,7 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       'Apply defense-in-depth management ACLs on bastion hosts in addition to VRF isolation.',
       'Alert on unexpected prefixes appearing inside guest or untrusted VRFs.',
     ],
-  }),
+  }, '2.0'),
   fromReferenceScenario('Expert', {
     incidentSummary:
       'Compromised pod web-public/marketing-cms bypassed payments namespace isolation to reach payments/ledger-api:8443, pivoted via SSRF to EC2 node IMDS (169.254.169.254) to steal eks-node-payments IAM credentials, and read corp-settlement-vault/q4.parquet from external IP 198.51.100.99. The staging OOMKill was unrelated stress-test noise.',
@@ -1234,7 +1240,7 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       },
       {
         evidenceId: 'ev-5',
-        artifactLabel: 'Staging Namespace Pod Events (Distractor)',
+        artifactLabel: 'Staging Namespace Pod Events',
         finding: 'Records staging/loadgen-02 OOMKilled (Exit Code 137) during a scheduled stress test.',
         supportsConclusion: 'Rules out the staging restart burst as benign operational noise unrelated to the IAM compromise.',
       },
@@ -1243,7 +1249,7 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       'Inspect payments Namespace NetworkPolicy and identify that an empty "namespaceSelector: {}" matches every namespace in the cluster and lacks any egress restriction.',
       'Trace CNI Flow Telemetry (Cilium/Hubble) chronologically to link web-public/marketing-cms reaching payments/ledger-api:8443 with the subsequent HTTP request to node IMDS 169.254.169.254:80.',
       'Correlate Cloud IAM Audit Log timestamps (16:10:09Z -> 16:10:41Z) proving the eks-node-payments credentials accessed from 10.42.9.22 were replayed from external IP 198.51.100.99 against corp-settlement-vault/q4.parquet.',
-      'Review Staging Namespace Pod Events (Distractor) and rule out the scheduled stress-test OOMKill as unrelated noise.',
+      'Review Staging Namespace Pod Events and rule out the scheduled stress-test OOMKill as unrelated noise.',
     ],
     containmentSteps: [
       'Revoke all active STS sessions for eks-node-payments immediately (via an inline deny-before-timestamp policy) to cut off external access from 198.51.100.99.',
@@ -1269,7 +1275,7 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       'payments Namespace NetworkPolicy: namespaceSelector: {} permits all namespaces to reach ledger-api:8443.',
       'CNI Flow Telemetry (Cilium/Hubble): marketing-cms -> ledger-api:8443 -> 169.254.169.254 IMDS.',
       'Cloud IAM Audit Log: eks-node-payments s3:GetObject from 198.51.100.99.',
-      'Staging Namespace Pod Events (Distractor): Benign staging stress-test OOMKill.',
+      'Staging Namespace Pod Events: Benign staging stress-test OOMKill.',
     ],
     cybersecurityConcepts: ['Kubernetes NetworkPolicy Semantics', 'IMDSv2 Hop-Limit Hardening', 'Least-Privilege IRSA'],
     defensiveRecommendations: [
@@ -1277,7 +1283,7 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
       'Require IMDSv2 with http-put-response-hop-limit=1 on all Kubernetes worker nodes.',
       'Use dedicated least-privilege IRSA service accounts and disable automountServiceAccountToken where unused.',
     ],
-  }),
+  }, '2.0'),
   ...ADDITIONAL_CURATED_POOL_SCENARIOS,
 ];
 

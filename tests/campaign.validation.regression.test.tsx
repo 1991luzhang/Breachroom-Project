@@ -272,7 +272,7 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     fireEvent.click(screen.getAllByRole('button', { name: 'Reject Rogue Certificate' })[0]);
     fireEvent.click(screen.getAllByRole('button', { name: 'Quarantine Poisoned DNS' })[1]);
     fireEvent.click(screen.getAllByRole('button', { name: /Pin & Trust Tunnel/ })[2]);
-    fireEvent.change(screen.getByPlaceholderText('e.g. 7c4a8d09...'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. a1b2c3d4...'), {
       target: { value: 'SHA-256: 7C:4A:8D:09' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Establish Trusted Tunnel' }));
@@ -282,7 +282,7 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     const onSolve10 = vi.fn();
     render(<Room10SupplyChain onSolve={onSolve10} />);
     fireEvent.click(screen.getByText('auth-helper-2.4.1.tgz'));
-    fireEvent.change(screen.getByPlaceholderText('e.g. 9f8e7d'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. 3a7c9e'), {
       target: { value: 'sha256: 9F:8E:7D' },
     });
     fireEvent.change(screen.getByPlaceholderText('Decoded domain...'), {

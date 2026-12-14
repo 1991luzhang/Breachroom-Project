@@ -3,6 +3,7 @@ import type { AcademyServerChallengeDefinition } from '../types';
 export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinition[] = [
   {
     challengeId: 'ir-01',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-01',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 1,
@@ -13,12 +14,12 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
     estimatedMinutes: 10,
     tags: ['syslog', 'log-spoofing', 'rsyslog', 'tls-6514'],
     learningObjectives: [
-      'Spot forged unauthenticated the affected value syslog packets by comparing network transport metadata against claimed log source',
+      'Spot forged unauthenticated plaintext syslog packets by comparing network transport metadata against claimed log source',
       'Identify insecure rsyslog `imudp` listeners accepting arbitrary subnet traffic',
       'Migrate syslog forwarding to mutually authenticated TLS over TCP/6514 (`imtcp` + `gtls`)',
     ],
     briefing:
-      'SOC analysts noticed suspicious firewall "PERMIT" syslog messages claiming `fw-edge-01` (`10.80.0.1`) allowed traffic, yet `fw-edge-01` local logs have no matching entries. Packet captures at `siem-ingest-01` (`10.80.1.50`) reveal the affected service port spoofing.',
+      'SOC analysts noticed suspicious firewall "PERMIT" syslog messages claiming `fw-edge-01` (`10.80.0.1`) allowed traffic, yet `fw-edge-01` local logs have no matching entries. Packet captures at `siem-ingest-01` (`10.80.1.50`) reveal plaintext syslog spoofing.',
     objective:
       'Inspect the rsyslog configuration and packet metadata to locate the spoofing workstation and secure the syslog transport.',
     evidence: [
@@ -46,7 +47,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
     ],
     topology: null,
     hints: [
-      'Notice the second packet in ev-2: IP source is `10.80.44.9` (`sport 55120`), yet the syslog payload body spoofs hostname `fw-edge-01` (`10.80.0.1`).',
+      'Compare the IP-layer source address of the second packet in ev-2 (`sport 55120`) against the claimed hostname inside the syslog payload body (`fw-edge-01`).',
       'Because `imudp` on `udp/514` lacks cryptographic identity or source-IP filtering, any workstation can inject arbitrary log lines into the SIEM.',
       'Disable `imudp` (`udp/514`), migrate to RFC 5425 Syslog-over-TLS (`tcp/6514`) with client certificate mTLS verification, and restrict SIEM ingest ACLs strictly to approved forwarders.',
     ],
@@ -77,10 +78,10 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
         weight: 35,
         required: true,
         options: [
-          { id: 'enable_tls_6514', label: 'Migrate the affected service port ingestion to the affected service port-over-TLS (`tcp/6514`, RFC 5425) with mutual client certificate authentication' },
+          { id: 'enable_tls_6514', label: 'Migrate plaintext syslog ingestion to Syslog-over-TLS (`tcp/6514`, RFC 5425) with mutual client certificate authentication' },
           { id: 'restrict_ingest_acl', label: 'Disable `imudp` on user-reachable networks and restrict SIEM ingest to authorized forwarder IPs' },
-          { id: 'enable_udp_broadcast', label: 'Switch rthe affected service port to UDP broadcast `255.255.255.255:514`' },
-          { id: 'trust_payload_hostname', label: 'Keep the affected service port open to all workstations and filter only by the affected service port header string' },
+          { id: 'enable_udp_broadcast', label: 'Switch rsyslog to UDP broadcast `255.255.255.255:514`' },
+          { id: 'trust_payload_hostname', label: 'Keep legacy syslog open to all workstations and filter only by the syslog payload header string' },
         ],
       },
     ],
@@ -149,6 +150,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
   },
   {
     challengeId: 'ir-02',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-02',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 2,
@@ -193,7 +195,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
     ],
     topology: null,
     hints: [
-      'Convert `-0500` to UTC by ADDING 5 hours: `09:14:30 -0500` == `14:14:30Z`!',
+      'A `-0500` offset is 5 hours behind UTC, so add 5 hours to the Apache access log timestamps in ev-1 before comparing them against the `+0000` UTC timestamps in ev-2.',
       'Compare normalized UTC timestamps: (1) `14:14:30Z` POST `/cgi-bin/upload.cgi` from `198.51.100.75`; (2) `14:14:42Z` `www-data` spawned `/bin/sh` (`auditd`); (3) `14:14:55Z` normal admin SSH.',
       'Standardize all host and network clocks on NTP + UTC (`timedatectl set-timezone UTC`) and store ISO-8601 offsets in SIEM ingestion.',
     ],
@@ -295,6 +297,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
   },
   {
     challengeId: 'ir-03',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-03',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 3,
@@ -350,7 +353,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
     ],
     topology: null,
     hints: [
-      'Compare the key name in the raw log (`source-ip=203.0.113.82`) vs the SIEM regex (`src_ip=(?P<src_ip>\\S+)`).',
+      'Compare the exact key-value field names emitted in the post-upgrade raw syslog line in ev-1 against the regex capture group expected by `vpn_auth_v1`.',
       'Because `source-ip=` didn’t match `src_ip=`, 100% of `4920` events failed parsing (`unparsed_dlq_1h: 4920`), starving `VPN-BruteForce-High`.',
       'Update the parser to accept `(?:src_ip|source-ip)=`, reprocess the dead-letter backlog, and add SIEM alerting on `unparsed_dlq` spikes or sudden parsed-event drops.',
     ],
@@ -381,7 +384,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
         weight: 35,
         required: true,
         options: [
-          { id: 'update_regex_and_replay', label: 'Update `vpn_auth_v1` parser to match `(?:src_ip|the identified resource/setting)=` and replay the 48h unparsed backlog' },
+          { id: 'update_regex_and_replay', label: 'Update `vpn_auth_v1` parser to match both the legacy and post-upgrade IP field names and replay the 48h unparsed backlog' },
           { id: 'alert_on_dlq', label: 'Monitor parser drop/DLQ rates and include SIEM pipeline validation in appliance upgrade change checklists' },
           { id: 'lower_threshold_1', label: 'Lower `VPN-BruteForce-High` threshold to 1 without fixing `vpn_auth_v1`' },
           { id: 'drop_unparsed_silently', label: 'Discard `unparsed_dlq` logs automatically so storage stays low' },
@@ -654,6 +657,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
   },
   {
     challengeId: 'ir-05',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-05',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 5,
@@ -669,7 +673,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       'Upgrade high-volume syslog pipelines to reliable TCP/TLS, disk-assisted queues, and tuned kernel buffers',
     ],
     briefing:
-      'NetFlow analytics alerted that database replica the flagged host uploaded 42 GB over `tcp/443` to external an investigated host during a noisy DDoS event at 15:00Z—yet the SIEM firewall index shows ZERO egress connection records for the flagged host.',
+      'NetFlow analytics alerted that an internal database replica uploaded 42 GB over `tcp/443` to an external destination during a noisy DDoS event at 15:00Z—yet the SIEM firewall index shows ZERO egress connection records for that host.',
     objective:
       'Analyze firewall logging config, SIEM OS socket statistics, and NetFlow telemetry to explain the logging blind spot and harden syslog reliability.',
     evidence: [
@@ -868,6 +872,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
   },
   {
     challengeId: 'ir-06',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-06',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 6,
@@ -883,7 +888,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       'Spot the compromised account following multi-user spray failures',
     ],
     briefing:
-      'SOC rule `IdP-BruteForce-PerUser` stayed green while external an investigated host gained unauthorized SSO access to an internal operations account using seasonal password `Winter2026!`. Audit the IdP logs and correlation rule.',
+      'SOC rule `IdP-BruteForce-PerUser` stayed green while an external client gained unauthorized SSO access to an internal operations account using seasonal password `Winter2026!`. Audit the IdP logs and correlation rule.',
     objective:
       'Analyze the SIEM detection rule logic and IdP sign-in logs to identify the breached account, why the alert didn’t fire, and how to rewrite the correlation rule.',
     evidence: [
@@ -961,7 +966,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       ],
     },
     hints: [
-      'Look at `condition: selection | count() by src_ip, target_user >= 10` in ev-1: because `198.51.100.180` tried ONLY 1 guess per `target_user` (never reaching 10 for any single account), the per-user rule never fired!',
+      'Look at `condition: selection | count() by src_ip, target_user >= 10` in ev-1: because the external client tried ONLY 1 guess per `target_user` (never reaching 10 for any single account), the per-user rule never fired.',
       'Notice in ev-2 that `svc-ops` succeeded at `08:13:48Z` (`mfa=none_enrolled`) and immediately requested a `CI-Secret-Vault` token (ev-4).',
       'Add a horizontal password-spray rule checking `count(distinct target_user) by src_ip >= N` (over a wider 15m–1h window), plus spray-followed-by-success correlation, and enforce MFA/non-human workload identity on `svc-ops`.',
     ],
@@ -1006,7 +1011,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
         required: true,
         options: [
           { id: 'distinct_user_cardinality', label: 'Add a Sigma/SIEM rule alerting on high distinct username cardinality (`dc(target_user) by src_ip >= 10` over 30-60m) plus failure-then-success correlation' },
-          { id: 'contain_svc_ops', label: 'Revoke the identified resource/setting tokens/passwords, inspect `CI-Secret-Vault` access, and enforce MFA or workload OIDC/mTLS instead of static passwords' },
+          { id: 'contain_svc_ops', label: 'Revoke the compromised operations account’s tokens/passwords, inspect `CI-Secret-Vault` access, and enforce MFA or workload OIDC/mTLS instead of static passwords' },
           { id: 'raise_per_user_to_50', label: 'Increase `count() by src_ip, target_user` from `10` to `50`' },
         ],
       },
@@ -1015,6 +1020,8 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       {
         fieldId: 'breached_account',
         canonicalAnswer: 'svc-ops',
+        acceptedAlternatives: ['user=svc-ops'],
+        acceptedPatterns: ['\\bsvc-ops\\b'],
         missedGuidance: 'Check the `outcome=success` line in ev-2 and ev-4.',
       },
       {
@@ -1083,6 +1090,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
   },
   {
     challengeId: 'ir-07',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-07',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 7,
@@ -1179,7 +1187,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       ],
     },
     hints: [
-      'Patient zero is `ws-hr-14` (`10.12.4.33`), where `mgarcia` downloaded `invoice.zip` and spawned encoded `powershell.exe` (ev-1).',
+      'Trace the earliest timestamp in ev-1 (`11:02:10Z`–`11:03:05Z`) to find which workstation downloaded `invoice.zip` and spawned encoded `powershell.exe`.',
       'At `11:18:22Z`, `10.12.4.33` requested a Kerberos TGS (`EventID 4769`) for `svc_mssql_prod` (`MSSQLSvc/db-core-01.corp.local:1433`) using legacy RC4 `TicketEncryptionType: 0x17` (classic Kerberoasting!).',
       'By `11:41:09Z`, the attacker cracked `svc_mssql_prod`’s 10-char static password and used it (`LogonType=3` over `tcp/445`) to log into `db-core-01` and dump LSASS.',
     ],
@@ -1219,8 +1227,8 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
         weight: 30,
         required: true,
         options: [
-          { id: 'isolate_hosts_and_reset', label: 'Network-contain `ws-hr-14` and `db-core-01` (`10.12.20.10`), disable/rotate `mgarcia` and the identified resource/setting (plus any credentials in LSASS)' },
-          { id: 'migrate_gmsa_aes', label: 'Migrate the identified resource/setting to a Group Managed Service Account (gMSA) with 25+ char auto-rotated passwords, AES-256 only (disable RC4 `0x17`), and least-privilege' },
+          { id: 'isolate_hosts_and_reset', label: 'Network-contain `ws-hr-14` and `db-core-01` (`10.12.20.10`), disable/rotate `mgarcia` and the compromised SQL service account (plus any credentials in LSASS)' },
+          { id: 'migrate_gmsa_aes', label: 'Migrate the SQL service account to a Group Managed Service Account (gMSA) with 25+ char auto-rotated passwords, AES-256 only (disable RC4 `0x17`), and least-privilege' },
           { id: 'restrict_admin_smb', label: 'Restrict workstation-to-server SMB/445 admin shares (`Admin$`) and alert on Event 4769 `0x17` anomalies' },
           { id: 'disable_event_4769', label: 'Disable Event ID 4769 auditing on Domain Controllers to reduce SIEM noise' },
         ],
@@ -1301,6 +1309,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
   },
   {
     challengeId: 'ir-08',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-08',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 8,
@@ -1398,7 +1407,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       ],
     },
     hints: [
-      'Notice the exact 10-minute beacon (`12:00:01`, `12:10:01`, `12:20:01` in ev-1) matching `OnCalendar=*:0/10` inside `sys-health.timer` (ev-2).',
+      'Match the exact 10-minute outbound beacon cadence (`12:00:01`, `12:10:01`, `12:20:01` in ev-1) against the `OnCalendar=*:0/10` schedule in ev-2.',
       'Look at `stat /usr/lib/.cache-helper` (ev-3): `Modify` was backdated (`touch -r`) to `2022-03-14`, whereas kernel `Change (ctime)` cannot be spoofed by `touch` and exposes the real creation time (`2026-12-09 22:41:18Z`), one minute after the webshell log in ev-5!',
       'Isolate/reimage `web-prod-03` cleanly (removing `sys-health.service`, `sys-health.timer`, `/usr/lib/.cache-helper`), patch the PHP upload flaw, block `192.0.2.160`, and enable FIM + systemd unit monitoring.',
     ],
@@ -1442,10 +1451,10 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
         weight: 25,
         required: true,
         options: [
-          { id: 'eradicate_and_rebuild', label: 'Isolate `web-prod-03`, preserve forensic image, rebuild from clean golden image (eradicating `the identified resource/setting.*` and `.cache-helper`), and patch the upload vulnerability' },
+          { id: 'eradicate_and_rebuild', label: 'Isolate `web-prod-03`, preserve forensic image, rebuild from clean golden image (eradicating the rogue systemd units and hidden implant), and patch the upload vulnerability' },
           { id: 'monitor_systemd_fim', label: 'Add FIM & auditd alerts on `/etc/systemd/system/` writes, unpackaged binaries, and mtime-vs-ctime discrepancies' },
           { id: 'block_c2_ip', label: 'Block `192.0.2.160` egress and enforce strict DMZ outbound allow-lists' },
-          { id: 'delete_timer_keep_binary', label: 'Leave the identified resource/setting on disk since `touch` showed 2022' },
+          { id: 'delete_timer_keep_binary', label: 'Leave the unpackaged binary on disk since `touch` showed 2022' },
         ],
       },
     ],
@@ -1453,6 +1462,8 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       {
         fieldId: 'persistence_binary',
         canonicalAnswer: '/usr/lib/.cache-helper',
+        acceptedAlternatives: ['.cache-helper'],
+        acceptedPatterns: ['/usr/lib/\\.cache-helper'],
         missedGuidance: 'Check `ExecStart=` in ev-2 and `stat` in ev-3.',
       },
       {
@@ -1521,6 +1532,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
   },
   {
     challengeId: 'ir-09',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-09',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 9,
@@ -1628,7 +1640,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       ],
     },
     hints: [
-      'Start with `198.51.100.250` `sport 54112` at `2026-11-28T19:42:11Z`: ev-2 `PAT-XLATE` maps `xlate_sport=54112` -> `orig_src=10.18.9.72` (confirmed by DNS query in ev-4 at `19:42:10Z`).',
+      'Start with the partner report (`198.51.100.250`, `sport 54112` at `2026-11-28T19:42:11Z`) and match `xlate_sport=54112` in ev-2 `PAT-XLATE` to find the pre-NAT `orig_src`, then corroborate it with the DNS query at `19:42:10Z` in ev-4.',
       'Even though DHCP rotated after 7 days, 802.1X RADIUS Accounting (ev-3, 90-day retention) shows `FramedIPAddress: 10.18.9.72` belonged to `UserName: tnguyen` (`aa:bb:cc:11:22:33`, `Gi2/0/19`) from `08:15Z` to `21:00Z`.',
       'Extend DHCP & full PAT (`xlate_src + xlate_sport + orig_src + orig_sport`) log retention in the SIEM to >= 90 days (matching RADIUS) and enforce NTP time sync.',
     ],
@@ -1688,6 +1700,8 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       {
         fieldId: 'attributed_user',
         canonicalAnswer: 'tnguyen',
+        acceptedAlternatives: ['CORP\\tnguyen'],
+        acceptedPatterns: ['\\btnguyen\\b'],
         missedGuidance: 'Check `FramedIPAddress: 10.18.9.72` during `08:15Z–21:00Z` in `ise-radius-01` (ev-3).',
       },
       {
@@ -1750,6 +1764,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
   },
   {
     challengeId: 'ir-10',
+    contentVersion: '2.0',
     incidentId: 'INC-ACA-IR-10',
     topicSlug: 'syslog-siem-ir',
     orderInTopic: 10,
@@ -1860,7 +1875,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       ],
     },
     hints: [
-      'First convert `10:06:02-0400` in ev-1 to UTC: `+4h` -> `14:06:02Z`! That places VPN login (`ops_backup`) cleanly before SSH to `jump-ops-01` (`14:07:15Z`), `rsyslog` kill (`14:07:40Z`), `scp` (`14:08:12Z`), and exfil (`14:09:05Z`).',
+      'First convert the EDT `-0400` timestamps in ev-1 to UTC by adding 4 hours so the VPN logon aligns cleanly before the UTC SSH, `rsyslog` stop, `scp`, and exfiltration events.',
       'Notice two SIEM blind spots worked together: `vpn_auth_v1` dropped logs (`source-ip=`) AND `ops_backup` used `sudo NOPASSWD` to stop `rsyslog` on `jump-ops-01`. Kernel `auditd` + NetFlow saved the investigation.',
       'Target staged artifact `/dev/shm/.kworker_tmp` (`1.84 GB`) exited to `203.0.113.222:8443`.',
     ],
@@ -1900,7 +1915,7 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
         weight: 40,
         required: true,
         options: [
-          { id: 'contain_and_rotate', label: 'Isolate `jump-ops-01`, disable `ops_backup`, block `198.51.100.210` and the affected IP/subnet, and declare finance wire archive exposed' },
+          { id: 'contain_and_rotate', label: 'Isolate `jump-ops-01`, disable `ops_backup`, block `198.51.100.210` and the external exfiltration IP, and declare finance wire archive exposed' },
           { id: 'enforce_mfa_and_least_priv', label: 'Enforce MFA on all VPN accounts, eliminate `sudo NOPASSWD` for `ops_backup`, and remove finance access from ops jumpboxes' },
           { id: 'fix_siem_pipeline_and_alerts', label: 'Fix `vpn_auth_v1` (`source-ip=`), deploy distinct-user password-spray alerts, standardize all logs to UTC, and alert on `rsyslog` stop / DLQ spikes' },
           { id: 'egress_allowlist_and_auditd', label: 'Block arbitrary internet HTTPS egress (`8443`) from internal jumpboxes and retain immutable `auditd` (`-e 2`)' },
@@ -1918,6 +1933,8 @@ export const SYSLOG_SIEM_IR_CHALLENGES: readonly AcademyServerChallengeDefinitio
       {
         fieldId: 'staged_tmp_path',
         canonicalAnswer: '/dev/shm/.kworker_tmp',
+        acceptedAlternatives: ['.kworker_tmp'],
+        acceptedPatterns: ['/dev/shm/\\.kworker_tmp'],
         missedGuidance: 'Check the `scp` and `curl -T` commands in `audit.log` (ev-4).',
       },
       {

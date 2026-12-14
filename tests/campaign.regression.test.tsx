@@ -139,7 +139,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     // Capture C -> Pin & Trust Tunnel
     fireEvent.click(screen.getAllByRole('button', { name: /Pin & Trust Tunnel/ })[2]);
 
-    fireEvent.change(screen.getByPlaceholderText('e.g. 7c4a8d09...'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. a1b2c3d4...'), {
       target: { value: '7c4a8d09' },
     });
 
@@ -204,7 +204,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Decode Base64' }));
     expect(screen.getByText(/exfil-vault\.badc2\.net/)).toBeInTheDocument();
 
-    fireEvent.change(screen.getByPlaceholderText('e.g. 9f8e7d'), {
+    fireEvent.change(screen.getByPlaceholderText('e.g. 3a7c9e'), {
       target: { value: '9f8e7d' },
     });
     fireEvent.change(screen.getByPlaceholderText('Decoded domain...'), {

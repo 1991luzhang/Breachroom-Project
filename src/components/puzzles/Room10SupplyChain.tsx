@@ -379,7 +379,7 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                   type="text"
                   value={hashPrefixInput}
                   onChange={(e) => setHashPrefixInput(e.target.value)}
-                  placeholder="e.g. 9f8e7d"
+                  placeholder="e.g. 3a7c9e"
                   className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100"
                 />
               </div>

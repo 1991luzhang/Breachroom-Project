@@ -157,6 +157,19 @@ export interface TechnicalReviewResult {
   tokensUsed: number;
 }
 
+export interface ScenarioQualityRubricScore {
+  technicalAccuracy: number; // max 25
+  evidenceConsistency: number; // max 20
+  solvability: number; // max 20
+  realism: number; // max 10
+  gradingFairness: number; // max 15
+  educationalValue: number; // max 10
+  totalScore: number; // max 100
+  approvalThreshold: number; // 95
+  autoRejected: boolean;
+  autoRejectReasons: string[];
+}
+
 export interface QualityGateVerdict {
   passed: boolean;
   criticalCount: number;
@@ -165,6 +178,7 @@ export interface QualityGateVerdict {
   blockingIssues: QualityIssue[];
   minorIssues: QualityIssue[];
   needsFullRedesign: boolean;
+  qualityScore: ScenarioQualityRubricScore;
   summary: string;
 }
 
@@ -1638,9 +1652,128 @@ export function validateSolutionAnalysisSemantics(params: {
 }
 
 /**
+ * Computes the authoritative 100-point Content Quality Assessment Rubric:
+ *  - Technical accuracy:    25 pts
+ *  - Evidence consistency:  20 pts
+ *  - Solvability:           20 pts
+ *  - Realism:               10 pts
+ *  - Grading fairness:      15 pts
+ *  - Educational value:     10 pts
+ * Approval requires >= 95/100 AND zero automatic hard-reject conditions.
+ */
+export function computeScenarioQualityScore(params: {
+  issues: QualityIssue[];
+  blindSolve?: BlindSolveResult | null;
+  technicalReview?: TechnicalReviewResult | null;
+}): ScenarioQualityRubricScore {
+  const APPROVAL_THRESHOLD = 95;
+  let technicalAccuracy = 25;
+  let evidenceConsistency = 20;
+  let solvability = 20;
+  let realism = 10;
+  let gradingFairness = 15;
+  let educationalValue = 10;
+  const autoRejectReasons: string[] = [];
+
+  for (const issue of params.issues) {
+    const isCritical = issue.severity === 'critical';
+    const isMajor = issue.severity === 'major';
+    const penalty = isCritical ? 15 : isMajor ? 8 : 2;
+
+    switch (issue.criterion) {
+      case 'technical_accuracy':
+        technicalAccuracy -= penalty;
+        if (isCritical || isMajor) {
+          autoRejectReasons.push(`Technical error: ${issue.description}`);
+        }
+        break;
+      case 'evidence_consistency':
+        evidenceConsistency -= penalty;
+        if (isCritical || isMajor) {
+          autoRejectReasons.push(`Evidence contradiction/gap: ${issue.description}`);
+        }
+        break;
+      case 'challenge_solvability':
+        solvability -= penalty;
+        if (isCritical || isMajor) {
+          autoRejectReasons.push(`Missing evidence / unsolvable: ${issue.description}`);
+        }
+        break;
+      case 'operational_realism':
+      case 'difficulty_alignment':
+        realism -= isCritical ? 8 : isMajor ? 5 : 1;
+        break;
+      case 'answer_correctness':
+        gradingFairness -= penalty;
+        if (isCritical || isMajor) {
+          autoRejectReasons.push(`Incorrect canonical solution or rubric defect: ${issue.description}`);
+        }
+        break;
+      case 'remediation_effectiveness':
+        technicalAccuracy -= Math.ceil(penalty / 2);
+        educationalValue -= Math.ceil(penalty / 2);
+        if (isCritical || isMajor) {
+          autoRejectReasons.push(`Unsafe or ineffective remediation: ${issue.description}`);
+        }
+        break;
+      case 'question_clarity':
+        solvability -= Math.ceil(penalty / 2);
+        educationalValue -= Math.ceil(penalty / 2);
+        if (isCritical || isMajor) {
+          autoRejectReasons.push(`Question clarity / answer leakage defect: ${issue.description}`);
+        }
+        break;
+      default:
+        educationalValue -= isCritical ? 6 : isMajor ? 4 : 1;
+        break;
+    }
+  }
+
+  if (params.blindSolve && !params.blindSolve.solvableFromEvidenceAlone) {
+    solvability = Math.min(solvability, 5);
+    autoRejectReasons.push('Independent blind solver could not solve from player-visible evidence alone.');
+  }
+  if (params.technicalReview && !params.technicalReview.blindSolveAligned) {
+    gradingFairness = Math.min(gradingFairness, 5);
+    autoRejectReasons.push('Canonical solution misaligned with independent blind solve.');
+  }
+
+  technicalAccuracy = Math.max(0, Math.min(25, technicalAccuracy));
+  evidenceConsistency = Math.max(0, Math.min(20, evidenceConsistency));
+  solvability = Math.max(0, Math.min(20, solvability));
+  realism = Math.max(0, Math.min(10, realism));
+  gradingFairness = Math.max(0, Math.min(15, gradingFairness));
+  educationalValue = Math.max(0, Math.min(10, educationalValue));
+
+  const totalScore =
+    technicalAccuracy +
+    evidenceConsistency +
+    solvability +
+    realism +
+    gradingFairness +
+    educationalValue;
+
+  const uniqueReasons = Array.from(new Set(autoRejectReasons));
+
+  return {
+    technicalAccuracy,
+    evidenceConsistency,
+    solvability,
+    realism,
+    gradingFairness,
+    educationalValue,
+    totalScore,
+    approvalThreshold: APPROVAL_THRESHOLD,
+    autoRejected: uniqueReasons.length > 0,
+    autoRejectReasons: uniqueReasons,
+  };
+}
+
+/**
  * Authoritative Server-Side Quality Gate.
  * Blocks release whenever ANY unresolved critical/major issue exists,
- * confidence is low, or the blind engineer could not solve from player evidence.
+ * confidence is low, the blind engineer could not solve from player evidence,
+ * OR the 100-point rubric score falls below 95/100.
  */
 export function evaluateQualityGate(params: {
   deterministicIssues: QualityIssue[];
@@ -1771,14 +1904,23 @@ export function evaluateQualityGate(params: {
   const majorCount = blockingIssues.filter((i) => i.severity === 'major').length;
   const minorCount = minorIssues.length;
 
+  const qualityScore = computeScenarioQualityScore({
+    issues: deduped,
+    blindSolve: params.blindSolve,
+    technicalReview: params.technicalReview,
+  });
+
   const needsFullRedesign =
     blockingIssues.some((i) => i.targetSection === 'canonical' && i.severity === 'critical') ||
     criticalCount >= 4;
 
-  const passed = blockingIssues.length === 0;
+  const passed =
+    blockingIssues.length === 0 &&
+    !qualityScore.autoRejected &&
+    qualityScore.totalScore >= qualityScore.approvalThreshold;
   const summary = passed
-    ? `Quality gate passed (${minorCount} minor note${minorCount === 1 ? '' : 's'}).`
-    : `Quality gate blocked: ${criticalCount} critical, ${majorCount} major, ${minorCount} minor issue(s).`;
+    ? `Quality gate passed (${qualityScore.totalScore}/100, ${minorCount} minor note${minorCount === 1 ? '' : 's'}).`
+    : `Quality gate blocked (${qualityScore.totalScore}/100): ${criticalCount} critical, ${majorCount} major, ${minorCount} minor issue(s).`;
 
   return {
     passed,
@@ -1788,6 +1930,7 @@ export function evaluateQualityGate(params: {
     blockingIssues,
     minorIssues,
     needsFullRedesign,
+    qualityScore,
     summary,
   };
 }

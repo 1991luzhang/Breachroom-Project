@@ -182,6 +182,9 @@ export interface ScenarioQualityValidationResult {
 const TOPOLOGY_SPOILER_PATTERN =
   /\b(compromised|malicious|attacker|infected|pwned|hacked|patient\s*zero|rogue|backdoored|evil|c2\s*victim)\b/i;
 
+export const EVIDENCE_LABEL_SPOILER_PATTERN =
+  /(?:\(\s*(?:distractor|operational\s+noise|benign(?:\s+noise)?|red\s+herring|decoy|root\s+cause|exploit|primary\s+defect)\s*\)|\b(?:malicious|attacker(?:'s)?|backdoored|compromised|rogue)\s+(?:pod|manifest|host|script|payload|implant|beacon)\b)/i;
+
 const PLACEHOLDER_PATTERN =
   /(?:\bTODO\b|\bTBD\b|<insert\b|\[\s*placeholder\s*\]|lorem ipsum|example_log_here)/i;
 
@@ -267,12 +270,27 @@ function scanTextForTechnicalInconsistencies(text: string, sourceLabel: string, 
     }
   }
 
-  // 2. Check explicit TCP/UDP port numbers > 65535
+  // 2. Check explicit TCP/UDP port numbers > 65535 and well-known protocol/port transport mismatches
   const portRegex = /\b(?:tcp|udp|port|dport|sport|dstport|srcport)[\s/:=]+(\d{1,7})\b/gi;
   while ((match = portRegex.exec(text)) !== null) {
     const portNum = Number(match[1]);
     if (Number.isFinite(portNum) && (portNum < 0 || portNum > 65535)) {
       errors.push(`${sourceLabel} contains invalid transport port number "${match[0]}".`);
+    }
+  }
+
+  const protocolPortMismatches: Array<{ pattern: RegExp; reason: string }> = [
+    { pattern: /\budp[\s/:]+49\b/i, reason: 'TACACS+ uses TCP/49, not UDP/49' },
+    { pattern: /\budp[\s/:]+179\b/i, reason: 'BGP uses TCP/179, not UDP/179' },
+    { pattern: /\budp[\s/:]+22\b/i, reason: 'SSH uses TCP/22, not UDP/22' },
+    { pattern: /\btcp[\s/:]+161\b/i, reason: 'SNMP polling uses UDP/161, not TCP/161' },
+    { pattern: /\btcp[\s/:]+123\b/i, reason: 'NTP uses UDP/123, not TCP/123' },
+    { pattern: /\budp[\s/:]+6514\b/i, reason: 'Syslog over TLS (RFC 5425) uses TCP/6514, not UDP/6514' },
+    { pattern: /\budp[\s/:]+445\b/i, reason: 'SMB uses TCP/445, not UDP/445' },
+  ];
+  for (const check of protocolPortMismatches) {
+    if (check.pattern.test(text)) {
+      errors.push(`${sourceLabel} contains a transport protocol/port mismatch (${check.reason}).`);
     }
   }
 
@@ -478,7 +496,13 @@ export function validateScenarioQuality(
       evidenceIdSet.add(ev.id);
     }
 
-    if (!ev.label || !ev.label.trim()) errors.push(`${evTag} is missing a label.`);
+    if (!ev.label || !ev.label.trim()) {
+      errors.push(`${evTag} is missing a label.`);
+    } else if (EVIDENCE_LABEL_SPOILER_PATTERN.test(ev.label)) {
+      errors.push(
+        `${evTag} label "${ev.label}" contains editorial spoiler wording (e.g., Distractor/Operational Noise/Malicious); evidence labels must stay neutral.`
+      );
+    }
     if (!ev.category || !ev.category.trim()) errors.push(`${evTag} is missing a category.`);
     if (!ev.content || !ev.content.trim()) {
       errors.push(`${evTag} content is empty.`);
@@ -936,7 +960,7 @@ export const DETERMINISTIC_REFERENCE_SCENARIOS: Record<ChallengeDifficulty, Scen
       },
       {
         id: 'ev-4',
-        label: 'VRF-APP Health Monitor (Operational Noise)',
+        label: 'VRF-APP Health Monitor',
         category: 'Syslog',
         content: [
           '2026-12-10T14:04:55Z app-gw-01 prometheus[910]: Scrape latency 210ms on 10.50.1.20:9100 (within SLA)',
@@ -1024,7 +1048,7 @@ export const DETERMINISTIC_REFERENCE_SCENARIOS: Record<ChallengeDifficulty, Scen
       },
       {
         id: 'ev-5',
-        label: 'Staging Namespace Pod Events (Distractor)',
+        label: 'Staging Namespace Pod Events',
         category: 'Kubernetes Events',
         content: [
           '2026-12-10T16:08:12Z staging/loadgen-02 OOMKilled (Exit Code 137) during scheduled stress test',
@@ -1032,7 +1056,7 @@ export const DETERMINISTIC_REFERENCE_SCENARIOS: Record<ChallengeDifficulty, Scen
       },
     ],
     hints: [
-      'Check the empty namespaceSelector: {} in ev-1 — in Kubernetes NetworkPolicy, {} matches ALL namespaces, not just payments.',
+      'Inspect the ingress selector block in ev-1 carefully and verify what an empty selector object matches in Kubernetes NetworkPolicies.',
       'Follow ev-3 and ev-4: marketing-cms reached ledger-api:8443 across namespaces, pivoted via SSRF to 169.254.169.254 node IAM role credentials, and read corp-settlement-vault from external IP 198.51.100.99.',
       'Fix NetworkPolicy namespaceSelector + egress deny to 169.254.169.254, enforce IMDSv2 hop-limit=1 / IRSA least privilege, revoke compromised node role sessions, and ignore benign staging OOMKill.',
     ],

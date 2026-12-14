@@ -1015,10 +1015,9 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     ).rejects.toBeInstanceOf(AllModelsUnavailableError);
     expect(rpmCalls).toEqual(['gemini-4-hydrogen']);
 
-    // 3. When Stage 3A blind solve passed and Stage 3B holistic review hits 429 RPM, preserve the validated challenge
+    // 3. Under strictQualityGate=true, if Stage 3B holistic review hits 429 RPM, NEVER bypass validation — reject cleanly
     const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
     const warnLogger = new StructuredLogger(true);
-    const warnSpy = vi.spyOn(warnLogger, 'warn');
     const stageCalls: string[] = [];
     const degradedReviewGateway = createGeminiGateway(
       loadServerConfig({
@@ -1071,20 +1070,12 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       ) as unknown as Parameters<typeof createGeminiGateway>[3]
     );
 
-    const preserved = await degradedReviewGateway.generateScenario({
-      difficulty: 'Easy',
-      avoidTitles: [],
-    });
-    expect(preserved.title).toBe(easyRef.title);
-    expect(preserved.qualityAssurance?.stagesCompleted).toContain('independent_blind_solve');
-    expect(preserved.qualityAssurance?.stagesCompleted).toContain('quality_gate_passed');
-    expect(warnSpy).toHaveBeenCalledWith(
-      'scenario_holistic_review_skipped_capacity',
-      expect.objectContaining({
-        category: 'provider_rpm_limit',
-        blindSolveConfidence: 'high',
+    await expect(
+      degradedReviewGateway.generateScenario({
+        difficulty: 'Easy',
+        avoidTitles: [],
       })
-    );
+    ).rejects.toBeInstanceOf(AllModelsUnavailableError);
     expect(stageCalls.length).toBe(4); // Stage 2 generate + Stage 3A blind solve + 2 fast RPM failovers in Stage 3B
 
     // 4. Supply Chain Security Easy scenario is present in seed pool for instant/fallback exact-domain matches

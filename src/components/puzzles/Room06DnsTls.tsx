@@ -289,7 +289,7 @@ export function Room06DnsTls({ onSolve, onMistake, onCaptureSolution, onVerifySo
             type="text"
             value={pinPrefix}
             onChange={(e) => setPinPrefix(e.target.value)}
-            placeholder="e.g. 7c4a8d09..."
+            placeholder="e.g. a1b2c3d4..."
             className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
           />
         </div>
