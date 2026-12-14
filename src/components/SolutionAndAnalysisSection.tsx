@@ -478,7 +478,7 @@ export function SolutionAndAnalysisSection({
 }: SolutionAndAnalysisSectionProps) {
   const wrapperClass =
     variant === 'standalone'
-      ? 'bg-slate-950/75 border border-emerald-800/50 rounded-xl overflow-hidden'
+      ? 'bg-slate-50 dark:bg-slate-950/75 border border-emerald-200 dark:border-emerald-800/50 rounded-xl overflow-hidden'
       : '';
 
   const metadataLabel = [analysis.mitreId, analysis.actorPattern]
@@ -488,37 +488,40 @@ export function SolutionAndAnalysisSection({
   return (
     <section aria-label="Solution & Analysis" className={wrapperClass}>
       <details open={defaultOpen} className="group">
-        <summary className="px-4 py-3.5 min-h-[44px] flex items-center justify-between gap-3 cursor-pointer list-none hover:bg-slate-900/40 transition-colors select-none">
+        <summary className="px-4 py-3.5 min-h-[44px] flex items-center justify-between gap-3 cursor-pointer list-none hover:bg-slate-100/80 dark:hover:bg-slate-900/40 transition-colors select-none">
           <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-300">
-              <BookOpen className="w-4 h-4 text-emerald-400 shrink-0" aria-hidden="true" />
+            <span className="inline-flex items-center gap-1.5 text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+              <BookOpen
+                className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0"
+                aria-hidden="true"
+              />
               Solution &amp; Analysis
             </span>
             {metadataLabel && (
               <>
-                <span aria-hidden="true" className="text-slate-600 text-xs">
+                <span aria-hidden="true" className="text-slate-400 dark:text-slate-600 text-xs">
                   ·
                 </span>
-                <span className="text-xs font-mono text-slate-400 truncate">
+                <span className="text-xs font-mono text-slate-600 dark:text-slate-400 truncate">
                   {metadataLabel}
                 </span>
               </>
             )}
           </div>
           <ChevronDown
-            className="w-4 h-4 text-slate-400 shrink-0 transition-transform duration-200 group-open:rotate-180"
+            className="w-4 h-4 text-slate-500 dark:text-slate-400 shrink-0 transition-transform duration-200 group-open:rotate-180"
             aria-hidden="true"
           />
         </summary>
 
-        <div className="px-4 pb-5 pt-1 border-t border-slate-800/80 divide-y divide-slate-800/70">
+        <div className="px-4 pb-5 pt-1 border-t border-slate-200 dark:border-slate-800/80 divide-y divide-slate-200 dark:divide-slate-800/70">
           {/* 1. Incident summary */}
           {analysis.incidentSummary && (
             <div className="py-3.5 space-y-1.5">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-400">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-700 dark:text-sky-400">
                 Incident summary
               </h4>
-              <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+              <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
                 {analysis.incidentSummary}
               </p>
             </div>
@@ -526,28 +529,31 @@ export function SolutionAndAnalysisSection({
 
           {/* 2. Root cause */}
           <div className="py-3.5 space-y-2">
-            <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-emerald-400">
+            <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-emerald-700 dark:text-emerald-400">
               Root cause
             </h4>
             {analysis.rootCause ? (
-              <p className="text-sm text-slate-100 leading-relaxed whitespace-pre-wrap">
+              <p className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
                 {analysis.rootCause}
               </p>
             ) : (
               <div className="space-y-2">
-                <p className="flex items-start gap-2 text-xs sm:text-sm text-slate-400 leading-relaxed">
-                  <Info className="w-4 h-4 text-slate-500 shrink-0 mt-0.5" aria-hidden="true" />
+                <p className="flex items-start gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                  <Info
+                    className="w-4 h-4 text-slate-500 shrink-0 mt-0.5"
+                    aria-hidden="true"
+                  />
                   <span>
                     {analysis.legacyDataNotice ||
                       'Root cause analysis was not separately recorded for this saved challenge.'}
                   </span>
                 </p>
                 {analysis.legacyReferenceSolution && (
-                  <div className="pl-3 border-l-2 border-slate-700 space-y-1">
-                    <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-slate-400">
+                  <div className="pl-3 border-l-2 border-slate-300 dark:border-slate-700 space-y-1">
+                    <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400">
                       Original reference solution
                     </p>
-                    <p className="text-sm text-slate-200 leading-relaxed whitespace-pre-wrap">
+                    <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
                       {analysis.legacyReferenceSolution}
                     </p>
                   </div>
@@ -559,7 +565,7 @@ export function SolutionAndAnalysisSection({
           {/* 3. Supporting evidence */}
           {analysis.supportingEvidence.length > 0 && (
             <div className="py-3.5 space-y-2.5">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-amber-300">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-amber-700 dark:text-amber-300">
                 Supporting evidence
               </h4>
               <ul className="space-y-2.5">
@@ -568,27 +574,27 @@ export function SolutionAndAnalysisSection({
                   return (
                     <li
                       key={`ev-${idx}-${item.artifactLabel}`}
-                      className="text-xs sm:text-sm leading-relaxed space-y-0.5 pl-3 border-l border-slate-800"
+                      className="text-xs sm:text-sm leading-relaxed space-y-0.5 pl-3 border-l border-slate-300 dark:border-slate-800"
                     >
                       <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
                         {canJump ? (
                           <button
                             type="button"
                             onClick={() => onSelectEvidence?.(item.artifactId!)}
-                            className="inline-flex items-center gap-1 font-semibold text-sky-300 hover:text-sky-200 underline decoration-sky-500/40 hover:decoration-sky-300 underline-offset-2 transition-colors text-left"
+                            className="inline-flex items-center gap-1 font-semibold text-sky-700 dark:text-sky-300 hover:text-sky-800 dark:hover:text-sky-200 underline decoration-sky-500/40 hover:decoration-sky-600 dark:hover:decoration-sky-300 underline-offset-2 transition-colors text-left"
                           >
                             <span>{item.artifactLabel}</span>
                             <ArrowUpRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                           </button>
                         ) : (
-                          <span className="font-semibold text-slate-100">
+                          <span className="font-semibold text-slate-900 dark:text-slate-100">
                             {item.artifactLabel}
                           </span>
                         )}
                       </div>
-                      <p className="text-slate-200">{item.finding}</p>
+                      <p className="text-slate-800 dark:text-slate-200">{item.finding}</p>
                       {item.supportsConclusion && (
-                        <p className="text-slate-400 text-xs leading-relaxed">
+                        <p className="text-slate-600 dark:text-slate-400 text-xs leading-relaxed">
                           {item.supportsConclusion}
                         </p>
                       )}
@@ -602,10 +608,10 @@ export function SolutionAndAnalysisSection({
           {/* 4. Step-by-step solution */}
           {analysis.stepByStepSolution.length > 0 && (
             <div className="py-3.5 space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-300">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-700 dark:text-sky-300">
                 Step-by-step solution
               </h4>
-              <ol className="space-y-1.5 text-xs sm:text-sm text-slate-200 list-decimal pl-5 leading-relaxed">
+              <ol className="space-y-1.5 text-xs sm:text-sm text-slate-800 dark:text-slate-200 list-decimal pl-5 leading-relaxed">
                 {analysis.stepByStepSolution.map((step, idx) => (
                   <li key={`step-${idx}-${step}`}>{step}</li>
                 ))}
@@ -616,10 +622,10 @@ export function SolutionAndAnalysisSection({
           {/* 5. Containment */}
           {analysis.containment.length > 0 && (
             <div className="py-3.5 space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-amber-300">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-amber-700 dark:text-amber-300">
                 Containment
               </h4>
-              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-300 list-disc pl-5 leading-relaxed">
+              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 list-disc pl-5 leading-relaxed">
                 {analysis.containment.map((action, idx) => (
                   <li key={`contain-${idx}-${action}`}>{action}</li>
                 ))}
@@ -630,10 +636,10 @@ export function SolutionAndAnalysisSection({
           {/* 6. Remediation */}
           {analysis.remediation.length > 0 && (
             <div className="py-3.5 space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-emerald-300">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-emerald-700 dark:text-emerald-300">
                 Remediation
               </h4>
-              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-300 list-disc pl-5 leading-relaxed">
+              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 list-disc pl-5 leading-relaxed">
                 {analysis.remediation.map((rec, idx) => (
                   <li key={`rem-${idx}-${rec}`}>{rec}</li>
                 ))}
@@ -644,10 +650,10 @@ export function SolutionAndAnalysisSection({
           {/* 7. Recovery (rendered only when applicable) */}
           {analysis.recovery && analysis.recovery.length > 0 && (
             <div className="py-3.5 space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-300">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-700 dark:text-sky-300">
                 Recovery
               </h4>
-              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-300 list-disc pl-5 leading-relaxed">
+              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 list-disc pl-5 leading-relaxed">
                 {analysis.recovery.map((step, idx) => (
                   <li key={`recov-${idx}-${step}`}>{step}</li>
                 ))}
@@ -658,10 +664,10 @@ export function SolutionAndAnalysisSection({
           {/* 8. Verification */}
           {analysis.verification.length > 0 && (
             <div className="py-3.5 space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-200">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-800 dark:text-slate-200">
                 Verification
               </h4>
-              <ol className="space-y-1.5 text-xs sm:text-sm text-slate-300 list-decimal pl-5 leading-relaxed">
+              <ol className="space-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 list-decimal pl-5 leading-relaxed">
                 {analysis.verification.map((step, idx) => (
                   <li key={`ver-${idx}-${step}`}>{step}</li>
                 ))}
@@ -672,10 +678,10 @@ export function SolutionAndAnalysisSection({
           {/* 9. Key takeaways */}
           {analysis.keyTakeaways.length > 0 && (
             <div className="pt-3.5 pb-0.5 space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-300">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-700 dark:text-sky-300">
                 Key takeaways
               </h4>
-              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-300 list-disc pl-5 leading-relaxed">
+              <ul className="space-y-1.5 text-xs sm:text-sm text-slate-700 dark:text-slate-300 list-disc pl-5 leading-relaxed">
                 {analysis.keyTakeaways.map((item, idx) => (
                   <li key={`takeaway-${idx}-${item}`}>{item}</li>
                 ))}
@@ -687,19 +693,22 @@ export function SolutionAndAnalysisSection({
           {((analysis.mitreTechniques && analysis.mitreTechniques.length > 0) ||
             (analysis.references && analysis.references.length > 0)) && (
             <div className="pt-3.5 pb-0.5 space-y-2">
-              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-400">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-slate-600 dark:text-slate-400">
                 Standards &amp; ATT&amp;CK References
               </h4>
               {analysis.mitreTechniques && analysis.mitreTechniques.length > 0 && (
-                <p className="text-xs font-mono text-slate-300">
+                <p className="text-xs font-mono text-slate-700 dark:text-slate-300">
                   Techniques: {analysis.mitreTechniques.join(' · ')}
                 </p>
               )}
               {analysis.references && analysis.references.length > 0 && (
-                <ul className="space-y-1 text-xs text-slate-300 list-disc pl-5">
+                <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300 list-disc pl-5">
                   {analysis.references.map((ref, idx) => (
                     <li key={`ref-${idx}-${ref.identifier}`}>
-                      <span className="font-mono text-sky-300">{ref.identifier}</span> — {ref.title}
+                      <span className="font-mono text-sky-700 dark:text-sky-300">
+                        {ref.identifier}
+                      </span>{' '}
+                      — {ref.title}
                     </li>
                   ))}
                 </ul>

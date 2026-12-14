@@ -7,14 +7,19 @@ import {
   Loader2,
   LogIn,
   LogOut,
+  Moon,
   Shield,
   Sparkles,
+  Sun,
   Upload,
   UserCheck,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import type { AcademyChallengeSummary } from '../shared/academy';
 import type { FeedbackKind } from '../shared/feedback';
 import { AcademyHubView } from './components/AcademyHubView';
+import { AccountProfileModal } from './components/AccountProfileModal';
 import { AuthModal } from './components/AuthModal';
 import { CampaignModeView, type CampaignSubView } from './components/CampaignModeView';
 import {
@@ -28,6 +33,7 @@ import {
   RoomWorkspace,
 } from './components/RoomWorkspace';
 import { useAuth } from './contexts/AuthContext';
+import { useUiSettings } from './contexts/UiSettingsContext';
 import type { FeedbackContextInfo } from './utils/feedback';
 import { ROOMS } from './data/levels';
 import type {
@@ -41,6 +47,7 @@ import {
   achievementIdsToTitles,
   reconcilePlayerAchievements,
 } from './utils/achievements';
+import { resolveAccountNavDisplayName } from './utils/accountProfile';
 import {
   EMPTY_DYNAMIC_STATS,
   fetchDynamicStats,
@@ -91,7 +98,18 @@ function buildAuthoritativeProgress(
 }
 
 export default function App() {
-  const { authReady, user, getFreshToken, signOutUser } = useAuth();
+  const {
+    authReady,
+    user,
+    accountDisplayName,
+    displayNameSource,
+    providerDisplayName,
+    getFreshToken,
+    signOutUser,
+    updateAccountDisplayName,
+    resetAccountDisplayNameToProvider,
+  } = useAuth();
+  const { theme, muted, toggleTheme, toggleMuted } = useUiSettings();
   const activeScope = getStorageScope(user?.uid ?? null);
   const activeScopeRef = useRef(activeScope);
   activeScopeRef.current = activeScope;
@@ -113,6 +131,8 @@ export default function App() {
   const [activeAcademyChallenge, setActiveAcademyChallenge] =
     useState<AcademyChallengeSummary | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [accountModalUid, setAccountModalUid] = useState<string | null>(null);
+  const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
   const [academyResetNonce, setAcademyResetNonce] = useState(0);
   const [accountSyncNonce, setAccountSyncNonce] = useState(0);
@@ -133,13 +153,26 @@ export default function App() {
 
   const openAuthModal = () => {
     setFeedbackModalKind(null);
+    setAccountModalUid(null);
     setAuthModalOpen(true);
+  };
+
+  const openAccountModal = () => {
+    setAuthModalOpen(false);
+    setFeedbackModalKind(null);
+    setAccountModalUid(user?.uid ?? null);
   };
 
   const openFeedbackModal = (kind: FeedbackKind) => {
     setAuthModalOpen(false);
+    setAccountModalUid(null);
     setFeedbackModalKind(kind);
   };
+
+  const navDisplayName = resolveAccountNavDisplayName({
+    accountDisplayName,
+    user,
+  });
 
   // Keep top-level view and campaign room synchronized with Browser Back/Forward history
   useEffect(() => {
@@ -211,7 +244,6 @@ export default function App() {
   };
 
   useEffect(() => {
-    soundFX.setMuted(progress.muted);
     if (!authReady) return;
     // CRITICAL: only persist when the in-memory progressState matches the current account scope
     if (progressState.scope !== activeScope) return;
@@ -237,6 +269,7 @@ export default function App() {
       // Immediately clear previous account's UI & transient workspace state
       setActiveRoomId(null);
       setActiveAcademyChallenge(null);
+      setAccountModalUid((prev) => (prev && prev === targetUid ? prev : null));
       setDynamicDraft(INITIAL_DYNAMIC_DRAFT);
       setMigrationError(null);
       setMigrationNotice(null);
@@ -706,9 +739,9 @@ export default function App() {
   ]);
 
   return (
-    <div className="min-h-screen bg-[#0B1120] text-slate-100 flex flex-col">
-      <header className="sticky top-0 z-30 bg-[#0B1120]/95 backdrop-blur border-b border-slate-800/80">
-        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-15 flex items-center justify-between gap-8">
+    <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
+      <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800/80 transition-colors">
+        <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-15 flex items-center justify-between gap-4 sm:gap-8">
           <button
             type="button"
             onClick={() => {
@@ -717,15 +750,15 @@ export default function App() {
               setActiveRoomId(null);
               setActiveAcademyChallenge(null);
             }}
-            className="inline-flex items-center gap-2 text-lg sm:text-xl font-bold font-display tracking-tight text-slate-100 hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
+            className="inline-flex items-center gap-2 text-lg sm:text-xl font-bold font-display tracking-tight text-slate-900 dark:text-slate-100 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
           >
-            <Shield className="w-5 h-5 text-sky-400" />
+            <Shield className="w-5 h-5 text-sky-600 dark:text-sky-400" />
             <span>Breachroom</span>
           </button>
 
           <nav
             aria-label="Primary navigation"
-            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300"
+            className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300"
           >
             <button
               type="button"
@@ -735,8 +768,10 @@ export default function App() {
                 setActiveAcademyChallenge(null);
                 setActiveView('home');
               }}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeView === 'home' ? 'text-white underline underline-offset-8 decoration-sky-400' : ''
+              className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'home'
+                  ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
+                  : ''
               }`}
             >
               Home
@@ -750,8 +785,10 @@ export default function App() {
                 setAcademyResetNonce((n) => n + 1);
                 setActiveView('academy');
               }}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeView === 'academy' ? 'text-white underline underline-offset-8 decoration-sky-400' : ''
+              className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'academy'
+                  ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
+                  : ''
               }`}
             >
               Academy
@@ -764,8 +801,10 @@ export default function App() {
                 setActiveAcademyChallenge(null);
                 setActiveView('dynamic');
               }}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeView === 'dynamic' ? 'text-white underline underline-offset-8 decoration-sky-400' : ''
+              className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'dynamic'
+                  ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
+                  : ''
               }`}
             >
               Dynamic Challenge
@@ -779,9 +818,9 @@ export default function App() {
                 setCampaignSubView('rooms');
                 setActiveView('campaign');
               }}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+              className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'campaign' && campaignSubView === 'rooms'
-                  ? 'text-white underline underline-offset-8 decoration-sky-400'
+                  ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
                   : ''
               }`}
             >
@@ -796,9 +835,9 @@ export default function App() {
                 setCampaignSubView('leaderboard');
                 setActiveView('campaign');
               }}
-              className={`hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+              className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'campaign' && campaignSubView === 'leaderboard'
-                  ? 'text-white underline underline-offset-8 decoration-sky-400'
+                  ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
                   : ''
               }`}
             >
@@ -806,7 +845,7 @@ export default function App() {
             </button>
           </nav>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {activeView !== 'home' && (
               <button
                 type="button"
@@ -816,28 +855,89 @@ export default function App() {
                   setActiveRoomId(null);
                   setActiveAcademyChallenge(null);
                 }}
-                className="md:hidden px-3 py-1.5 min-h-[38px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900/90 hover:bg-slate-800 border border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="md:hidden px-3 py-1.5 min-h-[38px] text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white bg-slate-100 dark:bg-slate-900/90 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Home
               </button>
             )}
 
-            {user ? (
+            <div className="inline-flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
+                data-testid="global-sound-toggle"
+                onClick={() => {
+                  const willUnmute = muted;
+                  toggleMuted();
+                  if (willUnmute) {
+                    soundFX.click();
+                  }
+                }}
+                aria-label={muted ? 'Unmute audio' : 'Mute audio'}
+                aria-pressed={muted}
+                title={muted ? 'Unmute audio' : 'Mute audio'}
+                className={`inline-flex items-center justify-center p-2 min-h-[38px] min-w-[38px] rounded-lg border transition-colors shrink-0 ${
+                  muted
+                    ? 'bg-slate-100 dark:bg-slate-900/90 border-slate-300 dark:border-slate-700/80 text-slate-500 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100'
+                    : 'bg-slate-100 dark:bg-slate-900/90 border-slate-300 dark:border-slate-700/80 text-sky-700 dark:text-sky-400 hover:bg-slate-200 dark:hover:bg-slate-800'
+                }`}
+              >
+                {muted ? (
+                  <VolumeX className="w-4 h-4" aria-hidden="true" />
+                ) : (
+                  <Volume2 className="w-4 h-4" aria-hidden="true" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                data-testid="global-theme-toggle"
                 onClick={() => {
                   soundFX.click();
-                  void signOutUser();
+                  toggleTheme();
                 }}
-                title={user.email || 'Signed in operator'}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                aria-pressed={theme === 'light'}
+                title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+                className="inline-flex items-center justify-center p-2 min-h-[38px] min-w-[38px] bg-slate-100 dark:bg-slate-900/90 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700/80 text-slate-700 dark:text-slate-200 rounded-lg transition-colors shrink-0"
               >
-                <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="hidden sm:inline max-w-[130px] truncate">
-                  {progress.callsign || user.displayName || 'Account'}
-                </span>
-                <LogOut className="w-3.5 h-3.5 text-slate-400" />
+                {theme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-amber-400" aria-hidden="true" />
+                ) : (
+                  <Moon className="w-4 h-4 text-sky-700" aria-hidden="true" />
+                )}
               </button>
+            </div>
+
+            {user ? (
+              <div className="inline-flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    openAccountModal();
+                  }}
+                  aria-label={`Account profile: ${navDisplayName}`}
+                  title={user.email ? `${navDisplayName} (${user.email})` : navDisplayName}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-100 dark:bg-slate-900/90 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <UserCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                  <span className="hidden sm:inline max-w-[140px] truncate">
+                    {navDisplayName}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    void signOutUser();
+                  }}
+                  aria-label="Sign out"
+                  title="Sign out"
+                  className="inline-flex items-center justify-center p-2 min-h-[38px] min-w-[38px] text-xs font-medium bg-slate-100 dark:bg-slate-900/90 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white rounded-lg transition-colors shrink-0"
+                >
+                  <LogOut className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                </button>
+              </div>
             ) : (
               <button
                 type="button"
@@ -845,9 +945,9 @@ export default function App() {
                   soundFX.click();
                   openAuthModal();
                 }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-900/90 hover:bg-slate-800 border border-slate-700/80 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-100 dark:bg-slate-900/90 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <LogIn className="w-3.5 h-3.5 text-sky-400" />
+                <LogIn className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                 Sign In
               </button>
             )}
@@ -857,9 +957,9 @@ export default function App() {
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
         {migrationError && (
-          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border bg-amber-950/40 border-amber-800/70 text-amber-200 text-xs">
+          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800/70 text-amber-900 dark:text-amber-200 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
               <span className="min-w-0">{migrationError}</span>
             </div>
             <div className="flex items-center gap-3 shrink-0">
@@ -871,7 +971,7 @@ export default function App() {
                     setMigrationError(null);
                     setAccountSyncNonce((n) => n + 1);
                   }}
-                  className="text-sky-300 hover:text-sky-200 font-semibold shrink-0"
+                  className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold shrink-0"
                 >
                   Retry
                 </button>
@@ -879,7 +979,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setMigrationError(null)}
-                className="text-amber-300 hover:text-amber-100 font-semibold shrink-0"
+                className="text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 font-semibold shrink-0"
               >
                 Dismiss
               </button>
@@ -888,15 +988,15 @@ export default function App() {
         )}
 
         {migrationNotice && (
-          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border bg-emerald-950/30 border-emerald-800/70 text-emerald-200 text-xs">
+          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200 text-xs">
             <div className="flex items-center gap-2 min-w-0">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <span className="min-w-0">{migrationNotice}</span>
             </div>
             <button
               type="button"
               onClick={() => setMigrationNotice(null)}
-              className="text-emerald-300 hover:text-emerald-100 font-semibold shrink-0"
+              className="text-emerald-800 dark:text-emerald-300 hover:text-emerald-950 dark:hover:text-emerald-100 font-semibold shrink-0"
             >
               Dismiss
             </button>
@@ -907,12 +1007,12 @@ export default function App() {
           <div
             role="region"
             aria-label="Guest Progress Import Option"
-            className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border bg-sky-950/35 border-sky-700/60 text-slate-200 text-xs"
+            className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border bg-sky-50 dark:bg-sky-950/35 border-sky-200 dark:border-sky-700/60 text-slate-800 dark:text-slate-200 text-xs"
           >
             <div className="flex items-start gap-2.5 min-w-0">
-              <Upload className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+              <Upload className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
               <div className="space-y-0.5 min-w-0">
-                <p className="font-semibold text-slate-100">
+                <p className="font-semibold text-slate-900 dark:text-slate-100">
                   Unclaimed guest browser progress detected (
                   {pendingGuestMigration.roomCount > 0
                     ? `${pendingGuestMigration.roomCount} room${
@@ -923,7 +1023,7 @@ export default function App() {
                       }`}
                   )
                 </p>
-                <p className="text-slate-300 leading-relaxed">
+                <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
                   Import this guest practice history into your account as unranked records (official leaderboard standing still requires verified rooms completed while signed in), or start fresh with zero progress.
                 </p>
               </div>
@@ -941,7 +1041,7 @@ export default function App() {
                 type="button"
                 disabled={migratingGuest}
                 onClick={handleDismissGuestMigration}
-                className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 rounded-lg transition-colors whitespace-nowrap"
+                className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg transition-colors whitespace-nowrap"
               >
                 Start Fresh
               </button>
@@ -953,13 +1053,13 @@ export default function App() {
           <div
             role="status"
             aria-live="polite"
-            className="max-w-lg mx-auto my-12 bg-slate-900/70 border border-slate-800 rounded-xl p-8 text-center space-y-3"
+            className="max-w-lg mx-auto my-12 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3 shadow-sm dark:shadow-none"
           >
-            <Loader2 className="w-6 h-6 text-sky-400 animate-spin mx-auto" />
-            <p className="text-sm font-semibold text-slate-100">
+            <Loader2 className="w-6 h-6 text-sky-600 dark:text-sky-400 animate-spin mx-auto" />
+            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               Initializing account workspace...
             </p>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               Loading isolated campaign records and practice statistics for{' '}
               {user.email || 'your account'}.
             </p>
@@ -969,13 +1069,7 @@ export default function App() {
             key={`room-${activeRoom.id}:${user?.uid ?? 'guest'}`}
             room={activeRoom}
             callsign={progress.callsign}
-            muted={progress.muted}
-            onToggleMute={() =>
-              updateScopedProgress(activeScope, (prev) => ({
-                ...prev,
-                muted: !prev.muted,
-              }))
-            }
+            muted={muted}
             onBack={() => setActiveRoomId(null)}
             onReadIntel={handleMarkIntelRead}
             onCompleteRoom={handleCompleteRoom}
@@ -1018,13 +1112,7 @@ export default function App() {
         ) : activeView === 'academy' ? (
           <AcademyHubView
             key={`academy:${user?.uid ?? 'guest'}`}
-            muted={progress.muted}
-            onToggleMute={() =>
-              updateScopedProgress(activeScope, (prev) => ({
-                ...prev,
-                muted: !prev.muted,
-              }))
-            }
+            muted={muted}
             onBackHome={() => {
               setActiveAcademyChallenge(null);
               setActiveView('home');
@@ -1041,13 +1129,7 @@ export default function App() {
         ) : activeView === 'dynamic' ? (
           <DynamicChallengeWorkspace
             key={`dynamic:${user?.uid ?? 'guest'}`}
-            muted={progress.muted}
-            onToggleMute={() =>
-              updateScopedProgress(activeScope, (prev) => ({
-                ...prev,
-                muted: !prev.muted,
-              }))
-            }
+            muted={muted}
             onBackHome={() => setActiveView('home')}
             onSwitchToCampaign={() => {
               setActiveRoomId(null);
@@ -1063,13 +1145,13 @@ export default function App() {
         ) : (
           <div className="max-w-6xl mx-auto py-4 sm:py-10 space-y-8 sm:space-y-10">
             <section className="space-y-3 max-w-3xl">
-              <p className="text-xs font-semibold text-sky-400">
+              <p className="text-xs font-semibold text-sky-700 dark:text-sky-400">
                 Cybersecurity Incident Response &amp; Escape Labs
               </p>
-              <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-100 leading-[1.12] [text-wrap:balance]">
+              <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-[1.12] [text-wrap:balance]">
                 Train in open labs. Prove it in the campaign.
               </h1>
-              <p className="text-sm sm:text-base text-slate-300 leading-relaxed">
+              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
                 Master core defensive domains across 100 structured Training Academy labs, explore fresh AI-generated incidents in Dynamic Challenge Mode, and test your skills across 10 ranked Campaign rooms.
               </p>
             </section>
@@ -1079,37 +1161,37 @@ export default function App() {
               className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6 items-stretch"
             >
               {/* Training Academy: Learn & Master */}
-              <div className="bg-slate-900/70 border border-slate-800/90 hover:border-amber-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
+              <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 hover:border-amber-500/60 dark:hover:border-amber-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-sm dark:shadow-none transition-colors">
                 <div className="space-y-3.5">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-amber-500/10 border border-amber-500/25 flex items-center justify-center shrink-0">
-                      <BookOpen className="w-5 h-5 text-amber-400" />
+                    <div className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 flex items-center justify-center shrink-0">
+                      <BookOpen className="w-5 h-5 text-amber-600 dark:text-amber-400" />
                     </div>
                     <div>
-                      <p className="text-xs font-semibold text-amber-400">Structured curriculum</p>
-                      <h2 className="text-xl font-bold text-slate-100">Training Academy</h2>
+                      <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Structured curriculum</p>
+                      <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">Training Academy</h2>
                     </div>
                   </div>
-                  <p className="text-sm text-slate-300 leading-relaxed">
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                     Build foundational mastery through 100 validated, multi-artifact investigation challenges across 10 cybersecurity domains.
                   </p>
-                  <ul className="space-y-1.5 text-sm text-slate-300">
+                  <ul className="space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                       <span>10 topics × 10 challenges (Easy through Expert), 100% playable offline from AI quotas.</span>
                     </li>
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
                       <span>Deterministic server grading, unlimited retries, and penalty-free hints.</span>
                     </li>
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                      <span>Independent vs. solution-assisted tracking with full walkthroughs.</span>
+                      <CheckCircle2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                      <span>Clear progress tracking, best-score history, and full technical walkthroughs.</span>
                     </li>
                   </ul>
                 </div>
 
-                <div className="pt-4 border-t border-slate-800/70">
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800/70">
                   <button
                     type="button"
                     onClick={() => {
@@ -1126,37 +1208,37 @@ export default function App() {
               </div>
 
               {/* Dynamic Challenge Mode: Explore & Challenge Yourself */}
-              <div className="bg-slate-900/70 border border-slate-800/90 hover:border-emerald-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
+              <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 hover:border-emerald-500/60 dark:hover:border-emerald-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-sm dark:shadow-none transition-colors">
                 <div className="space-y-3.5">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-emerald-500/10 border border-emerald-500/25 flex items-center justify-center shrink-0">
-                      <Sparkles className="w-5 h-5 text-emerald-400" />
+                    <div className="w-10 h-10 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 flex items-center justify-center shrink-0">
+                      <Sparkles className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
                     </div>
                     <div>
-                      <p className="text-xs font-semibold text-emerald-400">Train your skills</p>
-                      <h2 className="text-xl font-bold text-slate-100">Dynamic Challenge Mode</h2>
+                      <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">Train your skills</p>
+                      <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">Dynamic Challenge Mode</h2>
                     </div>
                   </div>
-                  <p className="text-sm text-slate-300 leading-relaxed">
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                     Explore fresh, AI-generated incident investigations tailored by domain and difficulty on demand.
                   </p>
-                  <ul className="space-y-1.5 text-sm text-slate-300">
+                  <ul className="space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                       <span>Live AI-generated scenarios validated through an independent solve pipeline.</span>
                     </li>
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                       <span>Untimed practice, guided Gemini tutor, hints, and rubric feedback.</span>
                     </li>
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
                       <span>Personal learning statistics, saved challenge library, and unlimited replays.</span>
                     </li>
                   </ul>
                 </div>
 
-                <div className="pt-4 border-t border-slate-800/70">
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800/70">
                   <button
                     type="button"
                     onClick={() => {
@@ -1174,37 +1256,37 @@ export default function App() {
               </div>
 
               {/* Campaign Mode: Compete & Achieve */}
-              <div className="bg-slate-900/70 border border-slate-800/90 hover:border-sky-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 transition-colors">
+              <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 hover:border-sky-500/60 dark:hover:border-sky-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-sm dark:shadow-none transition-colors">
                 <div className="space-y-3.5">
                   <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-sky-500/10 border border-sky-500/25 flex items-center justify-center shrink-0">
-                      <Shield className="w-5 h-5 text-sky-400" />
+                    <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 flex items-center justify-center shrink-0">
+                      <Shield className="w-5 h-5 text-sky-600 dark:text-sky-400" />
                     </div>
                     <div>
-                      <p className="text-xs font-semibold text-sky-400">Prove your skills</p>
-                      <h2 className="text-xl font-bold text-slate-100">Campaign Mode</h2>
+                      <p className="text-xs font-semibold text-sky-700 dark:text-sky-400">Prove your skills</p>
+                      <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">Campaign Mode</h2>
                     </div>
                   </div>
-                  <p className="text-sm text-slate-300 leading-relaxed">
+                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
                     Demonstrate expertise across 10 sequential standardized incident containment rooms and compete for a verified global ranking.
                   </p>
-                  <ul className="space-y-1.5 text-sm text-slate-300">
+                  <ul className="space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                       <span>10 sequential rooms from Easy to Expert with no room skipping.</span>
                     </li>
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                       <span>Untimed evaluation with up to 3 attempts and 3 optional hints per room.</span>
                     </li>
                     <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0 mt-0.5" />
+                      <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
                       <span>Server-verified leaderboard rankings and detailed campaign scoring.</span>
                     </li>
                   </ul>
                 </div>
 
-                <div className="pt-4 border-t border-slate-800/70">
+                <div className="pt-4 border-t border-slate-200 dark:border-slate-800/70">
                   <button
                     type="button"
                     onClick={() => {
@@ -1227,6 +1309,10 @@ export default function App() {
       </main>
 
       <GlobalFooter
+        onShareFeedback={() => {
+          soundFX.click();
+          openFeedbackModal('general');
+        }}
         onReportBug={() => {
           soundFX.click();
           openFeedbackModal('bug');
@@ -1239,6 +1325,19 @@ export default function App() {
       />
 
       <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+      <AccountProfileModal
+        key={user?.uid ?? 'guest'}
+        open={accountModalOpen}
+        onClose={() => setAccountModalUid(null)}
+        user={user}
+        resolvedDisplayName={navDisplayName}
+        displayNameSource={displayNameSource ?? 'provider'}
+        providerDisplayName={providerDisplayName ?? null}
+        campaignCallsign={progress.callsign}
+        onSaveDisplayName={updateAccountDisplayName}
+        onResetToProvider={resetAccountDisplayNameToProvider}
+        onSignOut={signOutUser}
+      />
       <FeedbackModal
         open={feedbackModalKind !== null}
         kind={feedbackModalKind ?? 'bug'}

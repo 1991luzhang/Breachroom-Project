@@ -4,10 +4,12 @@ import path from 'path';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  APP_VERSION,
   BUG_REPORT_SUBJECT_PREFIX,
   FEATURE_REQUEST_SUBJECT_PREFIX,
   FEEDBACK_CONTACT_EMAIL,
   FEEDBACK_DAILY_LIMIT_MESSAGE,
+  GENERAL_FEEDBACK_SUBJECT_PREFIX,
 } from '../shared/feedback';
 import { createApp } from '../server/app';
 import type { TokenVerifier } from '../server/auth';
@@ -1158,5 +1160,190 @@ describe('Global Feedback & Email Delivery Backend', () => {
     const usage = await store.getGlobalFeedbackUsage(50);
     expect(usage.used).toBe(1);
     expect(usage.remaining).toBe(49);
+  });
+
+  it('validates and delivers Share Feedback (general experience) for both guests and authenticated users with full metadata, zero Gemini usage, and shared quota/duplicate protection', async () => {
+    const dataDir = createTempDataDir();
+    tempDirs.push(dataDir);
+    const sentMessages: FeedbackEmailMessage[] = [];
+    const mockMailer: FeedbackMailer = {
+      providerName: 'smtp',
+      isConfigured: () => true,
+      send: async (msg) => {
+        sentMessages.push(msg);
+        return { accepted: true, provider: 'smtp', messageId: `general_${sentMessages.length}` };
+      },
+    };
+
+    const verifier: TokenVerifier = async (token) => {
+      if (token === 'auth-feedback-user') {
+        return {
+          uid: 'uid-feedback-1',
+          email: 'member@example.com',
+          emailVerified: true,
+          name: 'Member',
+        };
+      }
+      throw new Error('Unauthorized');
+    };
+
+    const gemini = createUnusedGeminiStub();
+    const config = loadServerConfig({
+      dataDir,
+      feedbackMinDwellMs: 500,
+      feedbackGlobalDailyLimit: 3,
+      rateLimitFeedbackPerMin: 20,
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      gemini,
+      tokenVerifier: verifier,
+      feedbackMailer: mockMailer,
+      enableFrontendMiddleware: false,
+    });
+
+    // Rejects empty submission (no rating and no meaningful text)
+    const emptyRes = await request(app).post('/api/feedback').send({
+      kind: 'general',
+      mode: 'Overall Experience',
+      liked: '   ',
+      improve: '...',
+      formElapsedMs: 2000,
+    });
+    expect(emptyRes.status).toBe(400);
+    expect(emptyRes.body.delivered).toBe(false);
+
+    // Rejects invalid rating values (out of range / non-integer)
+    const badRatingZero = await request(app).post('/api/feedback').send({
+      kind: 'general',
+      mode: 'Campaign',
+      rating: 0,
+      formElapsedMs: 2000,
+    });
+    expect(badRatingZero.status).toBe(400);
+
+    const badRatingFloat = await request(app).post('/api/feedback').send({
+      kind: 'general',
+      mode: 'Campaign',
+      rating: 4.5,
+      formElapsedMs: 2000,
+    });
+    expect(badRatingFloat.status).toBe(400);
+
+    // Rejects invalid mode
+    const badMode = await request(app).post('/api/feedback').send({
+      kind: 'general',
+      mode: 'Unknown Mode',
+      rating: 5,
+      formElapsedMs: 2000,
+    });
+    expect(badMode.status).toBe(400);
+
+    // Rejects relay override and CRLF email injection
+    const relayAttempt = await request(app).post('/api/feedback').send({
+      kind: 'general',
+      mode: 'Campaign',
+      rating: 5,
+      to: 'victim@evil.example',
+      formElapsedMs: 2000,
+    });
+    expect(relayAttempt.status).toBe(400);
+
+    const crlfEmail = await request(app).post('/api/feedback').send({
+      kind: 'general',
+      mode: 'Campaign',
+      rating: 5,
+      replyEmail: 'user@example.com\r\nBcc: evil@example.com',
+      formElapsedMs: 2000,
+    });
+    expect(crlfEmail.status).toBe(400);
+
+    // 1. Guest submits full Share Feedback (rating + comments + follow-up email)
+    const guestPayload = {
+      kind: 'general' as const,
+      rating: 5,
+      mode: 'Dynamic Challenge' as const,
+      liked: 'The realistic log artifacts and clear evidence viewer feel authentic.',
+      improve: 'Allow keyboard shortcuts to jump between evidence tabs.',
+      replyEmail: 'guest.analyst@example.com',
+      appVersion: APP_VERSION,
+      timestamp: '2026-12-14T03:45:00.000Z',
+      formElapsedMs: 3200,
+    };
+    const guestRes = await request(app).post('/api/feedback').send(guestPayload);
+    expect(guestRes.status).toBe(200);
+    expect(guestRes.body).toMatchObject({
+      ok: true,
+      delivered: true,
+      messageId: 'general_1',
+      subject: `${GENERAL_FEEDBACK_SUBJECT_PREFIX} Dynamic Challenge (5/5)`,
+    });
+
+    // Exact duplicate from same guest is blocked without consuming quota
+    const duplicateGuestRes = await request(app).post('/api/feedback').send(guestPayload);
+    expect(duplicateGuestRes.status).toBe(429);
+
+    // 2. Authenticated user submits rating-only feedback (no written comments required when rating provided)
+    const authRatingOnlyRes = await request(app)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer auth-feedback-user')
+      .send({
+        kind: 'general',
+        rating: 4,
+        mode: 'Training Academy',
+        formElapsedMs: 2100,
+      });
+    expect(authRatingOnlyRes.status).toBe(200);
+    expect(authRatingOnlyRes.body.subject).toBe(
+      `${GENERAL_FEEDBACK_SUBJECT_PREFIX} Training Academy (4/5)`
+    );
+
+    // 3. Guest submits written-only feedback (no star rating) -> consumes 3rd and final slot of shared daily limit
+    const writtenOnlyRes = await request(app).post('/api/feedback').send({
+      kind: 'general',
+      mode: 'Campaign',
+      improve: 'Add a quick note pad inside Room 04 for tracking IOC timelines.',
+      formElapsedMs: 2500,
+    });
+    expect(writtenOnlyRes.status).toBe(200);
+    expect(writtenOnlyRes.body.subject).toBe(`${GENERAL_FEEDBACK_SUBJECT_PREFIX} Campaign`);
+
+    // 4. Shared daily limit blocks subsequent Bug Report too (all feedback types share the same global ceiling)
+    const blockedBugRes = await request(app)
+      .post('/api/feedback')
+      .set('Authorization', 'Bearer auth-feedback-user')
+      .send(VALID_BUG_PAYLOAD);
+    expect(blockedBugRes.status).toBe(429);
+    expect(blockedBugRes.body.dailyLimitReached).toBe(true);
+    expect(blockedBugRes.body.error).toBe(FEEDBACK_DAILY_LIMIT_MESSAGE);
+
+    // Verify delivered email contents include category, rating, mode, comments, timestamp, and app version
+    expect(sentMessages).toHaveLength(3);
+    expect(sentMessages[0].to).toBe(FEEDBACK_RECIPIENT_EMAIL);
+    expect(sentMessages[0].replyTo).toBe('guest.analyst@example.com');
+    expect(sentMessages[0].text).toContain('Category: Share Feedback');
+    expect(sentMessages[0].text).toContain('Overall Rating: 5 / 5 stars');
+    expect(sentMessages[0].text).toContain('Selected Mode: Dynamic Challenge');
+    expect(sentMessages[0].text).toContain(
+      'The realistic log artifacts and clear evidence viewer feel authentic.'
+    );
+    expect(sentMessages[0].text).toContain(
+      'Allow keyboard shortcuts to jump between evidence tabs.'
+    );
+    expect(sentMessages[0].text).toContain(`Application Version: ${APP_VERSION}`);
+    expect(sentMessages[0].text).toContain('Timestamp (UTC): 2026-12-14T03:45:00.000Z');
+
+    expect(sentMessages[2].text).toContain('Overall Rating: Not provided');
+    expect(sentMessages[2].text).toContain('Selected Mode: Campaign');
+    expect(sentMessages[2].text).toContain(
+      'Add a quick note pad inside Room 04 for tracking IOC timelines.'
+    );
+
+    // Verify zero Gemini API calls or quota consumption
+    expect(gemini.callCount()).toBe(0);
+    const geminiUsage = await store.getGlobalGeminiUsage();
+    expect(geminiUsage.dailyRequests).toBe(0);
   });
 });

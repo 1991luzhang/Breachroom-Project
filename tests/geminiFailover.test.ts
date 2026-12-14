@@ -937,9 +937,11 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
-      .send({ difficulty: 'Easy', domain: 'VLAN and VRF Segmentation' });
+      .send({ difficulty: 'Easy', domain: 'Firewall and ACL Security' });
     expect(res.status).toBe(200);
     expect(res.body.servedFromFallbackPool).toBe(true);
+    expect(res.body.difficulty).toBe('Easy');
+    expect(res.body.domain).toBe('Firewall and ACL Security');
     expect(calls2).toEqual([
       'gemini-4-hydrogen',
       'gemini-3.5-flash-lite',

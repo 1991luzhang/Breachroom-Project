@@ -525,6 +525,33 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     const mockGenerate = vi.fn(async () =>
       makeSampleGeneratedScenario({
         title: `Pregenerated Pool Scenario ${Math.random().toString(36).slice(2, 6)}`,
+        domain: 'Routing Security and BGP',
+        briefing:
+          'At 2026-09-12T04:15:00Z, eBGP session 198.51.100.2 on border-rtr-04 dropped with %BGP-3-NOTIFICATION hold timer expired after BFD echo packets were dropped by a newly applied control-plane policing (CoPP) ACL.',
+        objective:
+          'Identify why BFD multihop/echo failure tore down the eBGP peering on border-rtr-04 and specify the exact CoPP class-map and ACL remediation.',
+        evidence: [
+          {
+            id: 'ev-1',
+            label: 'Border Router CoPP Policy and Drops',
+            category: 'Configuration',
+            formatHint: 'config',
+            content:
+              'ip access-list extended ACL-COPP-CRITICAL\n permit tcp any any eq bgp\nclass-map match-all CM-COPP-DEFAULT\n policy-map PM-COPP -> class-default police 8000 conform transmit exceed drop (UDP 3784/3785 drops: 48210)',
+          },
+          {
+            id: 'ev-2',
+            label: 'BGP and BFD Neighbor Syslog',
+            category: 'Syslog',
+            formatHint: 'syslog',
+            content:
+              '2026-09-12T04:14:58Z border-rtr-04 %BFD-6-BFD_SESS_DESTROYED: Neigh 198.51.100.2 proc:BGP, diag:Control Detection Time Expired\n2026-09-12T04:14:58Z border-rtr-04 %BGP-5-ADJCHANGE: neighbor 198.51.100.2 Down BFD adjacency down',
+          },
+        ],
+        rootCause:
+          'CoPP critical routing ACL permitted TCP/179 BGP but omitted UDP 3784/3785 BFD control/echo packets, causing BFD timeouts under class-default rate-limiting.',
+        expectedAnswer:
+          'Permit UDP ports 3784 and 3785 from authorized BGP peers in ACL-COPP-CRITICAL under the high-priority CoPP routing class so BFD keepalives are not policed by class-default.',
       })
     );
     const fakeGemini: GeminiGateway = {

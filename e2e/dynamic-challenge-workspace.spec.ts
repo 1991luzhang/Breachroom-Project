@@ -761,10 +761,17 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     await briefingBtn.click();
     await briefingBtn.click();
 
+    // Test global sound toggle in the main navigation header and verify no local mute menuitem exists
+    const globalSoundBtn = page.getByTestId('global-sound-toggle');
+    await expect(globalSoundBtn).toHaveAttribute('aria-label', 'Mute audio');
+    await globalSoundBtn.click();
+    await expect(globalSoundBtn).toHaveAttribute('aria-label', 'Unmute audio');
+    await globalSoundBtn.click();
+    await expect(globalSoundBtn).toHaveAttribute('aria-label', 'Mute audio');
+
     await page.getByRole('button', { name: 'Challenge details and actions' }).click();
-    await page.getByRole('menuitem', { name: 'Mute Sound Effects' }).click();
-    await page.getByRole('button', { name: 'Challenge details and actions' }).click();
-    await page.getByRole('menuitem', { name: 'Unmute Sound Effects' }).click();
+    await expect(page.getByRole('menuitem', { name: /Mute Sound Effects|Unmute Sound Effects/i })).toHaveCount(0);
+    await page.keyboard.press('Escape');
 
     // 7. Live Hint Reveal
     await page.getByRole('button', { name: /Hint \(0\/3\)/i }).click();

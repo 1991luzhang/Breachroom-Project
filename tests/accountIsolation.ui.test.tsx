@@ -219,9 +219,11 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
 
+    // Account navigation shows Firebase display name ("Alice"), not Campaign callsign ("AliceSec")
     await waitFor(() => {
-      expect(screen.getByText('AliceSec')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Account profile: Alice' })).toBeInTheDocument();
     });
+    expect(screen.queryByText('AliceSec')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
     const scorecardAlice = screen.getByRole('region', { name: 'Campaign Mode Scorecard' });
@@ -232,6 +234,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
       const aliceStored = JSON.parse(
         window.localStorage.getItem('breachroom_progress_v2:user:uid-alice') || '{}'
       );
+      expect(aliceStored.callsign).toBe('AliceSec');
       expect(Object.keys(aliceStored.completedRooms || {})).toEqual(['1', '2', '3', '4']);
     });
 
@@ -241,11 +244,13 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     rerender(<App />);
 
     await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Account profile: Bob' })).toBeInTheDocument();
       const scorecardBob = screen.getByRole('region', { name: 'Campaign Mode Scorecard' });
       expect(within(scorecardBob).getByText('0 / 10')).toBeInTheDocument();
       expect(within(scorecardBob).getAllByText('0').length).toBeGreaterThanOrEqual(2);
     });
     expect(screen.queryByText('AliceSec')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Account profile: Alice' })).not.toBeInTheDocument();
 
     const bobStored = JSON.parse(
       window.localStorage.getItem('breachroom_progress_v2:user:uid-bob') || '{}'
@@ -259,11 +264,12 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     rerender(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText('CarolOps')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Account profile: Carol' })).toBeInTheDocument();
       const scorecardCarol = screen.getByRole('region', { name: 'Campaign Mode Scorecard' });
       expect(within(scorecardCarol).getByText('1 / 10')).toBeInTheDocument();
       expect(within(scorecardCarol).getByText('925')).toBeInTheDocument();
     });
+    expect(screen.queryByText('CarolOps')).not.toBeInTheDocument();
 
     // 4. Sign out back to Guest -> clean guest namespace (0 rooms), Alice & Carol's caches untouched
     mockAuthState.user = null;
@@ -274,7 +280,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
       const scorecardGuest = screen.getByRole('region', { name: 'Campaign Mode Scorecard' });
       expect(within(scorecardGuest).getByText('0 / 10')).toBeInTheDocument();
     });
-    expect(screen.queryByText('CarolOps')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Account profile:/i })).not.toBeInTheDocument();
     expect(window.localStorage.getItem('breachroom_progress_v2:user:uid-alice')).toContain('AliceSec');
     expect(window.localStorage.getItem('breachroom_progress_v2:user:uid-carol')).toContain('CarolOps');
   });
@@ -343,7 +349,11 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     rerender(<App />);
 
     await waitFor(() => {
-      expect(screen.getByText('BobClean')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Account profile: Bob' })).toBeInTheDocument();
+      const stored = JSON.parse(
+        window.localStorage.getItem('breachroom_progress_v2:user:uid-bob') || '{}'
+      );
+      expect(stored.callsign).toBe('BobClean');
     });
 
     // Now Alice's stale response arrives late
@@ -373,7 +383,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     await new Promise((r) => setTimeout(r, 25));
 
     // Bob's session and cache MUST NOT be contaminated by Alice's stale response
-    expect(screen.getByText('BobClean')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Account profile: Bob' })).toBeInTheDocument();
     expect(screen.queryByText('AliceStaleLeak')).not.toBeInTheDocument();
     const bobStored = JSON.parse(
       window.localStorage.getItem('breachroom_progress_v2:user:uid-bob') || '{}'

@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import request from 'supertest';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app';
 import type { TokenVerifier } from '../server/auth';
 import { CAMPAIGN_TUTOR_SPECS } from '../server/campaignSpecs';
@@ -11,6 +11,7 @@ import {
   buildTutorSystemPrompt,
   buildTutorUserParts,
   createGeminiGateway,
+  ModelHealthTracker,
   type GeminiGateway,
   type TutorQuestionParams,
 } from '../server/gemini';
@@ -428,5 +429,184 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       });
     expect(quotaBlocked.status).toBe(429);
     expect(quotaBlocked.body.errorCode).toBe('tutor_quota_exceeded');
+  });
+
+  it('handles provider_daily_quota on Academy aaa-04 streaming tutor without emitting stderr ERROR logs, unwraps nested streaming ApiError metadata, refunds user tutor quota, and caps in-memory model cooldowns', async () => {
+    let nowMs = 1_700_000_000_000;
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-tutor-quota-'));
+    dirs.push(dataDir);
+
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-free-tier-key',
+      geminiModelTutor: 'gemini-4-hydrogen',
+      geminiFallbackModelsTutor: ['gemini-3.5-flash-lite'],
+      geminiDailyQuotaCooldownMs: 15 * 60 * 1000, // 15m bounded probe cooldown
+      quotaTutorFreeDaily: 15,
+      rateLimitTutorPerMin: 20,
+    });
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+    const errorSpy = vi.spyOn(logger, 'error');
+    const warnSpy = vi.spyOn(logger, 'warn');
+
+    const modelHealth = new ModelHealthTracker({
+      dailyQuotaCooldownMs: config.geminiDailyQuotaCooldownMs,
+      transientCooldownMs: config.geminiTransientCooldownMs,
+      outageCooldownMs: config.geminiOutageCooldownMs,
+      nowFn: () => nowMs,
+      metrics,
+    });
+
+    // Primary model already hit Free Tier daily quota earlier (retryAfterSeconds = 21369 -> capped at 15m in-memory probe window)
+    const primaryCooldown = modelHealth.markUnavailable(
+      'gemini-4-hydrogen',
+      'provider_daily_quota',
+      21369
+    );
+    expect(primaryCooldown.durationMs).toBe(15 * 60 * 1000);
+
+    let fallbackHealthy = false;
+    const streamMock = vi.fn(async (params: { model: string }) => {
+      if (fallbackHealthy) {
+        return (async function* () {
+          yield {
+            text: 'Inspect the RADIUS attribute mapping in [ev-1:L1] to verify group assignment.',
+            usageMetadata: { promptTokenCount: 180, candidatesTokenCount: 42 },
+          };
+        })();
+      }
+      // Exact @google/genai streaming ApiError shape: outer HTTP phrase "Too Many Requests" wrapping stringified JSON array
+      const innerArrayPayload = JSON.stringify([
+        {
+          error: {
+            code: 429,
+            message:
+              'You exceeded your current quota, please check your plan and billing details. Please retry in 4h50m44.8s.',
+            status: 'RESOURCE_EXHAUSTED',
+            details: [
+              {
+                '@type': 'type.googleapis.com/google.rpc.QuotaFailure',
+                violations: [
+                  {
+                    quotaMetric:
+                      'generativelanguage.googleapis.com/generate_content_free_tier_requests',
+                    quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+                    quotaDimensions: { location: 'global', model: params.model },
+                    quotaValue: '500',
+                  },
+                ],
+              },
+              {
+                '@type': 'type.googleapis.com/google.rpc.RetryInfo',
+                retryDelay: '17445s',
+              },
+            ],
+          },
+        },
+      ]);
+      const wrappedSdkMessage = JSON.stringify({
+        error: {
+          message: innerArrayPayload,
+          code: 429,
+          status: 'Too Many Requests',
+        },
+      });
+      throw Object.assign(new Error(wrappedSdkMessage), { status: 429 });
+    });
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      undefined,
+      undefined,
+      {
+        modelHealth,
+        nowFn: () => nowMs,
+        generateContentStreamOverride: streamMock as never,
+      }
+    );
+
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      gemini: gateway,
+      tokenVerifier: makeAuth(),
+      logger,
+      metrics,
+      enableFrontendMiddleware: false,
+    });
+
+    const res = await request(app)
+      .post('/api/tutor/chat')
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({
+        challengeType: 'academy',
+        challengeId: 'aaa-04',
+        question: 'Which RADIUS attribute controls privilege assignment here?',
+        history: [],
+        stream: true,
+      });
+
+    expect(res.status).toBe(503);
+    expect(res.body.errorCode).toBe('provider_daily_quota');
+    expect(res.body.retryable).toBe(false);
+    expect(res.body.retryAfterSeconds).toBeGreaterThan(0);
+    expect(res.body.error).toMatch(/daily AI model limit/i);
+    expect(res.body.error).toMatch(/progressive hints, deterministic grading, and the official solution/i);
+    expect(res.body.error).not.toMatch(/API_KEY|GEMINI_API_KEY|Secrets/i);
+
+    // Zero ERROR logs emitted to stderr — both events logged as structured WARN telemetry
+    expect(errorSpy).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledWith(
+      'gemini_tutor_failed',
+      expect.objectContaining({
+        model: 'gemini-3.5-flash-lite',
+        category: 'provider_daily_quota',
+        providerCode: 429,
+        providerStatus: 'RESOURCE_EXHAUSTED',
+        quotaId: 'GenerateRequestsPerDayPerProjectPerModel-FreeTier',
+        quotaModel: 'gemini-3.5-flash-lite',
+        attemptedModels: ['gemini-3.5-flash-lite'],
+        skippedModels: ['gemini-4-hydrogen'],
+      })
+    );
+    expect(warnSpy).toHaveBeenCalledWith(
+      'tutor_chat_route_error',
+      expect.objectContaining({
+        status: 503,
+        category: 'provider_daily_quota',
+        challengeType: 'academy',
+        threadKey: 'academy:aaa-04',
+        actorType: 'user',
+        streamHeadersSent: false,
+      })
+    );
+
+    // User tutor quota was refunded (0 used)
+    const entRes = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer signed-in-token');
+    expect(entRes.status).toBe(200);
+    expect(entRes.body.tutorQuota.dailyUsed).toBe(0);
+
+    // Advance clock past the bounded 15-minute probe cooldown (instead of waiting 5 hours) -> recovers automatically
+    nowMs += 15 * 60 * 1000 + 1000;
+    fallbackHealthy = true;
+
+    const recoveredRes = await request(app)
+      .post('/api/tutor/chat')
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({
+        challengeType: 'academy',
+        challengeId: 'aaa-04',
+        question: 'Which RADIUS attribute controls privilege assignment here?',
+        history: [],
+        stream: false,
+      });
+    expect(recoveredRes.status).toBe(200);
+    expect(recoveredRes.body.reply).toContain('RADIUS attribute');
   });
 });

@@ -304,14 +304,14 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-            <span className="text-sm font-semibold text-slate-200">Quarantined Inbox</span>
-            <span className="text-xs text-slate-400 tabular-nums">
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Quarantined Inbox</span>
+            <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
               {Object.values(verdicts).filter(Boolean).length} / 4 reviewed
             </span>
           </div>
-          <div className="divide-y divide-slate-800/80">
+          <div className="divide-y divide-slate-200 dark:divide-slate-800/80">
             {EMAILS.map((mail, idx) => {
               const verdict = verdicts[mail.id];
               const isSelected = mail.id === selectedId;
@@ -324,41 +324,41 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
                     setSelectedId(mail.id);
                   }}
                   className={`w-full text-left p-4 transition-colors ${
-                    isSelected ? 'bg-sky-950/40' : 'hover:bg-slate-800/50'
+                    isSelected ? 'bg-sky-50 dark:bg-sky-950/40' : 'hover:bg-slate-50 dark:hover:bg-slate-800/50'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2 mb-1">
-                    <span className="text-xs font-medium text-slate-400 tabular-nums">
+                    <span className="text-xs font-medium text-slate-500 dark:text-slate-400 tabular-nums">
                       Message 0{idx + 1} · {mail.receivedAt}
                     </span>
                     {verdict === 'phishing' && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-400">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-600 dark:text-rose-400">
                         <ShieldAlert className="w-3.5 h-3.5" /> Phishing
                       </span>
                     )}
                     {verdict === 'safe' && (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-400">
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
                         <ShieldCheck className="w-3.5 h-3.5" /> Safe
                       </span>
                     )}
                   </div>
-                  <p className="text-sm font-semibold text-slate-100 truncate">{mail.subject}</p>
-                  <p className="text-xs font-mono text-slate-400 truncate mt-0.5">{mail.senderAddress}</p>
+                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">{mail.subject}</p>
+                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">{mail.senderAddress}</p>
                 </button>
               );
             })}
           </div>
         </div>
 
-        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-5">
+        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-5 shadow-sm dark:shadow-none">
           <div className="space-y-4">
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-800">
+            <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
               <div className="space-y-1 min-w-0">
-                <div className="flex items-center gap-2 text-xs text-slate-400">
-                  <Mail className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+                  <Mail className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
                   <span className="truncate">{selected.senderName}</span>
                 </div>
-                <h3 className="text-base font-semibold text-slate-100">{selected.subject}</h3>
+                <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">{selected.subject}</h3>
               </div>
 
               <div className="flex items-center gap-2 shrink-0">
@@ -367,8 +367,8 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
                   onClick={() => handleVerdict(selected.id, 'safe')}
                   className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     verdicts[selected.id] === 'safe'
-                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                      ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                   }`}
                 >
                   Mark Safe
@@ -378,8 +378,8 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
                   onClick={() => handleVerdict(selected.id, 'phishing')}
                   className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     verdicts[selected.id] === 'phishing'
-                      ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                      ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                   }`}
                 >
                   Flag Phishing
@@ -387,63 +387,63 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
               </div>
             </div>
 
-            <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3.5 font-mono text-xs space-y-1.5">
+            <div className="bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 font-mono text-xs space-y-1.5">
               <div className="flex flex-wrap gap-x-4 gap-y-1">
-                <span className="text-slate-400">
-                  From: <span className="text-slate-200">{selected.senderAddress}</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  From: <span className="text-slate-800 dark:text-slate-200">{selected.senderAddress}</span>
                 </span>
-                <span className="text-slate-400">
-                  Reply-To: <span className="text-slate-200">{selected.replyTo}</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Reply-To: <span className="text-slate-800 dark:text-slate-200">{selected.replyTo}</span>
                 </span>
               </div>
-              <div className="text-slate-400">
-                Return-Path: <span className="text-slate-200">{selected.returnPath}</span>
+              <div className="text-slate-500 dark:text-slate-400">
+                Return-Path: <span className="text-slate-800 dark:text-slate-200">{selected.returnPath}</span>
               </div>
-              <div className="text-slate-400">
-                Received-From: <span className="text-slate-300">{selected.sendingIp}</span>
+              <div className="text-slate-500 dark:text-slate-400">
+                Received-From: <span className="text-slate-700 dark:text-slate-300">{selected.sendingIp}</span>
               </div>
               <div className="pt-1 flex flex-wrap items-center gap-4">
-                <span className={selected.spf === 'PASS' ? 'text-emerald-400' : 'text-rose-400'}>
+                <span className={selected.spf === 'PASS' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-rose-700 dark:text-rose-400 font-semibold'}>
                   SPF={selected.spf}
                 </span>
-                <span className={selected.dkim === 'PASS' ? 'text-emerald-400' : 'text-amber-400'}>
+                <span className={selected.dkim === 'PASS' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-amber-700 dark:text-amber-400 font-semibold'}>
                   DKIM={selected.dkim}
                 </span>
-                <span className={selected.dmarc === 'PASS' ? 'text-emerald-400' : 'text-rose-400'}>
+                <span className={selected.dmarc === 'PASS' ? 'text-emerald-700 dark:text-emerald-400 font-semibold' : 'text-rose-700 dark:text-rose-400 font-semibold'}>
                   DMARC={selected.dmarc}
                 </span>
               </div>
             </div>
 
-            <p className="text-sm leading-relaxed text-slate-300">{selected.body}</p>
+            <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-300">{selected.body}</p>
 
-            <div className="bg-slate-950/60 border border-slate-800 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0">
-                <p className="text-xs text-slate-400 mb-1">Embedded Link Target (Hover Inspection)</p>
-                <p className="font-mono text-xs text-sky-300 truncate">{selected.linkHref}</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mb-1">Embedded Link Target (Hover Inspection)</p>
+                <p className="font-mono text-xs text-sky-700 dark:text-sky-300 truncate">{selected.linkHref}</p>
               </div>
               <button
                 type="button"
                 onClick={() => handleInspectDomain(selected, selectedIdx)}
                 className={`px-3 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                   isCurrentEmailExtractedAsActive
-                    ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
-                    : 'bg-slate-800 hover:bg-slate-700 text-slate-100 border-slate-700'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
+                    : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 border-slate-300 dark:border-slate-700'
                 }`}
               >
                 Extract Domain IOC
               </button>
             </div>
 
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               Analyst note: SPF checks whether the sending IP is authorized for the Return-Path domain; DMARC verifies alignment with the visible From header. Always inspect both authentication telemetry and lookalike domain spelling.
             </p>
           </div>
 
-          <div className="pt-3 border-t border-slate-800 space-y-3">
+          <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
             {extractedEntries.length > 1 && (
               <div className="flex flex-wrap items-center gap-2 text-xs">
-                <span className="text-slate-400">Extracted IOCs (select active SSO spoof):</span>
+                <span className="text-slate-600 dark:text-slate-400">Extracted IOCs (select active SSO spoof):</span>
                 {extractedEntries.map((entry) => {
                   const active = isolatedDomain === entry.domain;
                   return (
@@ -453,8 +453,8 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
                       onClick={() => handleSelectExtractedDomain(entry)}
                       className={`px-2.5 py-1 rounded-md border font-mono transition-colors ${
                         active
-                          ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
-                          : 'bg-slate-950 border-slate-700 text-slate-400 hover:text-slate-200'
+                          ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
+                          : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                       }`}
                     >
                       M{entry.mailNumber}: {entry.domain}
@@ -465,9 +465,9 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
             )}
 
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="text-xs text-slate-400">
+              <div className="text-xs text-slate-600 dark:text-slate-400">
                 Active SSO Spoof Domain:{' '}
-                <span className="font-mono text-slate-200">
+                <span className="font-mono text-slate-900 dark:text-slate-200">
                   {isolatedDomain || 'Not extracted yet'}
                 </span>
                 {activeSourceLabel && (
@@ -491,14 +491,14 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
         <div
           className={`flex items-center gap-2.5 p-3.5 rounded-lg border text-sm ${
             feedback.type === 'error'
-              ? 'bg-rose-950/40 border-rose-800/80 text-rose-200'
-              : 'bg-sky-950/40 border-sky-800/80 text-sky-200'
+              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200'
+              : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-200'
           }`}
         >
           {feedback.type === 'error' ? (
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           ) : (
-            <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
           )}
           <span>{feedback.text}</span>
         </div>

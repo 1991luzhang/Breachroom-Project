@@ -2713,6 +2713,7 @@ export function buildStage1DesignPrompt(params: {
   scenarioSeed: string;
   domainDirective: string;
   avoidTitlesClause: string;
+  avoidScenariosClause?: string;
   priorDesignFeedback?: string[];
 }): string {
   const spec = DIFFICULTY_STANDARDS[params.difficulty] ?? DIFFICULTY_STANDARDS.Medium;
@@ -2722,6 +2723,7 @@ export function buildStage1DesignPrompt(params: {
     `Seed: ${params.scenarioSeed} | Incident ID: ${params.incidentId} | Difficulty: ${params.difficulty}.`,
     params.domainDirective,
     params.avoidTitlesClause,
+    params.avoidScenariosClause ?? '',
     params.priorDesignFeedback && params.priorDesignFeedback.length > 0
       ? `FIXES REQUIRED FROM PREVIOUS REJECTED DESIGN:\n- ${params.priorDesignFeedback.join('\n- ')}`
       : '',

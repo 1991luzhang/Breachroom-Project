@@ -9,25 +9,46 @@ import {
 } from 'react';
 import {
   createUserWithEmailAndPassword,
+  getAdditionalUserInfo,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reload,
   sendEmailVerification,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updateProfile,
   type User,
 } from 'firebase/auth';
+import {
+  extractGoogleProviderName,
+  extractProviderDisplayName,
+  loadStoredAccountProfile,
+  normalizeProviderDisplayName,
+  saveStoredAccountProfile,
+  validateAccountDisplayName,
+  type AccountDisplayNameSource,
+} from '../utils/accountProfile';
 import { auth } from '../utils/firebase';
+import {
+  loadAccountDisplayNameFromFirestore,
+  saveAccountDisplayNameToFirestore,
+} from '../utils/firestoreSync';
 
-interface AuthContextValue {
+export interface AuthContextValue {
   authReady: boolean;
   user: User | null;
   idToken: string | null;
+  accountDisplayName?: string | null;
+  displayNameSource?: AccountDisplayNameSource;
+  providerDisplayName?: string | null;
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (email: string, password: string) => Promise<void>;
   signOutUser: () => Promise<void>;
   getFreshToken: () => Promise<string | null>;
+  updateAccountDisplayName?: (nextDisplayName: string) => Promise<string>;
+  resetAccountDisplayNameToProvider?: () => Promise<string>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -59,95 +80,249 @@ function mapFirebaseAuthError(err: unknown): Error {
   }
 }
 
+interface ScopedAccountProfile {
+  uid: string;
+  displayName: string | null;
+  source: AccountDisplayNameSource;
+  providerDisplayName: string | null;
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [authReady, setAuthReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
   const [idToken, setIdToken] = useState<string | null>(null);
+  const [accountProfile, setAccountProfile] = useState<ScopedAccountProfile | null>(null);
+
   const authEpochRef = useRef(0);
+  const profileOpRef = useRef(0);
+  const activeMountedRef = useRef(true);
 
   useEffect(() => {
-    let active = true;
-    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
-      const currentEpoch = ++authEpochRef.current;
-      if (nextUser) {
-        try {
-          const token = await nextUser.getIdToken();
-          if (!active || authEpochRef.current !== currentEpoch) return;
-          setUser(nextUser);
-          setIdToken(token);
-        } catch {
-          if (!active || authEpochRef.current !== currentEpoch) return;
-          setUser(null);
-          setIdToken(null);
-        }
-      } else {
-        if (!active || authEpochRef.current !== currentEpoch) return;
+    activeMountedRef.current = true;
+    return () => {
+      activeMountedRef.current = false;
+    };
+  }, []);
+
+  const isEpochCurrent = useCallback((epoch: number, expectedUid?: string): boolean => {
+    if (!activeMountedRef.current || authEpochRef.current !== epoch) return false;
+    if (expectedUid && auth.currentUser && auth.currentUser.uid !== expectedUid) return false;
+    return true;
+  }, []);
+
+  const clearAccountProfileState = useCallback(() => {
+    setAccountProfile(null);
+  }, []);
+
+  /**
+   * Refreshes the authenticated Firebase user profile (reload), resolves UID-scoped
+   * display name from Firestore + Firebase Auth / Google provider without inheriting
+   * any data from another account, and persists provider updates when not overridden.
+   */
+  const syncAuthenticatedUserSession = useCallback(
+    async (
+      targetUser: User,
+      epoch: number,
+      options?: { oauthProfileName?: unknown; forceTokenRefresh?: boolean }
+    ): Promise<void> => {
+      const targetUid = targetUser.uid;
+
+      // Immediately isolate in-memory profile state to this UID (never retain previous account's name)
+      const localCached = loadStoredAccountProfile(targetUid);
+      const initialGoogleName = extractGoogleProviderName(targetUser, options?.oauthProfileName);
+      const initialProviderName =
+        initialGoogleName ?? extractProviderDisplayName(targetUser, options?.oauthProfileName);
+      const provisionalName =
+        localCached?.displayNameSource === 'custom'
+          ? localCached.displayName
+          : initialProviderName ?? localCached?.displayName ?? null;
+      const provisionalSource: AccountDisplayNameSource =
+        localCached?.displayNameSource === 'custom' ? 'custom' : 'provider';
+
+      setUser(targetUser);
+      setAccountProfile({
+        uid: targetUid,
+        displayName: provisionalName,
+        source: provisionalSource,
+        providerDisplayName: initialProviderName,
+      });
+
+      // 1. Refresh Firebase Auth user profile to pull latest Google/Auth profile updates
+      try {
+        await reload(targetUser);
+      } catch {
+        // Offline or transient network error — fall back cleanly to current auth user snapshot
+      }
+      if (!isEpochCurrent(epoch, targetUid)) return;
+
+      const activeUser =
+        auth.currentUser && auth.currentUser.uid === targetUid ? auth.currentUser : targetUser;
+
+      let token: string;
+      try {
+        token = await activeUser.getIdToken(Boolean(options?.forceTokenRefresh));
+      } catch {
+        if (!isEpochCurrent(epoch)) return;
         setUser(null);
         setIdToken(null);
+        clearAccountProfileState();
+        setAuthReady(true);
+        return;
       }
-      if (active && authEpochRef.current === currentEpoch) {
+      if (!isEpochCurrent(epoch, targetUid)) return;
+
+      const freshGoogleName = extractGoogleProviderName(activeUser, options?.oauthProfileName);
+      const freshProviderName =
+        freshGoogleName ?? extractProviderDisplayName(activeUser, options?.oauthProfileName);
+
+      setUser(activeUser);
+      setIdToken(token);
+      setAccountProfile((prev) => ({
+        uid: targetUid,
+        displayName:
+          provisionalSource !== 'custom' && freshProviderName
+            ? freshProviderName
+            : prev?.uid === targetUid
+              ? prev.displayName
+              : provisionalName,
+        source: prev?.uid === targetUid ? prev.source : provisionalSource,
+        providerDisplayName: freshProviderName,
+      }));
+      setAuthReady(true);
+
+      // 2. Load UID-scoped persisted account display name from Firestore
+      const firestoreRecord = await loadAccountDisplayNameFromFirestore(activeUser);
+      if (!isEpochCurrent(epoch, targetUid)) return;
+
+      let resolvedName: string | null = null;
+      let resolvedSource: AccountDisplayNameSource = 'provider';
+
+      if (firestoreRecord?.displayNameSource === 'custom' && firestoreRecord.displayName) {
+        resolvedName = firestoreRecord.displayName;
+        resolvedSource = 'custom';
+      } else if (!firestoreRecord && localCached?.displayNameSource === 'custom') {
+        resolvedName = localCached.displayName;
+        resolvedSource = 'custom';
+      } else {
+        resolvedName =
+          freshProviderName ??
+          firestoreRecord?.displayName ??
+          localCached?.displayName ??
+          null;
+        resolvedSource = 'provider';
+      }
+
+      setAccountProfile({
+        uid: targetUid,
+        displayName: resolvedName,
+        source: resolvedSource,
+        providerDisplayName: freshProviderName,
+      });
+
+      if (resolvedName) {
+        saveStoredAccountProfile(targetUid, resolvedName, resolvedSource);
+
+        // Keep Firebase Auth user.displayName aligned with fresh Google name or custom display name
+        const currentAuthName = normalizeProviderDisplayName(activeUser.displayName);
+        if (
+          (resolvedSource === 'custom' && currentAuthName !== resolvedName) ||
+          (resolvedSource === 'provider' && freshGoogleName && currentAuthName !== freshGoogleName)
+        ) {
+          const authSyncTarget =
+            resolvedSource === 'custom' ? resolvedName : freshGoogleName ?? resolvedName;
+          await updateProfile(activeUser, { displayName: authSyncTarget }).catch(() => {});
+          if (!isEpochCurrent(epoch, targetUid)) return;
+        }
+
+        // Persist UID-scoped display name to Firestore (skips no-op writes internally)
+        if (activeUser.emailVerified) {
+          await saveAccountDisplayNameToFirestore(activeUser, {
+            displayName: resolvedName,
+            displayNameSource: resolvedSource,
+          }).catch(() => {});
+        }
+      }
+    },
+    [clearAccountProfileState, isEpochCurrent]
+  );
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
+      const currentEpoch = ++authEpochRef.current;
+      profileOpRef.current += 1;
+
+      if (nextUser) {
+        void syncAuthenticatedUserSession(nextUser, currentEpoch);
+      } else {
+        if (!isEpochCurrent(currentEpoch)) return;
+        setUser(null);
+        setIdToken(null);
+        clearAccountProfileState();
         setAuthReady(true);
       }
     });
     return () => {
-      active = false;
       unsubscribe();
     };
-  }, []);
+  }, [clearAccountProfileState, isEpochCurrent, syncAuthenticatedUserSession]);
 
   const signInWithGoogle = useCallback(async () => {
     try {
       const provider = new GoogleAuthProvider();
       const cred = await signInWithPopup(auth, provider);
       const currentEpoch = ++authEpochRef.current;
-      const token = await cred.user.getIdToken();
-      if (authEpochRef.current === currentEpoch && auth.currentUser?.uid === cred.user.uid) {
-        setUser(cred.user);
-        setIdToken(token);
-        setAuthReady(true);
-      }
+      profileOpRef.current += 1;
+      const additionalInfo = getAdditionalUserInfo(cred);
+      const oauthProfileName =
+        additionalInfo?.profile && typeof additionalInfo.profile === 'object'
+          ? (additionalInfo.profile as Record<string, unknown>).name
+          : undefined;
+      await syncAuthenticatedUserSession(cred.user, currentEpoch, {
+        oauthProfileName,
+        forceTokenRefresh: true,
+      });
     } catch (err) {
       throw mapFirebaseAuthError(err);
     }
-  }, []);
+  }, [syncAuthenticatedUserSession]);
 
-  const signInWithEmail = useCallback(async (email: string, password: string) => {
-    try {
-      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
-      const currentEpoch = ++authEpochRef.current;
-      const token = await cred.user.getIdToken();
-      if (authEpochRef.current === currentEpoch && auth.currentUser?.uid === cred.user.uid) {
-        setUser(cred.user);
-        setIdToken(token);
-        setAuthReady(true);
+  const signInWithEmail = useCallback(
+    async (email: string, password: string) => {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        const currentEpoch = ++authEpochRef.current;
+        profileOpRef.current += 1;
+        await syncAuthenticatedUserSession(cred.user, currentEpoch);
+      } catch (err) {
+        throw mapFirebaseAuthError(err);
       }
-    } catch (err) {
-      throw mapFirebaseAuthError(err);
-    }
-  }, []);
+    },
+    [syncAuthenticatedUserSession]
+  );
 
-  const registerWithEmail = useCallback(async (email: string, password: string) => {
-    try {
-      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-      await sendEmailVerification(cred.user).catch(() => {});
-      const currentEpoch = ++authEpochRef.current;
-      const token = await cred.user.getIdToken();
-      if (authEpochRef.current === currentEpoch && auth.currentUser?.uid === cred.user.uid) {
-        setUser(cred.user);
-        setIdToken(token);
-        setAuthReady(true);
+  const registerWithEmail = useCallback(
+    async (email: string, password: string) => {
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+        await sendEmailVerification(cred.user).catch(() => {});
+        const currentEpoch = ++authEpochRef.current;
+        profileOpRef.current += 1;
+        await syncAuthenticatedUserSession(cred.user, currentEpoch);
+      } catch (err) {
+        throw mapFirebaseAuthError(err);
       }
-    } catch (err) {
-      throw mapFirebaseAuthError(err);
-    }
-  }, []);
+    },
+    [syncAuthenticatedUserSession]
+  );
 
   const signOutUser = useCallback(async () => {
     authEpochRef.current += 1;
+    profileOpRef.current += 1;
     setUser(null);
     setIdToken(null);
+    clearAccountProfileState();
     await signOut(auth);
-  }, []);
+  }, [clearAccountProfileState]);
 
   const getFreshToken = useCallback(async (): Promise<string | null> => {
     const activeUser = auth.currentUser;
@@ -166,17 +341,128 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const updateAccountDisplayName = useCallback(
+    async (rawDisplayName: string): Promise<string> => {
+      const activeUser = auth.currentUser ?? user;
+      if (!activeUser) {
+        throw new Error('You must be signed in to update your account display name.');
+      }
+      const validation = validateAccountDisplayName(rawDisplayName);
+      if (!validation.valid) {
+        throw new Error(validation.error || 'Invalid account display name.');
+      }
+
+      const targetUid = activeUser.uid;
+      const opEpoch = authEpochRef.current;
+      const opId = ++profileOpRef.current;
+      const nextName = validation.value;
+
+      // Update Firebase Auth profile keyed to this UID
+      await updateProfile(activeUser, { displayName: nextName });
+      if (!isEpochCurrent(opEpoch, targetUid) || profileOpRef.current !== opId) {
+        return nextName;
+      }
+
+      // Persist strictly by Firebase UID in local cache and Firestore private/info
+      saveStoredAccountProfile(targetUid, nextName, 'custom');
+      if (activeUser.emailVerified) {
+        await saveAccountDisplayNameToFirestore(activeUser, {
+          displayName: nextName,
+          displayNameSource: 'custom',
+        });
+      }
+
+      if (!isEpochCurrent(opEpoch, targetUid) || profileOpRef.current !== opId) {
+        return nextName;
+      }
+
+      setAccountProfile((prev) => ({
+        uid: targetUid,
+        displayName: nextName,
+        source: 'custom',
+        providerDisplayName: prev?.uid === targetUid ? prev.providerDisplayName : null,
+      }));
+      return nextName;
+    },
+    [isEpochCurrent, user]
+  );
+
+  const scopedProfile = user && accountProfile?.uid === user.uid ? accountProfile : null;
+
+  const resetAccountDisplayNameToProvider = useCallback(async (): Promise<string> => {
+    const activeUser = auth.currentUser ?? user;
+    if (!activeUser) {
+      throw new Error('You must be signed in to reset your account display name.');
+    }
+
+    const targetUid = activeUser.uid;
+    const opEpoch = authEpochRef.current;
+    const opId = ++profileOpRef.current;
+    const currentProviderFallback =
+      accountProfile?.uid === targetUid ? accountProfile.providerDisplayName : null;
+
+    try {
+      await reload(activeUser);
+    } catch {
+      // Fall back to existing provider metadata if offline
+    }
+    if (!isEpochCurrent(opEpoch, targetUid) || profileOpRef.current !== opId) {
+      return currentProviderFallback || '';
+    }
+
+    const refreshedUser =
+      auth.currentUser && auth.currentUser.uid === targetUid ? auth.currentUser : activeUser;
+    const nextProviderName =
+      extractGoogleProviderName(refreshedUser) ??
+      currentProviderFallback ??
+      extractProviderDisplayName(refreshedUser);
+
+    if (!nextProviderName) {
+      throw new Error('No provider profile display name is available for this account.');
+    }
+
+    await updateProfile(refreshedUser, { displayName: nextProviderName });
+    if (!isEpochCurrent(opEpoch, targetUid) || profileOpRef.current !== opId) {
+      return nextProviderName;
+    }
+
+    saveStoredAccountProfile(targetUid, nextProviderName, 'provider');
+    if (refreshedUser.emailVerified) {
+      await saveAccountDisplayNameToFirestore(refreshedUser, {
+        displayName: nextProviderName,
+        displayNameSource: 'provider',
+      });
+    }
+
+    if (!isEpochCurrent(opEpoch, targetUid) || profileOpRef.current !== opId) {
+      return nextProviderName;
+    }
+
+    setAccountProfile({
+      uid: targetUid,
+      displayName: nextProviderName,
+      source: 'provider',
+      providerDisplayName: nextProviderName,
+    });
+    return nextProviderName;
+  }, [accountProfile, isEpochCurrent, user]);
+
   return (
     <AuthContext.Provider
       value={{
         authReady,
         user,
         idToken,
+        accountDisplayName: scopedProfile?.displayName ?? null,
+        displayNameSource: scopedProfile?.source ?? 'provider',
+        providerDisplayName: scopedProfile?.providerDisplayName ?? null,
         signInWithGoogle,
         signInWithEmail,
         registerWithEmail,
         signOutUser,
         getFreshToken,
+        updateAccountDisplayName,
+        resetAccountDisplayNameToProvider,
       }}
     >
       {children}

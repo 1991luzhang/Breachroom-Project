@@ -30,6 +30,7 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     const contactLink = footer.getByRole('link', { name: 'breachroom2026@gmail.com' });
     await expect(contactLink).toBeVisible();
     await expect(contactLink).toHaveAttribute('href', 'mailto:breachroom2026@gmail.com');
+    await expect(footer.getByRole('button', { name: /Share Feedback/i })).toBeVisible();
     await expect(footer.getByRole('button', { name: /Report a Bug/i })).toBeVisible();
     await expect(footer.getByRole('button', { name: /Request a Feature/i })).toBeVisible();
     await assertNoHorizontalOverflow(page, 'Home with Global Footer');
@@ -95,9 +96,18 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     });
 
     await page.route('**/api/feedback', async (route) => {
-      const payload = route.request().postDataJSON() as { kind: string; title: string };
-      const prefix =
-        payload.kind === 'bug' ? '[Breachroom Bug Report]' : '[Breachroom Feature Request]';
+      const payload = route.request().postDataJSON() as {
+        kind: string;
+        title?: string;
+        mode?: string;
+        rating?: number;
+      };
+      const subject =
+        payload.kind === 'bug'
+          ? `[Breachroom Bug Report] ${payload.title}`
+          : payload.kind === 'feature'
+            ? `[Breachroom Feature Request] ${payload.title}`
+            : `[Breachroom Feedback] ${payload.mode}${payload.rating ? ` (${payload.rating}/5)` : ''}`;
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
@@ -105,7 +115,7 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
           ok: true,
           delivered: true,
           messageId: 'e2e_confirmed_msg_1',
-          subject: `${prefix} ${payload.title}`,
+          subject,
         }),
       });
     });
@@ -147,6 +157,21 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     await expect(dialog.getByTestId('feedback-success-panel')).toBeVisible();
     await expect(dialog.getByTestId('feedback-success-panel')).toContainText(
       '[Breachroom Feature Request] Add dark high-contrast log theme'
+    );
+    await dialog.getByRole('button', { name: 'Done' }).click();
+    await expect(dialog).toBeHidden();
+
+    // Submit Share Feedback
+    await footer.getByRole('button', { name: /Share Feedback/i }).click();
+    await expect(dialog.getByRole('heading', { name: 'Share Feedback' })).toBeVisible();
+    await dialog.getByRole('radio', { name: '5 stars' }).click();
+    await dialog.getByRole('radio', { name: 'Overall Experience' }).click();
+    await dialog.getByLabel(/What did you like\?/i).fill('Realistic investigation flows and crisp UI.');
+    await dialog.getByRole('button', { name: /Send Feedback/i }).click();
+
+    await expect(dialog.getByTestId('feedback-success-panel')).toBeVisible();
+    await expect(dialog.getByTestId('feedback-success-panel')).toContainText(
+      '[Breachroom Feedback] Overall Experience (5/5)'
     );
   });
 

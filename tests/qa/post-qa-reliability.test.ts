@@ -662,7 +662,6 @@ describe('Concurrent Firestore Progress Monotonic Merge Guarantees', () => {
       ...baseA,
       status: 'completed' as const,
       completed: true,
-      completionType: 'independent' as const,
       attemptsCount: 2,
       bestScorePercent: 95,
       revealedHintIndexes: [0],
@@ -673,7 +672,6 @@ describe('Concurrent Firestore Progress Monotonic Merge Guarantees', () => {
       ...baseA,
       status: 'in_progress' as const,
       completed: false,
-      completionType: 'none' as const,
       attemptsCount: 1,
       bestScorePercent: 50,
       revealedHintIndexes: [0, 1],
@@ -682,7 +680,7 @@ describe('Concurrent Firestore Progress Monotonic Merge Guarantees', () => {
     };
     const mergedAcademy = mergeAcademyProgressAuthoritatively(tabA, tabB, 'uid-academy-merge');
     expect(mergedAcademy.completed).toBe(true);
-    expect(mergedAcademy.completionType).toBe('independent');
+    expect(mergedAcademy.status).toBe('completed');
     expect(mergedAcademy.bestScorePercent).toBe(95);
     expect(mergedAcademy.attemptsCount).toBe(2);
     expect(mergedAcademy.revealedHintIndexes).toEqual([0, 1]);

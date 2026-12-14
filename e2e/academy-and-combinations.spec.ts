@@ -109,7 +109,7 @@ test.describe('Training Academy E2E, Critical Button Combinations, History & Mul
       const confirmBtn = page.getByRole('button', { name: /Confirm.*Solution|Reveal Solution/i }).first();
       await expect(confirmBtn).toBeVisible();
       await confirmBtn.click();
-      await expect(page.getByText(/Solution-Assisted|Solution & Analysis/i).first()).toBeVisible({
+      await expect(page.getByText(/Completed|Solution & Analysis/i).first()).toBeVisible({
         timeout: 10_000,
       });
     }

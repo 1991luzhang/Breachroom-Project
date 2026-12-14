@@ -19,7 +19,7 @@ import type { AchievementDefinition } from '../types/game';
 import { soundFX } from '../utils/sound';
 
 function renderAchievementIcon(iconName: AchievementDefinition['iconName'], unlocked: boolean) {
-  const cls = `w-5 h-5 ${unlocked ? 'text-sky-400' : 'text-slate-500'}`;
+  const cls = `w-5 h-5 ${unlocked ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400 dark:text-slate-500'}`;
   switch (iconName) {
     case 'shield':
       return <Shield className={cls} />;
@@ -61,15 +61,15 @@ export function AchievementsView({ unlockedIds }: Props) {
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-800">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
         <div className="space-y-1.5">
-          <h1 className="text-3xl font-bold text-slate-100">Security Achievements</h1>
-          <p className="text-sm text-slate-400">
+          <h1 className="text-3xl font-bold text-slate-900 dark:text-slate-100">Security Achievements</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
             Track mastery milestones, zero-hint stealth runs, rapid incident response times, and threat intel reviews.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg shrink-0">
+        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shrink-0">
           {(['All', 'Mastery', 'Stealth', 'Speed', 'Intel'] as const).map((cat) => (
             <button
               key={cat}
@@ -79,7 +79,9 @@ export function AchievementsView({ unlockedIds }: Props) {
                 setFilter(cat);
               }}
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                filter === cat ? 'bg-sky-500 text-slate-950 font-semibold' : 'text-slate-400 hover:text-slate-100'
+                filter === cat
+                  ? 'bg-sky-500 text-slate-950 font-semibold'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
               {cat}
@@ -88,14 +90,14 @@ export function AchievementsView({ unlockedIds }: Props) {
         </div>
       </div>
 
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs dark:shadow-none">
         <div>
-          <p className="text-xs text-slate-400">Completion Progress</p>
-          <p className="text-2xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
+          <p className="text-xs text-slate-500 dark:text-slate-400">Completion Progress</p>
+          <p className="text-2xl font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
             {unlockedIds.length} / {ACHIEVEMENTS.length} Unlocked ({percent}%)
           </p>
         </div>
-        <div className="w-full sm:w-72 h-2.5 bg-slate-950 border border-slate-800 rounded-full overflow-hidden">
+        <div className="w-full sm:w-72 h-2.5 bg-slate-200 dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-full overflow-hidden">
           <div
             className="h-full bg-sky-500 transition-all duration-300"
             style={{ width: `${percent}%` }}
@@ -109,25 +111,27 @@ export function AchievementsView({ unlockedIds }: Props) {
           return (
             <div
               key={ach.id}
-              className={`p-5 rounded-xl border transition-colors flex flex-col justify-between gap-4 ${
-                unlocked ? 'bg-slate-900 border-sky-700/60' : 'bg-slate-900/50 border-slate-800/90 opacity-80'
+              className={`p-5 rounded-xl border transition-colors flex flex-col justify-between gap-4 shadow-xs dark:shadow-none ${
+                unlocked
+                  ? 'bg-white dark:bg-slate-900 border-sky-300 dark:border-sky-700/60'
+                  : 'bg-slate-50 dark:bg-slate-900/50 border-slate-200 dark:border-slate-800/90 opacity-85'
               }`}
             >
               <div className="flex items-start justify-between gap-3">
-                <div className="w-10 h-10 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center shrink-0">
                   {renderAchievementIcon(ach.iconName, unlocked)}
                 </div>
-                <span className="text-xs font-mono text-slate-400">{ach.category}</span>
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400">{ach.category}</span>
               </div>
 
               <div className="space-y-1">
-                <h2 className="text-base font-semibold text-slate-100">{ach.title}</h2>
-                <p className="text-xs text-slate-400 leading-relaxed">{ach.description}</p>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">{ach.title}</h2>
+                <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{ach.description}</p>
               </div>
 
-              <div className="pt-2 border-t border-slate-800/80 flex items-center gap-1.5 text-xs font-medium">
+              <div className="pt-2 border-t border-slate-200 dark:border-slate-800/80 flex items-center gap-1.5 text-xs font-medium">
                 {unlocked ? (
-                  <span className="inline-flex items-center gap-1.5 text-emerald-400">
+                  <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400">
                     <CheckCircle2 className="w-3.5 h-3.5" /> Unlocked
                   </span>
                 ) : (

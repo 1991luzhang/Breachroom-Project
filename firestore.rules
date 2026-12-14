@@ -59,11 +59,13 @@ service cloud.firestore {
 
     function isValidPrivateUser(data, userId) {
       return data.keys().hasAll(['uid', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'email', 'migratedLocalAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'displayNameSource', 'migratedLocalAt', 'createdAt', 'updatedAt'])
         && data.uid is string
         && data.uid == userId
         && data.uid == request.auth.uid
         && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40))
+        && (!('displayNameSource' in data) || data.displayNameSource in ['provider', 'custom'])
         && (!('migratedLocalAt' in data) || data.migratedLocalAt is timestamp)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -275,11 +277,71 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidEncounterHistoryEntry(entry) {
+      return entry is map
+        && entry.keys().hasAll([
+          'id', 'titleKey', 'domain', 'difficulty', 'publicHash',
+          'canonicalHash', 'objSig', 'evSig', 'solSig', 'summary', 'seenAt'
+        ])
+        && entry.keys().hasOnly([
+          'id', 'titleKey', 'domain', 'difficulty', 'publicHash',
+          'canonicalHash', 'objSig', 'evSig', 'solSig', 'summary', 'seenAt'
+        ])
+        && entry.id is string
+        && entry.id.size() >= 2
+        && entry.id.size() <= 64
+        && entry.id.matches('^[a-zA-Z0-9_\\-]+$')
+        && entry.titleKey is string
+        && entry.titleKey.size() >= 1
+        && entry.titleKey.size() <= 140
+        && entry.domain is string
+        && entry.domain.size() >= 1
+        && entry.domain.size() <= 80
+        && entry.difficulty in ['Easy', 'Medium', 'Hard', 'Expert']
+        && entry.publicHash is string
+        && entry.publicHash.size() <= 32
+        && entry.canonicalHash is string
+        && entry.canonicalHash.size() <= 32
+        && entry.objSig is string
+        && entry.objSig.size() <= 240
+        && entry.evSig is string
+        && entry.evSig.size() <= 320
+        && entry.solSig is string
+        && entry.solSig.size() <= 240
+        && entry.summary is string
+        && entry.summary.size() >= 1
+        && entry.summary.size() <= 220
+        && entry.seenAt is string
+        && entry.seenAt.size() >= 10
+        && entry.seenAt.size() <= 40;
+    }
+
+    function isValidEncounterHistory(data, userId) {
+      return data.keys().hasAll(['uid', 'entries', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'entries', 'createdAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid.size() >= 4
+        && data.uid.size() <= 128
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.entries is list
+        && data.entries.size() <= 300
+        && (
+          data.entries.size() == 0 ||
+          (
+            isValidEncounterHistoryEntry(data.entries[0]) &&
+            isValidEncounterHistoryEntry(data.entries[data.entries.size() - 1])
+          )
+        )
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidAcademyProgress(data, userId, challengeId) {
       return isValidId(challengeId)
         && challengeId.size() <= 64
         && data.keys().hasAll([
-          'uid', 'challengeId', 'topicSlug', 'status', 'completed', 'completionType',
+          'uid', 'challengeId', 'topicSlug', 'status', 'completed',
           'solutionViewed', 'favorite', 'attemptsCount', 'bestScorePercent',
           'revealedHintIndexes', 'revealedHints', 'draft', 'lastPlayedAt',
           'createdAt', 'updatedAt'
@@ -312,7 +374,8 @@ service cloud.firestore {
         ]
         && data.status in ['not_started', 'in_progress', 'completed']
         && data.completed is bool
-        && data.completionType in ['none', 'independent', 'solution_assisted']
+        && (data.completed == (data.status == 'completed'))
+        && (!('completionType' in data) || data.completionType == null || data.completionType in ['none', 'independent', 'solution_assisted'])
         && data.solutionViewed is bool
         && data.favorite is bool
         && data.attemptsCount is int
@@ -365,7 +428,10 @@ service cloud.firestore {
         allow get: if isValidId(userId)
           && isValidId(docId)
           && isOwner(userId)
-          && (docId == 'info' || (docId == 'deletedChallenges' && isVerifiedUser()));
+          && (
+            docId == 'info' ||
+            ((docId == 'deletedChallenges' || docId == 'encounterHistory') && isVerifiedUser())
+          );
         allow list: if false;
         allow create: if isValidId(userId)
           && isValidId(docId)
@@ -375,7 +441,8 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (docId == 'info' && isValidPrivateUser(incoming(), userId)) ||
-            (docId == 'deletedChallenges' && isValidDeletedChallenges(incoming(), userId))
+            (docId == 'deletedChallenges' && isValidDeletedChallenges(incoming(), userId)) ||
+            (docId == 'encounterHistory' && isValidEncounterHistory(incoming(), userId))
           );
         allow update: if isValidId(userId)
           && isValidId(docId)
@@ -387,10 +454,14 @@ service cloud.firestore {
           && (
             (docId == 'info'
               && isValidPrivateUser(incoming(), userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'migratedLocalAt', 'updatedAt'])) ||
+              && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'displayNameSource', 'migratedLocalAt', 'updatedAt'])) ||
             (docId == 'deletedChallenges'
               && isValidDeletedChallenges(incoming(), userId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['deletedIds', 'updatedAt']))
+              && incoming().diff(existing()).affectedKeys().hasOnly(['deletedIds', 'updatedAt'])) ||
+            (docId == 'encounterHistory'
+              && isValidEncounterHistory(incoming(), userId)
+              && (incoming().entries.size() >= existing().entries.size() || incoming().entries.size() == 300)
+              && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']))
           );
         allow delete: if false;
       }
@@ -538,7 +609,6 @@ service cloud.firestore {
           && (!existing().completed || (incoming().completed == true && incoming().status == 'completed'))
           && incoming().attemptsCount >= existing().attemptsCount
           && incoming().bestScorePercent >= existing().bestScorePercent
-          && (existing().completionType != 'independent' || incoming().completionType == 'independent')
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'status', 'completed', 'completionType', 'solutionViewed', 'favorite',
             'attemptsCount', 'bestScorePercent', 'firstAttempt', 'bestAttempt',

@@ -78,9 +78,41 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('request.time');
     expect(rulesContent).toContain('isValidDeletedChallenges');
     expect(rulesContent).toContain("docId == 'deletedChallenges'");
+    expect(rulesContent).toContain('isValidEncounterHistory');
+    expect(rulesContent).toContain('isValidEncounterHistoryEntry');
+    expect(rulesContent).toContain("docId == 'encounterHistory'");
+    expect(rulesContent).toContain('incoming().entries.size() >= existing().entries.size() || incoming().entries.size() == 300');
+    const encounterEntity = (
+      blueprint as {
+        entities?: Record<string, { properties?: Record<string, unknown>; required?: string[] }>;
+      }
+    ).entities?.EncounterHistoryLedger;
+    expect(encounterEntity?.properties?.entries).toBeDefined();
+    expect(encounterEntity?.required).toEqual(['uid', 'entries', 'createdAt', 'updatedAt']);
     expect(rulesContent).toContain("'sealedScenario'");
     expect(rulesContent).toContain("'completionProof'");
     expect(rulesContent).toContain("'academy'");
+    expect(rulesContent).toContain("'displayName'");
+    expect(rulesContent).toContain("'displayNameSource'");
+    expect(rulesContent).toContain("data.displayNameSource in ['provider', 'custom']");
+    const privateInfoEntity = (
+      blueprint as {
+        entities?: Record<string, { properties?: Record<string, unknown>; required?: string[] }>;
+      }
+    ).entities?.UserPrivateInfo;
+    expect(privateInfoEntity?.properties?.displayName).toBeDefined();
+    expect(privateInfoEntity?.properties?.displayNameSource).toBeDefined();
+    expect(privateInfoEntity?.required).toEqual(['uid', 'createdAt', 'updatedAt']);
+
+    const academyEntity = (
+      blueprint as {
+        entities?: Record<string, { properties?: Record<string, unknown>; required?: string[] }>;
+      }
+    ).entities?.AcademyChallengeProgress;
+    expect(academyEntity?.properties?.completionType).toBeUndefined();
+    expect(academyEntity?.required).not.toContain('completionType');
+    expect(rulesContent).toContain("(data.completed == (data.status == 'completed'))");
+    expect(rulesContent).not.toContain('existing().completionType');
   });
 
   it('defines leaderboard composite index and TTL field overrides in firestore.indexes.json', () => {

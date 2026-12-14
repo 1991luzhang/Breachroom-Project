@@ -31,6 +31,54 @@ import {
   SEED_FALLBACK_POOL_SCENARIOS,
   type ValidatedPoolScenario,
 } from './fallbackPool';
+import {
+  buildScenarioSignature,
+  findDuplicateInHistory,
+  legacyScenarioKeyToSignature,
+  MAX_ENCOUNTER_HISTORY_ENTRIES,
+  mergeEncounterSignatures,
+  sanitizeEncounterSignature,
+  type EncounterScenarioSignature,
+} from '../shared/scenarioFingerprint';
+
+export function buildSignatureFromServerScenario(item: {
+  id?: string | null;
+  challengeId?: string | null;
+  sessionId?: string | null;
+  difficulty: ChallengeDifficulty;
+  domain: string;
+  title: string;
+  briefing?: string | null;
+  objective: string;
+  evidence?: DynamicEvidenceItem[] | null;
+  rootCause?: string | null;
+  expectedAnswer?: string | null;
+  explanation?: string | null;
+  evaluationCriteria?: string[] | null;
+  remediationSteps?: string[] | null;
+  containmentSteps?: string[] | null;
+  defensiveRecommendations?: string[] | null;
+  generatedAt?: string | null;
+  validatedAt?: string | null;
+}): EncounterScenarioSignature {
+  return buildScenarioSignature({
+    id: item.challengeId || item.id || item.sessionId || undefined,
+    difficulty: item.difficulty,
+    domain: item.domain,
+    title: item.title,
+    briefing: item.briefing,
+    objective: item.objective,
+    evidence: item.evidence,
+    rootCause: item.rootCause,
+    expectedAnswer: item.expectedAnswer,
+    explanation: item.explanation,
+    evaluationCriteria: item.evaluationCriteria,
+    remediationSteps: item.remediationSteps,
+    containmentSteps: item.containmentSteps,
+    defensiveRecommendations: item.defensiveRecommendations,
+    seenAt: item.generatedAt || item.validatedAt || undefined,
+  });
+}
 
 export type DynamicSessionStatus = 'active' | 'grading' | 'completed' | 'failed';
 export type CampaignSessionStatus = 'active' | 'completed';
@@ -762,6 +810,11 @@ export interface PersistenceStore {
     difficulty: ChallengeDifficulty,
     title: string
   ): Promise<void>;
+  getEncounterScenarioSignatures(subjectKey: string): Promise<EncounterScenarioSignature[]>;
+  recordEncounterScenarioSignatures(
+    subjectKey: string,
+    signatures: EncounterScenarioSignature[]
+  ): Promise<EncounterScenarioSignature[]>;
   revealDynamicHint(sessionId: string, ownerType: 'user' | 'guest', ownerId: string): Promise<RevealHintResult>;
   beginSessionGrading(
     sessionId: string,
@@ -1676,6 +1729,7 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly validatedPool = new Map<string, ValidatedPoolScenario>();
   private readonly completedScenarios = new Map<string, string[]>();
   private readonly encounteredScenarios = new Map<string, string[]>();
+  private readonly encounterSignatures = new Map<string, EncounterScenarioSignature[]>();
   private readonly savedScenarios = new Map<string, SavedScenarioRecord>();
   private readonly userSavedChallenges = new Map<string, UserSavedChallengeEntry>();
   private readonly challengeAttempts = new Map<string, SavedChallengeAttemptRecord[]>();
@@ -1692,6 +1746,7 @@ export class LocalAtomicStore implements PersistenceStore {
     validatedPool: string;
     completedScenarios: string;
     encounteredScenarios: string;
+    encounterSignatures: string;
     savedScenarios: string;
     userSavedChallenges: string;
     challengeAttempts: string;
@@ -1710,6 +1765,7 @@ export class LocalAtomicStore implements PersistenceStore {
       validatedPool: path.join(config.dataDir, 'validated-fallback-pool.json'),
       completedScenarios: path.join(config.dataDir, 'completed-scenarios.json'),
       encounteredScenarios: path.join(config.dataDir, 'encountered-scenarios.json'),
+      encounterSignatures: path.join(config.dataDir, 'encounter-signatures.json'),
       savedScenarios: path.join(config.dataDir, 'saved-scenarios.json'),
       userSavedChallenges: path.join(config.dataDir, 'user-saved-challenges.json'),
       challengeAttempts: path.join(config.dataDir, 'dynamic-attempts.json'),
@@ -1859,6 +1915,26 @@ export class LocalAtomicStore implements PersistenceStore {
       }
     }
 
+    const rawEncounterSigs = this.readJsonFile<Record<string, unknown[]>>(
+      this.files.encounterSignatures,
+      {}
+    );
+    if (rawEncounterSigs && typeof rawEncounterSigs === 'object') {
+      for (const [subjectKey, list] of Object.entries(rawEncounterSigs)) {
+        if (Array.isArray(list)) {
+          const validSigs = list
+            .map((item) => sanitizeEncounterSignature(item))
+            .filter((item): item is EncounterScenarioSignature => Boolean(item));
+          if (validSigs.length > 0) {
+            this.encounterSignatures.set(
+              subjectKey,
+              mergeEncounterSignatures([], validSigs, MAX_ENCOUNTER_HISTORY_ENTRIES)
+            );
+          }
+        }
+      }
+    }
+
     const rawSavedScenarios = this.readJsonFile<SavedScenarioRecord[]>(
       this.files.savedScenarios,
       []
@@ -1951,6 +2027,49 @@ export class LocalAtomicStore implements PersistenceStore {
     );
   }
 
+  private persistEncounterSignatures(): void {
+    this.writeJsonAtomic(
+      this.files.encounterSignatures,
+      Object.fromEntries(this.encounterSignatures.entries())
+    );
+  }
+
+  private recordEncounterSignaturesSync(
+    subjectKey: string,
+    incoming: EncounterScenarioSignature[]
+  ): EncounterScenarioSignature[] {
+    const valid = incoming
+      .map((s) => sanitizeEncounterSignature(s))
+      .filter((s): s is EncounterScenarioSignature => Boolean(s));
+    const current = this.encounterSignatures.get(subjectKey) ?? [];
+    if (valid.length === 0) return [...current];
+
+    const merged = mergeEncounterSignatures(current, valid, MAX_ENCOUNTER_HISTORY_ENTRIES);
+    this.encounterSignatures.set(subjectKey, merged);
+    this.persistEncounterSignatures();
+
+    // Keep legacy title-key array synchronized for backward-compatible callers
+    const existingKeys = this.encounteredScenarios.get(subjectKey) ?? [];
+    const keySet = new Set(existingKeys);
+    let keysChanged = false;
+    for (const sig of valid) {
+      const legacyKey = normalizeScenarioKey(sig.difficulty, sig.titleKey);
+      if (legacyKey && !keySet.has(legacyKey)) {
+        keySet.add(legacyKey);
+        keysChanged = true;
+      }
+    }
+    if (keysChanged) {
+      this.encounteredScenarios.set(
+        subjectKey,
+        Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES)
+      );
+      this.persistEncounteredScenarios();
+    }
+
+    return [...merged];
+  }
+
   private persistSavedScenarios(): void {
     this.writeJsonAtomic(
       this.files.savedScenarios,
@@ -1980,10 +2099,15 @@ export class LocalAtomicStore implements PersistenceStore {
   ): void {
     const key = normalizeScenarioKey(difficulty, title);
     const existing = this.completedScenarios.get(subjectKey) ?? [];
-    if (existing.includes(key)) return;
-    const next = [...existing, key].slice(-200);
-    this.completedScenarios.set(subjectKey, next);
-    this.persistCompletedScenarios();
+    if (!existing.includes(key)) {
+      const next = [...existing, key].slice(-200);
+      this.completedScenarios.set(subjectKey, next);
+      this.persistCompletedScenarios();
+    }
+    const legacySig = legacyScenarioKeyToSignature(key);
+    if (legacySig) {
+      this.recordEncounterSignaturesSync(subjectKey, [legacySig]);
+    }
   }
 
   private async runWithLock<T>(key: string, fn: () => Promise<T> | T): Promise<T> {
@@ -2659,6 +2783,12 @@ export class LocalAtomicStore implements PersistenceStore {
       if (this.recentTitles.length > 20) this.recentTitles.shift();
       this.persistSessions();
     });
+    if (!session.isReplay && session.runMode !== 'replay') {
+      const subjectKey = `${session.ownerType}:${session.ownerId}`;
+      await this.recordEncounterScenarioSignatures(subjectKey, [
+        buildSignatureFromServerScenario(session),
+      ]);
+    }
   }
 
   async getRecentSessionTitles(limit = 6): Promise<string[]> {
@@ -2668,6 +2798,19 @@ export class LocalAtomicStore implements PersistenceStore {
   async saveValidatedPoolScenario(scenario: ValidatedPoolScenario): Promise<void> {
     await this.runWithLock('fallback-pool:global', () => {
       const key = normalizeScenarioKey(scenario.difficulty, scenario.title);
+      const candidateSig = buildSignatureFromServerScenario(scenario);
+      const existingPoolSigs: EncounterScenarioSignature[] = [];
+      for (const seed of SEED_FALLBACK_POOL_SCENARIOS) {
+        existingPoolSigs.push(buildSignatureFromServerScenario(seed));
+      }
+      for (const [existingKey, item] of this.validatedPool.entries()) {
+        if (existingKey !== key) {
+          existingPoolSigs.push(buildSignatureFromServerScenario(item));
+        }
+      }
+      if (findDuplicateInHistory(candidateSig, existingPoolSigs).duplicate) {
+        return;
+      }
       this.validatedPool.set(key, scenario);
       if (this.validatedPool.size > 60) {
         const sortedKeys = Array.from(this.validatedPool.entries())
@@ -2714,7 +2857,14 @@ export class LocalAtomicStore implements PersistenceStore {
   }
 
   async getEncounteredScenarioKeys(subjectKey: string): Promise<string[]> {
-    return [...(this.encounteredScenarios.get(subjectKey) ?? [])];
+    const keys = new Set<string>(this.encounteredScenarios.get(subjectKey) ?? []);
+    for (const k of this.completedScenarios.get(subjectKey) ?? []) {
+      keys.add(k);
+    }
+    for (const sig of this.encounterSignatures.get(subjectKey) ?? []) {
+      keys.add(normalizeScenarioKey(sig.difficulty, sig.titleKey));
+    }
+    return Array.from(keys);
   }
 
   async markScenarioEncountered(
@@ -2725,11 +2875,76 @@ export class LocalAtomicStore implements PersistenceStore {
     await this.runWithLock(`encountered:${subjectKey}`, () => {
       const key = normalizeScenarioKey(difficulty, title);
       const existing = this.encounteredScenarios.get(subjectKey) ?? [];
-      if (existing.includes(key)) return;
-      const next = [...existing, key].slice(-300);
-      this.encounteredScenarios.set(subjectKey, next);
-      this.persistEncounteredScenarios();
+      if (!existing.includes(key)) {
+        const next = [...existing, key].slice(-MAX_ENCOUNTER_HISTORY_ENTRIES);
+        this.encounteredScenarios.set(subjectKey, next);
+        this.persistEncounteredScenarios();
+      }
+      const legacySig = legacyScenarioKeyToSignature(key);
+      if (legacySig) {
+        this.recordEncounterSignaturesSync(subjectKey, [legacySig]);
+      }
     });
+  }
+
+  async getEncounterScenarioSignatures(
+    subjectKey: string
+  ): Promise<EncounterScenarioSignature[]> {
+    const base = this.encounterSignatures.get(subjectKey) ?? [];
+    const harvested: EncounterScenarioSignature[] = [];
+
+    // Include legacy encountered/completed keys
+    for (const key of this.encounteredScenarios.get(subjectKey) ?? []) {
+      const sig = legacyScenarioKeyToSignature(key);
+      if (sig) harvested.push(sig);
+    }
+    for (const key of this.completedScenarios.get(subjectKey) ?? []) {
+      const sig = legacyScenarioKeyToSignature(key);
+      if (sig) harvested.push(sig);
+    }
+
+    // Include any active, unfinished, or abandoned dynamic sessions owned by this subject
+    for (const session of this.sessions.values()) {
+      if (!session.isReplay && `${session.ownerType}:${session.ownerId}` === subjectKey) {
+        harvested.push(buildSignatureFromServerScenario(session));
+      }
+    }
+
+    // Include any saved library scenarios owned by this UID (unfinished or completed)
+    if (subjectKey.startsWith('user:')) {
+      const uid = subjectKey.slice('user:'.length);
+      for (const sc of this.savedScenarios.values()) {
+        if (sc.ownerUid === uid) {
+          harvested.push(buildSignatureFromServerScenario(sc));
+        }
+      }
+      for (const entry of this.userSavedChallenges.values()) {
+        if (entry.uid === uid && !this.savedScenarios.has(entry.challengeId)) {
+          const fallbackSig = legacyScenarioKeyToSignature(
+            normalizeScenarioKey(entry.difficulty, entry.title)
+          );
+          if (fallbackSig) {
+            harvested.push({
+              ...fallbackSig,
+              id: entry.challengeId,
+              domain: entry.domain || fallbackSig.domain,
+              seenAt: entry.generatedAt || fallbackSig.seenAt,
+            });
+          }
+        }
+      }
+    }
+
+    return mergeEncounterSignatures(base, harvested, MAX_ENCOUNTER_HISTORY_ENTRIES);
+  }
+
+  async recordEncounterScenarioSignatures(
+    subjectKey: string,
+    signatures: EncounterScenarioSignature[]
+  ): Promise<EncounterScenarioSignature[]> {
+    return this.runWithLock(`encountered:${subjectKey}`, () =>
+      this.recordEncounterSignaturesSync(subjectKey, signatures)
+    );
   }
 
   async revealDynamicHint(
@@ -3222,15 +3437,32 @@ export class LocalAtomicStore implements PersistenceStore {
     uid: string,
     challengeId: string
   ): Promise<'ok' | 'not_found' | 'forbidden'> {
-    return this.runWithLock(`library:${uid}`, () => {
+    let preservedSig: EncounterScenarioSignature | null = null;
+    const status = await this.runWithLock(`library:${uid}`, () => {
       const scenario = this.savedScenarios.get(challengeId);
       const entryId = buildUserEntryId(uid, challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (scenario && scenario.ownerUid !== uid) {
-        return 'forbidden';
+        return 'forbidden' as const;
       }
       if (!scenario && !entry) {
-        return 'not_found';
+        return 'not_found' as const;
+      }
+      // Preserve permanent encounter signature BEFORE deleting library records
+      if (scenario && scenario.ownerUid === uid) {
+        preservedSig = buildSignatureFromServerScenario(scenario);
+      } else if (entry && entry.uid === uid) {
+        const legacy = legacyScenarioKeyToSignature(
+          normalizeScenarioKey(entry.difficulty, entry.title)
+        );
+        if (legacy) {
+          preservedSig = {
+            ...legacy,
+            id: entry.challengeId,
+            domain: entry.domain || legacy.domain,
+            seenAt: entry.generatedAt || legacy.seenAt,
+          };
+        }
       }
       this.userSavedChallenges.delete(entryId);
       if (scenario && scenario.ownerUid === uid) {
@@ -3240,8 +3472,13 @@ export class LocalAtomicStore implements PersistenceStore {
       this.persistUserSavedChallenges();
       this.persistSavedScenarios();
       this.persistChallengeAttempts();
-      return 'ok';
+      return 'ok' as const;
     });
+
+    if (status === 'ok' && preservedSig) {
+      await this.recordEncounterScenarioSignatures(`user:${uid}`, [preservedSig]);
+    }
+    return status;
   }
 
   async recordSavedChallengeHintReveal(
@@ -5180,6 +5417,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ...session,
         expiresAtTimestamp: new Date(session.expiresAt),
       });
+      if (!session.isReplay && session.runMode !== 'replay') {
+        const subjectKey = `${session.ownerType}:${session.ownerId}`;
+        await firestoreStore.recordEncounterScenarioSignatures(subjectKey, [
+          buildSignatureFromServerScenario(session),
+        ]);
+      }
     },
     async getRecentSessionTitles(limit = 6) {
       const now = Date.now();
@@ -5198,6 +5441,29 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const key = normalizeScenarioKey(scenario.difficulty, scenario.title);
       const docId = crypto.createHash('sha256').update(key).digest('hex');
       try {
+        const candidateSig = buildSignatureFromServerScenario(scenario);
+        const seedSigs = SEED_FALLBACK_POOL_SCENARIOS.map((s) =>
+          buildSignatureFromServerScenario(s)
+        );
+        if (findDuplicateInHistory(candidateSig, seedSigs).duplicate) {
+          return;
+        }
+        const snap = await db
+          .collection('validatedFallbackPool')
+          .where('difficulty', '==', scenario.difficulty)
+          .limit(40)
+          .get();
+        const remoteSigs = snap.docs
+          .filter((d) => d.id !== docId)
+          .map((d) => d.data() as Partial<ValidatedPoolScenario>)
+          .filter(
+            (item): item is ValidatedPoolScenario =>
+              Boolean(item && typeof item.title === 'string' && typeof item.objective === 'string')
+          )
+          .map((item) => buildSignatureFromServerScenario(item));
+        if (findDuplicateInHistory(candidateSig, remoteSigs).duplicate) {
+          return;
+        }
         await db.collection('validatedFallbackPool').doc(docId).set(scenario, { merge: true });
       } catch {
         // Non-fatal: seed fallback pool remains available
@@ -5287,13 +5553,118 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             ? (snap.data()?.keys as string[])
             : [];
           if (existing.includes(key)) return;
-          tx.set(ref, {
-            keys: [...existing, key].slice(-300),
-            updatedAt: new Date().toISOString(),
-          });
+          tx.set(
+            ref,
+            {
+              keys: [...existing, key].slice(-MAX_ENCOUNTER_HISTORY_ENTRIES),
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
         });
       } catch {
         // Non-fatal
+      }
+    },
+    async getEncounterScenarioSignatures(subjectKey) {
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const collected: EncounterScenarioSignature[] = [];
+      try {
+        const [encSnap, compSnap] = await Promise.all([
+          db.collection('encounteredDynamicScenarios').doc(docId).get(),
+          db.collection('completedDynamicScenarios').doc(docId).get(),
+        ]);
+        if (encSnap.exists) {
+          const data = encSnap.data() as { keys?: unknown; signatures?: unknown };
+          if (Array.isArray(data.signatures)) {
+            for (const item of data.signatures) {
+              const sig = sanitizeEncounterSignature(item);
+              if (sig) collected.push(sig);
+            }
+          }
+          if (Array.isArray(data.keys)) {
+            for (const k of data.keys) {
+              if (typeof k === 'string') {
+                const sig = legacyScenarioKeyToSignature(k);
+                if (sig) collected.push(sig);
+              }
+            }
+          }
+        }
+        if (compSnap.exists) {
+          const data = compSnap.data() as { keys?: unknown };
+          if (Array.isArray(data.keys)) {
+            for (const k of data.keys) {
+              if (typeof k === 'string') {
+                const sig = legacyScenarioKeyToSignature(k);
+                if (sig) collected.push(sig);
+              }
+            }
+          }
+        }
+        if (subjectKey.startsWith('user:')) {
+          const uid = subjectKey.slice('user:'.length);
+          const savedSnap = await db
+            .collection('savedScenarios')
+            .where('ownerUid', '==', uid)
+            .limit(100)
+            .get();
+          for (const d of savedSnap.docs) {
+            const sc = d.data() as SavedScenarioRecord;
+            if (sc && typeof sc.title === 'string' && typeof sc.objective === 'string') {
+              collected.push(buildSignatureFromServerScenario(sc));
+            }
+          }
+        }
+      } catch {
+        // Non-fatal
+      }
+      return mergeEncounterSignatures([], collected, MAX_ENCOUNTER_HISTORY_ENTRIES);
+    },
+    async recordEncounterScenarioSignatures(subjectKey, signatures) {
+      const valid = signatures
+        .map((s) => sanitizeEncounterSignature(s))
+        .filter((s): s is EncounterScenarioSignature => Boolean(s));
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const ref = db.collection('encounteredDynamicScenarios').doc(docId);
+      try {
+        let mergedResult: EncounterScenarioSignature[] = valid;
+        await db.runTransaction(async (tx) => {
+          const snap = await tx.get(ref);
+          const data = (snap.exists ? snap.data() : {}) as {
+            keys?: unknown;
+            signatures?: unknown;
+          };
+          const existingSigs = Array.isArray(data.signatures)
+            ? data.signatures
+                .map((item) => sanitizeEncounterSignature(item))
+                .filter((item): item is EncounterScenarioSignature => Boolean(item))
+            : [];
+          const existingKeys = Array.isArray(data.keys)
+            ? data.keys.filter((k): k is string => typeof k === 'string')
+            : [];
+          mergedResult = mergeEncounterSignatures(
+            existingSigs,
+            valid,
+            MAX_ENCOUNTER_HISTORY_ENTRIES
+          );
+          const keySet = new Set(existingKeys);
+          for (const s of mergedResult) {
+            keySet.add(normalizeScenarioKey(s.difficulty, s.titleKey));
+          }
+          tx.set(
+            ref,
+            {
+              keys: Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES),
+              signatures: mergedResult,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        });
+        return mergedResult;
+      } catch {
+        return valid;
       }
     },
     async revealDynamicHint(sessionId, ownerType, ownerId) {
@@ -5747,12 +6118,32 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const scenarioRef = db.collection('savedScenarios').doc(challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
       const [scenarioSnap, entrySnap] = await Promise.all([scenarioRef.get(), entryRef.get()]);
+      let preservedSig: EncounterScenarioSignature | null = null;
       if (scenarioSnap.exists) {
         const scenario = scenarioSnap.data() as SavedScenarioRecord;
         if (scenario.ownerUid !== uid) return 'forbidden';
+        preservedSig = buildSignatureFromServerScenario(scenario);
+      } else if (entrySnap.exists) {
+        const entry = entrySnap.data() as UserSavedChallengeEntry;
+        if (entry.uid === uid) {
+          const legacy = legacyScenarioKeyToSignature(
+            normalizeScenarioKey(entry.difficulty, entry.title)
+          );
+          if (legacy) {
+            preservedSig = {
+              ...legacy,
+              id: entry.challengeId,
+              domain: entry.domain || legacy.domain,
+              seenAt: entry.generatedAt || legacy.seenAt,
+            };
+          }
+        }
       }
       if (!scenarioSnap.exists && !entrySnap.exists) {
         return 'not_found';
+      }
+      if (preservedSig) {
+        await firestoreStore.recordEncounterScenarioSignatures(`user:${uid}`, [preservedSig]);
       }
       const attemptsSnap = await db
         .collection('dynamicChallengeAttempts')

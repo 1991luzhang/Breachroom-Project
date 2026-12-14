@@ -362,7 +362,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     expect(await screen.findByText('Resilient Payload Test')).toBeInTheDocument();
     expect(screen.getByText(/Max 1,000 pts/)).toBeInTheDocument();
   });
@@ -591,7 +591,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     expect(await screen.findByText('IAM Metadata Leak')).toBeInTheDocument();
 
     const textarea = screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement;

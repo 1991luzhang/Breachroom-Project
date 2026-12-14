@@ -203,7 +203,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(screen.getByRole('button', { name: 'Random Domain' })).toBeInTheDocument();
 
     // Generate challenge
-    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     expect(
       await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
     ).toBeInTheDocument();
@@ -337,7 +337,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     // Switch to Dynamic Challenge Mode, generate a challenge, mark a line + type draft answer, switch to Campaign & back -> state preserved!
     fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
     fireEvent.click(screen.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     expect(
       await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
     ).toBeInTheDocument();

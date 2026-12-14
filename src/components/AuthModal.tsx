@@ -75,7 +75,7 @@ export function AuthModal({ open, onClose }: Props) {
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
@@ -85,14 +85,14 @@ export function AuthModal({ open, onClose }: Props) {
         }
       }}
     >
-      <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-5 shadow-2xl">
+      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
-            <div className="flex items-center gap-2 text-xs font-semibold text-sky-400">
+            <div className="flex items-center gap-2 text-xs font-semibold text-sky-700 dark:text-sky-400">
               <Shield className="w-4 h-4" />
               <span>Breachroom Operator Account</span>
             </div>
-            <h2 id="auth-modal-title" className="text-xl font-bold text-slate-100">
+            <h2 id="auth-modal-title" className="text-xl font-bold text-slate-900 dark:text-slate-100">
               {mode === 'signin' ? 'Sign In to Sync & Verify' : 'Create Operator Account'}
             </h2>
           </div>
@@ -100,13 +100,13 @@ export function AuthModal({ open, onClose }: Props) {
             type="button"
             onClick={onClose}
             aria-label="Close sign in dialog"
-            className="p-1.5 text-slate-400 hover:text-slate-100 rounded-lg hover:bg-slate-800 transition-colors"
+            className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <p className="text-xs text-slate-400 leading-relaxed">
+        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
           Signed-in accounts unlock Hard &amp; Expert Dynamic Challenges, higher daily/monthly quotas, cross-device progress sync, and verified Global Leaderboard rankings.
         </p>
 
@@ -120,12 +120,12 @@ export function AuthModal({ open, onClose }: Props) {
         </button>
 
         <div className="relative flex items-center justify-center">
-          <div className="border-t border-slate-800 w-full" />
-          <span className="bg-slate-900 px-3 text-xs text-slate-500 shrink-0">or email</span>
-          <div className="border-t border-slate-800 w-full" />
+          <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
+          <span className="bg-white dark:bg-slate-900 px-3 text-xs text-slate-500 shrink-0">or email</span>
+          <div className="border-t border-slate-200 dark:border-slate-800 w-full" />
         </div>
 
-        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-950 border border-slate-800 rounded-lg text-xs">
+        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg text-xs">
           <button
             type="button"
             onClick={() => {
@@ -133,7 +133,9 @@ export function AuthModal({ open, onClose }: Props) {
               setError(null);
             }}
             className={`py-1.5 font-medium rounded-md transition-colors ${
-              mode === 'signin' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+              mode === 'signin'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs dark:shadow-none'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
             Sign In
@@ -145,7 +147,9 @@ export function AuthModal({ open, onClose }: Props) {
               setError(null);
             }}
             className={`py-1.5 font-medium rounded-md transition-colors ${
-              mode === 'register' ? 'bg-slate-800 text-slate-100' : 'text-slate-400 hover:text-slate-200'
+              mode === 'register'
+                ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs dark:shadow-none'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
             }`}
           >
             Register
@@ -154,8 +158,8 @@ export function AuthModal({ open, onClose }: Props) {
 
         <form onSubmit={handleEmailSubmit} className="space-y-3">
           <div className="space-y-1">
-            <label htmlFor="auth-email" className="text-xs text-slate-300 flex items-center gap-1.5">
-              <Mail className="w-3.5 h-3.5 text-slate-400" />
+            <label htmlFor="auth-email" className="text-xs text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <Mail className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
               Email Address
             </label>
             <input
@@ -166,13 +170,13 @@ export function AuthModal({ open, onClose }: Props) {
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="analyst@company.com"
-              className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
+              className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
             />
           </div>
 
           <div className="space-y-1">
-            <label htmlFor="auth-password" className="text-xs text-slate-300 flex items-center gap-1.5">
-              <Lock className="w-3.5 h-3.5 text-slate-400" />
+            <label htmlFor="auth-password" className="text-xs text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+              <Lock className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
               Password
             </label>
             <input
@@ -184,20 +188,20 @@ export function AuthModal({ open, onClose }: Props) {
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Minimum 6 characters"
-              className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
+              className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
             />
           </div>
 
           {error && (
-            <div className="flex items-start gap-2 p-3 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-xs">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 p-3 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-xs">
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <span>{error}</span>
             </div>
           )}
 
           {notice && (
-            <div className="flex items-start gap-2 p-3 rounded-lg border bg-emerald-950/30 border-emerald-800/70 text-emerald-200 text-xs">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+            <div className="flex items-start gap-2 p-3 rounded-lg border bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200 text-xs">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
               <span>{notice}</span>
             </div>
           )}
@@ -205,7 +209,7 @@ export function AuthModal({ open, onClose }: Props) {
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-2.5 text-sm font-semibold bg-slate-800 hover:bg-slate-700 disabled:opacity-60 border border-slate-700 text-slate-100 rounded-lg transition-colors"
+            className="w-full py-2.5 text-sm font-semibold bg-slate-900 dark:bg-slate-800 hover:bg-slate-800 dark:hover:bg-slate-700 disabled:opacity-60 border border-slate-800 dark:border-slate-700 text-white dark:text-slate-100 rounded-lg transition-colors"
           >
             {busy ? 'Please wait...' : mode === 'signin' ? 'Sign In with Email' : 'Create Account'}
           </button>

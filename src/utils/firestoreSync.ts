@@ -41,6 +41,14 @@ import {
   isFirestorePermissionError,
   OperationType,
 } from './firebase';
+import {
+  buildScenarioSignature,
+  MAX_ENCOUNTER_HISTORY_ENTRIES,
+  mergeEncounterSignatures,
+  sanitizeEncounterSignature,
+  type EncounterScenarioSignature,
+  type FingerprintEvidenceLike,
+} from '../../shared/scenarioFingerprint';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
 export const MAX_SAFE_FIRESTORE_DOC_BYTES = 850_000;
@@ -295,6 +303,102 @@ export async function syncUserProfileToFirestore(
     }
   } catch (err) {
     if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
+    handleFirestoreError(err, OperationType.WRITE, privatePath);
+  }
+}
+
+export interface FirestoreAccountDisplayNameRecord {
+  displayName: string | null;
+  displayNameSource: 'provider' | 'custom';
+}
+
+export async function loadAccountDisplayNameFromFirestore(
+  user: User
+): Promise<FirestoreAccountDisplayNameRecord | null> {
+  if (!isActiveAuthenticatedUser(user)) return null;
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid, 'private', 'info'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      displayName?: unknown;
+      displayNameSource?: unknown;
+    };
+    const rawName = typeof data.displayName === 'string' ? data.displayName.trim().slice(0, 40) : '';
+    const displayNameSource: 'provider' | 'custom' =
+      data.displayNameSource === 'custom' ? 'custom' : 'provider';
+    return {
+      displayName: rawName.length >= 1 ? rawName : null,
+      displayNameSource,
+    };
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
+    return null;
+  }
+}
+
+export async function saveAccountDisplayNameToFirestore(
+  user: User,
+  params: {
+    displayName: string;
+    displayNameSource: 'provider' | 'custom';
+  }
+): Promise<{ persisted: boolean; offline?: boolean }> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { persisted: false };
+  }
+  const cleanName = params.displayName
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 40);
+  if (!cleanName) {
+    return { persisted: false };
+  }
+
+  const privateRef = doc(db, 'users', user.uid, 'private', 'info');
+  const privatePath = `users/${user.uid}/private/info`;
+  try {
+    const snap = await getDoc(privateRef);
+    if (!isActiveAuthenticatedUser(user)) {
+      return { persisted: false };
+    }
+    if (!snap.exists()) {
+      await setDoc(privateRef, {
+        uid: user.uid,
+        ...(user.email ? { email: user.email.slice(0, 254) } : {}),
+        displayName: cleanName,
+        displayNameSource: params.displayNameSource,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { persisted: true };
+    }
+
+    const existingData = snap.data() as {
+      displayName?: unknown;
+      displayNameSource?: unknown;
+    };
+    if (
+      existingData.displayName === cleanName &&
+      existingData.displayNameSource === params.displayNameSource
+    ) {
+      // Skip redundant write to preserve Firestore free-tier quota
+      return { persisted: true };
+    }
+
+    await updateDoc(privateRef, {
+      displayName: cleanName,
+      displayNameSource: params.displayNameSource,
+      updatedAt: serverTimestamp(),
+    });
+    return { persisted: true };
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      return { persisted: false, offline: true };
+    }
+    if (isSignedOutPermissionError(err, user)) {
+      return { persisted: false };
+    }
     handleFirestoreError(err, OperationType.WRITE, privatePath);
   }
 }
@@ -1104,6 +1208,150 @@ export function mergeSavedChallengeDocMonotonically(
   };
 }
 
+export function buildSignatureFromPublicChallenge(
+  challenge: DynamicChallengePublic,
+  solutionBreakdown?: DynamicSolutionBreakdown | null
+): EncounterScenarioSignature {
+  return buildScenarioSignature({
+    id: challenge.challengeId || challenge.sessionId,
+    difficulty: normalizeDifficulty(challenge.difficulty),
+    domain: challenge.domain || 'Security Operations',
+    title: challenge.title || 'Untitled Challenge',
+    briefing: challenge.briefing,
+    objective: challenge.objective,
+    evidence: Array.isArray(challenge.evidence) ? challenge.evidence : [],
+    rootCause: solutionBreakdown?.rootCause ?? null,
+    expectedAnswer: solutionBreakdown?.correctSolution ?? null,
+    remediationSteps: solutionBreakdown?.remediationSteps ?? null,
+    containmentSteps: solutionBreakdown?.containmentSteps ?? null,
+    defensiveRecommendations: solutionBreakdown?.defensiveRecommendations ?? null,
+    seenAt: challenge.generatedAt,
+  });
+}
+
+export function buildSignatureFromFirestoreChallengeDoc(
+  raw: Record<string, unknown>,
+  fallbackId: string
+): EncounterScenarioSignature | null {
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  const objective = typeof raw.objective === 'string' ? raw.objective.trim() : '';
+  if (!title && !objective) return null;
+  const challengeId =
+    typeof raw.challengeId === 'string' && raw.challengeId.trim()
+      ? raw.challengeId.trim()
+      : fallbackId;
+  const domain =
+    typeof raw.domain === 'string' && raw.domain.trim()
+      ? raw.domain.trim()
+      : 'Security Operations';
+  const briefing = typeof raw.briefing === 'string' ? raw.briefing : '';
+  const evidence = Array.isArray(raw.evidence)
+    ? (raw.evidence.filter(
+        (item) => item && typeof item === 'object' && typeof (item as { content?: unknown }).content === 'string'
+      ) as FingerprintEvidenceLike[])
+    : [];
+  const sb =
+    raw.solutionBreakdown && typeof raw.solutionBreakdown === 'object'
+      ? (raw.solutionBreakdown as Partial<DynamicSolutionBreakdown>)
+      : null;
+
+  return buildScenarioSignature({
+    id: challengeId,
+    difficulty: normalizeDifficulty(raw.difficulty),
+    domain,
+    title: title || 'Untitled Challenge',
+    briefing,
+    objective,
+    evidence,
+    rootCause: typeof sb?.rootCause === 'string' ? sb.rootCause : null,
+    expectedAnswer: typeof sb?.correctSolution === 'string' ? sb.correctSolution : null,
+    remediationSteps: Array.isArray(sb?.remediationSteps) ? sb.remediationSteps : null,
+    containmentSteps: Array.isArray(sb?.containmentSteps) ? sb.containmentSteps : null,
+    defensiveRecommendations: Array.isArray(sb?.defensiveRecommendations)
+      ? sb.defensiveRecommendations
+      : null,
+    seenAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : undefined,
+  });
+}
+
+function parseEncounterEntriesFromDoc(data: unknown): EncounterScenarioSignature[] {
+  if (!data || typeof data !== 'object') return [];
+  const entries = (data as { entries?: unknown }).entries;
+  if (!Array.isArray(entries)) return [];
+  return entries
+    .map((item) => sanitizeEncounterSignature(item))
+    .filter((item): item is EncounterScenarioSignature => Boolean(item));
+}
+
+export async function loadEncounterHistoryFromFirestore(
+  user: User
+): Promise<EncounterScenarioSignature[]> {
+  if (!isActiveAuthenticatedUser(user)) return [];
+  const docPath = `users/${user.uid}/private/encounterHistory`;
+  try {
+    const snap = await getDoc(doc(db, 'users', user.uid, 'private', 'encounterHistory'));
+    if (!snap.exists() || !isActiveAuthenticatedUser(user)) return [];
+    return mergeEncounterSignatures(
+      [],
+      parseEncounterEntriesFromDoc(snap.data()),
+      MAX_ENCOUNTER_HISTORY_ENTRIES
+    );
+  } catch (err) {
+    if (isSignedOutPermissionError(err, user)) return [];
+    throw toFirestoreSyncError(err, OperationType.GET, docPath);
+  }
+}
+
+export async function recordEncounterSignaturesInFirestore(
+  user: User,
+  incoming: EncounterScenarioSignature[]
+): Promise<EncounterScenarioSignature[]> {
+  if (!isActiveAuthenticatedUser(user)) return [];
+  const validIncoming = incoming
+    .map((s) => sanitizeEncounterSignature(s))
+    .filter((s): s is EncounterScenarioSignature => Boolean(s));
+  if (validIncoming.length === 0) return [];
+
+  const docPath = `users/${user.uid}/private/encounterHistory`;
+  const encounterRef = doc(db, 'users', user.uid, 'private', 'encounterHistory');
+
+  try {
+    return await runTransaction(db, async (tx) => {
+      const snap = await tx.get(encounterRef);
+      const existingEntries = snap.exists() ? parseEncounterEntriesFromDoc(snap.data()) : [];
+      const merged = mergeEncounterSignatures(
+        existingEntries,
+        validIncoming,
+        MAX_ENCOUNTER_HISTORY_ENTRIES
+      );
+      const unchanged =
+        snap.exists() &&
+        merged.length === existingEntries.length &&
+        JSON.stringify(merged) === JSON.stringify(existingEntries);
+      if (unchanged) {
+        return existingEntries;
+      }
+      if (!snap.exists()) {
+        tx.set(encounterRef, {
+          uid: user.uid,
+          entries: merged,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        tx.update(encounterRef, {
+          entries: merged,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      return merged;
+    });
+  } catch (err) {
+    if (isSignedOutPermissionError(err, user)) return [];
+    throw toFirestoreSyncError(err, OperationType.WRITE, docPath);
+  }
+}
+
 export async function saveChallengeToFirestore(
   user: User,
   params: {
@@ -1126,10 +1374,14 @@ export async function saveChallengeToFirestore(
 
   const docPath = `users/${user.uid}/savedChallenges/${challengeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', challengeId);
+  const encounterRef = doc(db, 'users', user.uid, 'private', 'encounterHistory');
 
   try {
     await runTransaction(db, async (tx) => {
-      const existingSnap = await tx.get(docRef);
+      const [existingSnap, encounterSnap] = await Promise.all([
+        tx.get(docRef),
+        tx.get(encounterRef),
+      ]);
       const nowIso = new Date().toISOString();
       const s = params.summary;
       const ch = params.challenge;
@@ -1345,6 +1597,41 @@ export async function saveChallengeToFirestore(
         });
         tx.update(docRef, updatePayload);
       }
+
+      // Atomically persist/enrich encounter fingerprint in users/{uid}/private/encounterHistory
+      if (!existingData || merged.status === 'completed') {
+        const existingEntries = encounterSnap.exists()
+          ? parseEncounterEntriesFromDoc(encounterSnap.data())
+          : [];
+        const sig = buildSignatureFromPublicChallenge(
+          { ...ch, challengeId },
+          (safeSolutionBreakdown as DynamicSolutionBreakdown | null) ?? rawSolution
+        );
+        const mergedEntries = mergeEncounterSignatures(
+          existingEntries,
+          [sig],
+          MAX_ENCOUNTER_HISTORY_ENTRIES
+        );
+        const unchanged =
+          encounterSnap.exists() &&
+          mergedEntries.length === existingEntries.length &&
+          JSON.stringify(mergedEntries) === JSON.stringify(existingEntries);
+        if (!unchanged) {
+          if (!encounterSnap.exists()) {
+            tx.set(encounterRef, {
+              uid: user.uid,
+              entries: mergedEntries,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.update(encounterRef, {
+              entries: mergedEntries,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+      }
     });
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return;
@@ -1358,6 +1645,7 @@ export interface FirestoreLibraryLoadResult {
   hasSealedById: Record<string, boolean>;
   hasCompletionProofById: Record<string, boolean>;
   rawDocsById: Record<string, Record<string, unknown>>;
+  encounterHistory?: EncounterScenarioSignature[];
 }
 
 export async function loadAllSavedChallengesWithTombstonesFromFirestore(
@@ -1366,6 +1654,7 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
   if (!isActiveAuthenticatedUser(user)) return null;
   const colPath = `users/${user.uid}/savedChallenges`;
   const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
+  const encounterRef = doc(db, 'users', user.uid, 'private', 'encounterHistory');
 
   try {
     const q = query(
@@ -1373,7 +1662,11 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
       where('uid', '==', user.uid),
       limit(SAVED_CHALLENGE_LIBRARY_LIMIT)
     );
-    const [snap, tombstoneSnap] = await Promise.all([getDocs(q), getDoc(tombstoneRef)]);
+    const [snap, tombstoneSnap, encounterSnap] = await Promise.all([
+      getDocs(q),
+      getDoc(tombstoneRef),
+      getDoc(encounterRef),
+    ]);
     if (!isActiveAuthenticatedUser(user)) return null;
 
     const deletedIds: string[] = [];
@@ -1389,14 +1682,23 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
     }
     const deletedSet = new Set(deletedIds);
 
+    const storedEncounters = encounterSnap.exists()
+      ? parseEncounterEntriesFromDoc(encounterSnap.data())
+      : [];
+    const docDerivedEncounters: EncounterScenarioSignature[] = [];
+
     const summaries: SavedChallengeSummary[] = [];
     const hasSealedById: Record<string, boolean> = {};
     const hasCompletionProofById: Record<string, boolean> = {};
     const rawDocsById: Record<string, Record<string, unknown>> = {};
 
     for (const d of snap.docs) {
-      if (deletedSet.has(d.id)) continue;
       const raw = d.data() as Record<string, unknown>;
+      const derivedSig = buildSignatureFromFirestoreChallengeDoc(raw, d.id);
+      if (derivedSig) {
+        docDerivedEncounters.push(derivedSig);
+      }
+      if (deletedSet.has(d.id)) continue;
       const summary = docToSavedSummary(raw, d.id);
       if (deletedSet.has(summary.challengeId)) continue;
       summaries.push(summary);
@@ -1407,12 +1709,24 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
       rawDocsById[summary.challengeId] = raw;
     }
 
+    const mergedEncounterHistory = mergeEncounterSignatures(
+      storedEncounters,
+      docDerivedEncounters,
+      MAX_ENCOUNTER_HISTORY_ENTRIES
+    );
+
+    // One-time background backfill when pre-existing savedChallenges are not yet in encounterHistory
+    if (mergedEncounterHistory.length > storedEncounters.length) {
+      void recordEncounterSignaturesInFirestore(user, docDerivedEncounters).catch(() => {});
+    }
+
     return {
       summaries,
       deletedIds,
       hasSealedById,
       hasCompletionProofById,
       rawDocsById,
+      encounterHistory: mergedEncounterHistory,
     };
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return null;
@@ -1638,10 +1952,15 @@ export async function deleteSavedChallengeFromFirestore(
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
   const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
+  const encounterRef = doc(db, 'users', user.uid, 'private', 'encounterHistory');
 
   try {
     return await runTransaction(db, async (tx) => {
-      const tombstoneSnap = await tx.get(tombstoneRef);
+      const [docSnap, tombstoneSnap, encounterSnap] = await Promise.all([
+        tx.get(docRef),
+        tx.get(tombstoneRef),
+        tx.get(encounterRef),
+      ]);
       const existingIds: string[] = [];
       if (tombstoneSnap.exists()) {
         const raw = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
@@ -1656,6 +1975,43 @@ export async function deleteSavedChallengeFromFirestore(
       const nextDeletedIds = Array.from(new Set([...existingIds, safeId])).slice(
         -MAX_DELETED_TOMBSTONE_IDS
       );
+
+      // Preserve permanent encounter signature BEFORE deleting savedChallenges/{challengeId}
+      if (docSnap.exists()) {
+        const sig = buildSignatureFromFirestoreChallengeDoc(
+          docSnap.data() as Record<string, unknown>,
+          safeId
+        );
+        if (sig) {
+          const existingEntries = encounterSnap.exists()
+            ? parseEncounterEntriesFromDoc(encounterSnap.data())
+            : [];
+          const mergedEntries = mergeEncounterSignatures(
+            existingEntries,
+            [sig],
+            MAX_ENCOUNTER_HISTORY_ENTRIES
+          );
+          const unchanged =
+            encounterSnap.exists() &&
+            mergedEntries.length === existingEntries.length &&
+            JSON.stringify(mergedEntries) === JSON.stringify(existingEntries);
+          if (!unchanged) {
+            if (!encounterSnap.exists()) {
+              tx.set(encounterRef, {
+                uid: user.uid,
+                entries: mergedEntries,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              tx.update(encounterRef, {
+                entries: mergedEntries,
+                updatedAt: serverTimestamp(),
+              });
+            }
+          }
+        }
+      }
 
       tx.delete(docRef);
       if (!tombstoneSnap.exists()) {

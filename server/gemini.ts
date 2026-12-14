@@ -8,6 +8,12 @@ import {
   resolveCanonicalDynamicDomain,
 } from '../shared/dynamicDomains';
 import {
+  buildScenarioSignature,
+  buildSignatureFromCanonicalBlueprint,
+  findDuplicateInHistory,
+  type EncounterScenarioSignature,
+} from '../shared/scenarioFingerprint';
+import {
   computeAuthoritativeRubricEvaluation,
   DIFFICULTY_STANDARDS,
   isValidStoredRubric,
@@ -257,7 +263,10 @@ export interface GeminiGateway {
     difficulty: ChallengeDifficulty;
     domain?: AllowedDynamicDomain;
     avoidTitles: string[];
+    avoidSummaries?: string[];
+    encounteredSignatures?: EncounterScenarioSignature[];
     fallbackRecoveryAvailable?: boolean;
+    fallbackRecoveryOnValidationOrTimeout?: boolean;
     deadlineMs?: number;
     onProgress?: (event: GenerationProgressEvent) => void;
     abortSignal?: AbortSignal;
@@ -359,6 +368,21 @@ export class ScenarioQualityGateError extends GeminiValidationError {
     super(message, 502);
     this.name = 'ScenarioQualityGateError';
     this.blockingIssues = blockingIssues;
+  }
+}
+
+export class DuplicateScenarioGeneratedError extends GeminiValidationError {
+  public readonly matchedSummary: string;
+  public readonly duplicateReason: string;
+  constructor(
+    matchedSummary: string,
+    duplicateReason: string,
+    message = 'Generated scenario duplicated a previously encountered challenge after bounded retries.'
+  ) {
+    super(message, 503);
+    this.name = 'DuplicateScenarioGeneratedError';
+    this.matchedSummary = matchedSummary;
+    this.duplicateReason = duplicateReason;
   }
 }
 
@@ -504,7 +528,10 @@ export class ModelHealthTracker {
 
     if (category === 'provider_daily_quota') {
       if (typeof retryAfterSeconds === 'number' && retryAfterSeconds > 0) {
-        durationMs = Math.min(24 * 60 * 60 * 1000, Math.max(1000, Math.round(retryAfterSeconds * 1000)));
+        durationMs = Math.min(
+          this.dailyQuotaCooldownMs,
+          Math.max(1000, Math.round(retryAfterSeconds * 1000))
+        );
       } else {
         durationMs = this.dailyQuotaCooldownMs;
       }
@@ -772,7 +799,134 @@ export function sanitizeStringArray(
   return cleaned;
 }
 
-function parseGeminiJson(
+function extractBalancedJsonObject(text: string): string | null {
+  const start = text.indexOf('{');
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth += 1;
+    } else if (ch === '}') {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(start, i + 1);
+      }
+    }
+  }
+  return null;
+}
+
+function repairJsonSyntax(text: string): string {
+  let out = '';
+  let inString = false;
+  const len = text.length;
+
+  for (let i = 0; i < len; i += 1) {
+    const ch = text[i];
+    if (!inString) {
+      if (ch === '"') {
+        inString = true;
+        out += ch;
+      } else if (ch === ',') {
+        let j = i + 1;
+        while (j < len && /\s/.test(text[j])) j += 1;
+        if (j < len && (text[j] === '}' || text[j] === ']')) {
+          // Drop trailing comma before closing brace/bracket
+          continue;
+        }
+        out += ch;
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+
+    if (ch === '\\') {
+      const next = i + 1 < len ? text[i + 1] : undefined;
+      if (next === undefined) {
+        out += '\\\\';
+      } else if (
+        next === '"' ||
+        next === '\\' ||
+        next === '/' ||
+        next === 'b' ||
+        next === 'f' ||
+        next === 'n' ||
+        next === 'r' ||
+        next === 't'
+      ) {
+        out += `\\${next}`;
+        i += 1;
+      } else if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(text.slice(i + 2, i + 6))) {
+        out += text.slice(i, i + 6);
+        i += 5;
+      } else if (next === '\n') {
+        out += '\\n';
+        i += 1;
+      } else if (next === '\r') {
+        out += '\\n';
+        i += text[i + 2] === '\n' ? 2 : 1;
+      } else {
+        // Invalid JSON escape inside string (e.g. \d, \s, \_, \., \', C:\Users) -> preserve literally
+        out += `\\\\${next}`;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < len && /\s/.test(text[j])) j += 1;
+      const nextNonWs = j < len ? text[j] : undefined;
+      if (nextNonWs !== undefined && !/[:,}\]]/.test(nextNonWs)) {
+        // A valid RFC 8259 closing string quote can only be followed by :, ,, }, ], or EOF.
+        out += '\\"';
+        continue;
+      }
+      inString = false;
+      out += ch;
+      continue;
+    }
+
+    if (ch === '\n') {
+      out += '\\n';
+      continue;
+    }
+    if (ch === '\r') {
+      if (text[i + 1] !== '\n') {
+        out += '\\r';
+      }
+      continue;
+    }
+    if (ch === '\t') {
+      out += '\\t';
+      continue;
+    }
+    if (ch.charCodeAt(0) < 0x20) {
+      continue;
+    }
+    out += ch;
+  }
+
+  return out;
+}
+
+export function parseGeminiJson(
   raw: string,
   maxChars: number,
   context?: { finishReason?: string | null; stageLabel?: string }
@@ -781,34 +935,78 @@ function parseGeminiJson(
     throw new GeminiValidationError('Model response exceeded maximum allowed output size.');
   }
   const unfenced = raw
+    .replace(/^\uFEFF/, '')
     .trim()
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```$/i, '')
     .trim();
 
+  const tryParseCandidate = (candidate: string | null): { ok: true; value: unknown } | { ok: false } => {
+    if (!candidate) return { ok: false };
+    try {
+      return { ok: true, value: JSON.parse(candidate) as unknown };
+    } catch {
+      return { ok: false };
+    }
+  };
+
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(unfenced) as unknown;
-  } catch {
+  let didParse = false;
+
+  const direct = tryParseCandidate(unfenced);
+  if (direct.ok) {
+    parsed = direct.value;
+    didParse = true;
+  }
+
+  if (!didParse) {
+    const balanced = extractBalancedJsonObject(unfenced);
+    const balancedTry = tryParseCandidate(balanced);
+    if (balancedTry.ok) {
+      parsed = balancedTry.value;
+      didParse = true;
+    }
+  }
+
+  if (!didParse) {
     const firstBrace = unfenced.indexOf('{');
     const lastBrace = unfenced.lastIndexOf('}');
-    let sliceParsed = false;
     if (firstBrace >= 0 && lastBrace > firstBrace) {
-      try {
-        parsed = JSON.parse(unfenced.slice(firstBrace, lastBrace + 1)) as unknown;
-        sliceParsed = true;
-      } catch {
-        sliceParsed = false;
+      const sliced = unfenced.slice(firstBrace, lastBrace + 1);
+      const sliceTry = tryParseCandidate(sliced);
+      if (sliceTry.ok) {
+        parsed = sliceTry.value;
+        didParse = true;
+      } else {
+        const repairedSlice = repairJsonSyntax(sliced);
+        const repairedSliceTry = tryParseCandidate(repairedSlice);
+        if (repairedSliceTry.ok) {
+          parsed = repairedSliceTry.value;
+          didParse = true;
+        }
       }
     }
-    if (!sliceParsed) {
-      if (context?.finishReason === 'MAX_TOKENS') {
-        throw new GeminiValidationError(
-          `${context.stageLabel ?? 'Model'} output was truncated (MAX_TOKENS) before completing valid JSON.`
-        );
-      }
-      throw new GeminiValidationError('Model response was malformed JSON.');
+  }
+
+  if (!didParse) {
+    const repairedFull = repairJsonSyntax(unfenced);
+    const repairedFullTry =
+      tryParseCandidate(repairedFull).ok
+        ? tryParseCandidate(repairedFull)
+        : tryParseCandidate(extractBalancedJsonObject(repairedFull));
+    if (repairedFullTry.ok) {
+      parsed = repairedFullTry.value;
+      didParse = true;
     }
+  }
+
+  if (!didParse) {
+    if (context?.finishReason === 'MAX_TOKENS') {
+      throw new GeminiValidationError(
+        `${context.stageLabel ?? 'Model'} output was truncated (MAX_TOKENS) before completing valid JSON.`
+      );
+    }
+    throw new GeminiValidationError('Model response was malformed JSON.');
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -945,7 +1143,7 @@ function parseRawTopology(raw: unknown): NetworkTopologyData | null {
 }
 
 export const CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE =
-  'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.';
+  'No new challenges are currently available for this selection. Please try again later or choose another topic.';
 
 export const CUSTOMER_QUALITY_GATE_FAILED_MESSAGE =
   'We could not verify a technically accurate challenge on this attempt. Please try again shortly or play an available challenge.';
@@ -1068,25 +1266,64 @@ function extractProviderErrorMetadata(err: unknown): ParsedProviderErrorMeta {
   }
 
   const rawMessage = err instanceof Error ? err.message : String(err ?? '');
-  let parsedBody: Record<string, unknown> | null = null;
 
-  const firstBrace = rawMessage.indexOf('{');
-  const lastBrace = rawMessage.lastIndexOf('}');
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    try {
-      const candidate = JSON.parse(rawMessage.slice(firstBrace, lastBrace + 1)) as unknown;
-      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
-        parsedBody = candidate as Record<string, unknown>;
+  const extractJsonCandidates = (text: string, depth = 0): Array<Record<string, unknown>> => {
+    if (depth > 2 || !text) return [];
+    const results: Array<Record<string, unknown>> = [];
+    const pushCandidate = (val: unknown) => {
+      if (!val || typeof val !== 'object') return;
+      if (Array.isArray(val)) {
+        for (const item of val) {
+          pushCandidate(item);
+        }
+        return;
       }
-    } catch {
-      // Non-JSON error message; fall back to regex extraction below
-    }
-  }
+      const obj = val as Record<string, unknown>;
+      const unwrapped =
+        typeof obj.error === 'object' && obj.error !== null && !Array.isArray(obj.error)
+          ? (obj.error as Record<string, unknown>)
+          : obj;
+      results.push(unwrapped);
+      if (typeof unwrapped.message === 'string') {
+        const innerMsg = unwrapped.message.trim();
+        if (
+          (innerMsg.includes('{') && innerMsg.includes('}')) ||
+          (innerMsg.includes('[') && innerMsg.includes(']'))
+        ) {
+          results.push(...extractJsonCandidates(innerMsg, depth + 1));
+        }
+      }
+    };
 
-  const errObj =
-    parsedBody && typeof parsedBody.error === 'object' && parsedBody.error !== null
-      ? (parsedBody.error as Record<string, unknown>)
-      : parsedBody;
+    const firstBracket = text.indexOf('[');
+    const lastBracket = text.lastIndexOf(']');
+    const firstBrace = text.indexOf('{');
+    const lastBrace = text.lastIndexOf('}');
+
+    if (
+      firstBracket >= 0 &&
+      lastBracket > firstBracket &&
+      (firstBrace < 0 || firstBracket < firstBrace)
+    ) {
+      try {
+        pushCandidate(JSON.parse(text.slice(firstBracket, lastBracket + 1)));
+        return results;
+      } catch {
+        // Fall through to object extraction
+      }
+    }
+
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      try {
+        pushCandidate(JSON.parse(text.slice(firstBrace, lastBrace + 1)));
+      } catch {
+        // Non-JSON error message; fall back to regex extraction below
+      }
+    }
+    return results;
+  };
+
+  const errorObjects = extractJsonCandidates(rawMessage);
 
   const directDetails =
     typeof err === 'object' && err !== null
@@ -1094,16 +1331,32 @@ function extractProviderErrorMetadata(err: unknown): ParsedProviderErrorMeta {
           (err as Record<string, unknown>).errorDetails)
       : undefined;
 
-  if (errObj) {
-    if (typeof errObj.code === 'number') meta.providerCode = meta.providerCode ?? errObj.code;
-    if (typeof errObj.status === 'string') meta.providerStatus = errObj.status;
-    if (typeof errObj.message === 'string') meta.providerMessage = errObj.message;
-  }
+  const detailsList: unknown[] = [...(Array.isArray(directDetails) ? directDetails : [])];
 
-  const detailsList = [
-    ...(errObj && Array.isArray(errObj.details) ? errObj.details : []),
-    ...(Array.isArray(directDetails) ? directDetails : []),
-  ];
+  for (const errObj of errorObjects) {
+    if (typeof errObj.code === 'number') {
+      meta.providerCode = meta.providerCode ?? errObj.code;
+    }
+    if (typeof errObj.status === 'string' && errObj.status.trim()) {
+      const candidateStatus = errObj.status.trim();
+      // Prefer canonical gRPC status codes (e.g. RESOURCE_EXHAUSTED) over generic HTTP phrases ("Too Many Requests")
+      if (
+        !meta.providerStatus ||
+        (/^[A-Z]+_[A-Z_]+$/.test(candidateStatus) && !/^[A-Z]+_[A-Z_]+$/.test(meta.providerStatus))
+      ) {
+        meta.providerStatus = candidateStatus;
+      }
+    }
+    if (typeof errObj.message === 'string' && errObj.message.trim()) {
+      const candidateMsg = errObj.message.trim();
+      if (!meta.providerMessage || (!candidateMsg.startsWith('[') && !candidateMsg.startsWith('{'))) {
+        meta.providerMessage = candidateMsg;
+      }
+    }
+    if (Array.isArray(errObj.details)) {
+      detailsList.push(...errObj.details);
+    }
+  }
 
   for (const detail of detailsList) {
     if (!detail || typeof detail !== 'object') continue;
@@ -1216,6 +1469,15 @@ export function classifyGeminiError(
       message: err.message,
       publicMessage: err.message,
       retryable: false,
+    };
+  }
+  if (err instanceof DuplicateScenarioGeneratedError) {
+    return {
+      category: 'validation_error',
+      status: 503,
+      message: err.message,
+      publicMessage: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+      retryable: true,
     };
   }
   if (err instanceof ScenarioQualityGateError) {
@@ -1614,21 +1876,40 @@ export function createGeminiGateway(
     });
 
   const generateContentStreamOverride = options?.generateContentStreamOverride;
+  const initialEnvApiKey = (process.env.GEMINI_API_KEY ?? '').trim();
+  let lastActiveApiKey = config.geminiApiKey.trim();
 
-  const ensureApiKeyConfigured = () => {
-    if (generateContentOverride || generateContentStreamOverride) return;
-    const apiKey = config.geminiApiKey.trim();
+  const resolveActiveApiKey = (): string => {
+    const liveEnvKey = (process.env.GEMINI_API_KEY ?? '').trim();
+    const configuredKey = config.geminiApiKey.trim();
+    const effectiveKey =
+      liveEnvKey && liveEnvKey !== 'MY_GEMINI_API_KEY' && liveEnvKey !== initialEnvApiKey
+        ? liveEnvKey
+        : configuredKey || liveEnvKey;
+    if (effectiveKey && effectiveKey !== lastActiveApiKey) {
+      lastActiveApiKey = effectiveKey;
+      modelHealth.reset();
+    }
+    return effectiveKey;
+  };
+
+  const ensureApiKeyConfigured = (): string => {
+    if (generateContentOverride || generateContentStreamOverride) {
+      return resolveActiveApiKey();
+    }
+    const apiKey = resolveActiveApiKey();
     if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
       throw new MissingApiKeyError();
     }
+    return apiKey;
   };
 
   const invokeGenerateContent: GenerateContentFn = async (params) => {
     if (generateContentOverride) {
+      resolveActiveApiKey();
       return generateContentOverride(params);
     }
-    ensureApiKeyConfigured();
-    const apiKey = config.geminiApiKey.trim();
+    const apiKey = ensureApiKeyConfigured();
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -1645,10 +1926,10 @@ export function createGeminiGateway(
 
   const invokeGenerateContentStream: GenerateContentStreamFn = async (params) => {
     if (generateContentStreamOverride) {
+      resolveActiveApiKey();
       return generateContentStreamOverride(params);
     }
-    ensureApiKeyConfigured();
-    const apiKey = config.geminiApiKey.trim();
+    const apiKey = ensureApiKeyConfigured();
     const ai = new GoogleGenAI({
       apiKey,
       httpOptions: {
@@ -1895,7 +2176,8 @@ export function createGeminiGateway(
     fn: (
       signal: AbortSignal,
       reportObservedTokens: (tokens: number) => void,
-      activeModel: string
+      activeModel: string,
+      attemptIndex?: number
     ) => Promise<{
       result: T;
       observedTokens: number;
@@ -2077,7 +2359,7 @@ export function createGeminiGateway(
             deadlineErrorFactory: opts.deadlineErrorFactory,
             timeoutOverrideMs: attemptTimeoutMs,
             fn: async (signal, reportObservedTokens) => {
-              const callRes = await opts.fn(signal, reportObservedTokens, activeModel);
+              const callRes = await opts.fn(signal, reportObservedTokens, activeModel, modelAttempt);
               return {
                 observedTokens: callRes.observedTokens,
                 result: callRes,
@@ -2295,7 +2577,8 @@ export function createGeminiGateway(
             break;
           }
 
-          // Malformed output / validation errors: bounded retry on the same model (no blind cross-model failover)
+          // Malformed output / validation errors: bounded retry on the same model, then failover once
+          // to a healthy fallback model if sufficient deadline budget remains (without cooling down primary).
           if (details.category === 'validation_error') {
             if (details.retryable && modelAttempt + 1 < 2) {
               telemetry.retries += 1;
@@ -2306,6 +2589,28 @@ export function createGeminiGateway(
               });
               await sleepWithDeadline(backoffMs);
               continue;
+            }
+            const nextModel = findNextHealthyModel();
+            const remainingForFailoverMs =
+              typeof opts.deadlineAt === 'number'
+                ? opts.deadlineAt - Date.now()
+                : Number.POSITIVE_INFINITY;
+            if (
+              details.retryable &&
+              nextModel &&
+              (!isFastTestTimeout || remainingForFailoverMs >= 6_000) &&
+              remainingForFailoverMs >= 5_000
+            ) {
+              opts.demotedModels?.add(activeModel);
+              telemetry.modelFallbacks += 1;
+              metrics.recordModelFailover(activeModel);
+              logger.warn('gemini_model_failover', {
+                stage: opts.stage,
+                fromModel: activeModel,
+                toModel: nextModel,
+                reason: 'validation_error',
+              });
+              break;
             }
             emitTelemetry(details.category);
             throw err;
@@ -2500,6 +2805,7 @@ export function createGeminiGateway(
     incidentId: string;
     scenarioSeed: string;
     avoidTitles: string[];
+    avoidSummaries?: string[];
     priorDesignFeedback?: string[];
     execOpts?: StageExecutionOptions;
   }): Promise<{ canonical: CanonicalScenario; tokensUsed: number }> => {
@@ -2514,12 +2820,17 @@ export function createGeminiGateway(
       params.avoidTitles.length > 0
         ? `Do not reuse or closely imitate these recent scenario titles: ${params.avoidTitles.join(' | ')}.`
         : '';
+    const avoidScenariosClause =
+      params.avoidSummaries && params.avoidSummaries.length > 0
+        ? `PREVIOUSLY ENCOUNTERED SCENARIOS BY THIS ANALYST (you MUST design a genuinely DIFFERENT security failure mechanism, root cause, configuration/telemetry evidence structure, and investigation objective — do NOT merely rename titles, devices, IP addresses, hostnames, or timestamps):\n- ${params.avoidSummaries.join('\n- ')}`
+        : '';
     const prompt = buildStage1DesignPrompt({
       difficulty: params.difficulty,
       incidentId: params.incidentId,
       scenarioSeed: params.scenarioSeed,
       domainDirective,
       avoidTitlesClause,
+      avoidScenariosClause,
       priorDesignFeedback: params.priorDesignFeedback,
     });
     const promptEstimateTokens = Math.max(
@@ -2981,7 +3292,10 @@ export function createGeminiGateway(
       difficulty,
       domain,
       avoidTitles,
+      avoidSummaries,
+      encounteredSignatures,
       fallbackRecoveryAvailable,
+      fallbackRecoveryOnValidationOrTimeout,
       deadlineMs,
       onProgress,
       abortSignal,
@@ -3003,6 +3317,25 @@ export function createGeminiGateway(
       const generateModel = config.geminiModelGenerate;
       const maxQcAttempts = Math.max(1, Math.min(3, config.maxScenarioQcAttempts));
       const maxCorrectionRounds = Math.max(1, Math.min(3, config.maxScenarioCorrectionRounds));
+      const maxDuplicateRetries = 2;
+      let duplicateRetriesUsed = 0;
+      const encounteredSigList = Array.isArray(encounteredSignatures)
+        ? encounteredSignatures
+        : [];
+      const dynamicAvoidSummaries = Array.from(
+        new Set(
+          (avoidSummaries ?? [])
+            .map((s) => (typeof s === 'string' ? s.trim() : ''))
+            .filter(Boolean)
+        )
+      ).slice(0, 14);
+      const dynamicAvoidTitles = Array.from(
+        new Set(
+          (avoidTitles ?? [])
+            .map((t) => (typeof t === 'string' ? t.trim() : ''))
+            .filter(Boolean)
+        )
+      );
       const useMultiStage = config.generationPipelineMode === 'multi_stage';
       let correctiveFeedback: string[] = [];
       let totalTokensUsed = 0;
@@ -3194,7 +3527,7 @@ export function createGeminiGateway(
           externalSignal: params.execOpts?.externalSignal,
           demotedModels: params.execOpts?.demotedModels,
           onTelemetry: params.execOpts?.onTelemetry,
-          fn: async (abortSignal, reportObservedTokens, activeModel) => {
+          fn: async (abortSignal, reportObservedTokens, activeModel, attemptIndex = 0) => {
             const activeUseLowThinking = supportsLowThinking(activeModel);
             const isGemini4 = /^gemini-4\b/i.test(activeModel.trim());
             const stage2ResponseSchema = {
@@ -3366,7 +3699,7 @@ export function createGeminiGateway(
               ],
             };
             const stage2SystemInstruction =
-              'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Keep each evidence artifact realistic and concise (5-12 lines per artifact, under 1400 characters each; keep any JWT/PEM/certificate/hash blobs compact or truncated with ... instead of multi-KB keys) with zero filler. Emit compact strictly valid JSON matching the requested schema with no excess whitespace or indentation.';
+              'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Keep each evidence artifact realistic and concise (5-12 lines per artifact, under 1400 characters each; keep any JWT/PEM/certificate/hash blobs compact or truncated with ... instead of multi-KB keys) with zero filler. Emit compact strictly valid JSON matching the requested schema with no excess whitespace or indentation. Properly escape all backslashes (\\\\), double quotes (\\"), and newlines (\\n) inside JSON string values.';
 
             let promptTokens = 0;
             let candidateTokens = 0;
@@ -3374,7 +3707,8 @@ export function createGeminiGateway(
             let finishReason: string | undefined;
 
             const useUnaryMock = Boolean(generateContentOverride && !generateContentStreamOverride);
-            if (useUnaryMock) {
+            const useUnaryRetry = attemptIndex > 0 && !generateContentStreamOverride;
+            if (useUnaryMock || useUnaryRetry) {
               const response = await invokeGenerateContent({
                 model: activeModel,
                 contents: [{ role: 'user', parts: [{ text: params.prompt }] }],
@@ -3715,7 +4049,8 @@ export function createGeminiGateway(
                   domain,
                   incidentId,
                   scenarioSeed,
-                  avoidTitles,
+                  avoidTitles: dynamicAvoidTitles,
+                  avoidSummaries: dynamicAvoidSummaries,
                   priorDesignFeedback:
                     correctiveFeedback.length > 0 ? correctiveFeedback : undefined,
                   execOpts,
@@ -3724,6 +4059,93 @@ export function createGeminiGateway(
             totalTokensUsed += designResult.tokensUsed;
             canonical = designResult.canonical;
             stagesCompleted.push('scenario_design');
+
+            if (encounteredSigList.length > 0) {
+              const canonicalSig = buildSignatureFromCanonicalBlueprint({
+                incidentId: `bp_${canonical.incidentId || incidentId}`,
+                difficulty,
+                domain: canonical.domain || domain || 'Security Operations',
+                title: canonical.title,
+                learningObjective: [
+                  canonical.technicalEnvironment.architectureSummary,
+                  ...canonical.intendedSecurityRequirements,
+                ].join(' '),
+                requiredFindings: canonical.expectedAnswers.requiredFindings,
+                evidenceFacts: [
+                  ...canonical.actualDeviceState.map(
+                    (d) =>
+                      `${d.platform} ${d.role}: ${d.actualConfigurationState} | ${d.deviationFromPolicy}`
+                  ),
+                  ...canonical.evidenceRelationships
+                    .filter((e) => !e.isDistractor)
+                    .map((e) => `${e.artifactType}: ${e.provesWhat}`),
+                ],
+                rootCauseCategory: canonical.rootCause.exploitedOrBrokenControl,
+                rootCauseSummary: canonical.rootCause.summary,
+                mechanismSteps: [canonical.rootCause.mechanism],
+                canonicalAnswerSummary: canonical.expectedAnswers.primaryAnswer,
+                remediationActions: canonical.remediationSteps.map(
+                  (r) => `${r.action} ${r.vendorCommandsOrControls.join(' ')}`
+                ),
+              });
+              const bpDup = findDuplicateInHistory(canonicalSig, encounteredSigList);
+              if (bpDup.duplicate) {
+                const matchedSummary =
+                  bpDup.matched?.summary || canonical.title || 'prior challenge';
+                const duplicateReason = bpDup.comparison?.reason || 'content_similarity';
+                logger.warn('scenario_canonical_duplicate_rejected', {
+                  difficulty,
+                  domain: canonical.domain || domain || null,
+                  qcAttempt: qcAttempt + 1,
+                  duplicateRetry: duplicateRetriesUsed + 1,
+                  maxDuplicateRetries,
+                  reason: duplicateReason,
+                  similarityScore: bpDup.comparison?.similarityScore ?? 1,
+                  matchedId: bpDup.matched?.id ?? null,
+                });
+                if (duplicateRetriesUsed < maxDuplicateRetries) {
+                  const minDupRedesignBudget = effectiveDeadlineMs >= 15_000 ? 4_000 : 100;
+                  checkDeadline('full_redesign', minDupRedesignBudget);
+                  duplicateRetriesUsed += 1;
+                  redesignAttempts += 1;
+                  if (canonical.title && !dynamicAvoidTitles.includes(canonical.title)) {
+                    dynamicAvoidTitles.push(canonical.title);
+                  }
+                  if (!dynamicAvoidSummaries.includes(matchedSummary)) {
+                    dynamicAvoidSummaries.unshift(matchedSummary);
+                  }
+                  correctiveFeedback = [
+                    `CRITICAL UNIQUENESS REJECTION: Your blueprint duplicated an already-encountered scenario (${matchedSummary}; match=${duplicateReason}). Design a genuinely DIFFERENT security failure mechanism, root cause, configuration/log evidence set, and investigation question within "${domain ?? canonical.domain}". Do NOT merely change titles, hostnames, IP addresses, or timestamps.`,
+                  ];
+                  stageTraces.push({
+                    stage: 'full_redesign',
+                    startedAt: new Date().toISOString(),
+                    durationMs: 0,
+                    model: null,
+                    promptTokens: 0,
+                    candidateTokens: 0,
+                    totalTokens: 0,
+                    apiCalls: 0,
+                    retries: 0,
+                    modelFallbacks: 0,
+                    ok: true,
+                    failureReason: `canonical_duplicate_${duplicateReason}`,
+                    qcAttempt: qcAttempt + 1,
+                    correctionRound: 0,
+                  });
+                  emitProgress(
+                    'redesigning_incident',
+                    'Designing a fresh scenario',
+                    'Ensuring your new challenge covers a distinct investigation.',
+                    qcAttempt + 1,
+                    0
+                  );
+                  qcAttempt -= 1;
+                  continue;
+                }
+                throw new DuplicateScenarioGeneratedError(matchedSummary, duplicateReason);
+              }
+            }
 
             const canonicalStartMs = Date.now();
             const canonicalIssues = validateCanonicalScenario(canonical, difficulty);
@@ -3811,8 +4233,12 @@ export function createGeminiGateway(
               ? `Focus specifically on the cybersecurity domain: "${domain}".`
               : `Choose a distinct cybersecurity domain from: ${ALLOWED_DYNAMIC_DOMAINS.join(', ')}.`;
             const avoidTitlesClause =
-              avoidTitles.length > 0
-                ? `Do not reuse or closely imitate these recent scenario titles: ${avoidTitles.join(' | ')}.`
+              dynamicAvoidTitles.length > 0
+                ? `Do not reuse or closely imitate these recent scenario titles: ${dynamicAvoidTitles.join(' | ')}.`
+                : '';
+            const avoidScenariosClause =
+              dynamicAvoidSummaries.length > 0
+                ? `PREVIOUSLY ENCOUNTERED SCENARIOS BY THIS ANALYST (you MUST create a genuinely DIFFERENT security failure mechanism, root cause, configuration/telemetry evidence structure, and investigation objective — do NOT merely rename titles, devices, IP addresses, hostnames, or timestamps):\n- ${dynamicAvoidSummaries.join('\n- ')}`
                 : '';
             const correctiveClause =
               correctiveFeedback.length > 0
@@ -3825,6 +4251,7 @@ export function createGeminiGateway(
               `Difficulty: ${difficulty}.`,
               domainDirective,
               avoidTitlesClause,
+              avoidScenariosClause,
               correctiveClause,
               `Difficulty Standards (${difficulty}):`,
               `- Provide ${spec.minArtifacts} to ${spec.maxArtifactsPrompt} (max ${spec.maxArtifacts}) realistic, self-contained evidence artifacts with unique stable IDs (ev-1, ev-2, ...).`,
@@ -3872,6 +4299,89 @@ export function createGeminiGateway(
           candidate = initialDigestNorm.candidate;
           if (initialDigestNorm.canonical) {
             canonical = initialDigestNorm.canonical;
+          }
+
+          const checkCandidateUniqueness = (cand: GeneratedScenarioData) => {
+            if (encounteredSigList.length === 0) return null;
+            const candSig = buildScenarioSignature({
+              id: `sig_${cand.incidentId || incidentId}`,
+              difficulty,
+              domain: cand.domain || domain || 'Security Operations',
+              title: cand.title,
+              briefing: cand.briefing,
+              objective: cand.objective,
+              evidence: cand.evidence,
+              rootCause: cand.rootCause ?? canonical?.rootCause.summary ?? null,
+              expectedAnswer: cand.expectedAnswer,
+              remediationSteps:
+                cand.remediationSteps ??
+                canonical?.remediationSteps.map(
+                  (s) => `${s.action} ${s.vendorCommandsOrControls.join(' ')}`
+                ) ??
+                null,
+              containmentSteps: cand.containmentSteps ?? null,
+              defensiveRecommendations: cand.defensiveRecommendations ?? null,
+            });
+            const dupCheck = findDuplicateInHistory(candSig, encounteredSigList);
+            return dupCheck.duplicate ? dupCheck : null;
+          };
+
+          const stage2Dup = checkCandidateUniqueness(candidate);
+          if (stage2Dup) {
+            const matchedSummary =
+              stage2Dup.matched?.summary || candidate.title || 'prior challenge';
+            const duplicateReason = stage2Dup.comparison?.reason || 'content_similarity';
+            logger.warn('scenario_generated_duplicate_rejected', {
+              difficulty,
+              domain: candidate.domain || domain || null,
+              qcAttempt: qcAttempt + 1,
+              duplicateRetry: duplicateRetriesUsed + 1,
+              maxDuplicateRetries,
+              reason: duplicateReason,
+              similarityScore: stage2Dup.comparison?.similarityScore ?? 1,
+              matchedId: stage2Dup.matched?.id ?? null,
+            });
+            if (duplicateRetriesUsed < maxDuplicateRetries) {
+              const minDupRedesignBudget = effectiveDeadlineMs >= 15_000 ? 4_000 : 100;
+              checkDeadline('full_redesign', minDupRedesignBudget);
+              duplicateRetriesUsed += 1;
+              redesignAttempts += 1;
+              if (candidate.title && !dynamicAvoidTitles.includes(candidate.title)) {
+                dynamicAvoidTitles.push(candidate.title);
+              }
+              if (!dynamicAvoidSummaries.includes(matchedSummary)) {
+                dynamicAvoidSummaries.unshift(matchedSummary);
+              }
+              correctiveFeedback = [
+                `CRITICAL UNIQUENESS REJECTION: Your generated scenario duplicated an already-encountered investigation (${matchedSummary}; match=${duplicateReason}). Architect a genuinely DIFFERENT security failure mechanism, root cause, configuration/telemetry evidence set, and investigation objective within "${domain ?? candidate.domain}". Do NOT merely change titles, hostnames, IP addresses, or timestamps.`,
+              ];
+              stageTraces.push({
+                stage: 'full_redesign',
+                startedAt: new Date().toISOString(),
+                durationMs: 0,
+                model: null,
+                promptTokens: 0,
+                candidateTokens: 0,
+                totalTokens: 0,
+                apiCalls: 0,
+                retries: 0,
+                modelFallbacks: 0,
+                ok: true,
+                failureReason: `generated_duplicate_${duplicateReason}`,
+                qcAttempt: qcAttempt + 1,
+                correctionRound: 0,
+              });
+              emitProgress(
+                'redesigning_incident',
+                'Designing a fresh scenario',
+                'Ensuring your new challenge covers a distinct investigation.',
+                qcAttempt + 1,
+                0
+              );
+              qcAttempt -= 1;
+              continue;
+            }
+            throw new DuplicateScenarioGeneratedError(matchedSummary, duplicateReason);
           }
 
           // STAGE 3 & 4: Deterministic Validation -> Independent Blind Solve + Holistic Technical Review -> Bounded Targeted Correction & Revalidation
@@ -4120,6 +4630,41 @@ export function createGeminiGateway(
             });
 
             if (verdict.passed) {
+              // Final uniqueness gate after any Stage 4 targeted correction patches
+              const postCorrectionDup = checkCandidateUniqueness(candidate);
+              if (postCorrectionDup) {
+                const matchedSummary =
+                  postCorrectionDup.matched?.summary || candidate.title || 'prior challenge';
+                const duplicateReason =
+                  postCorrectionDup.comparison?.reason || 'content_similarity';
+                logger.warn('scenario_post_correction_duplicate_rejected', {
+                  difficulty,
+                  domain: candidate.domain || domain || null,
+                  qcAttempt: qcAttempt + 1,
+                  correctionRound,
+                  duplicateRetry: duplicateRetriesUsed + 1,
+                  maxDuplicateRetries,
+                  reason: duplicateReason,
+                  similarityScore: postCorrectionDup.comparison?.similarityScore ?? 1,
+                });
+                if (duplicateRetriesUsed < maxDuplicateRetries) {
+                  duplicateRetriesUsed += 1;
+                  if (candidate.title && !dynamicAvoidTitles.includes(candidate.title)) {
+                    dynamicAvoidTitles.push(candidate.title);
+                  }
+                  if (!dynamicAvoidSummaries.includes(matchedSummary)) {
+                    dynamicAvoidSummaries.unshift(matchedSummary);
+                  }
+                  correctiveFeedback = [
+                    `CRITICAL UNIQUENESS REJECTION: After correction, scenario duplicated an already-encountered investigation (${matchedSummary}; match=${duplicateReason}). Architect a genuinely DIFFERENT security failure mechanism, root cause, and evidence set.`,
+                  ];
+                  triggerFullRedesign = true;
+                  qcAttempt -= 1;
+                  break;
+                }
+                throw new DuplicateScenarioGeneratedError(matchedSummary, duplicateReason);
+              }
+
               // Merge any newly validated alternative solutions discovered by the independent engineer
               if (technicalReview?.discoveredValidAlternatives?.length) {
                 const mergedAlts = Array.from(
@@ -4355,7 +4900,10 @@ export function createGeminiGateway(
             details.category === 'provider_daily_quota' ||
             details.category === 'provider_rpm_limit' ||
             details.category === 'provider_token_limit' ||
-            (details.category === 'service_outage' && !details.isTimeout));
+            (details.category === 'service_outage' &&
+              (!details.isTimeout || Boolean(fallbackRecoveryOnValidationOrTimeout))) ||
+            ((isQualityReject || details.category === 'validation_error') &&
+              Boolean(fallbackRecoveryOnValidationOrTimeout)));
         const logPayload = {
           model: generateModel,
           difficulty,
@@ -4737,8 +5285,14 @@ export function createGeminiGateway(
         });
       } catch (err) {
         metrics.geminiEvaluateFailure += 1;
-        const details = classifyGeminiError(err, [config.geminiApiKey]);
-        logger.error('gemini_evaluate_failed', {
+        const details = classifyGeminiError(err, [resolveActiveApiKey(), config.geminiApiKey]);
+        const isExpectedAvailabilityLimit =
+          details.category === 'provider_daily_quota' ||
+          details.category === 'provider_rpm_limit' ||
+          details.category === 'provider_token_limit' ||
+          details.category === 'app_quota' ||
+          details.category === 'service_outage';
+        const evaluateLogPayload = {
           model: evaluateModel,
           category: details.category,
           httpStatus: details.status,
@@ -4750,7 +5304,12 @@ export function createGeminiGateway(
           attemptedModels: details.attemptedModels ?? null,
           skippedModels: details.skippedModels ?? null,
           error: details.message,
-        });
+        };
+        if (isExpectedAvailabilityLimit) {
+          logger.warn('gemini_evaluate_failed', evaluateLogPayload);
+        } else {
+          logger.error('gemini_evaluate_failed', evaluateLogPayload);
+        }
         throw err;
       }
     },
@@ -4931,8 +5490,14 @@ export function createGeminiGateway(
       } catch (err) {
         if (!(err instanceof TutorAbortedError)) {
           metrics.geminiTutorFailure += 1;
-          const details = classifyGeminiError(err, [config.geminiApiKey]);
-          logger.error('gemini_tutor_failed', {
+          const details = classifyGeminiError(err, [resolveActiveApiKey(), config.geminiApiKey]);
+          const isExpectedAvailabilityLimit =
+            details.category === 'provider_daily_quota' ||
+            details.category === 'provider_rpm_limit' ||
+            details.category === 'provider_token_limit' ||
+            details.category === 'app_quota' ||
+            details.category === 'service_outage';
+          const tutorLogPayload = {
             model: activeModelUsed,
             category: details.category,
             httpStatus: details.status,
@@ -4944,7 +5509,12 @@ export function createGeminiGateway(
             attemptedModels: details.attemptedModels ?? null,
             skippedModels: details.skippedModels ?? null,
             error: details.message,
-          });
+          };
+          if (isExpectedAvailabilityLimit) {
+            logger.warn('gemini_tutor_failed', tutorLogPayload);
+          } else {
+            logger.error('gemini_tutor_failed', tutorLogPayload);
+          }
         }
         throw err;
       }

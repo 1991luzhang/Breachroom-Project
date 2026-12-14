@@ -30,7 +30,7 @@
     },
     "UserPrivateInfo": {
       "title": "UserPrivateInfo",
-      "description": "PII-isolated private user metadata (email, migration marker) readable only by owner.",
+      "description": "PII-isolated private user metadata (email, account display name, migration marker) readable only by owner.",
       "type": "object",
       "properties": {
         "uid": {
@@ -43,6 +43,15 @@
           "type": "string",
           "format": "email",
           "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "displayNameSource": {
+          "type": "string",
+          "enum": ["provider", "custom"]
         },
         "migratedLocalAt": {
           "type": "string",
@@ -516,6 +525,26 @@
       },
       "required": ["uid", "deletedIds", "createdAt", "updatedAt"]
     },
+    "EncounterHistoryLedger": {
+      "title": "EncounterHistoryLedger",
+      "description": "Owner-only persistent ledger of encountered Dynamic Challenge scenario fingerprints under users/{userId}/private/encounterHistory preventing duplicate challenge delivery across devices, deployments, and challenge deletions.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "entries": {
+          "type": "array",
+          "description": "Bounded list of encountered scenario content fingerprint records (max 300)."
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "entries", "createdAt", "updatedAt"]
+    },
     "AcademyChallengeProgress": {
       "title": "AcademyChallengeProgress",
       "description": "Owner-only Training Academy per-challenge progress, drafts, notes, favorites, first/best attempts, and completion classification on Firebase Spark tier.",
@@ -553,10 +582,6 @@
           "enum": ["not_started", "in_progress", "completed"]
         },
         "completed": { "type": "boolean" },
-        "completionType": {
-          "type": "string",
-          "enum": ["none", "independent", "solution_assisted"]
-        },
         "solutionViewed": { "type": "boolean" },
         "favorite": { "type": "boolean" },
         "attemptsCount": { "type": "integer" },
@@ -578,7 +603,6 @@
         "topicSlug",
         "status",
         "completed",
-        "completionType",
         "solutionViewed",
         "favorite",
         "attemptsCount",
@@ -599,7 +623,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Isolated owner-only private documents ('info' for PII metadata and 'deletedChallenges' for deletion tombstones)."
+      "description": "Isolated owner-only private documents ('info' for PII metadata, 'deletedChallenges' for deletion tombstones, and 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints)."
     },
     "/users/{userId}/progress/{progressId}": {
       "schema": { "$ref": "#/entities/CampaignProgressSummary" },
@@ -623,7 +647,7 @@
     },
     "/users/{userId}/academyProgress/{challengeId}": {
       "schema": { "$ref": "#/entities/AcademyChallengeProgress" },
-      "description": "Owner-only Training Academy per-challenge progress, drafts, notes, favorites, first/best attempts, and completion classification."
+      "description": "Owner-only Training Academy per-challenge progress, drafts, notes, favorites, first/best attempts, and completion status."
     },
     "/dynamicSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/DynamicChallengeSession" },

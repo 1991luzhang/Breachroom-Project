@@ -36,9 +36,14 @@ import {
   applyAcademyHintReveal,
   applyAcademySolutionReveal,
   applyAcademySubmissionResult,
+  loadLocalAcademyProgressMap,
   mergeAcademyProgress,
+  normalizeAcademyChallengeProgress,
 } from '../src/utils/academyStorage';
-import { mergeAcademyProgressAuthoritatively } from '../src/utils/academySync';
+import {
+  docToAcademyProgress,
+  mergeAcademyProgressAuthoritatively,
+} from '../src/utils/academySync';
 
 function makeAcademyTutorOnlyGateway(
   spies: {
@@ -301,11 +306,16 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(spies.tutorParams[1].revealedHints).toHaveLength(2);
   });
 
-  it('preserves firstAttempt, bestScorePercent, independent vs solution_assisted status, and offline practice merges in academyStorage', () => {
+  it('preserves firstAttempt, bestScorePercent, unified 3-status transitions (not_started, in_progress, completed), and offline practice merges in academyStorage', () => {
     const chId = 'k8s-01';
     const topicSlug = 'kubernetes-container-security';
 
-    // 1. Initial failed attempt (50%) -> records firstAttempt = 50%
+    const empty = createEmptyAcademyProgress(chId, topicSlug);
+    expect(empty.status).toBe('not_started');
+    expect(empty.completed).toBe(false);
+    expect('completionType' in (empty as unknown as Record<string, unknown>)).toBe(false);
+
+    // 1. Initial failed attempt (50%) -> records firstAttempt = 50% and status = in_progress
     const partialResp = {
       challengeId: chId,
       correct: false,
@@ -332,12 +342,13 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(afterAttempt1.firstAttempt?.scorePercent).toBe(50);
     expect(afterAttempt1.bestScorePercent).toBe(50);
 
-    // 2. Hint reveal does not reset progress
+    // 2. Hint reveal does not negatively affect progress
     const afterHint = applyAcademyHintReveal(afterAttempt1, chId, topicSlug, 0, 'First hint');
+    expect(afterHint.status).toBe('in_progress');
     expect(afterHint.revealedHintIndexes).toEqual([0]);
     expect(afterHint.revealedHints).toEqual(['First hint']);
 
-    // 3. Independent solve (100%) preserves firstAttempt=50% and updates bestScore=100%
+    // 3. Passing submission (100%) transitions status to completed, preserves firstAttempt=50%, updates bestScore=100%
     const passResp = {
       ...partialResp,
       correct: true,
@@ -352,16 +363,18 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       passResp
     );
     expect(afterSolve.completed).toBe(true);
-    expect(afterSolve.completionType).toBe('independent');
+    expect(afterSolve.status).toBe('completed');
     expect(afterSolve.firstAttempt?.scorePercent).toBe(50);
     expect(afterSolve.bestScorePercent).toBe(100);
+    expect('completionType' in (afterSolve as unknown as Record<string, unknown>)).toBe(false);
 
-    // 4. Viewing solution afterwards never downgrades an independent completion
+    // 4. Viewing solution afterwards keeps status completed with zero penalty
     const afterPostView = applyAcademySolutionReveal(afterSolve, chId, topicSlug);
-    expect(afterPostView.completionType).toBe('independent');
+    expect(afterPostView.completed).toBe(true);
+    expect(afterPostView.status).toBe('completed');
     expect(afterPostView.solutionViewed).toBe(true);
 
-    // 5. Practice Again with lower score (40%) preserves firstAttempt (50%) and bestScorePercent (100%)
+    // 5. Practice Again with lower score (40%) preserves completed status, firstAttempt (50%), and bestScorePercent (100%)
     const practiceLow = applyAcademySubmissionResult(
       afterPostView,
       chId,
@@ -370,21 +383,27 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       { ...partialResp, scorePercent: 40, evaluatedAt: '2026-12-13T01:10:00.000Z' },
       { practiceMode: true }
     );
+    expect(practiceLow.completed).toBe(true);
+    expect(practiceLow.status).toBe('completed');
     expect(practiceLow.attemptsCount).toBe(3);
     expect(practiceLow.firstAttempt?.scorePercent).toBe(50);
     expect(practiceLow.bestScorePercent).toBe(100);
     expect(practiceLow.latestAttempt?.practiceMode).toBe(true);
 
-    // 6. Solution reveal before solving yields solution_assisted
-    const freshAssisted = applyAcademySolutionReveal(
+    // 6. Reviewing the full solution before passing directly marks challenge Completed
+    const solutionCompleted = applyAcademySolutionReveal(
       createEmptyAcademyProgress('pki-01', 'dns-tls-pki'),
       'pki-01',
       'dns-tls-pki'
     );
-    expect(freshAssisted.completed).toBe(true);
-    expect(freshAssisted.completionType).toBe('solution_assisted');
+    expect(solutionCompleted.completed).toBe(true);
+    expect(solutionCompleted.status).toBe('completed');
+    expect(solutionCompleted.solutionViewed).toBe(true);
+    expect('completionType' in (solutionCompleted as unknown as Record<string, unknown>)).toBe(
+      false
+    );
 
-    // 7. Merge combines independent completion, earliest firstAttempt, and monotonic bestScore
+    // 7. Merge combines completed status, earliest firstAttempt, and monotonic bestScore
     const remoteOlder = {
       ...createEmptyAcademyProgress(chId, topicSlug),
       attemptsCount: 1,
@@ -393,11 +412,13 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       bestAttempt: afterAttempt1.bestAttempt,
       latestAttempt: afterAttempt1.latestAttempt,
       completed: true,
-      completionType: 'solution_assisted' as const,
+      status: 'completed' as const,
+      solutionViewed: true,
       updatedAt: '2026-12-13T01:02:00.000Z',
     };
     const merged = mergeAcademyProgress(remoteOlder, practiceLow);
-    expect(merged.completionType).toBe('independent');
+    expect(merged.completed).toBe(true);
+    expect(merged.status).toBe('completed');
     expect(merged.bestScorePercent).toBe(100);
     expect(merged.firstAttempt?.scorePercent).toBe(50);
     expect(merged.attemptsCount).toBe(3);
@@ -537,7 +558,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(spies.evaluateCalls).toBe(0);
   });
 
-  it('prevents concurrent stale device updates from overwriting completed status, independent badge, best score, or immutable firstAttempt', () => {
+  it('prevents concurrent stale device updates from overwriting completed status, best score, or immutable firstAttempt', () => {
     const chId = 'bgp-01';
     const topicSlug = 'routing-bgp-security';
 
@@ -546,7 +567,6 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       uid: 'user-123',
       status: 'completed' as const,
       completed: true,
-      completionType: 'independent' as const,
       solutionViewed: false,
       attemptsCount: 3,
       bestScorePercent: 100,
@@ -587,7 +607,6 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       uid: 'user-123',
       status: 'in_progress' as const,
       completed: false,
-      completionType: 'solution_assisted' as const,
       solutionViewed: true,
       attemptsCount: 1,
       bestScorePercent: 40,
@@ -630,7 +649,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
 
     expect(resolved.completed).toBe(true);
     expect(resolved.status).toBe('completed');
-    expect(resolved.completionType).toBe('independent');
+    expect('completionType' in (resolved as unknown as Record<string, unknown>)).toBe(false);
     expect(resolved.bestScorePercent).toBe(100);
     expect(resolved.attemptsCount).toBe(3);
     // Remote server-recorded firstAttempt & firstCompletedAt remain immutable
@@ -639,5 +658,203 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     // Hints unioned across both devices
     expect(resolved.revealedHintIndexes).toEqual([0, 1]);
     expect(resolved.revealedHints).toEqual(['Hint 0', 'Hint 1']);
+  });
+
+  it('migrates legacy Independent and Assisted records from localStorage and Firestore to Completed while preserving historical progress and account isolation', () => {
+    // 1. Legacy Firestore documents (independent & solution_assisted)
+    const legacyFirestoreIndependent = docToAcademyProgress(
+      {
+        uid: 'uid-alpha',
+        challengeId: 'aaa-01',
+        topicSlug: 'aaa-tacacs-radius',
+        status: 'completed_independent',
+        completed: false,
+        completionType: 'independent',
+        solutionViewed: false,
+        favorite: true,
+        attemptsCount: 2,
+        bestScorePercent: 92,
+        firstAttempt: {
+          attemptNumber: 1,
+          scorePercent: 55,
+          passed: false,
+          submittedAt: '2026-12-10T10:00:00.000Z',
+          answers: { f1: 'try1' },
+          practiceMode: false,
+        },
+        bestAttempt: {
+          attemptNumber: 2,
+          scorePercent: 92,
+          passed: true,
+          submittedAt: '2026-12-10T10:05:00.000Z',
+          answers: { f1: 'solved' },
+          practiceMode: false,
+        },
+        revealedHintIndexes: [0],
+        revealedHints: ['Inspect TACACS+ accounting'],
+        draft: {
+          answers: { f1: 'solved' },
+          notes: 'Verified line 14',
+          bookmarkedEvidenceIds: ['ev-1'],
+          markedLines: { 'ev-1': [14] },
+          updatedAt: '2026-12-10T10:05:00.000Z',
+        },
+        lastPlayedAt: '2026-12-10T10:05:00.000Z',
+        firstCompletedAt: '2026-12-10T10:05:00.000Z',
+        updatedAt: '2026-12-10T10:05:00.000Z',
+      },
+      'aaa-01'
+    );
+
+    expect(legacyFirestoreIndependent).not.toBeNull();
+    expect(legacyFirestoreIndependent!.status).toBe('completed');
+    expect(legacyFirestoreIndependent!.completed).toBe(true);
+    expect(legacyFirestoreIndependent!.bestScorePercent).toBe(92);
+    expect(legacyFirestoreIndependent!.attemptsCount).toBe(2);
+    expect(legacyFirestoreIndependent!.firstAttempt?.scorePercent).toBe(55);
+    expect(legacyFirestoreIndependent!.favorite).toBe(true);
+    expect(legacyFirestoreIndependent!.draft.notes).toBe('Verified line 14');
+    expect(
+      'completionType' in (legacyFirestoreIndependent as unknown as Record<string, unknown>)
+    ).toBe(false);
+
+    const legacyFirestoreAssisted = docToAcademyProgress(
+      {
+        uid: 'uid-alpha',
+        challengeId: 'aaa-02',
+        topicSlug: 'aaa-tacacs-radius',
+        status: 'in_progress',
+        completed: false,
+        completionType: 'solution_assisted',
+        solutionViewed: true,
+        favorite: false,
+        attemptsCount: 1,
+        bestScorePercent: 45,
+        revealedHintIndexes: [0, 1],
+        revealedHints: ['Hint A', 'Hint B'],
+        draft: {
+          answers: {},
+          notes: '',
+          bookmarkedEvidenceIds: [],
+          markedLines: {},
+          updatedAt: '2026-12-11T08:00:00.000Z',
+        },
+        lastPlayedAt: '2026-12-11T08:00:00.000Z',
+        updatedAt: '2026-12-11T08:00:00.000Z',
+      },
+      'aaa-02'
+    );
+
+    expect(legacyFirestoreAssisted).not.toBeNull();
+    expect(legacyFirestoreAssisted!.status).toBe('completed');
+    expect(legacyFirestoreAssisted!.completed).toBe(true);
+    expect(legacyFirestoreAssisted!.solutionViewed).toBe(true);
+    expect(legacyFirestoreAssisted!.bestScorePercent).toBe(45);
+    expect(legacyFirestoreAssisted!.attemptsCount).toBe(1);
+    expect(
+      'completionType' in (legacyFirestoreAssisted as unknown as Record<string, unknown>)
+    ).toBe(false);
+
+    // 2. Legacy localStorage migration & UID account isolation
+    const mockStore = new Map<string, string>();
+    const fakeLocalStorage = {
+      getItem: (k: string) => mockStore.get(k) ?? null,
+      setItem: (k: string, v: string) => {
+        mockStore.set(k, v);
+      },
+      removeItem: (k: string) => {
+        mockStore.delete(k);
+      },
+      clear: () => mockStore.clear(),
+    };
+    vi.stubGlobal('window', { localStorage: fakeLocalStorage });
+
+    try {
+      mockStore.set(
+        'breachroom_academy_progress_v1:uid-alpha',
+        JSON.stringify({
+          'fw-01': {
+            challengeId: 'fw-01',
+            topicSlug: 'firewall-acl-security',
+            status: 'completed',
+            completed: true,
+            completionType: 'solution_assisted',
+            solutionViewed: true,
+            favorite: true,
+            attemptsCount: 1,
+            bestScorePercent: 65,
+            revealedHintIndexes: [],
+            revealedHints: [],
+            draft: {
+              answers: {},
+              notes: 'Firewall audit note',
+              bookmarkedEvidenceIds: [],
+              markedLines: {},
+              updatedAt: '2026-12-12T12:00:00.000Z',
+            },
+            lastPlayedAt: '2026-12-12T12:00:00.000Z',
+            firstCompletedAt: '2026-12-12T12:00:00.000Z',
+            updatedAt: '2026-12-12T12:00:00.000Z',
+          },
+          'fw-02': {
+            challengeId: 'fw-02',
+            topicSlug: 'firewall-acl-security',
+            status: 'not_started',
+            completed: false,
+            completionType: 'none',
+            solutionViewed: false,
+            favorite: false,
+            attemptsCount: 0,
+            bestScorePercent: 0,
+            revealedHintIndexes: [0],
+            revealedHints: ['Started via hint'],
+            draft: {
+              answers: {},
+              notes: '',
+              bookmarkedEvidenceIds: [],
+              markedLines: {},
+              updatedAt: '2026-12-12T12:05:00.000Z',
+            },
+            lastPlayedAt: '2026-12-12T12:05:00.000Z',
+            firstCompletedAt: null,
+            updatedAt: '2026-12-12T12:05:00.000Z',
+          },
+        })
+      );
+
+      const loadedAlpha = loadLocalAcademyProgressMap('uid-alpha');
+      expect(loadedAlpha['fw-01'].status).toBe('completed');
+      expect(loadedAlpha['fw-01'].completed).toBe(true);
+      expect(loadedAlpha['fw-01'].bestScorePercent).toBe(65);
+      expect(loadedAlpha['fw-01'].draft.notes).toBe('Firewall audit note');
+      expect('completionType' in (loadedAlpha['fw-01'] as unknown as Record<string, unknown>)).toBe(
+        false
+      );
+
+      // Hint usage marks uncompleted challenge as in_progress
+      expect(loadedAlpha['fw-02'].status).toBe('in_progress');
+      expect(loadedAlpha['fw-02'].completed).toBe(false);
+
+      // Persisted localStorage JSON is rewritten without obsolete completionType
+      const rewrittenRaw = mockStore.get('breachroom_academy_progress_v1:uid-alpha')!;
+      expect(rewrittenRaw).not.toContain('completionType');
+
+      // Account isolation: uid-beta & guest do not inherit uid-alpha progress
+      expect(loadLocalAcademyProgressMap('uid-beta')).toEqual({});
+      expect(loadLocalAcademyProgressMap(null)).toEqual({});
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Direct normalizeAcademyChallengeProgress check for unstarted empty legacy object
+    const unstarted = normalizeAcademyChallengeProgress({
+      challengeId: 'dns-01',
+      topicSlug: 'dns-tls-pki',
+      status: 'not_started',
+      completed: false,
+      completionType: 'none',
+    });
+    expect(unstarted?.status).toBe('not_started');
+    expect(unstarted?.completed).toBe(false);
   });
 });

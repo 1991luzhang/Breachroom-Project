@@ -233,17 +233,17 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
 
   return (
     <div className="space-y-6">
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <div>
-            <span className="text-sm font-semibold text-slate-200">Captured PCAP Stream (VLAN-Finance · 10.10.1.0/24)</span>
-            <p className="text-xs text-slate-400">
-              Switch baseline: Default Gateway <code className="text-slate-300">10.10.1.1</code> · Inspect headers to correlate anomalies.
+            <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Captured PCAP Stream (VLAN-Finance · 10.10.1.0/24)</span>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Switch baseline: Default Gateway <code className="text-slate-800 dark:text-slate-300">10.10.1.1</code> · Inspect headers to correlate anomalies.
             </p>
           </div>
-          <span className="text-xs font-mono text-slate-400 tabular-nums">{flagged.length} frames flagged</span>
+          <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{flagged.length} frames flagged</span>
         </div>
-        <div className="divide-y divide-slate-800/70">
+        <div className="divide-y divide-slate-200 dark:divide-slate-800/70">
           {FRAMES.map((frame) => {
             const isSelected = frame.id === selectedId;
             const isFlagged = flagged.includes(frame.id);
@@ -251,7 +251,7 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
               <div
                 key={frame.id}
                 className={`p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition-colors ${
-                  isSelected ? 'bg-sky-950/35' : 'hover:bg-slate-800/40'
+                  isSelected ? 'bg-sky-50 dark:bg-sky-950/35' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                 }`}
               >
                 <button
@@ -261,21 +261,21 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
                     setSelectedId(frame.id);
                   }}
                   aria-pressed={isSelected}
-                  className="flex-1 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 min-w-0 text-left font-mono text-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
+                  className="flex-1 flex flex-wrap sm:flex-nowrap items-center gap-x-3 gap-y-1 min-w-0 text-left font-mono text-xs cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded"
                 >
                   <span className="text-slate-500 tabular-nums shrink-0">#{frame.id}</span>
-                  <span className="text-slate-400 tabular-nums shrink-0">{frame.timestamp}</span>
-                  <span className="text-sky-300 font-semibold w-14 shrink-0">{frame.protocol}</span>
-                  <span className="text-slate-400 shrink-0 hidden md:inline">{frame.src} → {frame.dst}</span>
-                  <span className="text-slate-200 truncate">{frame.summary}</span>
+                  <span className="text-slate-500 dark:text-slate-400 tabular-nums shrink-0">{frame.timestamp}</span>
+                  <span className="text-sky-700 dark:text-sky-300 font-semibold w-14 shrink-0">{frame.protocol}</span>
+                  <span className="text-slate-600 dark:text-slate-400 shrink-0 hidden md:inline">{frame.src} → {frame.dst}</span>
+                  <span className="text-slate-800 dark:text-slate-200 truncate">{frame.summary}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => toggleFlag(frame.id)}
                   className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto ${
                     isFlagged
-                      ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                      ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                   }`}
                 >
                   {isFlagged ? 'Flagged' : 'Flag Anomaly'}
@@ -287,47 +287,47 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-800">
+        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 shadow-sm dark:shadow-none">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
-              <Network className="w-4 h-4 text-sky-400" />
-              <h3 className="text-sm font-semibold text-slate-100">
+              <Network className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                 Frame #{selectedFrame.id} OSI Deep Inspection ({selectedFrame.protocol})
               </h3>
             </div>
-            <span className="text-xs font-mono text-slate-400">{selectedFrame.portsAndFlags}</span>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">{selectedFrame.portsAndFlags}</span>
           </div>
           <div className="space-y-2 font-mono text-xs">
-            <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
               <span className="text-slate-500 block mb-0.5">Layer 2 · Data Link</span>
-              <span className="text-slate-200">{selectedFrame.layer2}</span>
+              <span className="text-slate-800 dark:text-slate-200">{selectedFrame.layer2}</span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
               <span className="text-slate-500 block mb-0.5">Layer 3 · Network</span>
-              <span className="text-slate-200">{selectedFrame.layer3}</span>
+              <span className="text-slate-800 dark:text-slate-200">{selectedFrame.layer3}</span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
               <span className="text-slate-500 block mb-0.5">Layer 4 · Transport</span>
-              <span className="text-slate-200">{selectedFrame.layer4}</span>
+              <span className="text-slate-800 dark:text-slate-200">{selectedFrame.layer4}</span>
             </div>
-            <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
               <span className="text-slate-500 block mb-0.5">Layer 7 · Observed Payload</span>
-              <span className="text-slate-200 break-all">{selectedFrame.layer7Payload}</span>
+              <span className="text-slate-800 dark:text-slate-200 break-all">{selectedFrame.layer7Payload}</span>
             </div>
           </div>
-          <p className="text-xs text-slate-400 leading-relaxed pt-1">
-            Forensic discipline: Distinguish <strong className="text-slate-300">observed evidence</strong> (the changing Layer 2 MAC for <code className="text-slate-300">10.10.1.1</code> and unencrypted HTTP POST body) from <strong className="text-slate-300">inferred behavior</strong> (an on-path host poisoning the ARP cache to capture credentials).
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pt-1">
+            Forensic discipline: Distinguish <strong className="text-slate-800 dark:text-slate-300">observed evidence</strong> (the changing Layer 2 MAC for <code className="text-slate-800 dark:text-slate-300">10.10.1.1</code> and unencrypted HTTP POST body) from <strong className="text-slate-800 dark:text-slate-300">inferred behavior</strong> (an on-path host poisoning the ARP cache to capture credentials).
           </p>
         </div>
 
-        <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
           <div className="space-y-3">
-            <h3 className="text-sm font-semibold text-slate-100">Submit Forensic Findings</h3>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              Flag the 2 anomalous frames above (conflicting ARP update + redirected cleartext HTTP request) and enter the exposed <code className="text-slate-200">override_key</code>.
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Submit Forensic Findings</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Flag the 2 anomalous frames above (conflicting ARP update + redirected cleartext HTTP request) and enter the exposed <code className="text-slate-800 dark:text-slate-200">override_key</code>.
             </p>
             <div>
-              <label htmlFor="override-key-input" className="block text-xs text-slate-300 mb-1.5">
+              <label htmlFor="override-key-input" className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5">
                 Leaked Override Key
               </label>
               <input
@@ -336,7 +336,7 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
                 value={overrideInput}
                 onChange={(e) => setOverrideInput(e.target.value)}
                 placeholder="e.g. GATE-0000"
-                className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
               />
             </div>
           </div>
@@ -353,14 +353,14 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
+          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       )}
 
       {!errorMsg && flagged.length === 2 && (
-        <div className="flex items-center gap-2 text-xs text-sky-300">
+        <div className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
           <CheckCircle2 className="w-4 h-4" />
           <span>2 frames selected. Enter the leaked key and submit to verify.</span>
         </div>

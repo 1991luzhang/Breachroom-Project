@@ -23,6 +23,7 @@ import {
   CUSTOMER_DEADLINE_WITH_POOL_MESSAGE,
   CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE,
   CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+  DuplicateScenarioGeneratedError,
   GenerationDeadlineExceededError,
   type GeminiGateway,
   type GeminiResultStatus,
@@ -44,11 +45,17 @@ import {
 } from './gemini';
 import {
   buildPoolScenarioFromGenerated,
+  normalizeScenarioKey,
   poolScenarioToGeneratedData,
   selectBestFallbackScenario,
   summarizePoolByDifficultyAndDomain,
   ValidatedPoolManager,
 } from './fallbackPool';
+import {
+  MAX_ENCOUNTER_HISTORY_ENTRIES,
+  sanitizeEncounterSignature,
+  type EncounterScenarioSignature,
+} from '../shared/scenarioFingerprint';
 import { FEEDBACK_DAILY_LIMIT_MESSAGE } from '../shared/feedback';
 import {
   createFeedbackMailer,
@@ -1598,10 +1605,11 @@ export async function createApp(deps: AppDependencies = {}) {
         }
       }
 
-      const [pool, completedKeys, encounteredKeys] = await Promise.all([
+      const [pool, completedKeys, encounteredKeys, encounteredSignatures] = await Promise.all([
         store.getValidatedPoolScenarios(),
         store.getCompletedScenarioKeys(actor.subjectKey),
         store.getEncounteredScenarioKeys(actor.subjectKey),
+        store.getEncounterScenarioSignatures(actor.subjectKey),
       ]);
 
       const summary = summarizePoolByDifficultyAndDomain({
@@ -1610,6 +1618,7 @@ export async function createApp(deps: AppDependencies = {}) {
         domain: validatedDomain,
         completedKeys,
         encounteredKeys,
+        encounteredSignatures,
       });
 
       res.json({
@@ -1649,6 +1658,13 @@ export async function createApp(deps: AppDependencies = {}) {
       res.status(upstream.status).json({ error: upstream.message });
       return;
     }
+
+    const rawClientSignatures = Array.isArray(body.encounteredSignatures)
+      ? body.encounteredSignatures.slice(0, MAX_ENCOUNTER_HISTORY_ENTRIES)
+      : [];
+    const clientEncounteredSignatures: EncounterScenarioSignature[] = rawClientSignatures
+      .map((item) => sanitizeEncounterSignature(item))
+      .filter((item): item is EncounterScenarioSignature => Boolean(item));
 
     const sendReplayPayload = (payload: unknown) => {
       res.setHeader('X-Idempotent-Replay', 'true');
@@ -2068,17 +2084,82 @@ export async function createApp(deps: AppDependencies = {}) {
         );
       };
 
-      // Parallelize independent pre-generation reads
-      const [avoidTitles, poolScenarios, completedKeys, encounteredKeys] = await Promise.all([
-        store.getRecentSessionTitles(6),
-        config.fallbackChallengePoolEnabled || config.validatedPoolInstantServe
-          ? store.getValidatedPoolScenarios(typedDifficulty)
-          : Promise.resolve([]),
-        store.getCompletedScenarioKeys(actor.subjectKey),
-        store.getEncounteredScenarioKeys(actor.subjectKey),
-      ]);
+      // Sync client-persisted encounter signatures (cross-device / cross-deployment UID history or guest ledger)
+      // before evaluating pool eligibility and AI uniqueness.
+      if (clientEncounteredSignatures.length > 0) {
+        await store
+          .recordEncounterScenarioSignatures(actor.subjectKey, clientEncounteredSignatures)
+          .catch(() => []);
+      }
 
-      const selectFallbackFromLoaded = (requireExactDomain = false) => {
+      // Parallelize independent pre-generation reads
+      const [avoidTitles, poolScenarios, completedKeys, encounteredKeys, encounteredSignatures] =
+        await Promise.all([
+          store.getRecentSessionTitles(6),
+          config.fallbackChallengePoolEnabled || config.validatedPoolInstantServe
+            ? store.getValidatedPoolScenarios(typedDifficulty)
+            : Promise.resolve([]),
+          store.getCompletedScenarioKeys(actor.subjectKey),
+          store.getEncounteredScenarioKeys(actor.subjectKey),
+          store.getEncounterScenarioSignatures(actor.subjectKey),
+        ]);
+
+      // Combine recent session titles with this actor's previously encountered/completed titles
+      // so live Gemini generation avoids repeating previously seen scenarios.
+      const seenKeySet = new Set(
+        [...completedKeys, ...encounteredKeys].map((k) => k.toLowerCase())
+      );
+      const encounteredTitleKeySet = new Set(
+        encounteredSignatures
+          .map((sig) => sig.titleKey.trim().toLowerCase())
+          .filter(Boolean)
+      );
+      const effectiveAvoidTitles = Array.from(
+        new Set([
+          ...avoidTitles,
+          ...poolScenarios
+            .filter(
+              (item) =>
+                seenKeySet.has(normalizeScenarioKey(item.difficulty, item.title)) ||
+                encounteredTitleKeySet.has(
+                  item.title
+                    .toLowerCase()
+                    .replace(/[^a-z0-9]+/g, ' ')
+                    .trim()
+                )
+            )
+            .map((item) => item.title),
+          ...encounteredSignatures
+            .filter(
+              (sig) =>
+                !validatedDomain ||
+                sig.domain.trim().toLowerCase() === validatedDomain.trim().toLowerCase()
+            )
+            .map((sig) => sig.titleKey)
+            .filter((t) => t.length >= 4),
+        ])
+      ).slice(0, 24);
+
+      const requestedDomainLower = validatedDomain?.trim().toLowerCase() || '';
+      const relevantAvoidSummaries = [...encounteredSignatures]
+        .filter((sig) => Boolean(sig.summary && sig.summary.trim()))
+        .sort((a, b) => {
+          const aDomainMatch =
+            requestedDomainLower && a.domain.trim().toLowerCase() === requestedDomainLower ? 1 : 0;
+          const bDomainMatch =
+            requestedDomainLower && b.domain.trim().toLowerCase() === requestedDomainLower ? 1 : 0;
+          if (aDomainMatch !== bDomainMatch) return bDomainMatch - aDomainMatch;
+          const aDiffMatch = a.difficulty === typedDifficulty ? 1 : 0;
+          const bDiffMatch = b.difficulty === typedDifficulty ? 1 : 0;
+          if (aDiffMatch !== bDiffMatch) return bDiffMatch - aDiffMatch;
+          return (b.seenAt || '').localeCompare(a.seenAt || '');
+        })
+        .slice(0, 12)
+        .map((sig) => sig.summary);
+
+      // Strictly enforce selected difficulty, selected topic/domain, and unseen-only eligibility.
+      // Never silently switch difficulty/topic, and never return a previously encountered or completed scenario.
+      const selectFallbackFromLoaded = () => {
         if (!config.fallbackChallengePoolEnabled) return null;
         return selectBestFallbackScenario({
           pool: poolScenarios,
@@ -2086,14 +2167,59 @@ export async function createApp(deps: AppDependencies = {}) {
           domain: validatedDomain,
           completedKeys,
           encounteredKeys,
+          encounteredSignatures,
           excludeTitles: avoidTitles,
-          requireExactDomain,
+          requireExactDomain: Boolean(validatedDomain),
+          requireUnseen: true,
         });
       };
 
-      // Explicit fallback challenge pool request (e.g., player clicked "Play Available Challenge")
+      const tryServeAutoFallback = async (meta: {
+        category: string;
+        reason: string;
+        providerCode?: string | number | null;
+        providerStatus?: string | null;
+        quotaId?: string | null;
+        quotaMetric?: string | null;
+        quotaModel?: string | null;
+        quotaLimit?: string | number | null;
+        retryAfterSeconds?: number | null;
+      }): Promise<boolean> => {
+        if (forceFresh || !config.fallbackChallengePoolEnabled) {
+          return false;
+        }
+        const fallbackScenario = selectFallbackFromLoaded();
+        if (!fallbackScenario) {
+          return false;
+        }
+        logger.warn('dynamic_generate_fallback_served', {
+          requestId: req.requestId,
+          actorType: actor.ownerType,
+          difficulty: typedDifficulty,
+          requestedDomain: validatedDomain ?? 'Any Domain',
+          trigger: 'auto_fallback',
+          category: meta.category,
+          providerCode: meta.providerCode ?? null,
+          providerStatus: meta.providerStatus ?? null,
+          quotaId: meta.quotaId ?? null,
+          quotaMetric: meta.quotaMetric ?? null,
+          quotaModel: meta.quotaModel ?? null,
+          quotaLimit: meta.quotaLimit ?? null,
+          retryAfterSeconds: meta.retryAfterSeconds ?? null,
+          fallbackScenarioId: fallbackScenario.id,
+          fallbackScenarioSource: fallbackScenario.source,
+          reason: meta.reason,
+        });
+        await buildAndSendSession(poolScenarioToGeneratedData(fallbackScenario), {
+          servedFromFallbackPool: true,
+          servedFromValidatedPool: false,
+        });
+        return true;
+      };
+
+      // Explicit fallback challenge pool request (legacy API compatibility)
       if (requestedFallbackPool) {
-        const fallbackScenario = selectFallbackFromLoaded(false);
+        const fallbackScenario = selectFallbackFromLoaded();
         if (!fallbackScenario) {
           if (consumedUserQuota) {
             await store
@@ -2124,15 +2250,15 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      // Instant Validated Pool Fast-Path:
-      // - When forceFresh === true, always generate a genuinely new AI scenario.
-      // - When preferValidatedPool === true (UI default), serve any unseen matching validated pool scenario immediately.
-      // - When preferValidatedPool is omitted (legacy API callers), only serve pregenerated pool scenarios so existing live-gen callers keep expected behavior.
+      // Step 1 & 2: Search for an unseen, validated scenario matching selected topic & difficulty and launch immediately.
+      // - When forceFresh === true, bypass pool lookup and invoke Gemini directly.
+      // - When preferValidatedPool === true (unified UI default), search all validated Dynamic Mode pool sources.
+      // - When preferValidatedPool is omitted (legacy API callers), only check pregenerated pool scenarios.
       if (!forceFresh && config.validatedPoolInstantServe && poolScenarios.length > 0) {
         emitProgress({
           stage: 'checking_pool',
-          label: 'Checking validated challenge pool',
-          detail: 'Looking for an unseen pre-validated scenario matching your criteria.',
+          label: 'Finding a matching challenge',
+          detail: 'Checking for an unseen challenge for your selection.',
           elapsedMs: Math.max(0, Date.now() - routeStartMs),
         });
         const instantMatch = selectBestFallbackScenario({
@@ -2141,6 +2267,7 @@ export async function createApp(deps: AppDependencies = {}) {
           domain: validatedDomain,
           completedKeys,
           encounteredKeys,
+          encounteredSignatures,
           excludeTitles: avoidTitles,
           requireExactDomain: Boolean(validatedDomain),
           requireUnseen: true,
@@ -2186,6 +2313,15 @@ export async function createApp(deps: AppDependencies = {}) {
       if (!usingBuiltinGemini) {
         const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensGenerate);
         if (!globalQuota.allowed) {
+          if (
+            preferValidatedPool &&
+            (await tryServeAutoFallback({
+              category: 'app_quota',
+              reason: globalQuota.reason ?? 'Application AI budget exceeded',
+            }))
+          ) {
+            return;
+          }
           if (consumedUserQuota) {
             await store
               .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
@@ -2204,7 +2340,7 @@ export async function createApp(deps: AppDependencies = {}) {
             error: globalQuota.reason ?? CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
             errorCode: 'app_quota',
             retryable: false,
-            fallbackAvailable: config.fallbackChallengePoolEnabled,
+            fallbackAvailable: Boolean(selectFallbackFromLoaded()),
           });
           return;
         }
@@ -2214,12 +2350,20 @@ export async function createApp(deps: AppDependencies = {}) {
         };
       }
 
+      // Step 3: Generate and validate a new scenario using Gemini
+      const hasFallbackCandidate =
+        !forceFresh &&
+        config.fallbackChallengePoolEnabled &&
+        Boolean(selectFallbackFromLoaded());
       try {
         const generated = await gemini.generateScenario({
           difficulty: typedDifficulty,
           domain: validatedDomain,
-          avoidTitles,
-          fallbackRecoveryAvailable: config.fallbackChallengePoolEnabled,
+          avoidTitles: effectiveAvoidTitles,
+          avoidSummaries: relevantAvoidSummaries,
+          encounteredSignatures,
+          fallbackRecoveryAvailable: hasFallbackCandidate,
+          fallbackRecoveryOnValidationOrTimeout: hasFallbackCandidate && preferValidatedPool,
           deadlineMs: config.generationDeadlineMs,
           onProgress: options.stream ? emitProgress : undefined,
           abortSignal: options.stream ? clientAbort.signal : undefined,
@@ -2256,16 +2400,24 @@ export async function createApp(deps: AppDependencies = {}) {
             .catch(() => {});
         }
 
-        // End-to-end generation deadline exceeded: NEVER release an unvalidated scenario.
-        // Refund quota and offer a matching pre-validated pool challenge if available, or clear retry.
+        // Step 4: Live generation failed — attempt validated fallback matching exact selected difficulty & topic.
+        // NEVER release an unvalidated scenario.
         if (err instanceof GenerationDeadlineExceededError) {
+          if (
+            preferValidatedPool &&
+            (await tryServeAutoFallback({
+              category: 'service_outage',
+              reason: err.message,
+            }))
+          ) {
+            return;
+          }
           if (consumedUserQuota) {
             await store
               .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
               .catch(() => {});
           }
-          const matchingPoolOffer =
-            selectFallbackFromLoaded(Boolean(validatedDomain)) ?? selectFallbackFromLoaded(false);
+          const matchingPoolOffer = selectFallbackFromLoaded();
           const hasPoolOffer = Boolean(matchingPoolOffer);
 
           logger.warn('dynamic_generate_deadline_exceeded', {
@@ -2295,48 +2447,87 @@ export async function createApp(deps: AppDependencies = {}) {
           return;
         }
 
-        const classified = classifyGeminiError(err, [config.geminiApiKey]);
-        const shouldAutoFallback =
-          config.fallbackChallengePoolEnabled &&
-          (classified.category === 'provider_daily_quota' ||
-            classified.category === 'provider_rpm_limit' ||
-            classified.category === 'provider_token_limit' ||
-            (classified.category === 'service_outage' && !classified.isTimeout));
+        if (err instanceof DuplicateScenarioGeneratedError) {
+          if (
+            !forceFresh &&
+            (await tryServeAutoFallback({
+              category: 'duplicate_scenario',
+              reason: err.message,
+            }))
+          ) {
+            return;
+          }
+          if (consumedUserQuota) {
+            await store
+              .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
+              .catch(() => {});
+          }
+          logger.warn('dynamic_generate_duplicate_exhausted', {
+            requestId: req.requestId,
+            actorType: actor.ownerType,
+            difficulty: typedDifficulty,
+            requestedDomain: validatedDomain ?? 'Any Domain',
+            matchedSummary: err.matchedSummary,
+            duplicateReason: err.duplicateReason,
+          });
+          if (!sseOpened) {
+            res.setHeader('Retry-After', '5');
+          }
+          sendJsonOrSseError(503, {
+            error: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+            errorCode: 'no_new_challenges_available',
+            retryable: true,
+            fallbackAvailable: false,
+          });
+          return;
+        }
 
-        if (shouldAutoFallback) {
-          const fallbackScenario = selectFallbackFromLoaded(false);
-          if (fallbackScenario) {
-            logger.warn('dynamic_generate_fallback_served', {
-              requestId: req.requestId,
-              actorType: actor.ownerType,
-              difficulty: typedDifficulty,
-              requestedDomain: validatedDomain ?? 'Any Domain',
-              trigger: 'auto_fallback',
-              category: classified.category,
-              providerCode: classified.providerCode,
-              providerStatus: classified.providerStatus,
-              quotaId: classified.quotaId,
-              quotaMetric: classified.quotaMetric,
-              quotaModel: classified.quotaModel,
-              quotaLimit: classified.quotaLimit,
-              retryAfterSeconds: classified.retryAfterSeconds,
-              fallbackScenarioId: fallbackScenario.id,
-              fallbackScenarioSource: fallbackScenario.source,
-              reason: classified.message,
-            });
-            await buildAndSendSession(poolScenarioToGeneratedData(fallbackScenario), {
-              servedFromFallbackPool: true,
-              servedFromValidatedPool: false,
-            });
+        if (err instanceof ScenarioQualityGateError) {
+          if (
+            preferValidatedPool &&
+            (await tryServeAutoFallback({
+              category: 'validation_error',
+              reason: err.message,
+            }))
+          ) {
             return;
           }
         }
 
-        // Do not deduct user quota or affect scorecards when challenge generation fails.
-        // Never penalize user quota when the internal quality gate rejects an unverified scenario.
+        const classified = classifyGeminiError(err, [config.geminiApiKey]);
+        const shouldAutoFallback =
+          !forceFresh &&
+          config.fallbackChallengePoolEnabled &&
+          (classified.category === 'provider_daily_quota' ||
+            classified.category === 'provider_rpm_limit' ||
+            classified.category === 'provider_token_limit' ||
+            (classified.category === 'validation_error' && preferValidatedPool) ||
+            (classified.category === 'service_outage' &&
+              (!classified.isTimeout || preferValidatedPool)));
+
+        if (shouldAutoFallback) {
+          const servedFallback = await tryServeAutoFallback({
+            category: classified.category,
+            reason: classified.message,
+            providerCode: classified.providerCode,
+            providerStatus: classified.providerStatus,
+            quotaId: classified.quotaId,
+            quotaMetric: classified.quotaMetric,
+            quotaModel: classified.quotaModel,
+            quotaLimit: classified.quotaLimit,
+            retryAfterSeconds: classified.retryAfterSeconds,
+          });
+          if (servedFallback) {
+            return;
+          }
+        }
+
+        // Step 5: No suitable challenge is available — refund quota and return clear retryable error.
+        // Never penalize user quota when no new challenge is delivered.
         if (consumedUserQuota) {
           const countAsFailure =
             !(err instanceof ScenarioQualityGateError) &&
+            !(err instanceof DuplicateScenarioGeneratedError) &&
             (classified.category === 'validation_error' ||
               classified.category === 'unknown_error');
           await store
@@ -2352,7 +2543,13 @@ export async function createApp(deps: AppDependencies = {}) {
           res.setHeader('Retry-After', String(retryAfter));
         }
 
-        logger.error('dynamic_generate_route_error', {
+        const isGenerateQuotaOrOutage =
+          classified.category === 'provider_daily_quota' ||
+          classified.category === 'provider_rpm_limit' ||
+          classified.category === 'provider_token_limit' ||
+          classified.category === 'app_quota' ||
+          classified.category === 'service_outage';
+        const generateErrorLogPayload = {
           requestId: req.requestId,
           status: classified.status,
           category: classified.category,
@@ -2373,7 +2570,12 @@ export async function createApp(deps: AppDependencies = {}) {
           difficulty: typedDifficulty,
           requestedDomain: validatedDomain ?? 'Any Domain',
           reason: classified.message,
-        });
+        };
+        if (isGenerateQuotaOrOutage) {
+          logger.warn('dynamic_generate_route_error', generateErrorLogPayload);
+        } else {
+          logger.error('dynamic_generate_route_error', generateErrorLogPayload);
+        }
 
         const responseError =
           err instanceof GlobalBudgetExceededError ? err.message : classified.publicMessage;
@@ -2385,7 +2587,7 @@ export async function createApp(deps: AppDependencies = {}) {
               ? 'quality_gate_rejected'
               : classified.category,
           retryable: classified.retryable,
-          fallbackAvailable: config.fallbackChallengePoolEnabled,
+          fallbackAvailable: Boolean(selectFallbackFromLoaded()),
         });
       }
     } finally {
@@ -3795,7 +3997,13 @@ export async function createApp(deps: AppDependencies = {}) {
         res.setHeader('Retry-After', String(Math.min(upstream.retryAfterSeconds, 60)));
       }
 
-      logger.error('dynamic_submit_route_error', {
+      const isSubmitQuotaOrOutage =
+        upstream.category === 'provider_daily_quota' ||
+        upstream.category === 'provider_rpm_limit' ||
+        upstream.category === 'provider_token_limit' ||
+        upstream.category === 'app_quota' ||
+        upstream.category === 'service_outage';
+      const submitErrorLogPayload = {
         requestId: req.requestId,
         status: upstream.status,
         category: upstream.category,
@@ -3813,7 +4021,12 @@ export async function createApp(deps: AppDependencies = {}) {
         retryCountIncremented: !isProviderAvailabilityFault,
         sessionId,
         actorType: actor.ownerType,
-      });
+      };
+      if (isSubmitQuotaOrOutage) {
+        logger.warn('dynamic_submit_route_error', submitErrorLogPayload);
+      } else {
+        logger.error('dynamic_submit_route_error', submitErrorLogPayload);
+      }
 
       const responseError = upstream.isTimeout
         ? upstream.message
@@ -4592,8 +4805,17 @@ export async function createApp(deps: AppDependencies = {}) {
           await store.refundTutorQuota(actor.subjectKey).catch(() => {});
         }
 
-        const upstream = classifyGeminiError(err, [config.geminiApiKey]);
-        logger.error('tutor_chat_route_error', {
+        const upstream = classifyGeminiError(err, [
+          process.env.GEMINI_API_KEY ?? '',
+          config.geminiApiKey,
+        ]);
+        const isTutorQuotaOrOutage =
+          upstream.category === 'provider_daily_quota' ||
+          upstream.category === 'provider_rpm_limit' ||
+          upstream.category === 'provider_token_limit' ||
+          upstream.category === 'app_quota' ||
+          upstream.category === 'service_outage';
+        const tutorRouteLogPayload = {
           requestId: req.requestId,
           status: upstream.status,
           category: upstream.category,
@@ -4601,20 +4823,55 @@ export async function createApp(deps: AppDependencies = {}) {
           threadKey,
           actorType: actor.ownerType,
           streamHeadersSent,
-        });
+        };
+        if (isTutorQuotaOrOutage) {
+          logger.warn('tutor_chat_route_error', tutorRouteLogPayload);
+        } else {
+          logger.error('tutor_chat_route_error', tutorRouteLogPayload);
+        }
 
+        const formatQuotaWindow = (seconds?: number): string => {
+          if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return '';
+          if (seconds < 60) return `~${Math.ceil(seconds)}s`;
+          const totalMinutes = Math.ceil(seconds / 60);
+          const hours = Math.floor(totalMinutes / 60);
+          const mins = totalMinutes % 60;
+          if (hours > 0 && mins > 0) return `~${hours}h ${mins}m`;
+          if (hours > 0) return `~${hours}h`;
+          return `~${totalMinutes}m`;
+        };
+
+        const resetWindow = formatQuotaWindow(upstream.retryAfterSeconds);
         const publicError =
           upstream.category === 'app_quota'
             ? upstream.message
             : upstream.isTimeout
               ? upstream.message
-              : 'Ask Gemini is temporarily unavailable. Please try again shortly.';
+              : upstream.category === 'provider_daily_quota'
+                ? challengeType === 'academy'
+                  ? `Ask Gemini has reached its daily AI model limit${
+                      resetWindow ? ` (estimated reset in ${resetWindow})` : ''
+                    }. Your question draft was preserved and no tutor quota was deducted—progressive hints, deterministic grading, and the official solution walkthrough remain available.`
+                  : challengeType === 'campaign'
+                    ? `Ask Gemini has reached its daily AI model limit${
+                        resetWindow ? ` (estimated reset in ${resetWindow})` : ''
+                      }. Your question draft was preserved and no tutor quota was deducted—you can continue solving and submitting this Campaign room normally.`
+                    : `Ask Gemini has reached its daily AI model limit${
+                        resetWindow ? ` (estimated reset in ${resetWindow})` : ''
+                      }. Your question draft was preserved and no tutor quota was deducted.`
+                : upstream.category === 'provider_rpm_limit' ||
+                    upstream.category === 'provider_token_limit'
+                  ? `Ask Gemini hit a temporary per-minute rate limit${
+                      resetWindow ? ` (retry in ${resetWindow})` : ''
+                    }. Your question draft was preserved—please wait a moment and try again.`
+                  : 'Ask Gemini is temporarily unavailable. Please try again shortly.';
 
         if (wantsStream && streamHeadersSent) {
           sendSseEvent('error', {
             error: publicError,
             errorCode: upstream.category,
             retryable: upstream.retryable,
+            ...(upstream.retryAfterSeconds ? { retryAfterSeconds: upstream.retryAfterSeconds } : {}),
           });
           if (!res.writableEnded) {
             res.end();
@@ -4629,6 +4886,7 @@ export async function createApp(deps: AppDependencies = {}) {
           error: publicError,
           errorCode: upstream.category,
           retryable: upstream.retryable,
+          ...(upstream.retryAfterSeconds ? { retryAfterSeconds: upstream.retryAfterSeconds } : {}),
         });
       }
     })

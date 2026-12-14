@@ -8,8 +8,106 @@ import type {
   SavedInvestigationDraft,
 } from '../types/game';
 
+import {
+  buildScenarioSignature,
+  MAX_ENCOUNTER_HISTORY_ENTRIES,
+  mergeEncounterSignatures,
+  sanitizeEncounterSignature,
+  type EncounterScenarioSignature,
+  type FingerprintDifficulty,
+} from '../../shared/scenarioFingerprint';
+
 const GUEST_LIBRARY_KEY = 'breachroom_guest_challenge_library_v1';
+const GUEST_ENCOUNTER_HISTORY_KEY = 'breachroom_guest_encounter_history_v1';
 const GUEST_LIBRARY_LIMIT = 10;
+
+function toFingerprintDifficulty(diff: unknown): FingerprintDifficulty {
+  if (diff === 'Easy' || diff === 'Medium' || diff === 'Hard' || diff === 'Expert') return diff;
+  return 'Medium';
+}
+
+function buildGuestChallengeSignature(
+  challenge: DynamicChallengePublic,
+  evaluation?: DynamicChallengeEvaluation | null
+): EncounterScenarioSignature {
+  const sb = evaluation?.solutionBreakdown ?? null;
+  return buildScenarioSignature({
+    id: challenge.challengeId || challenge.sessionId,
+    difficulty: toFingerprintDifficulty(challenge.difficulty),
+    domain: challenge.domain || 'Security Operations',
+    title: challenge.title || 'Untitled Challenge',
+    briefing: challenge.briefing,
+    objective: challenge.objective,
+    evidence: Array.isArray(challenge.evidence) ? challenge.evidence : [],
+    rootCause: sb?.rootCause ?? null,
+    expectedAnswer: sb?.correctSolution ?? null,
+    remediationSteps: sb?.remediationSteps ?? null,
+    containmentSteps: sb?.containmentSteps ?? null,
+    defensiveRecommendations: sb?.defensiveRecommendations ?? null,
+    seenAt: challenge.generatedAt,
+  });
+}
+
+function getLocalStorage(): Storage | null {
+  try {
+    if (typeof globalThis !== 'undefined' && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    // Ignore restricted storage access
+  }
+  return null;
+}
+
+function readGuestEncounterLedger(): EncounterScenarioSignature[] {
+  const storage = getLocalStorage();
+  if (!storage) return [];
+  try {
+    const raw = storage.getItem(GUEST_ENCOUNTER_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .map((item) => sanitizeEncounterSignature(item))
+      .filter((item): item is EncounterScenarioSignature => Boolean(item));
+  } catch {
+    return [];
+  }
+}
+
+function writeGuestEncounterLedger(entries: EncounterScenarioSignature[]): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(GUEST_ENCOUNTER_HISTORY_KEY, JSON.stringify(entries));
+  } catch {
+    // Ignore localStorage quota overflow gracefully
+  }
+}
+
+export function recordGuestChallengeEncounter(
+  challenge: DynamicChallengePublic,
+  evaluation?: DynamicChallengeEvaluation | null
+): EncounterScenarioSignature[] {
+  const sig = buildGuestChallengeSignature(challenge, evaluation);
+  const existing = readGuestEncounterLedger();
+  const merged = mergeEncounterSignatures(existing, [sig], MAX_ENCOUNTER_HISTORY_ENTRIES);
+  writeGuestEncounterLedger(merged);
+  return merged;
+}
+
+export function getGuestEncounterHistory(): EncounterScenarioSignature[] {
+  const stored = readGuestEncounterLedger();
+  const libraryRecords = readRecords();
+  const derived = libraryRecords.map((r) =>
+    buildGuestChallengeSignature(r.challenge, r.latestEvaluation)
+  );
+  const merged = mergeEncounterSignatures(stored, derived, MAX_ENCOUNTER_HISTORY_ENTRIES);
+  if (merged.length > stored.length) {
+    writeGuestEncounterLedger(merged);
+  }
+  return merged;
+}
 
 export interface GuestSavedChallengeRecord {
   challengeId: string;
@@ -35,9 +133,10 @@ export interface GuestSavedChallengeRecord {
 }
 
 function readRecords(): GuestSavedChallengeRecord[] {
-  if (typeof window === 'undefined') return [];
+  const storage = getLocalStorage();
+  if (!storage) return [];
   try {
-    const raw = window.localStorage.getItem(GUEST_LIBRARY_KEY);
+    const raw = storage.getItem(GUEST_LIBRARY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     return Array.isArray(parsed)
@@ -55,9 +154,10 @@ function readRecords(): GuestSavedChallengeRecord[] {
 }
 
 function writeRecords(records: GuestSavedChallengeRecord[]): void {
-  if (typeof window === 'undefined') return;
+  const storage = getLocalStorage();
+  if (!storage) return;
   try {
-    window.localStorage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
+    storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
   } catch {
     // Ignore localStorage quota overflow gracefully
   }
@@ -109,6 +209,8 @@ export function saveGuestChallengeToLocalLibrary(challenge: DynamicChallengePubl
   libraryFull: boolean;
   challengeId: string;
 } {
+  // Always record encounter history even when the 10-slot guest library is full
+  recordGuestChallengeEncounter(challenge);
   const records = readRecords();
   const challengeId = challenge.challengeId || challenge.sessionId;
   const existingIdx = records.findIndex((r) => r.challengeId === challengeId);
@@ -214,6 +316,7 @@ export function recordGuestChallengeEvaluation(
     rec.status = 'completed';
     rec.solutionUnlocked = Boolean(evaluation.solutionBreakdown);
     rec.completedAt = rec.completedAt ?? nowIso;
+    recordGuestChallengeEncounter(rec.challenge, evaluation);
   }
   writeRecords(records);
 }
@@ -231,7 +334,13 @@ export function toggleGuestChallengeFavorite(
 }
 
 export function deleteGuestChallenge(challengeId: string): void {
-  const records = readRecords().filter((r) => r.challengeId !== challengeId);
+  const all = readRecords();
+  const target = all.find((r) => r.challengeId === challengeId);
+  if (target) {
+    // Preserve encounter fingerprint permanently before deleting from guest library
+    recordGuestChallengeEncounter(target.challenge, target.latestEvaluation);
+  }
+  const records = all.filter((r) => r.challengeId !== challengeId);
   writeRecords(records);
 }
 

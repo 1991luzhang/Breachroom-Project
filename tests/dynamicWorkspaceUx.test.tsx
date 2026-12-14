@@ -110,10 +110,14 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     );
 
     const domainSelect = screen.getByLabelText('Cybersecurity Domain') as HTMLSelectElement;
-    const generateBtn = screen.getByRole('button', { name: 'Generate Challenge' });
+    const generateBtn = screen.getByRole('button', { name: 'Generate New Challenge' });
     const randomBtn = screen.getByRole('button', { name: 'Random Domain' });
 
-    // 1. Generate Challenge appears AFTER domain select and Random Domain button in DOM order
+    // Only a single primary generation button exists (no redundant "Generate New AI Scenario" button)
+    expect(screen.queryByRole('button', { name: /Generate New AI Scenario/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Generate Challenge' })).not.toBeInTheDocument();
+
+    // 1. Generate New Challenge appears AFTER domain select and Random Domain button in DOM order
     expect(
       Boolean(domainSelect.compareDocumentPosition(generateBtn) & Node.DOCUMENT_POSITION_FOLLOWING)
     ).toBe(true);
@@ -186,7 +190,7 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
       />
     );
 
-    const generateBtn = screen.getByRole('button', { name: 'Generate Challenge' });
+    const generateBtn = screen.getByRole('button', { name: 'Generate New Challenge' });
     // Rapid triple click before first request settles
     fireEvent.click(generateBtn);
     fireEvent.click(generateBtn);
@@ -200,28 +204,30 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     expect(generateCalls).toBe(1);
   });
 
-  it('shows customer-safe error copy on provider failure and loads a validated fallback challenge on Play Available Challenge', async () => {
+  it('shows customer-safe error copy when no challenge is available and retries cleanly via Try Again', async () => {
     const generatePayloads: Array<Record<string, unknown>> = [];
+    let attempt = 0;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/dynamic-challenges/generate')) {
+        attempt += 1;
         const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
         generatePayloads.push(body);
-        if (body.useFallbackPool === true) {
+        if (attempt === 1) {
           return new Response(
-            JSON.stringify(makeMockChallenge({ servedFromFallbackPool: true })),
-            { status: 200 }
+            JSON.stringify({
+              error: 'Gemini API rate limit or daily quota reached.',
+              errorCode: 'provider_daily_quota',
+              retryable: true,
+              fallbackAvailable: false,
+            }),
+            { status: 429 }
           );
         }
         return new Response(
-          JSON.stringify({
-            error: 'Gemini API rate limit or daily quota reached.',
-            errorCode: 'provider_daily_quota',
-            retryable: false,
-            fallbackAvailable: true,
-          }),
-          { status: 429 }
+          JSON.stringify(makeMockChallenge({ servedFromFallbackPool: true })),
+          { status: 200 }
         );
       }
       if (url.includes('/api/account/entitlements')) {
@@ -261,18 +267,19 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
 
-    // Customer-safe message shown instead of raw technical error
+    // Customer-safe message shown instead of raw technical error, with Try Again (no redundant fallback button)
     await screen.findByText(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
     expect(screen.queryByText(/Gemini API rate limit/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Play Available Challenge' })).not.toBeInTheDocument();
 
-    // Clicking Play Available Challenge requests the validated fallback pool
-    fireEvent.click(screen.getByRole('button', { name: 'Play Available Challenge' }));
+    // Clicking Try Again retries the unified flow cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Try Again' }));
     await screen.findByText('Unauthorized TACACS+ Fallback to Local Weak Admin');
-    expect(screen.getByText('Offline Practice Challenge')).toBeInTheDocument();
-    expect(screen.getByRole('status')).toHaveTextContent(/Offline Practice Challenge:/i);
-    expect(generatePayloads[1]?.useFallbackPool).toBe(true);
+    expect(generatePayloads[0]?.preferValidatedPool).toBe(true);
+    expect(generatePayloads[1]?.preferValidatedPool).toBe(true);
+    expect(generatePayloads[1]?.useFallbackPool).toBeUndefined();
   });
 
   it('preserves player answer, notes, and challenge on evaluation unavailability and succeeds when retrying evaluation', async () => {
@@ -366,7 +373,7 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate Challenge' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     await screen.findByText('Unauthorized TACACS+ Fallback to Local Weak Admin');
 
     // Enter notes and answer
@@ -391,4 +398,119 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     await screen.findByText('Excellent root cause and remediation.');
     expect(submitCalls).toBe(2);
   });
+
+  it('shows simple loading messages, prevents duplicate generation requests, and supports cancellation', async () => {
+    window.localStorage.clear();
+    let generateCalls = 0;
+    const streamHolder: { controller: ReadableStreamDefaultController<Uint8Array> | null } = {
+      controller: null,
+    };
+    const encoder = new TextEncoder();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/dynamic-challenges/generate-stream')) {
+        generateCalls += 1;
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamHolder.controller = controller;
+            controller.enqueue(
+              encoder.encode(
+                `event: progress\ndata: ${JSON.stringify({
+                  stage: 'checking_pool',
+                  label: 'Finding a matching challenge',
+                  detail: 'Checking for an unseen challenge for your selection.',
+                  elapsedMs: 100,
+                })}\n\n`
+              )
+            );
+          },
+        });
+        init?.signal?.addEventListener('abort', () => {
+          try {
+            streamHolder.controller?.error(new DOMException('Aborted', 'AbortError'));
+          } catch {
+            // Stream already closed
+          }
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        );
+      }
+      if (url.includes('/api/account/entitlements')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              authenticated: true,
+              tier: 'free',
+              status: 'active',
+              dailyUsed: 0,
+              dailyLimit: 5,
+              monthlyUsed: 0,
+              monthlyLimit: 30,
+              allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+              currentPeriodEnd: null,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            challengesAttempted: 0,
+            challengesSolved: 0,
+            totalPoints: 0,
+            averageScorePercent: 0,
+          }),
+          { status: 200 }
+        )
+      );
+    });
+
+    render(
+      <DynamicChallengeWorkspace
+        muted={true}
+        onToggleMute={vi.fn()}
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    const generateButton = screen.getByRole('button', { name: 'Generate New Challenge' });
+    fireEvent.click(generateButton);
+
+    // Simple loading message appears and button becomes disabled against duplicate submissions
+    await screen.findByText('Finding a matching challenge...');
+    const busyButton = screen.getByRole('button', { name: /Generating Challenge/i });
+    expect(busyButton).toBeDisabled();
+    fireEvent.click(busyButton);
+    expect(generateCalls).toBe(1);
+    expect(screen.queryByText(/pre-validated/i)).not.toBeInTheDocument();
+
+    // Update stream to validation stage and verify simple message updates cleanly
+    streamHolder.controller?.enqueue(
+      encoder.encode(
+        `event: progress\ndata: ${JSON.stringify({
+          stage: 'validating_deterministically',
+          label: 'Validating challenge',
+          detail: 'Checking evidence consistency.',
+          elapsedMs: 1200,
+        })}\n\n`
+      )
+    );
+    await screen.findByText('Validating challenge...');
+
+    // Cancel returns cleanly to ready state
+    fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Generate New Challenge' })).toBeEnabled();
+    });
+    expect(generateCalls).toBe(1);
+  });
 });
+

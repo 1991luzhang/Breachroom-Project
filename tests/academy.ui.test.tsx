@@ -162,6 +162,12 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     expect(await screen.findByText('Curriculum Topics (10)')).toBeInTheDocument();
     expect(screen.getByText('Showing 100 of 100 challenges')).toBeInTheDocument();
     expect(screen.getByText('/ 100')).toBeInTheDocument();
+    expect(screen.getByText('(0%)')).toBeInTheDocument();
+    expect(screen.getByText('Completed: 0')).toBeInTheDocument();
+    expect(screen.getByText('In Progress: 0')).toBeInTheDocument();
+    expect(screen.getByText('Not Started: 100')).toBeInTheDocument();
+    expect(screen.queryByText(/Independent:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Assisted:/i)).not.toBeInTheDocument();
 
     // Filter by topic via topic card button -> 10 challenges
     fireEvent.click(screen.getByRole('button', { name: /Module 01/i }));
@@ -323,7 +329,9 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     // Re-submit -> 100% solved -> unlocks Solution & Analysis and Practice Again button
     fireEvent.click(screen.getByRole('button', { name: /Re-submit Findings/i }));
     expect(await screen.findByText('Challenge Solved')).toBeInTheDocument();
-    expect(screen.getByText('Independently Solved')).toBeInTheDocument();
+    expect(screen.getByText('Completed')).toBeInTheDocument();
+    expect(screen.queryByText('Independently Solved')).not.toBeInTheDocument();
+    expect(screen.queryByText('Solution-Assisted')).not.toBeInTheDocument();
     expect(screen.getByText('Canonical Investigation Answers')).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
 
@@ -336,5 +344,109 @@ describe('Training Academy & Three-Mode UI Flows', () => {
       ).toBeInTheDocument();
     });
     expect(latestProgress).toBeDefined();
+  });
+
+  it('migrates legacy Independent and Assisted records to Completed in AcademyHubView and filters cleanly across Not Started, In Progress, and Completed', async () => {
+    window.localStorage.setItem(
+      'breachroom_academy_progress_v1:guest',
+      JSON.stringify({
+        'aaa-01': {
+          challengeId: 'aaa-01',
+          topicSlug: 'aaa-tacacs-radius',
+          status: 'completed',
+          completed: true,
+          completionType: 'independent',
+          solutionViewed: false,
+          favorite: false,
+          attemptsCount: 1,
+          bestScorePercent: 100,
+          revealedHintIndexes: [],
+          revealedHints: [],
+          draft: { answers: {}, notes: '', bookmarkedEvidenceIds: [], markedLines: {}, updatedAt: '2026-12-13T01:00:00.000Z' },
+          lastPlayedAt: '2026-12-13T01:00:00.000Z',
+          firstCompletedAt: '2026-12-13T01:00:00.000Z',
+          updatedAt: '2026-12-13T01:00:00.000Z',
+        },
+        'aaa-02': {
+          challengeId: 'aaa-02',
+          topicSlug: 'aaa-tacacs-radius',
+          status: 'completed',
+          completed: true,
+          completionType: 'solution_assisted',
+          solutionViewed: true,
+          favorite: false,
+          attemptsCount: 0,
+          bestScorePercent: 0,
+          revealedHintIndexes: [],
+          revealedHints: [],
+          draft: { answers: {}, notes: '', bookmarkedEvidenceIds: [], markedLines: {}, updatedAt: '2026-12-13T01:05:00.000Z' },
+          lastPlayedAt: '2026-12-13T01:05:00.000Z',
+          firstCompletedAt: '2026-12-13T01:05:00.000Z',
+          updatedAt: '2026-12-13T01:05:00.000Z',
+        },
+        'aaa-03': {
+          challengeId: 'aaa-03',
+          topicSlug: 'aaa-tacacs-radius',
+          status: 'in_progress',
+          completed: false,
+          completionType: 'none',
+          solutionViewed: false,
+          favorite: false,
+          attemptsCount: 1,
+          bestScorePercent: 60,
+          revealedHintIndexes: [0],
+          revealedHints: ['Hint 1'],
+          draft: { answers: {}, notes: 'working', bookmarkedEvidenceIds: [], markedLines: {}, updatedAt: '2026-12-13T01:10:00.000Z' },
+          lastPlayedAt: '2026-12-13T01:10:00.000Z',
+          firstCompletedAt: null,
+          updatedAt: '2026-12-13T01:10:00.000Z',
+        },
+      })
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input).includes('/api/academy/catalog')) {
+          return { ok: true, json: async () => FULL_CATALOG };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+      })
+    );
+
+    render(
+      <AcademyHubView
+        muted={true}
+        onToggleMute={vi.fn()}
+        onBackHome={vi.fn()}
+        onSwitchToDynamic={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Curriculum Topics (10)')).toBeInTheDocument();
+    expect(screen.getByText('(2%)')).toBeInTheDocument();
+    expect(screen.getByText('Completed: 2')).toBeInTheDocument();
+    expect(screen.getByText('In Progress: 1')).toBeInTheDocument();
+    expect(screen.getByText('Not Started: 97')).toBeInTheDocument();
+    expect(screen.queryByText(/Solution-Assisted/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Independent:/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Assisted:/i)).not.toBeInTheDocument();
+
+    const statusSelect = screen.getByLabelText('Filter by completion status') as HTMLSelectElement;
+    const optionLabels = Array.from(statusSelect.options).map((o) => o.textContent);
+    expect(optionLabels).toEqual(['All Status', 'Not Started', 'In Progress', 'Completed']);
+
+    fireEvent.change(statusSelect, { target: { value: 'completed' } });
+    expect(screen.getByText('Showing 2 of 100 challenges')).toBeInTheDocument();
+    expect(screen.getByText('Completed · Best 100%')).toBeInTheDocument();
+    expect(screen.getByText('Completed', { selector: 'span' })).toBeInTheDocument();
+
+    fireEvent.change(statusSelect, { target: { value: 'in_progress' } });
+    expect(screen.getByText('Showing 1 of 100 challenges')).toBeInTheDocument();
+    expect(screen.getByText('In Progress · Best 60%')).toBeInTheDocument();
+
+    fireEvent.change(statusSelect, { target: { value: 'not_started' } });
+    expect(screen.getByText('Showing 97 of 100 challenges')).toBeInTheDocument();
   });
 });

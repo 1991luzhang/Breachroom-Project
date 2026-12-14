@@ -16,6 +16,12 @@ import {
   type ScenarioRubricCategory,
 } from './scenarioQuality';
 import type { SupportingEvidenceFinding } from './scenarioPipeline';
+import { buildExpandedSeedScenarioEntries } from './seedPoolCatalog';
+import {
+  buildScenarioSignature,
+  findDuplicateInHistory,
+  type EncounterScenarioSignature,
+} from '../shared/scenarioFingerprint';
 import type { DynamicEvidenceItem, PersistenceStore } from './store';
 
 export interface ValidatedPoolScenario {
@@ -1026,7 +1032,7 @@ const ADDITIONAL_CURATED_POOL_SCENARIOS: ValidatedPoolScenario[] = [
   ),
 ];
 
-export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
+const BASE_SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
   fromReferenceScenario('Easy', {
     incidentSummary:
       'During a TACACS+ reachability outage on branch router BR-RTR-01, external source 198.51.100.22 gained unauthenticated privilege-15 SSH access as user ops_temp via AAA fallback method "none".',
@@ -1287,16 +1293,56 @@ export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
   ...ADDITIONAL_CURATED_POOL_SCENARIOS,
 ];
 
+const EXISTING_SEED_DIFFICULTY_DOMAIN_PAIRS = new Set(
+  BASE_SEED_FALLBACK_POOL_SCENARIOS.map(
+    (item) => `${item.difficulty.toLowerCase()}::${item.domain.trim().toLowerCase()}`
+  )
+);
+
+export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
+  ...BASE_SEED_FALLBACK_POOL_SCENARIOS,
+  ...buildExpandedSeedScenarioEntries(EXISTING_SEED_DIFFICULTY_DOMAIN_PAIRS).map((entry) => ({
+    ...buildPoolScenarioFromGenerated(
+      entry.difficulty,
+      entry.scenario,
+      'seed',
+      entry.contentVersion
+    ),
+    validatedAt: '2026-01-01T00:00:00.000Z',
+  })),
+];
+
 export interface FallbackSelectionParams {
   pool: ValidatedPoolScenario[];
   difficulty: ChallengeDifficulty;
   domain?: string;
   completedKeys: Iterable<string>;
   encounteredKeys?: Iterable<string>;
+  encounteredSignatures?: Iterable<EncounterScenarioSignature>;
   excludeTitles?: Iterable<string>;
   requireExactDomain?: boolean;
   requireUnseen?: boolean;
   allowedSources?: Array<ValidatedPoolScenario['source']>;
+}
+
+export function buildSignatureFromPoolScenario(
+  s: ValidatedPoolScenario
+): EncounterScenarioSignature {
+  return buildScenarioSignature({
+    id: s.id,
+    difficulty: s.difficulty,
+    domain: s.domain,
+    title: s.title,
+    briefing: s.briefing,
+    objective: s.objective,
+    evidence: s.evidence,
+    rootCause: s.rootCause ?? null,
+    expectedAnswer: s.expectedAnswer,
+    remediationSteps: s.remediationSteps ?? null,
+    containmentSteps: s.containmentSteps ?? null,
+    defensiveRecommendations: s.defensiveRecommendations ?? null,
+    seenAt: s.validatedAt,
+  });
 }
 
 const SOURCE_PRIORITY: Record<ValidatedPoolScenario['source'], number> = {
@@ -1328,15 +1374,28 @@ export function selectBestFallbackScenario(
   const encounteredSet = new Set(
     Array.from(params.encounteredKeys ?? [], (k) => k.toLowerCase())
   );
+  const encounteredSigList = Array.from(params.encounteredSignatures ?? []);
   const excludedTitleSet = new Set(
     Array.from(params.excludeTitles ?? [], (t) => normalizeScenarioKey(params.difficulty, t))
   );
+
+  const sigCache = new Map<string, boolean>();
+  const isSignatureDuplicate = (s: ValidatedPoolScenario): boolean => {
+    if (encounteredSigList.length === 0) return false;
+    const cacheKey = `${s.id}::${s.title}`;
+    const cached = sigCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    const dup = findDuplicateInHistory(buildSignatureFromPoolScenario(s), encounteredSigList).duplicate;
+    sigCache.set(cacheKey, dup);
+    return dup;
+  };
 
   const isCompleted = (s: ValidatedPoolScenario) =>
     completedSet.has(normalizeScenarioKey(s.difficulty, s.title));
   const isEncountered = (s: ValidatedPoolScenario) =>
     encounteredSet.has(normalizeScenarioKey(s.difficulty, s.title));
-  const isUnseen = (s: ValidatedPoolScenario) => !isCompleted(s) && !isEncountered(s);
+  const isUnseen = (s: ValidatedPoolScenario) =>
+    !isCompleted(s) && !isEncountered(s) && !isSignatureDuplicate(s);
   const isExcluded = (s: ValidatedPoolScenario) =>
     excludedTitleSet.has(normalizeScenarioKey(s.difficulty, s.title));
   const matchesDomain = (s: ValidatedPoolScenario) =>
@@ -1349,8 +1408,9 @@ export function selectBestFallbackScenario(
     return b.validatedAt.localeCompare(a.validatedAt);
   });
 
+  // Strict uniqueness invariant: ONLY truly unseen scenarios (never completed, encountered, or content-duplicate)
+  // are eligible for new challenge or fallback selection.
   const tiers: Array<(s: ValidatedPoolScenario) => boolean> = [];
-  // Tier 1: Truly unseen (neither completed nor previously encountered)
   if (requestedDomain) {
     tiers.push(
       (s) => isUnseen(s) && matchesDomain(s) && !isExcluded(s),
@@ -1362,39 +1422,6 @@ export function selectBestFallbackScenario(
       (s) => isUnseen(s) && !isExcluded(s),
       (s) => isUnseen(s)
     );
-  }
-
-  if (params.requireUnseen) {
-    for (const predicate of tiers) {
-      const match = sorted.find(predicate);
-      if (match) return match;
-    }
-    return null;
-  }
-
-  // Tier 2: Encountered before, but not yet completed
-  if (requestedDomain) {
-    tiers.push(
-      (s) => !isCompleted(s) && matchesDomain(s) && !isExcluded(s),
-      (s) => !isCompleted(s) && matchesDomain(s)
-    );
-  }
-  if (!params.requireExactDomain || !requestedDomain) {
-    tiers.push(
-      (s) => !isCompleted(s) && !isExcluded(s),
-      (s) => !isCompleted(s)
-    );
-  }
-
-  // Tier 3: Completed fallback (only used during outage recovery when no unseen/unfinished exist)
-  if (requestedDomain) {
-    tiers.push(
-      (s) => matchesDomain(s) && !isExcluded(s),
-      (s) => matchesDomain(s)
-    );
-  }
-  if (!params.requireExactDomain || !requestedDomain) {
-    tiers.push((s) => !isExcluded(s), () => true);
   }
 
   for (const predicate of tiers) {
@@ -1426,12 +1453,21 @@ export function summarizePoolByDifficultyAndDomain(params: {
   domain?: string;
   completedKeys?: Iterable<string>;
   encounteredKeys?: Iterable<string>;
+  encounteredSignatures?: Iterable<EncounterScenarioSignature>;
 }): PoolAvailabilitySummary {
   const completedSet = new Set(Array.from(params.completedKeys ?? [], (k) => k.toLowerCase()));
   const encounteredSet = new Set(Array.from(params.encounteredKeys ?? [], (k) => k.toLowerCase()));
+  const encounteredSigList = Array.from(params.encounteredSignatures ?? []);
   const isUnseen = (s: ValidatedPoolScenario) => {
     const key = normalizeScenarioKey(s.difficulty, s.title);
-    return !completedSet.has(key) && !encounteredSet.has(key);
+    if (completedSet.has(key) || encounteredSet.has(key)) return false;
+    if (
+      encounteredSigList.length > 0 &&
+      findDuplicateInHistory(buildSignatureFromPoolScenario(s), encounteredSigList).duplicate
+    ) {
+      return false;
+    }
+    return true;
   };
 
   const byDifficulty: Record<ChallengeDifficulty, PoolDifficultySummary> = {
@@ -1671,10 +1707,11 @@ export class ValidatedPoolManager {
           .map((item) => item.title)
           .slice(0, 20);
         const generated = await gemini.generateScenario({
-          difficulty: bucket.difficulty,
-          domain: bucket.domain,
+          difficulty: bucket.difficulty as ChallengeDifficulty,
+          domain: bucket.domain as never,
           avoidTitles: existingTitles,
           fallbackRecoveryAvailable: true,
+          fallbackRecoveryOnValidationOrTimeout: true,
           deadlineMs: config.generationDeadlineMs,
         });
         const poolItem = buildPoolScenarioFromGenerated(

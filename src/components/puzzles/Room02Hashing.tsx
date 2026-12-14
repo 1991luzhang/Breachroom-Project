@@ -212,14 +212,14 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
 
   return (
     <div className="space-y-6">
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-          <span className="text-sm font-semibold text-slate-200">Leaked Legacy Auth Table</span>
-          <span className="text-xs text-slate-400">Test Rainbow Table resistance per row</span>
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+          <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Leaked Legacy Auth Table</span>
+          <span className="text-xs text-slate-500 dark:text-slate-400">Test Rainbow Table resistance per row</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
-            <thead className="bg-slate-950/60 text-slate-400 border-b border-slate-800">
+            <thead className="bg-slate-50 dark:bg-slate-950/60 text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="py-2.5 px-4 font-medium">Account</th>
                 <th className="py-2.5 px-4 font-medium">Algorithm</th>
@@ -229,18 +229,18 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
                 <th className="py-2.5 px-4 font-medium text-right">Action</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-800/70">
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800/70">
               {RECORDS.map((row) => {
                 const cracked = crackedUsers[row.user];
                 return (
-                  <tr key={row.user} className="hover:bg-slate-800/30">
-                    <td className="py-3 px-4 font-mono text-slate-200">{row.user}</td>
-                    <td className="py-3 px-4 text-slate-300">{row.algorithm}</td>
-                    <td className="py-3 px-4 font-mono text-slate-400">{row.salt}</td>
-                    <td className="py-3 px-4 font-mono text-slate-300 max-w-[240px] truncate">{row.digest}</td>
+                  <tr key={row.user} className="hover:bg-slate-50 dark:hover:bg-slate-800/30">
+                    <td className="py-3 px-4 font-mono text-slate-800 dark:text-slate-200">{row.user}</td>
+                    <td className="py-3 px-4 text-slate-700 dark:text-slate-300">{row.algorithm}</td>
+                    <td className="py-3 px-4 font-mono text-slate-600 dark:text-slate-400">{row.salt}</td>
+                    <td className="py-3 px-4 font-mono text-slate-700 dark:text-slate-300 max-w-[240px] truncate">{row.digest}</td>
                     <td className="py-3 px-4 font-mono">
                       {cracked ? (
-                        <span className="text-rose-400 font-semibold">{cracked}</span>
+                        <span className="text-rose-600 dark:text-rose-400 font-semibold">{cracked}</span>
                       ) : (
                         <span className="text-slate-500">Unchecked</span>
                       )}
@@ -249,9 +249,9 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
                       <button
                         type="button"
                         onClick={() => handleRainbowLookup(row)}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
                       >
-                        <Search className="w-3.5 h-3.5 text-sky-400" />
+                        <Search className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                         Run Lookup
                       </button>
                     </td>
@@ -264,12 +264,12 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
           <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">1. Compromised Shared Password</h3>
+            <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">1. Compromised Shared Password</h3>
           </div>
-          <p className="text-xs text-slate-400 leading-relaxed">
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             Notice two accounts share an identical MD5 digest because no per-user salt was applied. Run the rainbow lookup and enter their leaked plaintext password to revoke it.
           </p>
           <input
@@ -277,25 +277,25 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
             value={duplicatePasswordInput}
             onChange={(e) => setDuplicatePasswordInput(e.target.value)}
             placeholder="Enter cracked shared password..."
-            className="w-full px-3.5 py-2.5 bg-slate-950 border border-slate-700 rounded-lg text-sm font-mono text-slate-100 placeholder:text-slate-500 focus:border-sky-500"
+            className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
           />
 
-          <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-2 text-xs text-slate-400 leading-relaxed">
-            <p className="font-semibold text-slate-200">Hashing vs. Encryption &amp; Algorithm Trade-Offs</p>
+          <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            <p className="font-semibold text-slate-800 dark:text-slate-200">Hashing vs. Encryption &amp; Algorithm Trade-Offs</p>
             <p>
-              <strong className="text-slate-300">Password hashing</strong> is one-way (irreversible); encryption is two-way and unsuitable for password storage because compromised keys expose every password.
+              <strong className="text-slate-800 dark:text-slate-300">Password hashing</strong> is one-way (irreversible); encryption is two-way and unsuitable for password storage because compromised keys expose every password.
             </p>
             <p>
-              <strong className="text-slate-300">Argon2id</strong> is memory-hard (tunes RAM, iterations, and lanes independently), resisting GPU/ASIC cracking rigs better than CPU-bound hashes at the cost of higher server RAM per login.
+              <strong className="text-slate-800 dark:text-slate-300">Argon2id</strong> is memory-hard (tunes RAM, iterations, and lanes independently), resisting GPU/ASIC cracking rigs better than CPU-bound hashes at the cost of higher server RAM per login.
             </p>
             <p>
-              <strong className="text-slate-300">bcrypt</strong> is widely supported with a logarithmic cost factor (<code className="text-slate-300">2^cost</code> rounds) and low RAM overhead, but silently truncates passwords beyond 72 bytes and offers weaker ASIC resistance than Argon2id.
+              <strong className="text-slate-800 dark:text-slate-300">bcrypt</strong> is widely supported with a logarithmic cost factor (<code className="text-slate-800 dark:text-slate-300">2^cost</code> rounds) and low RAM overhead, but silently truncates passwords beyond 72 bytes and offers weaker ASIC resistance than Argon2id.
             </p>
           </div>
         </div>
 
-        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
-          <h3 className="text-sm font-semibold text-slate-100">2. Configure Hardened Vault Policy</h3>
+        <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">2. Configure Hardened Vault Policy</h3>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
             {(['md5', 'sha256', 'bcrypt', 'argon2id'] as const).map((algo) => (
@@ -309,8 +309,8 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
                 }}
                 className={`px-3 py-2 text-xs font-mono rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                   selectedAlgo === algo
-                    ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-500 dark:border-sky-400 text-sky-800 dark:text-sky-200 font-semibold'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 {algo}
@@ -320,8 +320,8 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
 
           <div className="flex items-center justify-between gap-4 pt-1">
             <div>
-              <p className="text-xs font-medium text-slate-200">Unique Per-User Cryptographic Salt</p>
-              <p className="text-xs text-slate-400">128-bit+ CSPRNG salt per account defeats rainbow tables &amp; duplicate hash exposure</p>
+              <p className="text-xs font-medium text-slate-800 dark:text-slate-200">Unique Per-User Cryptographic Salt</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400">128-bit+ CSPRNG salt per account defeats rainbow tables &amp; duplicate hash exposure</p>
             </div>
             <button
               type="button"
@@ -331,8 +331,8 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
               }}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 perUserSalt
-                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
               }`}
             >
               {perUserSalt ? 'Enabled' : 'Disabled'}
@@ -340,12 +340,12 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
           </div>
 
           {selectedAlgo === 'bcrypt' && (
-            <div className="space-y-2 p-3.5 bg-slate-950/70 border border-slate-800 rounded-lg">
+            <div className="space-y-2 p-3.5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg">
               <div className="flex items-center justify-between text-xs">
-                <label htmlFor="bcrypt-cost-slider" className="text-slate-300 font-medium">
+                <label htmlFor="bcrypt-cost-slider" className="text-slate-700 dark:text-slate-300 font-medium">
                   bcrypt Logarithmic Cost Factor (2^cost rounds)
                 </label>
-                <span className="font-mono text-sky-300 tabular-nums">Cost: {bcryptCost}</span>
+                <span className="font-mono text-sky-700 dark:text-sky-300 tabular-nums font-semibold">Cost: {bcryptCost}</span>
               </div>
               <input
                 id="bcrypt-cost-slider"
@@ -354,24 +354,24 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
                 max={16}
                 value={bcryptCost}
                 onChange={(e) => setBcryptCost(Number(e.target.value))}
-                className="w-full accent-sky-400"
+                className="w-full accent-sky-600 dark:accent-sky-400"
               />
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 Recommended: cost 12–14 (each +1 doubles CPU work). Note: bcrypt truncates inputs at 72 bytes.
               </p>
             </div>
           )}
 
           {selectedAlgo === 'argon2id' && (
-            <div className="space-y-3 p-3.5 bg-slate-950/70 border border-slate-800 rounded-lg">
-              <p className="text-xs font-semibold text-slate-200">
+            <div className="space-y-3 p-3.5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                 Argon2id Independent Parameters (Memory-Hard KDF)
               </p>
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between text-xs">
-                  <label htmlFor="argon2-mem-slider" className="text-slate-300">Memory Cost (m)</label>
-                  <span className="font-mono text-sky-300 tabular-nums">{argon2MemoryMiB} MiB</span>
+                  <label htmlFor="argon2-mem-slider" className="text-slate-700 dark:text-slate-300">Memory Cost (m)</label>
+                  <span className="font-mono text-sky-700 dark:text-sky-300 tabular-nums font-semibold">{argon2MemoryMiB} MiB</span>
                 </div>
                 <input
                   id="argon2-mem-slider"
@@ -381,15 +381,15 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
                   step={1}
                   value={argon2MemoryMiB}
                   onChange={(e) => setArgon2MemoryMiB(Number(e.target.value))}
-                  className="w-full accent-sky-400"
+                  className="w-full accent-sky-600 dark:accent-sky-400"
                 />
               </div>
 
               <div className="grid grid-cols-2 gap-3">
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="argon2-iter-slider" className="text-slate-300">Iterations (t)</label>
-                    <span className="font-mono text-sky-300 tabular-nums">{argon2Iterations}</span>
+                    <label htmlFor="argon2-iter-slider" className="text-slate-700 dark:text-slate-300">Iterations (t)</label>
+                    <span className="font-mono text-sky-700 dark:text-sky-300 tabular-nums font-semibold">{argon2Iterations}</span>
                   </div>
                   <input
                     id="argon2-iter-slider"
@@ -398,14 +398,14 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
                     max={6}
                     value={argon2Iterations}
                     onChange={(e) => setArgon2Iterations(Number(e.target.value))}
-                    className="w-full accent-sky-400"
+                    className="w-full accent-sky-600 dark:accent-sky-400"
                   />
                 </div>
 
                 <div className="space-y-1">
                   <div className="flex items-center justify-between text-xs">
-                    <label htmlFor="argon2-par-slider" className="text-slate-300">Parallelism (p)</label>
-                    <span className="font-mono text-sky-300 tabular-nums">{argon2Parallelism}</span>
+                    <label htmlFor="argon2-par-slider" className="text-slate-700 dark:text-slate-300">Parallelism (p)</label>
+                    <span className="font-mono text-sky-700 dark:text-sky-300 tabular-nums font-semibold">{argon2Parallelism}</span>
                   </div>
                   <input
                     id="argon2-par-slider"
@@ -414,19 +414,19 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
                     max={4}
                     value={argon2Parallelism}
                     onChange={(e) => setArgon2Parallelism(Number(e.target.value))}
-                    className="w-full accent-sky-400"
+                    className="w-full accent-sky-600 dark:accent-sky-400"
                   />
                 </div>
               </div>
 
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 OWASP baseline: &gt;= 19 MiB with t &gt;= 2 (or &gt;= 46 MiB with t &gt;= 1), p &gt;= 1. Argon2id does not use a bcrypt work factor.
               </p>
             </div>
           )}
 
           {(selectedAlgo === 'md5' || selectedAlgo === 'sha256') && (
-            <div className="p-3.5 bg-slate-950/70 border border-slate-800 rounded-lg text-xs text-slate-400">
+            <div className="p-3.5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg text-xs text-slate-600 dark:text-slate-400">
               {selectedAlgo.toUpperCase()} has no tunable work factor or memory hardness—modern GPUs evaluate billions of guesses per second even when salted.
             </div>
           )}
@@ -446,14 +446,14 @@ export function Room02Hashing({ onSolve, onMistake, onCaptureSolution, onVerifyS
         <div
           className={`flex items-center gap-2.5 p-3.5 rounded-lg border text-sm ${
             feedback.type === 'error'
-              ? 'bg-rose-950/40 border-rose-800/80 text-rose-200'
-              : 'bg-sky-950/40 border-sky-800/80 text-sky-200'
+              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200'
+              : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-200'
           }`}
         >
           {feedback.type === 'error' ? (
-            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           ) : (
-            <CheckCircle2 className="w-4 h-4 text-sky-400 shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
           )}
           <span>{feedback.text}</span>
         </div>

@@ -16,8 +16,10 @@ import {
   createGeminiGateway,
   CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
   type GeminiGateway,
+  GeminiValidationError,
   GlobalBudgetExceededError,
   MissingApiKeyError,
+  parseGeminiJson,
   redactSensitiveData,
   TimeoutError,
 } from '../server/gemini';
@@ -516,5 +518,137 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
     expect(statsAfterFailure.body.challengesAttempted).toBe(0);
     expect(statsAfterFailure.body.challengesSolved).toBe(0);
     expect(statsAfterFailure.body.totalPoints).toBe(0);
+  });
+
+  it('repairs recoverable Gemini JSON syntax defects (BGP regex escapes, raw newlines, unescaped inner quotes, trailing commas) while still rejecting truncated or broken JSON', () => {
+    const rawBgpMalformed = [
+      'Here is the generated BGP scenario:',
+      '```json',
+      '{',
+      '  "title": "BGP Route Leak via Unfiltered AS-Path Regex",',
+      '  "domain": "Routing Security and BGP",',
+      '  "evidence": [',
+      '    {',
+      '      "id": "ev-1",',
+      '      "content": "router bgp 65001',
+      ' neighbor 198.51.100.2 description "Upstream Transit Peer"',
+      ' ip as-path access-list 10 permit ^65002_\\d+\\.$",',
+      '    },',
+      '  ],',
+      '}',
+      '```',
+      'Note: {trailing prose brace should be ignored}',
+    ].join('\n');
+
+    const parsed = parseGeminiJson(rawBgpMalformed, 50_000);
+    expect(parsed.title).toBe('BGP Route Leak via Unfiltered AS-Path Regex');
+    expect(parsed.domain).toBe('Routing Security and BGP');
+    const evidence = parsed.evidence as Array<{ id: string; content: string }>;
+    expect(evidence).toHaveLength(1);
+    expect(evidence[0].content).toContain('description "Upstream Transit Peer"');
+    expect(evidence[0].content).toContain('permit ^65002_\\d+\\.$');
+    expect(evidence[0].content.split('\n')).toHaveLength(3);
+
+    // Truly broken or truncated JSON must still throw GeminiValidationError
+    expect(() => parseGeminiJson('{bad json:::', 50_000)).toThrow(GeminiValidationError);
+    expect(() =>
+      parseGeminiJson('{"title":"Partial","evidence":[{"id":"ev-1"', 50_000)
+    ).toThrow(GeminiValidationError);
+  });
+
+  it('fails over to fallback Gemini model when primary returns malformed JSON repeatedly with sufficient deadline budget', async () => {
+    const dataDir = mkTempDir();
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModel: 'gemini-4-hydrogen',
+      geminiFallbackModels: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 6_000,
+      generationDeadlineMs: 30_000,
+      aiReviewMode: 'off',
+      maxScenarioQcAttempts: 1,
+    });
+    const metrics = new MetricsRegistry();
+    const logger = new StructuredLogger(true);
+    const modelsCalled: string[] = [];
+    const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+
+    const gateway = createGeminiGateway(
+      config,
+      logger,
+      metrics,
+      vi.fn(async (params: { model: string }) => {
+        modelsCalled.push(params.model);
+        if (params.model === 'gemini-4-hydrogen') {
+          return {
+            text: '{malformed json output from primary',
+            usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 80 },
+          };
+        }
+        return {
+          text: JSON.stringify(easyRef),
+          usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 250 },
+        };
+      }) as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+
+    const generated = await gateway.generateScenario({
+      difficulty: 'Easy',
+      avoidTitles: [],
+    });
+    expect(generated.title).toBe(easyRef.title);
+    expect(modelsCalled).toEqual([
+      'gemini-4-hydrogen',
+      'gemini-4-hydrogen',
+      'gemini-3.5-flash-lite',
+    ]);
+  });
+
+  it('recovers via unseen validated pool fallback on malformed JSON validation errors under Generate New Challenge flow without logging ERROR', async () => {
+    const dataDir = mkTempDir();
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      validatedPoolInstantServe: false,
+      fallbackChallengePoolEnabled: true,
+      poolAutoReplenishEnabled: false,
+      quotaGuestDaily: 10,
+      rateLimitGenPerMin: 50,
+    });
+    const store = new LocalAtomicStore(config);
+    const logger = new StructuredLogger(true);
+    const errorSpy = vi.spyOn(logger, 'error');
+
+    const { app } = await createApp({
+      config,
+      store,
+      logger,
+      enableFrontendMiddleware: false,
+      gemini: {
+        generateScenario: async () => {
+          throw new GeminiValidationError('Model response was malformed JSON.');
+        },
+        evaluateSubmission: async () => {
+          throw new Error('Not used');
+        },
+        askTutorStream: async () => {
+          throw new Error('Not used');
+        },
+      },
+    });
+
+    const res = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .send({
+        difficulty: 'Easy',
+        domain: 'Routing Security and BGP',
+        preferValidatedPool: true,
+      });
+
+    expect(res.status).toBe(200);
+    expect(res.body.difficulty).toBe('Easy');
+    expect(res.body.domain).toBe('Routing Security and BGP');
+    expect(res.body.servedFromFallbackPool).toBe(true);
+    expect(errorSpy).not.toHaveBeenCalled();
   });
 });

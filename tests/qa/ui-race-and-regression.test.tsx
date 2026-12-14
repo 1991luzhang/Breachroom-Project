@@ -155,7 +155,7 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
       />
     );
 
-    const genBtn = await screen.findByRole('button', { name: /Generate Challenge/i });
+    const genBtn = await screen.findByRole('button', { name: /Generate New Challenge/i });
     fireEvent.click(genBtn);
 
     const cancelBtn = await screen.findByRole('button', { name: /^Cancel$/i });
@@ -167,7 +167,7 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
     });
 
     // Immediately re-generate after cancel -> succeeds cleanly
-    const genBtnAfterCancel = screen.getByRole('button', { name: /Generate Challenge/i });
+    const genBtnAfterCancel = screen.getByRole('button', { name: /Generate New Challenge/i });
     expect(genBtnAfterCancel).not.toBeDisabled();
     fireEvent.click(genBtnAfterCancel);
 
@@ -217,7 +217,7 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
       />
     );
 
-    const genBtn = await screen.findByRole('button', { name: /Generate Challenge/i });
+    const genBtn = await screen.findByRole('button', { name: /Generate New Challenge/i });
     fireEvent.click(genBtn);
 
     await waitFor(() => {

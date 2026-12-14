@@ -2,13 +2,15 @@ import crypto from 'crypto';
 import nodemailer from 'nodemailer';
 import {
   APP_VERSION,
-  buildFeedbackSubject,
   FEEDBACK_CONTACT_EMAIL,
   FEEDBACK_LIMITS,
   type FeedbackDiagnostics,
   type FeedbackKind,
   type FeedbackSubmissionPayload,
   formatFeedbackPlainText,
+  getFeedbackSubmissionSubject,
+  hasMeaningfulFeedbackText,
+  isFeedbackExperienceMode,
   stripSingleLineControls,
 } from '../shared/feedback';
 import type { ServerConfig } from './config';
@@ -234,39 +236,9 @@ export function validateAndSanitizeFeedbackPayload(
   }
 
   const kind: FeedbackKind | null =
-    body.kind === 'bug' || body.kind === 'feature' ? body.kind : null;
+    body.kind === 'bug' || body.kind === 'feature' || body.kind === 'general' ? body.kind : null;
   if (!kind) {
-    throw new FeedbackValidationError('Feedback kind must be "bug" or "feature".');
-  }
-
-  if (typeof body.title !== 'string') {
-    throw new FeedbackValidationError('Title is required.');
-  }
-  const rawTitle = stripSingleLineControls(body.title);
-  if (rawTitle.length < FEEDBACK_LIMITS.titleMin) {
-    throw new FeedbackValidationError(
-      `Title must be at least ${FEEDBACK_LIMITS.titleMin} characters.`
-    );
-  }
-  if (rawTitle.length > FEEDBACK_LIMITS.titleMax) {
-    throw new FeedbackValidationError(
-      `Title must be ${FEEDBACK_LIMITS.titleMax} characters or fewer.`
-    );
-  }
-
-  if (typeof body.description !== 'string') {
-    throw new FeedbackValidationError('Description is required.');
-  }
-  const rawDesc = sanitizeMultilineText(body.description, FEEDBACK_LIMITS.descriptionMax + 1);
-  if (rawDesc.length < FEEDBACK_LIMITS.descriptionMin) {
-    throw new FeedbackValidationError(
-      `Description must be at least ${FEEDBACK_LIMITS.descriptionMin} characters.`
-    );
-  }
-  if (rawDesc.length > FEEDBACK_LIMITS.descriptionMax) {
-    throw new FeedbackValidationError(
-      `Description must be ${FEEDBACK_LIMITS.descriptionMax} characters or fewer.`
-    );
+    throw new FeedbackValidationError('Feedback kind must be "bug", "feature", or "general".');
   }
 
   let replyEmail: string | undefined;
@@ -285,88 +257,195 @@ export function validateAndSanitizeFeedbackPayload(
   }
 
   let sanitizedPayload: FeedbackSubmissionPayload;
-  let combinedBodyText = `${rawTitle}\n${rawDesc}`;
+  let combinedBodyText = '';
+  let fingerprintSource = '';
 
-  if (kind === 'bug') {
-    if (typeof body.stepsToReproduce !== 'string') {
-      throw new FeedbackValidationError('Steps to reproduce are required.');
+  if (kind === 'general') {
+    if (!isFeedbackExperienceMode(body.mode)) {
+      throw new FeedbackValidationError(
+        'Please select a valid mode (Training Academy, Dynamic Challenge, Campaign, or Overall Experience).'
+      );
     }
-    const stepsToReproduce = sanitizeMultilineText(
-      body.stepsToReproduce,
-      FEEDBACK_LIMITS.stepsToReproduceMax + 1
+
+    let rating: number | undefined;
+    if (body.rating !== undefined && body.rating !== null) {
+      if (
+        typeof body.rating !== 'number' ||
+        !Number.isInteger(body.rating) ||
+        body.rating < 1 ||
+        body.rating > 5
+      ) {
+        throw new FeedbackValidationError('Overall rating must be an integer between 1 and 5.');
+      }
+      rating = body.rating;
+    }
+
+    if (body.liked !== undefined && body.liked !== null && typeof body.liked !== 'string') {
+      throw new FeedbackValidationError('Feedback comments must be plain text.');
+    }
+    if (body.improve !== undefined && body.improve !== null && typeof body.improve !== 'string') {
+      throw new FeedbackValidationError('Feedback comments must be plain text.');
+    }
+
+    const liked = sanitizeMultilineText(body.liked ?? '', FEEDBACK_LIMITS.generalCommentMax + 1);
+    if (liked.length > FEEDBACK_LIMITS.generalCommentMax) {
+      throw new FeedbackValidationError(
+        `"What did you like?" must be ${FEEDBACK_LIMITS.generalCommentMax} characters or fewer.`
+      );
+    }
+
+    const improve = sanitizeMultilineText(
+      body.improve ?? '',
+      FEEDBACK_LIMITS.generalCommentMax + 1
     );
-    if (stepsToReproduce.length < FEEDBACK_LIMITS.stepsToReproduceMin) {
+    if (improve.length > FEEDBACK_LIMITS.generalCommentMax) {
       throw new FeedbackValidationError(
-        `Steps to reproduce must be at least ${FEEDBACK_LIMITS.stepsToReproduceMin} characters.`
-      );
-    }
-    if (stepsToReproduce.length > FEEDBACK_LIMITS.stepsToReproduceMax) {
-      throw new FeedbackValidationError(
-        `Steps to reproduce must be ${FEEDBACK_LIMITS.stepsToReproduceMax} characters or fewer.`
+        `"What could we improve?" must be ${FEEDBACK_LIMITS.generalCommentMax} characters or fewer.`
       );
     }
 
-    const expectedBehavior = sanitizeMultilineText(
-      body.expectedBehavior ?? '',
-      FEEDBACK_LIMITS.expectedBehaviorMax + 1
-    );
-    if (expectedBehavior.length > FEEDBACK_LIMITS.expectedBehaviorMax) {
+    const hasMeaningfulWritten =
+      hasMeaningfulFeedbackText(liked) || hasMeaningfulFeedbackText(improve);
+    if (rating === undefined && !hasMeaningfulWritten) {
       throw new FeedbackValidationError(
-        `Expected behavior must be ${FEEDBACK_LIMITS.expectedBehaviorMax} characters or fewer.`
+        'Please select a star rating or enter meaningful written feedback before submitting.'
       );
     }
 
-    const actualBehavior = sanitizeMultilineText(
-      body.actualBehavior ?? '',
-      FEEDBACK_LIMITS.actualBehaviorMax + 1
-    );
-    if (actualBehavior.length > FEEDBACK_LIMITS.actualBehaviorMax) {
-      throw new FeedbackValidationError(
-        `Actual behavior must be ${FEEDBACK_LIMITS.actualBehaviorMax} characters or fewer.`
-      );
-    }
+    const appVersion = sanitizeDiagnosticField(body.appVersion, APP_VERSION);
+    const rawTs = typeof body.timestamp === 'string' ? body.timestamp.trim() : '';
+    const timestamp =
+      rawTs && !Number.isNaN(Date.parse(rawTs))
+        ? new Date(rawTs).toISOString()
+        : new Date().toISOString();
 
-    const diagnostics = sanitizeDiagnostics(body.diagnostics);
-    combinedBodyText += `\n${stepsToReproduce}\n${expectedBehavior}\n${actualBehavior}`;
-
+    combinedBodyText = `${liked}\n${improve}`;
     sanitizedPayload = {
-      kind: 'bug',
-      title: rawTitle,
-      description: rawDesc,
-      stepsToReproduce,
-      expectedBehavior,
-      actualBehavior,
+      kind: 'general',
+      mode: body.mode,
+      ...(rating !== undefined ? { rating } : {}),
+      ...(liked ? { liked } : {}),
+      ...(improve ? { improve } : {}),
       ...(replyEmail ? { replyEmail } : {}),
-      diagnostics,
+      appVersion,
+      timestamp,
     };
+    fingerprintSource = `general|${body.mode.toLowerCase()}|${rating ?? ''}|${liked.toLowerCase()}|${improve.toLowerCase()}`;
   } else {
-    if (typeof body.usefulness !== 'string') {
-      throw new FeedbackValidationError('Please explain why this feature would be useful.');
+    if (typeof body.title !== 'string') {
+      throw new FeedbackValidationError('Title is required.');
     }
-    const usefulness = sanitizeMultilineText(
-      body.usefulness,
-      FEEDBACK_LIMITS.usefulnessMax + 1
-    );
-    if (usefulness.length < FEEDBACK_LIMITS.usefulnessMin) {
+    const rawTitle = stripSingleLineControls(body.title);
+    if (rawTitle.length < FEEDBACK_LIMITS.titleMin) {
       throw new FeedbackValidationError(
-        `Usefulness explanation must be at least ${FEEDBACK_LIMITS.usefulnessMin} characters.`
+        `Title must be at least ${FEEDBACK_LIMITS.titleMin} characters.`
       );
     }
-    if (usefulness.length > FEEDBACK_LIMITS.usefulnessMax) {
+    if (rawTitle.length > FEEDBACK_LIMITS.titleMax) {
       throw new FeedbackValidationError(
-        `Usefulness explanation must be ${FEEDBACK_LIMITS.usefulnessMax} characters or fewer.`
+        `Title must be ${FEEDBACK_LIMITS.titleMax} characters or fewer.`
       );
     }
 
-    combinedBodyText += `\n${usefulness}`;
+    if (typeof body.description !== 'string') {
+      throw new FeedbackValidationError('Description is required.');
+    }
+    const rawDesc = sanitizeMultilineText(body.description, FEEDBACK_LIMITS.descriptionMax + 1);
+    if (rawDesc.length < FEEDBACK_LIMITS.descriptionMin) {
+      throw new FeedbackValidationError(
+        `Description must be at least ${FEEDBACK_LIMITS.descriptionMin} characters.`
+      );
+    }
+    if (rawDesc.length > FEEDBACK_LIMITS.descriptionMax) {
+      throw new FeedbackValidationError(
+        `Description must be ${FEEDBACK_LIMITS.descriptionMax} characters or fewer.`
+      );
+    }
 
-    sanitizedPayload = {
-      kind: 'feature',
-      title: rawTitle,
-      description: rawDesc,
-      usefulness,
-      ...(replyEmail ? { replyEmail } : {}),
-    };
+    combinedBodyText = `${rawTitle}\n${rawDesc}`;
+    fingerprintSource = `${kind}|${rawTitle.toLowerCase()}|${rawDesc.toLowerCase()}`;
+
+    if (kind === 'bug') {
+      if (typeof body.stepsToReproduce !== 'string') {
+        throw new FeedbackValidationError('Steps to reproduce are required.');
+      }
+      const stepsToReproduce = sanitizeMultilineText(
+        body.stepsToReproduce,
+        FEEDBACK_LIMITS.stepsToReproduceMax + 1
+      );
+      if (stepsToReproduce.length < FEEDBACK_LIMITS.stepsToReproduceMin) {
+        throw new FeedbackValidationError(
+          `Steps to reproduce must be at least ${FEEDBACK_LIMITS.stepsToReproduceMin} characters.`
+        );
+      }
+      if (stepsToReproduce.length > FEEDBACK_LIMITS.stepsToReproduceMax) {
+        throw new FeedbackValidationError(
+          `Steps to reproduce must be ${FEEDBACK_LIMITS.stepsToReproduceMax} characters or fewer.`
+        );
+      }
+
+      const expectedBehavior = sanitizeMultilineText(
+        body.expectedBehavior ?? '',
+        FEEDBACK_LIMITS.expectedBehaviorMax + 1
+      );
+      if (expectedBehavior.length > FEEDBACK_LIMITS.expectedBehaviorMax) {
+        throw new FeedbackValidationError(
+          `Expected behavior must be ${FEEDBACK_LIMITS.expectedBehaviorMax} characters or fewer.`
+        );
+      }
+
+      const actualBehavior = sanitizeMultilineText(
+        body.actualBehavior ?? '',
+        FEEDBACK_LIMITS.actualBehaviorMax + 1
+      );
+      if (actualBehavior.length > FEEDBACK_LIMITS.actualBehaviorMax) {
+        throw new FeedbackValidationError(
+          `Actual behavior must be ${FEEDBACK_LIMITS.actualBehaviorMax} characters or fewer.`
+        );
+      }
+
+      const diagnostics = sanitizeDiagnostics(body.diagnostics);
+      combinedBodyText += `\n${stepsToReproduce}\n${expectedBehavior}\n${actualBehavior}`;
+
+      sanitizedPayload = {
+        kind: 'bug',
+        title: rawTitle,
+        description: rawDesc,
+        stepsToReproduce,
+        expectedBehavior,
+        actualBehavior,
+        ...(replyEmail ? { replyEmail } : {}),
+        diagnostics,
+      };
+    } else {
+      if (typeof body.usefulness !== 'string') {
+        throw new FeedbackValidationError('Please explain why this feature would be useful.');
+      }
+      const usefulness = sanitizeMultilineText(
+        body.usefulness,
+        FEEDBACK_LIMITS.usefulnessMax + 1
+      );
+      if (usefulness.length < FEEDBACK_LIMITS.usefulnessMin) {
+        throw new FeedbackValidationError(
+          `Usefulness explanation must be at least ${FEEDBACK_LIMITS.usefulnessMin} characters.`
+        );
+      }
+      if (usefulness.length > FEEDBACK_LIMITS.usefulnessMax) {
+        throw new FeedbackValidationError(
+          `Usefulness explanation must be ${FEEDBACK_LIMITS.usefulnessMax} characters or fewer.`
+        );
+      }
+
+      combinedBodyText += `\n${usefulness}`;
+
+      sanitizedPayload = {
+        kind: 'feature',
+        title: rawTitle,
+        description: rawDesc,
+        usefulness,
+        ...(replyEmail ? { replyEmail } : {}),
+      };
+    }
   }
 
   if (countUrls(combinedBodyText) > FEEDBACK_LIMITS.maxUrlsInBody) {
@@ -375,11 +454,11 @@ export function validateAndSanitizeFeedbackPayload(
     );
   }
 
-  const subject = buildFeedbackSubject(sanitizedPayload.kind, sanitizedPayload.title);
+  const subject = getFeedbackSubmissionSubject(sanitizedPayload);
   const text = formatFeedbackPlainText(sanitizedPayload);
   const fingerprint = crypto
     .createHash('sha256')
-    .update(`${sanitizedPayload.kind}|${rawTitle.toLowerCase()}|${rawDesc.toLowerCase()}`)
+    .update(fingerprintSource)
     .digest('hex')
     .slice(0, 32);
 

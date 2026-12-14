@@ -35,13 +35,13 @@ export class ErrorBoundary extends Component<Props, State> {
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#0B1120] text-slate-100 flex items-center justify-center p-6">
-          <div className="max-w-md w-full bg-slate-900 border border-rose-800/70 rounded-xl p-6 space-y-4">
+        <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white dark:bg-slate-900 border border-rose-300 dark:border-rose-800/70 rounded-xl p-6 space-y-4 shadow-lg dark:shadow-none">
             <div className="flex items-center gap-3">
-              <AlertTriangle className="w-6 h-6 text-rose-400 shrink-0" />
-              <h1 className="text-lg font-semibold text-slate-100">Session Recovery Required</h1>
+              <AlertTriangle className="w-6 h-6 text-rose-600 dark:text-rose-400 shrink-0" />
+              <h1 className="text-lg font-semibold text-slate-900 dark:text-slate-100">Session Recovery Required</h1>
             </div>
-            <p className="text-sm text-slate-300 leading-relaxed">{this.state.message}</p>
+            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">{this.state.message}</p>
             <button
               type="button"
               onClick={() => window.location.reload()}

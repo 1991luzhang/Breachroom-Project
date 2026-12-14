@@ -14,6 +14,7 @@ import { getAllAcademyChallenges } from '../../server/academy';
 import { gradeAcademySubmission } from '../../server/academy/grader';
 import { validateAcademyChallenges } from '../../server/academy/validator';
 import { SEED_FALLBACK_POOL_SCENARIOS } from '../../server/fallbackPool';
+import { ALL_DYNAMIC_DOMAINS } from '../../shared/dynamicDomains';
 import {
   EVIDENCE_LABEL_SPOILER_PATTERN,
   validateScenarioQuality,
@@ -299,9 +300,23 @@ describe('Comprehensive Cybersecurity Content Accuracy & Legitimacy Audit', () =
     });
   });
 
-  describe('3. Prevalidated Dynamic Fallback Pool (All 9 Scenarios)', () => {
-    it('contains 9 scenarios that all pass deterministic validation and score 100/100', () => {
-      expect(SEED_FALLBACK_POOL_SCENARIOS).toHaveLength(9);
+  describe('3. Prevalidated Dynamic Fallback Pool (All 92 Scenarios Across 23 Domains × 4 Difficulties)', () => {
+    it('contains 92 scenarios covering every (difficulty, domain) pair that all pass deterministic validation and score >= 95/100', () => {
+      expect(SEED_FALLBACK_POOL_SCENARIOS).toHaveLength(92);
+
+      const coveredPairs = new Set(
+        SEED_FALLBACK_POOL_SCENARIOS.map(
+          (s) => `${s.difficulty}::${s.domain.trim()}`
+        )
+      );
+      for (const diff of ['Easy', 'Medium', 'Hard', 'Expert'] as const) {
+        for (const domain of ALL_DYNAMIC_DOMAINS) {
+          expect(
+            coveredPairs.has(`${diff}::${domain}`),
+            `Missing prevalidated seed fallback scenario for (${diff}, ${domain})`
+          ).toBe(true);
+        }
+      }
 
       for (const scenario of SEED_FALLBACK_POOL_SCENARIOS) {
         const quality = validateScenarioQuality(scenario, {

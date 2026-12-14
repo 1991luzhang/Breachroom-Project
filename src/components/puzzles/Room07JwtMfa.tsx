@@ -227,12 +227,12 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
   return (
     <div className="space-y-6">
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-800 flex items-center justify-between">
-            <span className="text-sm font-semibold text-slate-200">Active Identity Sessions</span>
-            <span className="text-xs font-mono text-slate-400 tabular-nums">{revokedIds.length} revoked</span>
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Active Identity Sessions</span>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{revokedIds.length} revoked</span>
           </div>
-          <div className="divide-y divide-slate-800">
+          <div className="divide-y divide-slate-200 dark:divide-slate-800">
             {SESSIONS.map((sess) => {
               const isSelected = sess.id === activeId;
               const isRevoked = revokedIds.includes(sess.id);
@@ -240,7 +240,7 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
                 <div
                   key={sess.id}
                   className={`p-4 transition-colors flex items-start justify-between gap-3 ${
-                    isSelected ? 'bg-sky-950/35' : 'hover:bg-slate-800/40'
+                    isSelected ? 'bg-sky-50 dark:bg-sky-950/35' : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                   }`}
                 >
                   <button
@@ -250,19 +250,19 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
                       setActiveId(sess.id);
                     }}
                     aria-pressed={isSelected}
-                    className="flex-1 min-w-0 text-left space-y-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
+                    className="flex-1 min-w-0 text-left space-y-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded"
                   >
-                    <span className="block text-sm font-semibold text-slate-100 truncate">{sess.user}</span>
-                    <p className="text-xs font-mono text-slate-400">{sess.sourceIp}</p>
-                    <p className="text-xs text-slate-300">{sess.mfaEvents}</p>
+                    <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">{sess.user}</span>
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">{sess.sourceIp}</p>
+                    <p className="text-xs text-slate-700 dark:text-slate-300">{sess.mfaEvents}</p>
                   </button>
                   <button
                     type="button"
                     onClick={() => toggleRevoke(sess.id)}
                     className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
                       isRevoked
-                        ? 'bg-rose-500/20 border-rose-500/60 text-rose-300'
-                        : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                        ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300'
+                        : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                     }`}
                   >
                     {isRevoked ? 'Revoked' : 'Revoke'}
@@ -273,63 +273,63 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
           </div>
         </div>
 
-        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-800">
+        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+          <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
-              <KeyRound className="w-4 h-4 text-sky-400" />
-              <h3 className="text-sm font-semibold text-slate-100">JWT Token Inspector ({activeSession.user})</h3>
+              <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">JWT Token Inspector ({activeSession.user})</h3>
             </div>
             <button
               type="button"
               onClick={() => handleDecode(activeSession.id)}
-              className="px-3.5 py-1.5 text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-3.5 py-1.5 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-sky-700 dark:text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {isDecoded ? 'Decoded' : 'Decode Base64URL'}
             </button>
           </div>
 
-          <div className="bg-slate-950 border border-slate-800 rounded-lg p-3 font-mono text-xs break-all leading-relaxed">
-            <span className="text-rose-400">{rawHeader}</span>
-            <span className="text-slate-600">.</span>
-            <span className="text-sky-400">{rawPayload}</span>
-            <span className="text-slate-600">.</span>
-            <span className="text-emerald-400">{rawSig || '(empty signature!)'}</span>
+          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 font-mono text-xs break-all leading-relaxed">
+            <span className="text-rose-700 dark:text-rose-400">{rawHeader}</span>
+            <span className="text-slate-400 dark:text-slate-600">.</span>
+            <span className="text-sky-700 dark:text-sky-400">{rawPayload}</span>
+            <span className="text-slate-400 dark:text-slate-600">.</span>
+            <span className="text-emerald-700 dark:text-emerald-400">{rawSig || '(empty signature!)'}</span>
           </div>
 
           {isDecoded ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3">
-                <p className="text-xs font-semibold text-rose-300 mb-1.5">Decoded Header</p>
-                <pre className="text-xs font-mono text-slate-200 whitespace-pre-wrap">
+              <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
+                <p className="text-xs font-semibold text-rose-700 dark:text-rose-300 mb-1.5">Decoded Header</p>
+                <pre className="text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
                   {decodeBase64Url(rawHeader)}
                 </pre>
               </div>
-              <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3">
-                <p className="text-xs font-semibold text-sky-300 mb-1.5">Decoded Claims (iss / aud / exp / jti)</p>
-                <pre className="text-xs font-mono text-slate-200 whitespace-pre-wrap">
+              <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3">
+                <p className="text-xs font-semibold text-sky-700 dark:text-sky-300 mb-1.5">Decoded Claims (iss / aud / exp / jti)</p>
+                <pre className="text-xs font-mono text-slate-800 dark:text-slate-200 whitespace-pre-wrap">
                   {decodeBase64Url(rawPayload)}
                 </pre>
               </div>
             </div>
           ) : (
-            <p className="text-xs text-slate-400">
-              Click &quot;Decode Base64URL&quot; to inspect the JWT header algorithm, key ID, and claims (<code className="text-slate-300">iss</code>, <code className="text-slate-300">aud</code>, <code className="text-slate-300">exp</code>, <code className="text-slate-300">jti</code>).
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              Click &quot;Decode Base64URL&quot; to inspect the JWT header algorithm, key ID, and claims (<code className="text-slate-800 dark:text-slate-300">iss</code>, <code className="text-slate-800 dark:text-slate-300">aud</code>, <code className="text-slate-800 dark:text-slate-300">exp</code>, <code className="text-slate-800 dark:text-slate-300">jti</code>).
             </p>
           )}
         </div>
       </div>
 
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-5">
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-5 shadow-sm dark:shadow-none">
         <div>
-          <h3 className="text-sm font-semibold text-slate-100">Identity Plane Hardening &amp; Containment</h3>
-          <p className="text-xs text-slate-400 mt-0.5">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Identity Plane Hardening &amp; Containment</h3>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
             Architecture context: Distributed microservices verify IdP tokens via JWKS (asymmetric RS256/ES256 preferred; strict HS256 is also valid when confined to a single symmetric trust boundary).
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="space-y-2">
-            <p className="text-xs font-medium text-slate-300">JWT Signature Verification Policy</p>
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">JWT Signature Verification Policy</p>
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
@@ -339,8 +339,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   jwtPolicy === 'honor_header'
-                    ? 'bg-slate-800 border-slate-600 text-slate-100'
-                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                    ? 'bg-slate-200 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-slate-100'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
                 Trust Header &quot;alg&quot; (Vulnerable)
@@ -353,8 +353,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   jwtPolicy === 'strict_rs256_es256'
-                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
                 Strict RS256 / ES256 JWKS Allowlist (Recommended for distributed services)
@@ -367,8 +367,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   jwtPolicy === 'strict_hs256'
-                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
                 Strict HS256 Allowlist (Valid for single-service symmetric secret)
@@ -377,7 +377,7 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs font-medium text-slate-300">Enterprise MFA Enforcement</p>
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">Enterprise MFA Enforcement</p>
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
@@ -387,8 +387,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   mfaPolicy === 'push_approve'
-                    ? 'bg-slate-800 border-slate-600 text-slate-100'
-                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                    ? 'bg-slate-200 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-slate-100'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
                 Simple Push Approve (Vulnerable to MFA fatigue bombing)
@@ -401,8 +401,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   mfaPolicy === 'number_match'
-                    ? 'bg-amber-500/20 border-amber-500/60 text-amber-200'
-                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                    ? 'bg-amber-50 dark:bg-amber-500/20 border-amber-400 dark:border-amber-500/60 text-amber-800 dark:text-amber-200'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
                 Push with Number Matching (Stops fatigue, still phishable via AiTM)
@@ -415,8 +415,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   mfaPolicy === 'fido2_webauthn'
-                    ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
                 FIDO2 / WebAuthn Hardware Keys (Phishing-resistant, origin-bound)
@@ -426,10 +426,10 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
-          <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+          <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg">
             <div>
-              <p className="text-xs font-semibold text-slate-200">Enforce Claim Validation (iss, aud, exp, jti)</p>
-              <p className="text-xs text-slate-400">Reject expired, wrong-audience, or replayed tokens</p>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Enforce Claim Validation (iss, aud, exp, jti)</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400">Reject expired, wrong-audience, or replayed tokens</p>
             </div>
             <button
               type="button"
@@ -439,18 +439,18 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
               }}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
                 validateClaims
-                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
               }`}
             >
               {validateClaims ? 'Enforced' : 'Disabled'}
             </button>
           </div>
 
-          <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/60 border border-slate-800 rounded-lg">
+          <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg">
             <div>
-              <p className="text-xs font-semibold text-slate-200">Invalidate Refresh Tokens &amp; Rotate Credentials</p>
-              <p className="text-xs text-slate-400">Contain compromised accounts beyond JWT expiry</p>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Invalidate Refresh Tokens &amp; Rotate Credentials</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400">Contain compromised accounts beyond JWT expiry</p>
             </div>
             <button
               type="button"
@@ -460,8 +460,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
               }}
               className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
                 rotateCredentials
-                  ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
+                  ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
               }`}
             >
               {rotateCredentials ? 'Enabled' : 'Disabled'}
@@ -483,13 +483,13 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
       </div>
 
       {errorMsg ? (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
+          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       ) : (
         revokedIds.length === 2 && (
-          <div className="flex items-center gap-2 text-xs text-sky-300">
+          <div className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
             <ShieldAlert className="w-4 h-4" />
             <span>2 suspicious sessions marked for revocation. Verify your JWT, MFA, and rotation controls, then apply lockdown.</span>
           </div>

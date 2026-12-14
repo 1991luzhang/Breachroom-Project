@@ -172,7 +172,7 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
     })
   );
 
-  // Voluntary solution reveal (no score/quota penalty; marks solution-assisted completion on client)
+  // Voluntary solution reveal (no score/quota penalty; marks challenge completed on client)
   router.post(
     '/challenges/:challengeId/reveal-solution',
     asyncHandler(async (req, res) => {

@@ -257,8 +257,10 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
           return (
             <div
               key={node.id}
-              className={`p-4 rounded-xl border transition-colors space-y-2 ${
-                isSelected ? 'bg-sky-950/35 border-sky-500/70' : 'bg-slate-900/90 border-slate-800 hover:border-slate-700'
+              className={`p-4 rounded-xl border transition-colors space-y-2 shadow-sm dark:shadow-none ${
+                isSelected
+                  ? 'bg-sky-50 dark:bg-sky-950/35 border-sky-400 dark:border-sky-500/70'
+                  : 'bg-white dark:bg-slate-900/90 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
               }`}
             >
               <div className="flex items-start justify-between gap-2">
@@ -269,24 +271,24 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
                     setSelectedNodeId(node.id);
                   }}
                   aria-pressed={isSelected}
-                  className="flex-1 min-w-0 text-left space-y-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 rounded"
+                  className="flex-1 min-w-0 text-left space-y-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded"
                 >
                   <div className="flex items-center gap-2 min-w-0">
-                    <Cpu className="w-4 h-4 text-sky-400 shrink-0" />
-                    <span className="text-sm font-semibold text-slate-100 truncate">{node.hostname}</span>
+                    <Cpu className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                    <span className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">{node.hostname}</span>
                   </div>
-                  <p className="text-xs font-mono text-slate-400">
+                  <p className="text-xs font-mono text-slate-600 dark:text-slate-400">
                     {node.ip} · {node.role}
                   </p>
-                  <p className="text-xs text-slate-400">{node.telemetrySummary}</p>
+                  <p className="text-xs text-slate-600 dark:text-slate-400">{node.telemetrySummary}</p>
                 </button>
                 <button
                   type="button"
                   onClick={() => toggleIsolate(node.id)}
                   className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
                     isIsolated
-                      ? 'bg-amber-500/20 border-amber-500/70 text-amber-200'
-                      : 'bg-slate-800 border-slate-700 text-slate-300 hover:text-white'
+                      ? 'bg-amber-50 dark:bg-amber-500/20 border-amber-400 dark:border-amber-500/70 text-amber-800 dark:text-amber-200'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
                   }`}
                 >
                   {isIsolated ? 'Isolated' : 'Isolate Host'}
@@ -298,39 +300,39 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800">
-            <h3 className="text-sm font-semibold text-slate-100">
+        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+          <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               EDR Process &amp; Network Telemetry — {selectedNode.hostname}
             </h3>
-            <span className="text-xs font-mono text-slate-400">{selectedNode.ip}</span>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">{selectedNode.ip}</span>
           </div>
           <div className="space-y-2">
-            <p className="text-xs font-medium text-slate-400">Observed Processes</p>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Observed Processes</p>
             {selectedNode.processes.map((proc) => (
-              <div key={proc} className="p-2.5 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-slate-200 break-all">
+              <div key={proc} className="p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg font-mono text-xs text-slate-800 dark:text-slate-200 break-all">
                 {proc}
               </div>
             ))}
           </div>
           <div className="space-y-2">
-            <p className="text-xs font-medium text-slate-400">Observed Network Flows</p>
+            <p className="text-xs font-medium text-slate-600 dark:text-slate-400">Observed Network Flows</p>
             {selectedNode.networkConnections.map((conn) => (
-              <div key={conn} className="p-2.5 bg-slate-950/70 border border-slate-800 rounded-lg font-mono text-xs text-sky-300 break-all">
+              <div key={conn} className="p-2.5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg font-mono text-xs text-sky-700 dark:text-sky-300 break-all">
                 {conn}
               </div>
             ))}
           </div>
-          <p className="text-xs text-slate-400 leading-relaxed">
-            <strong className="text-slate-300">Operational Impact Note:</strong> {selectedNode.impactNote}
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            <strong className="text-slate-800 dark:text-slate-300">Operational Impact Note:</strong> {selectedNode.impactNote}
           </p>
         </div>
 
-        <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
           <div className="space-y-4">
-            <h3 className="text-sm font-semibold text-slate-100">Incident Containment &amp; Recovery Controls</h3>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Incident Containment &amp; Recovery Controls</h3>
             <div className="space-y-2">
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 1. Identify the Windows utility executing shadow-copy deletion on FileShare-01:
               </p>
               <div className="grid grid-cols-2 gap-2">
@@ -344,8 +346,8 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
                     }}
                     className={`px-3 py-2 text-xs font-mono rounded-lg border ${
                       shadowCmd === tool
-                        ? 'bg-sky-500/20 border-sky-400 text-sky-200'
-                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                        ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-500 dark:border-sky-400 text-sky-800 dark:text-sky-200 font-semibold'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
                     {tool}.exe
@@ -355,7 +357,7 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
             </div>
 
             <div className="space-y-2">
-              <p className="text-xs text-slate-400">2. Operational Response Safeguards:</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400">2. Operational Response Safeguards:</p>
               <button
                 type="button"
                 onClick={() => {
@@ -364,8 +366,8 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
                 }}
                 className={`w-full text-left px-3 py-2.5 text-xs rounded-lg border transition-colors ${
                   preserveEvidence
-                    ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-200'
-                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/60 text-emerald-800 dark:text-emerald-200'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
                 {preserveEvidence ? '✓ ' : ''}Preserve volatile memory, EDR logs &amp; coordinate DC-Secondary failover before rebuild
@@ -378,8 +380,8 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
                 }}
                 className={`w-full text-left px-3 py-2.5 text-xs rounded-lg border transition-colors ${
                   validateBackups
-                    ? 'bg-emerald-500/15 border-emerald-500/60 text-emerald-200'
-                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:border-slate-700'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/60 text-emerald-800 dark:text-emerald-200'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
                 {validateBackups ? '✓ ' : ''}Verify clean immutable Backup-NAS snapshots &amp; scan before restoration
@@ -400,13 +402,13 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
       </div>
 
       {errorMsg ? (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
+          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       ) : (
         isolatedIds.length === 4 && (
-          <div className="flex items-center gap-2 text-xs text-sky-300">
+          <div className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
             <ShieldAlert className="w-4 h-4" />
             <span>4 hosts selected for containment. Confirm the shadow-deletion binary and response safeguards, then execute.</span>
           </div>

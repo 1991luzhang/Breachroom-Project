@@ -533,6 +533,7 @@ export interface GenerateDynamicChallengeRequest {
   useFallbackPool?: boolean;
   preferValidatedPool?: boolean;
   forceFresh?: boolean;
+  encounteredSignatures?: import('../../shared/scenarioFingerprint').EncounterScenarioSignature[];
 }
 
 export interface SubmitDynamicChallengeRequest {

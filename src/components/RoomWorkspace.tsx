@@ -12,8 +12,6 @@ import {
   LogIn,
   MoreHorizontal,
   RotateCcw,
-  Volume2,
-  VolumeX,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -93,8 +91,8 @@ interface FinalizedRoomSummary {
 interface Props {
   room: RoomDefinition;
   callsign?: string;
-  muted: boolean;
-  onToggleMute: () => void;
+  muted?: boolean;
+  onToggleMute?: () => void;
   onBack: () => void;
   onReadIntel: (intelId: string) => void;
   onCompleteRoom: (result: RoomCompletionCallbackPayload) => string[];
@@ -108,8 +106,6 @@ interface Props {
 export function RoomWorkspace({
   room,
   callsign,
-  muted,
-  onToggleMute,
   onBack,
   onReadIntel,
   onCompleteRoom,
@@ -1060,13 +1056,15 @@ export function RoomWorkspace({
 
   if (roomLockedOnServer) {
     return (
-      <div className="bg-slate-900 border border-slate-800 rounded-xl p-6 space-y-4">
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-xs dark:shadow-none">
         <div className="space-y-1">
-          <p className="text-xs font-medium text-amber-300">Sequential Progression Enforced</p>
-          <h1 className="text-xl font-bold text-slate-100">
+          <p className="text-xs font-medium text-amber-700 dark:text-amber-300">
+            Sequential Progression Enforced
+          </p>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
             Room {String(room.id).padStart(2, '0')} is Locked
           </h1>
-          <p className="text-sm text-slate-300">
+          <p className="text-sm text-slate-700 dark:text-slate-300">
             Campaign rooms must be completed in sequential order without skipping. Finish the preceding room first to unlock this room.
           </p>
         </div>
@@ -1087,22 +1085,22 @@ export function RoomWorkspace({
 
   return (
     <div className={`space-y-4 ${isMobileViewport ? 'pb-20' : ''}`}>
-      <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-800/80">
+      <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800/80">
         <div className="space-y-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400">
             <button
               type="button"
               onClick={() => {
                 soundFX.click();
                 onBack();
               }}
-              className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Campaign
             </button>
             <span aria-hidden="true">·</span>
-            <span className="text-sky-400 font-semibold font-mono tabular-nums">
+            <span className="text-sky-700 dark:text-sky-400 font-semibold font-mono tabular-nums">
               Room {String(room.id).padStart(2, '0')}
             </span>
             <span aria-hidden="true">·</span>
@@ -1113,13 +1111,15 @@ export function RoomWorkspace({
               <>
                 <span aria-hidden="true">·</span>
                 {isReplaySession || hasPriorCompletion ? (
-                  <span className="text-emerald-300 font-medium">
+                  <span className="text-emerald-700 dark:text-emerald-300 font-medium">
                     Educational Replay · Official Result Locked
                   </span>
                 ) : (
                   <span
                     className={`font-mono tabular-nums font-medium ${
-                      attemptsRemaining === 1 ? 'text-amber-300' : 'text-slate-200'
+                      attemptsRemaining === 1
+                        ? 'text-amber-700 dark:text-amber-300'
+                        : 'text-slate-800 dark:text-slate-200'
                     }`}
                   >
                     Attempts: {attemptsRemaining} / {MAX_ROOM_ATTEMPTS} left
@@ -1128,7 +1128,7 @@ export function RoomWorkspace({
               </>
             )}
           </div>
-          <h1 className="text-lg sm:text-2xl font-bold text-slate-100 tracking-tight leading-snug">
+          <h1 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight leading-snug">
             {room.title}
           </h1>
         </div>
@@ -1140,7 +1140,7 @@ export function RoomWorkspace({
                 type="button"
                 onClick={handleRevealHint}
                 disabled={hintsRevealed >= 3 || hintCooldownActive}
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 disabled:opacity-50 border border-slate-300 dark:border-slate-800 text-amber-700 dark:text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Lightbulb className="w-3.5 h-3.5" />
                 {hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
@@ -1154,7 +1154,7 @@ export function RoomWorkspace({
                     setForfeitError(null);
                     setShowForfeitConfirm(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-rose-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   <Eye className="w-3.5 h-3.5" />
                   View Solution
@@ -1168,9 +1168,9 @@ export function RoomWorkspace({
                     soundFX.click();
                     setShowSolutionDuringReplay((v) => !v);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
-                  <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+                  <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                   {showSolutionDuringReplay ? 'Back to Replay' : 'Solution & Analysis'}
                 </button>
               )}
@@ -1190,7 +1190,7 @@ export function RoomWorkspace({
               onClick={() => setShowOverflowMenu((v) => !v)}
               aria-label="Room actions"
               aria-expanded={showOverflowMenu}
-              className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center bg-slate-900/90 hover:bg-slate-800 border border-slate-800 text-slate-300 hover:text-white rounded-lg transition-colors"
+              className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center bg-white dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white rounded-lg transition-colors"
             >
               <MoreHorizontal className="w-4 h-4" />
             </button>
@@ -1198,10 +1198,12 @@ export function RoomWorkspace({
             {showOverflowMenu && (
               <div
                 role="menu"
-                className="absolute right-0 mt-1.5 w-60 bg-slate-900 border border-slate-700/90 rounded-xl shadow-2xl py-1.5 z-40"
+                className="absolute right-0 mt-1.5 w-60 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 rounded-xl shadow-xl dark:shadow-2xl py-1.5 z-40"
               >
-                <div className="px-3 py-2 border-b border-slate-800/90 text-[11px] text-slate-400 space-y-0.5">
-                  <p className="font-mono text-slate-300">{room.threatIntel.mitreId}</p>
+                <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800/90 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                  <p className="font-mono text-slate-800 dark:text-slate-300">
+                    {room.threatIntel.mitreId}
+                  </p>
                   <p className="truncate">{room.threatIntel.actorPattern}</p>
                 </div>
 
@@ -1215,9 +1217,9 @@ export function RoomWorkspace({
                       setShowForfeitConfirm(true);
                       setShowOverflowMenu(false);
                     }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 transition-colors text-left"
+                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
                   >
-                    <Eye className="w-3.5 h-3.5 text-amber-300" />
+                    <Eye className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
                     View Solution (Forfeits Points)
                   </button>
                 )}
@@ -1232,9 +1234,9 @@ export function RoomWorkspace({
                         setShowSolutionDuringReplay((v) => !v);
                         setShowOverflowMenu(false);
                       }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 transition-colors text-left"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
                     >
-                      <BookOpen className="w-3.5 h-3.5 text-sky-400" />
+                      <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                       {showSolutionDuringReplay ? 'Back to Replay Workspace' : 'View Solution & Analysis'}
                     </button>
 
@@ -1246,30 +1248,13 @@ export function RoomWorkspace({
                         setResetSeed((s) => s + 1);
                         setShowOverflowMenu(false);
                       }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 transition-colors text-left"
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
                     >
-                      <RotateCcw className="w-3.5 h-3.5 text-slate-400" />
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                       Reset replay workspace
                     </button>
                   </>
                 )}
-
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    onToggleMute();
-                    setShowOverflowMenu(false);
-                  }}
-                  className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-200 hover:bg-slate-800/80 transition-colors text-left"
-                >
-                  {muted ? (
-                    <VolumeX className="w-3.5 h-3.5 text-slate-400" />
-                  ) : (
-                    <Volume2 className="w-3.5 h-3.5 text-sky-400" />
-                  )}
-                  {muted ? 'Unmute audio' : 'Mute audio'}
-                </button>
               </div>
             )}
           </div>
@@ -1278,7 +1263,7 @@ export function RoomWorkspace({
 
       {/* Signed-out competitive integrity notice */}
       {!user && !finalizedSummary && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-xl border border-slate-800 bg-slate-900/60 text-xs text-slate-300">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 text-xs text-slate-700 dark:text-slate-300 shadow-xs dark:shadow-none">
           <span>
             Official Campaign Leaderboard rankings require a signed-in verified account. Local runs enforce the same 3-attempt rule in this browser.
           </span>
@@ -1300,10 +1285,10 @@ export function RoomWorkspace({
 
       {/* Educational replay status bar */}
       {(isReplaySession || hasPriorCompletion) && !finalizedSummary && existingCompletion && (
-        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-xl border border-slate-800 bg-slate-900/60 text-xs text-slate-300">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 text-xs text-slate-700 dark:text-slate-300 shadow-xs dark:shadow-none">
           <span>
             Educational Replay · Official competitive result (
-            <span className="font-mono tabular-nums font-semibold text-slate-100">
+            <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
               {isSolvedRoomCompletion(existingCompletion)
                 ? `Solved · ${existingCompletion.bestScore.toLocaleString()} pts`
                 : 'Unsuccessful · 0 pts'}
@@ -1316,7 +1301,7 @@ export function RoomWorkspace({
               soundFX.click();
               setShowSolutionDuringReplay((v) => !v);
             }}
-            className="text-sky-400 hover:text-sky-300 font-semibold whitespace-nowrap shrink-0"
+            className="text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 font-semibold whitespace-nowrap shrink-0"
           >
             {showSolutionDuringReplay ? 'Return to Puzzle Replay' : 'View Solution & Analysis'}
           </button>
@@ -1328,27 +1313,33 @@ export function RoomWorkspace({
         <div
           role="alertdialog"
           aria-labelledby={`forfeit-room-heading-${room.id}`}
-          className="rounded-xl border border-amber-700/70 bg-amber-950/25 p-4 space-y-3"
+          className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/25 p-4 space-y-3"
         >
           <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-1 min-w-0">
               <h2
                 id={`forfeit-room-heading-${room.id}`}
-                className="text-sm font-semibold text-slate-100"
+                className="text-sm font-semibold text-slate-900 dark:text-slate-100"
               >
                 Reveal Solution &amp; Forfeit Competitive Points?
               </h2>
-              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
+              <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                 Revealing the solution forfeits competitive points for Room{' '}
                 {String(room.id).padStart(2, '0')}. This room will be finalized as{' '}
-                <strong className="text-slate-100">unsuccessful with 0 points</strong>, the full{' '}
-                <strong className="text-slate-100">Solution &amp; Analysis</strong> walkthrough will
-                unlock, and the next sequential room will open. You can still replay this room
-                afterward for educational practice without altering the official result.
+                <strong className="text-slate-950 dark:text-slate-100">
+                  unsuccessful with 0 points
+                </strong>
+                , the full{' '}
+                <strong className="text-slate-950 dark:text-slate-100">
+                  Solution &amp; Analysis
+                </strong>{' '}
+                walkthrough will unlock, and the next sequential room will open. You can still
+                replay this room afterward for educational practice without altering the official
+                result.
               </p>
               {forfeitError && (
-                <p className="text-xs text-rose-300 pt-1">{forfeitError}</p>
+                <p className="text-xs text-rose-700 dark:text-rose-300 pt-1">{forfeitError}</p>
               )}
             </div>
           </div>
@@ -1362,7 +1353,7 @@ export function RoomWorkspace({
                 setShowForfeitConfirm(false);
                 setForfeitError(null);
               }}
-              className="px-3.5 py-2 min-h-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="px-3.5 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               Cancel
             </button>
@@ -1378,19 +1369,21 @@ export function RoomWorkspace({
         </div>
       )}
 
-      <div className="bg-slate-900/55 border border-slate-800/80 rounded-xl px-4 py-3.5 space-y-2.5">
+      <div className="bg-white dark:bg-slate-900/55 border border-slate-200 dark:border-slate-800/80 rounded-xl px-4 py-3.5 space-y-2.5 shadow-xs dark:shadow-none">
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1 min-w-0">
-            <h2 className="text-xs font-semibold text-sky-400">
+            <h2 className="text-xs font-semibold text-sky-700 dark:text-sky-400">
               Investigation Objective
             </h2>
-            <p className="text-sm text-slate-100 leading-relaxed">{room.objective}</p>
+            <p className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed">
+              {room.objective}
+            </p>
           </div>
           <button
             type="button"
             onClick={() => setBriefingExpanded((v) => !v)}
             aria-expanded={briefingExpanded}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-300 hover:text-white bg-slate-950/60 hover:bg-slate-800/80 border border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white bg-slate-100 dark:bg-slate-950/60 hover:bg-slate-200 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <span>Incident Briefing</span>
             {briefingExpanded ? (
@@ -1402,19 +1395,21 @@ export function RoomWorkspace({
         </div>
 
         {briefingExpanded && (
-          <div className="pt-2.5 border-t border-slate-800/70 space-y-1">
-            <p className="text-sm text-slate-300 leading-relaxed">{room.briefing}</p>
+          <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/70 space-y-1">
+            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+              {room.briefing}
+            </p>
           </div>
         )}
       </div>
 
       {hintsRevealed > 0 && !finalizedSummary && !showSolutionDuringReplay && (
-        <div className="bg-amber-950/20 border border-amber-800/60 rounded-xl p-4 space-y-2.5">
+        <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 rounded-xl p-4 space-y-2.5">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-amber-300">
+            <span className="font-semibold text-amber-800 dark:text-amber-300">
               Optional Hints ({hintsRevealed} of 3 unlocked)
             </span>
-            <span className="font-mono text-amber-400/80 tabular-nums">
+            <span className="font-mono text-amber-700 dark:text-amber-400/80 tabular-nums">
               {isReplaySession || hasPriorCompletion
                 ? 'Educational Replay (No Score Change)'
                 : `-${hintsRevealed * 75} pts deduction`}
@@ -1422,8 +1417,10 @@ export function RoomWorkspace({
           </div>
           <div className="space-y-2">
             {room.hints.slice(0, hintsRevealed).map((hint, i) => (
-              <p key={hint} className="text-sm text-slate-200 leading-relaxed">
-                <span className="font-mono text-xs text-amber-300 mr-2">Hint {i + 1}:</span>
+              <p key={hint} className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
+                <span className="font-mono text-xs text-amber-800 dark:text-amber-300 font-semibold mr-2">
+                  Hint {i + 1}:
+                </span>
                 {hint}
               </p>
             ))}
@@ -1434,30 +1431,32 @@ export function RoomWorkspace({
       <div className="min-w-0 space-y-5">
         {finalizedSummary ? (
           <div
-            className={`bg-slate-900 border rounded-xl p-5 sm:p-7 space-y-5 ${
+            className={`bg-white dark:bg-slate-900 border rounded-xl p-5 sm:p-7 space-y-5 shadow-xs dark:shadow-none ${
               finalizedSummary.outcome === 'solved'
-                ? 'border-emerald-700/60'
-                : 'border-amber-700/60'
+                ? 'border-emerald-300 dark:border-emerald-700/60'
+                : 'border-amber-300 dark:border-amber-700/60'
             }`}
           >
             <div className="flex items-start gap-3.5">
               <div
                 className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
                   finalizedSummary.outcome === 'solved'
-                    ? 'bg-emerald-500/20 border-emerald-500/40'
-                    : 'bg-amber-500/15 border-amber-500/40'
+                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-200 dark:border-emerald-500/40'
+                    : 'bg-amber-50 dark:bg-amber-500/15 border-amber-200 dark:border-amber-500/40'
                 }`}
               >
                 {finalizedSummary.outcome === 'solved' ? (
-                  <CheckCircle2 className="w-5 h-5 text-emerald-400" />
+                  <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
                 ) : (
-                  <XCircle className="w-5 h-5 text-amber-400" />
+                  <XCircle className="w-5 h-5 text-amber-600 dark:text-amber-400" />
                 )}
               </div>
               <div className="space-y-1 min-w-0">
                 <p
                   className={`text-xs font-semibold ${
-                    finalizedSummary.outcome === 'solved' ? 'text-emerald-400' : 'text-amber-300'
+                    finalizedSummary.outcome === 'solved'
+                      ? 'text-emerald-700 dark:text-emerald-400'
+                      : 'text-amber-700 dark:text-amber-300'
                   }`}
                 >
                   {finalizedSummary.isReplay
@@ -1468,12 +1467,12 @@ export function RoomWorkspace({
                     ? `Room ${String(room.id).padStart(2, '0')} Finalized · Solution Revealed`
                     : `Room ${String(room.id).padStart(2, '0')} Finalized · 3 Attempts Used`}
                 </p>
-                <h2 className="text-xl sm:text-2xl font-bold text-slate-100">
+                <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
                   {finalizedSummary.outcome === 'solved'
                     ? `${room.title} Contained`
                     : `${room.title} — Recorded as Unsuccessful (0 pts)`}
                 </h2>
-                <p className="text-sm text-slate-300 leading-relaxed">
+                <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                   {finalizedSummary.isReplay
                     ? 'Educational replay completed. Your original finalized competitive outcome remains preserved.'
                     : finalizedSummary.outcome === 'solved'
@@ -1484,29 +1483,29 @@ export function RoomWorkspace({
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg">
-                <p className="text-xs text-slate-400">
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
+                <p className="text-xs text-slate-500 dark:text-slate-400">
                   {finalizedSummary.isReplay ? 'Official Room Score' : 'Competitive Score'}
                 </p>
-                <p className="text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
+                <p className="text-xl font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                   {(finalizedSummary.officialScore ?? finalizedSummary.score).toLocaleString()}
                 </p>
               </div>
-              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg">
-                <p className="text-xs text-slate-400">Evaluated Attempts</p>
-                <p className="text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Evaluated Attempts</p>
+                <p className="text-xl font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                   {finalizedSummary.evaluatedAttempts} / {MAX_ROOM_ATTEMPTS}
                 </p>
               </div>
-              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg">
-                <p className="text-xs text-slate-400">Hints Used</p>
-                <p className="text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Hints Used</p>
+                <p className="text-xl font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
                   {finalizedSummary.hintsUsed} / 3
                 </p>
               </div>
-              <div className="p-3.5 bg-slate-950 border border-slate-800 rounded-lg">
-                <p className="text-xs text-slate-400">Record Status</p>
-                <p className="text-sm font-semibold text-slate-100 mt-1.5">
+              <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Record Status</p>
+                <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-1.5">
                   {finalizedSummary.isReplay
                     ? 'Official Result Locked'
                     : finalizedSummary.verified
@@ -1521,11 +1520,11 @@ export function RoomWorkspace({
               variant="standalone"
             />
 
-            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-800">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
               <button
                 type="button"
                 onClick={handleStartEducationalReplay}
-                className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-transparent text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Replay Room (Educational)
               </button>
@@ -1534,7 +1533,7 @@ export function RoomWorkspace({
                 <button
                   type="button"
                   onClick={onOpenLeaderboard}
-                  className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-transparent text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   Campaign Leaderboard
                 </button>
@@ -1552,13 +1551,13 @@ export function RoomWorkspace({
             </div>
           </div>
         ) : showSolutionDuringReplay && (isReplaySession || hasPriorCompletion) ? (
-          <div className="bg-slate-900 border border-slate-800 rounded-xl p-5 sm:p-7 space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-7 space-y-5 shadow-xs dark:shadow-none">
+            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
               <div className="space-y-0.5">
-                <p className="text-xs font-medium text-sky-400">
+                <p className="text-xs font-medium text-sky-700 dark:text-sky-400">
                   Room {String(room.id).padStart(2, '0')} · Finalized Reference
                 </p>
-                <h2 className="text-lg sm:text-xl font-bold text-slate-100">
+                <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
                   Solution &amp; Analysis
                 </h2>
               </div>
@@ -1608,7 +1607,7 @@ export function RoomWorkspace({
         <div
           role="region"
           aria-label="Room actions bar"
-          className="fixed bottom-0 inset-x-0 z-30 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
+          className="fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
         >
           <div className="flex items-center gap-2 max-w-lg mx-auto">
             {!finalizedSummary && (
@@ -1617,7 +1616,7 @@ export function RoomWorkspace({
                 onClick={handleRevealHint}
                 disabled={hintsRevealed >= 3 || hintCooldownActive}
                 aria-label={hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
-                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-800 text-amber-300 rounded-lg transition-colors whitespace-nowrap"
+                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 disabled:opacity-50 border border-slate-300 dark:border-slate-800 text-amber-700 dark:text-amber-300 rounded-lg transition-colors whitespace-nowrap"
               >
                 <Lightbulb className="w-4 h-4 shrink-0" />
                 <span>
@@ -1634,7 +1633,7 @@ export function RoomWorkspace({
                   setForfeitError(null);
                   setShowForfeitConfirm(true);
                 }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <Eye className="w-4 h-4 shrink-0" />
                 <span>View Solution</span>

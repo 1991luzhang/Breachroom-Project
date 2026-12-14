@@ -5,6 +5,7 @@ import {
   BUG_REPORT_SUBJECT_PREFIX,
   FEATURE_REQUEST_SUBJECT_PREFIX,
   FEEDBACK_CONTACT_EMAIL,
+  GENERAL_FEEDBACK_SUBJECT_PREFIX,
 } from '../shared/feedback';
 import { FeedbackModal } from '../src/components/FeedbackModal';
 import { GlobalFooter } from '../src/components/GlobalFooter';
@@ -27,13 +28,23 @@ afterEach(() => {
 });
 
 describe('GlobalFooter & FeedbackModal UI', () => {
-  it('renders clickable Contact Us mailto link, Report a Bug button, and Request a Feature button', () => {
+  it('renders clickable Contact Us mailto link, Share Feedback, Report a Bug, and Request a Feature buttons', () => {
+    const onShareFeedback = vi.fn();
     const onReportBug = vi.fn();
     const onRequestFeature = vi.fn();
-    render(<GlobalFooter onReportBug={onReportBug} onRequestFeature={onRequestFeature} />);
+    render(
+      <GlobalFooter
+        onShareFeedback={onShareFeedback}
+        onReportBug={onReportBug}
+        onRequestFeature={onRequestFeature}
+      />
+    );
 
     const emailLink = screen.getByRole('link', { name: FEEDBACK_CONTACT_EMAIL });
     expect(emailLink.getAttribute('href')).toBe(`mailto:${FEEDBACK_CONTACT_EMAIL}`);
+
+    fireEvent.click(screen.getByRole('button', { name: /Share Feedback/i }));
+    expect(onShareFeedback).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: /Report a Bug/i }));
     expect(onReportBug).toHaveBeenCalledTimes(1);
@@ -318,5 +329,171 @@ describe('GlobalFooter & FeedbackModal UI', () => {
     );
     expect(mailtoHref).toContain('Preserved bug title text');
     expect(mailtoHref).toContain('Completed description text that must not disappear.');
+  });
+
+  it('validates Share Feedback input, submits successfully with confirmation, and sends rating, mode, comments, and follow-up email', async () => {
+    let submittedBody: Record<string, unknown> | null = null;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/feedback/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            directDeliveryEnabled: true,
+            dailyLimitReached: false,
+            contactEmail: FEEDBACK_CONTACT_EMAIL,
+          }),
+        };
+      }
+      if (url.includes('/api/feedback') && init?.method === 'POST') {
+        submittedBody = JSON.parse(String(init.body));
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            ok: true,
+            delivered: true,
+            messageId: 'general_ui_1',
+            subject: `${GENERAL_FEEDBACK_SUBJECT_PREFIX} Training Academy (5/5)`,
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <FeedbackModal
+        open={true}
+        kind="general"
+        context={{
+          currentPage: 'Training Academy Hub',
+          mode: 'Training Academy',
+          roomOrChallengeId: 'None',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: 'Share Feedback' })).toBeTruthy();
+
+    // Mode options follow the same order as Home and primary navigation
+    const modeGroup = screen.getByRole('radiogroup', { name: /^Mode$/i });
+    const modeLabels = Array.from(modeGroup.querySelectorAll('[role="radio"]')).map((el) =>
+      el.textContent?.trim()
+    );
+    expect(modeLabels).toEqual([
+      'Training Academy',
+      'Dynamic Challenge',
+      'Campaign',
+      'Overall Experience',
+    ]);
+
+    // Training Academy mode is pre-selected based on active context
+    const academyRadio = screen.getByRole('radio', { name: 'Training Academy' });
+    expect(academyRadio.getAttribute('aria-checked')).toBe('true');
+
+    // Submitting without a rating or meaningful written feedback shows inline validation error
+    fireEvent.click(screen.getByRole('button', { name: /Send Feedback/i }));
+    expect(screen.getByRole('alert').textContent).toMatch(/star rating or enter meaningful written feedback/i);
+
+    // Select 5 stars, fill comments and optional follow-up email
+    fireEvent.click(screen.getByRole('radio', { name: '5 stars' }));
+    fireEvent.change(screen.getByLabelText(/What did you like\?/i), {
+      target: { value: 'Clear lab progressions and helpful evidence tabs.' },
+    });
+    fireEvent.change(screen.getByLabelText(/What could we improve\?/i), {
+      target: { value: 'More packet capture labs at Intermediate difficulty.' },
+    });
+    fireEvent.change(screen.getByLabelText(/Optional email address for follow-up/i), {
+      target: { value: 'learner@example.com' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /Send Feedback/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('feedback-success-panel')).toBeTruthy();
+    });
+    expect(screen.getByTestId('feedback-success-panel').textContent).toContain('Feedback delivered');
+    expect(screen.getByTestId('feedback-success-panel').textContent).toContain(
+      `${GENERAL_FEEDBACK_SUBJECT_PREFIX} Training Academy (5/5)`
+    );
+    expect(submittedBody).toMatchObject({
+      kind: 'general',
+      rating: 5,
+      mode: 'Training Academy',
+      liked: 'Clear lab progressions and helpful evidence tabs.',
+      improve: 'More packet capture labs at Intermediate difficulty.',
+      replyEmail: 'learner@example.com',
+      appVersion: '1.0.0',
+    });
+  });
+
+  it('preserves Share Feedback form content when submission fails', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes('/api/feedback/status')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            directDeliveryEnabled: true,
+            dailyLimitReached: false,
+            contactEmail: FEEDBACK_CONTACT_EMAIL,
+          }),
+        };
+      }
+      if (url.includes('/api/feedback') && init?.method === 'POST') {
+        return {
+          ok: false,
+          status: 429,
+          json: async () => ({
+            delivered: false,
+            error: 'Too many feedback submissions. Please wait a minute before trying again.',
+          }),
+        };
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <FeedbackModal
+        open={true}
+        kind="general"
+        context={{
+          currentPage: 'Home',
+          mode: 'Home',
+          roomOrChallengeId: 'None',
+        }}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('radio', { name: '4 stars' }));
+    fireEvent.click(screen.getByRole('radio', { name: 'Dynamic Challenge' }));
+    const likedInput = screen.getByLabelText(/What did you like\?/i) as HTMLTextAreaElement;
+    const improveInput = screen.getByLabelText(/What could we improve\?/i) as HTMLTextAreaElement;
+    const emailInput = screen.getByLabelText(/Optional email address for follow-up/i) as HTMLInputElement;
+
+    fireEvent.change(likedInput, { target: { value: 'Fresh generated scenarios are engaging.' } });
+    fireEvent.change(improveInput, { target: { value: 'Add an option to export notes.' } });
+    fireEvent.change(emailInput, { target: { value: 'retry@example.com' } });
+
+    fireEvent.click(screen.getByRole('button', { name: /Send Feedback/i }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('Too many feedback submissions');
+    });
+
+    // All user-entered form values remain preserved after failure
+    expect(screen.getByRole('radio', { name: '4 stars' }).getAttribute('aria-checked')).toBe('true');
+    expect(
+      screen.getByRole('radio', { name: 'Dynamic Challenge' }).getAttribute('aria-checked')
+    ).toBe('true');
+    expect(likedInput.value).toBe('Fresh generated scenarios are engaging.');
+    expect(improveInput.value).toBe('Add an option to export notes.');
+    expect(emailInput.value).toBe('retry@example.com');
   });
 });

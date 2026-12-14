@@ -166,7 +166,7 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
 
     expect(res.status).toBe(503);
     expect(res.body.error).toBe(
-      'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.'
+      'No new challenges are currently available for this selection. Please try again later or choose another topic.'
     );
     expect(res.body.errorCode).toBe('auth_error');
     expect(res.body.error).not.toContain('GEMINI_API_KEY');

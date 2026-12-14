@@ -1,28 +1,84 @@
+import { getUiSettingsSnapshot, onGlobalMutedChange } from './uiSettings';
+
 class SoundEngine {
   private ctx: AudioContext | null = null;
-  private muted = false;
+  private masterGain: GainNode | null = null;
+  private muted: boolean = getUiSettingsSnapshot().muted;
 
-  setMuted(muted: boolean): void {
-    this.muted = muted;
+  constructor() {
+    onGlobalMutedChange((muted) => {
+      this.setMuted(muted);
+    });
   }
 
-  private getContext(): AudioContext | null {
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = Boolean(muted);
+    this.applyMuteToActiveAudio();
+  }
+
+  private applyMuteToActiveAudio(): void {
+    if (this.masterGain && this.ctx) {
+      try {
+        const now = this.ctx.currentTime;
+        this.masterGain.gain.cancelScheduledValues(now);
+        this.masterGain.gain.setValueAtTime(this.muted ? 0 : 1, now);
+      } catch {
+        // Ignore Web Audio scheduling errors in restricted environments
+      }
+    }
+
+    if (this.ctx) {
+      if (this.muted && this.ctx.state === 'running') {
+        this.ctx.suspend().catch(() => {});
+      } else if (!this.muted && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    }
+
+    if (typeof document !== 'undefined') {
+      const mediaElements = document.querySelectorAll<HTMLMediaElement>('audio, video');
+      mediaElements.forEach((el) => {
+        el.muted = this.muted;
+      });
+    }
+  }
+
+  private getContext(): { ctx: AudioContext; destination: AudioNode } | null {
     if (this.muted || typeof window === 'undefined') return null;
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!AudioCtx) return null;
       this.ctx = new AudioCtx();
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.setValueAtTime(this.muted ? 0 : 1, this.ctx.currentTime);
+      this.masterGain.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
-    return this.ctx;
+    return {
+      ctx: this.ctx,
+      destination: this.masterGain ?? this.ctx.destination,
+    };
   }
 
-  private tone(freq: number, duration: number, type: OscillatorType, volume: number, delay = 0): void {
-    const ctx = this.getContext();
-    if (!ctx) return;
+  private tone(
+    freq: number,
+    duration: number,
+    type: OscillatorType,
+    volume: number,
+    delay = 0
+  ): void {
+    const audio = this.getContext();
+    if (!audio) return;
 
+    const { ctx, destination } = audio;
     const now = ctx.currentTime + delay;
     const osc = ctx.createOscillator();
     const gain = ctx.createGain();
@@ -34,7 +90,7 @@ class SoundEngine {
     gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 
     osc.connect(gain);
-    gain.connect(ctx.destination);
+    gain.connect(destination);
     osc.start(now);
     osc.stop(now + duration + 0.02);
   }

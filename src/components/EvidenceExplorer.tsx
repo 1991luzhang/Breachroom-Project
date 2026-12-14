@@ -473,7 +473,7 @@ export function EvidenceExplorer({
 
   if (evidence.length === 0) {
     return (
-      <div className="bg-slate-900/60 border border-slate-800 rounded-xl p-6 text-sm text-slate-400">
+      <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-6 text-sm text-slate-600 dark:text-slate-400 shadow-xs dark:shadow-none">
         No forensic artifacts available for this scenario.
       </div>
     );
@@ -524,8 +524,8 @@ export function EvidenceExplorer({
   const showDesktopRail = evidence.length > 1;
 
   const explorerShellClass = isFullscreen
-    ? 'fixed inset-0 z-50 bg-slate-950 flex flex-col overflow-hidden'
-    : 'bg-slate-900/70 border border-slate-800/90 rounded-xl overflow-hidden flex flex-col';
+    ? 'fixed inset-0 z-50 bg-white dark:bg-slate-950 flex flex-col overflow-hidden'
+    : 'bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden flex flex-col shadow-xs dark:shadow-none';
 
   const viewerMaxHeightClass = isFullscreen
     ? 'flex-1 min-h-0'
@@ -553,33 +553,33 @@ export function EvidenceExplorer({
         }}
         className={`w-full text-left px-3 py-2.5 min-h-[44px] rounded-lg transition-colors flex items-start justify-between gap-2 ${
           isSelected
-            ? 'bg-sky-500/15 text-slate-50 ring-1 ring-inset ring-sky-500/40'
-            : 'text-slate-300 hover:bg-slate-800/60 hover:text-slate-100'
+            ? 'bg-sky-50 dark:bg-sky-500/15 text-sky-950 dark:text-slate-50 ring-1 ring-inset ring-sky-300 dark:ring-sky-500/40'
+            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/60 hover:text-slate-950 dark:hover:text-slate-100'
         }`}
       >
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-1.5">
-            <FileText className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <FileText className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
             <span className="text-xs font-semibold truncate">{item.label}</span>
           </div>
-          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-400">
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
             <span className="truncate">{item.category}</span>
             {item.sourceDevice && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="truncate text-slate-300">{item.sourceDevice}</span>
+                <span className="truncate text-slate-700 dark:text-slate-300">{item.sourceDevice}</span>
               </>
             )}
             {flaggedCount > 0 && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="text-amber-300 tabular-nums">{flaggedCount} marked</span>
+                <span className="text-amber-700 dark:text-amber-300 tabular-nums">{flaggedCount} marked</span>
               </>
             )}
           </div>
         </div>
         {isBookmarked && (
-          <Bookmark className="w-3.5 h-3.5 text-amber-400 fill-amber-400 shrink-0 mt-0.5" />
+          <Bookmark className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 fill-amber-500 dark:fill-amber-400 shrink-0 mt-0.5" />
         )}
       </button>
     );
@@ -593,7 +593,7 @@ export function EvidenceExplorer({
       className={explorerShellClass}
     >
       {/* Essential Single-Tier Toolbar */}
-      <div className="px-3 py-2.5 border-b border-slate-800/90 bg-slate-950/80 space-y-2 shrink-0">
+      <div className="px-3 py-2.5 border-b border-slate-200 dark:border-slate-800/90 bg-slate-50 dark:bg-slate-950/80 space-y-2 shrink-0">
         <div className="flex flex-wrap items-center gap-2">
           {/* Mobile Artifact Selector Trigger */}
           {evidence.length > 1 && (
@@ -608,15 +608,15 @@ export function EvidenceExplorer({
               aria-expanded={showMobileArtifacts}
               className={`md:hidden inline-flex items-center justify-between gap-2 px-3 py-2 min-h-[44px] w-full text-xs font-semibold rounded-lg border transition-colors ${
                 showMobileArtifacts
-                  ? 'bg-sky-500/15 border-sky-500/50 text-sky-100'
-                  : 'bg-slate-900 border-slate-800 text-slate-100 hover:border-slate-700'
+                  ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-300 dark:border-sky-500/50 text-sky-900 dark:text-sky-100'
+                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-800 text-slate-900 dark:text-slate-100 hover:border-slate-400 dark:hover:border-slate-700'
               }`}
             >
               <span className="inline-flex items-center gap-2 min-w-0">
-                <FileText className="w-4 h-4 text-sky-400 shrink-0" />
+                <FileText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
                 <span className="truncate">{activeArtifact?.label ?? 'Select artifact'}</span>
               </span>
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-400 shrink-0">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
                 <span>
                   {activeArtifactIndex + 1}/{evidence.length}
                 </span>
@@ -642,14 +642,14 @@ export function EvidenceExplorer({
               }}
               placeholder="Search evidence..."
               aria-label="Search evidence lines"
-              className="w-full pl-8 pr-8 py-2 min-h-[44px] sm:min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-100 placeholder:text-slate-400 focus:border-sky-500"
+              className="w-full pl-8 pr-8 py-2 min-h-[44px] sm:min-h-[38px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-sky-500"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label="Clear search"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-100 p-1.5"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 p-1.5"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -658,8 +658,8 @@ export function EvidenceExplorer({
 
           {/* Inline Match Navigator (only shown while searching) */}
           {searchQuery.trim() && (
-            <div className="inline-flex items-center gap-0.5 bg-slate-900 border border-slate-800 rounded-lg px-1.5 min-h-[44px] sm:min-h-[38px] shrink-0">
-              <span className="text-[11px] font-mono text-slate-300 tabular-nums px-1.5">
+            <div className="inline-flex items-center gap-0.5 bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg px-1.5 min-h-[44px] sm:min-h-[38px] shrink-0">
+              <span className="text-[11px] font-mono text-slate-700 dark:text-slate-300 tabular-nums px-1.5">
                 {matchingLines.length > 0
                   ? `${clampedMatchIndex + 1} / ${matchingLines.length} matches`
                   : '0 matches'}
@@ -669,7 +669,7 @@ export function EvidenceExplorer({
                 onClick={() => navigateMatch('prev')}
                 disabled={matchingLines.length === 0}
                 aria-label="Previous search match"
-                className="p-1.5 rounded text-slate-300 hover:text-white disabled:opacity-40"
+                className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white disabled:opacity-40"
               >
                 <ArrowUp className="w-3.5 h-3.5" />
               </button>
@@ -678,7 +678,7 @@ export function EvidenceExplorer({
                 onClick={() => navigateMatch('next')}
                 disabled={matchingLines.length === 0}
                 aria-label="Next search match"
-                className="p-1.5 rounded text-slate-300 hover:text-white disabled:opacity-40"
+                className="p-1.5 rounded text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white disabled:opacity-40"
               >
                 <ArrowDown className="w-3.5 h-3.5" />
               </button>
@@ -698,14 +698,14 @@ export function EvidenceExplorer({
             title="Filters & display settings"
             className={`inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 text-xs font-medium rounded-lg border transition-colors shrink-0 ${
               showSettingsDrawer || activeDrawerFilterCount > 0
-                ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+                ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-300 dark:border-sky-500/50 text-sky-800 dark:text-sky-200'
+                : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300'
             }`}
           >
             <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">Filters</span>
             {activeDrawerFilterCount > 0 && (
-              <span className="font-mono text-[11px] tabular-nums text-sky-300">
+              <span className="font-mono text-[11px] tabular-nums text-sky-700 dark:text-sky-300">
                 ({activeDrawerFilterCount})
               </span>
             )}
@@ -726,8 +726,8 @@ export function EvidenceExplorer({
                 title="Artifact actions"
                 className={`inline-flex items-center justify-center p-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg border transition-colors ${
                   showArtifactMenu || isActiveBookmarked
-                    ? 'bg-slate-800 border-slate-700 text-slate-100'
-                    : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+                    ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100'
+                    : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300'
                 }`}
               >
                 <MoreHorizontal className="w-4 h-4" />
@@ -737,7 +737,7 @@ export function EvidenceExplorer({
                 <div
                   role="menu"
                   aria-label="Artifact actions menu"
-                  className="absolute right-0 mt-1.5 w-52 bg-slate-900 border border-slate-700 rounded-xl shadow-2xl py-1.5 z-30"
+                  className="absolute right-0 mt-1.5 w-52 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl dark:shadow-2xl py-1.5 z-30"
                 >
                   <button
                     type="button"
@@ -747,10 +747,10 @@ export function EvidenceExplorer({
                       onToggleBookmark(activeArtifact.id);
                       setShowArtifactMenu(false);
                     }}
-                    className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                    className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
                   >
                     <Bookmark
-                      className={`w-3.5 h-3.5 ${isActiveBookmarked ? 'text-amber-400 fill-amber-400' : 'text-slate-400'}`}
+                      className={`w-3.5 h-3.5 ${isActiveBookmarked ? 'text-amber-500 dark:text-amber-400 fill-amber-500 dark:fill-amber-400' : 'text-slate-500 dark:text-slate-400'}`}
                     />
                     {isActiveBookmarked ? 'Remove Bookmark' : 'Bookmark Artifact'}
                   </button>
@@ -761,16 +761,16 @@ export function EvidenceExplorer({
                       void handleCopyText(`artifact-${activeArtifact.id}`, activeArtifact.content);
                       setShowArtifactMenu(false);
                     }}
-                    className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-slate-200 hover:bg-slate-800 flex items-center gap-2.5"
+                    className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
                   >
                     {copiedKey === `artifact-${activeArtifact.id}` ? (
                       <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                         Copied Raw Content
                       </>
                     ) : (
                       <>
-                        <Copy className="w-3.5 h-3.5 text-slate-400" />
+                        <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                         Copy Artifact
                       </>
                     )}
@@ -790,9 +790,9 @@ export function EvidenceExplorer({
                           excerpt: activeArtifact.content.slice(0, 1200),
                         });
                       }}
-                      className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-sky-300 hover:bg-slate-800 flex items-center gap-2.5 border-t border-slate-800 mt-1 pt-2.5"
+                      className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 border-t border-slate-200 dark:border-slate-800 mt-1 pt-2.5"
                     >
-                      <Bot className="w-3.5 h-3.5 text-sky-400" />
+                      <Bot className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                       Ask Gemini about artifact
                     </button>
                   )}
@@ -811,7 +811,7 @@ export function EvidenceExplorer({
               }}
               aria-label={expanded ? 'Collapse evidence workspace' : 'Expand evidence workspace'}
               title={expanded ? 'Show side panel' : 'Expand evidence full width'}
-              className="hidden lg:inline-flex items-center justify-center p-2 min-h-[38px] min-w-[38px] text-xs font-medium bg-slate-900 hover:bg-slate-800 border border-slate-800 text-slate-300 rounded-lg transition-colors shrink-0"
+              className="hidden lg:inline-flex items-center justify-center p-2 min-h-[38px] min-w-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 rounded-lg transition-colors shrink-0"
             >
               {expanded ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
             </button>
@@ -828,8 +828,8 @@ export function EvidenceExplorer({
             title={isFullscreen ? 'Exit fullscreen (Esc)' : 'Open fullscreen view'}
             className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 text-xs font-medium rounded-lg border transition-colors shrink-0 ${
               isFullscreen
-                ? 'bg-sky-500/20 border-sky-500/60 text-sky-200 hover:bg-sky-500/30'
-                : 'bg-slate-900 hover:bg-slate-800 border-slate-800 text-slate-300'
+                ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-300 dark:border-sky-500/60 text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-500/30'
+                : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300'
             }`}
           >
             {isFullscreen ? (
@@ -851,10 +851,10 @@ export function EvidenceExplorer({
           <div
             role="tablist"
             aria-label="Forensic artifacts mobile selector"
-            className="md:hidden pt-2 border-t border-slate-800/80 space-y-1 max-h-[260px] overflow-y-auto"
+            className="md:hidden pt-2 border-t border-slate-200 dark:border-slate-800/80 space-y-1 max-h-[260px] overflow-y-auto"
           >
             {visibleArtifacts.length === 0 ? (
-              <div className="p-3 text-center text-xs text-slate-400">
+              <div className="p-3 text-center text-xs text-slate-500 dark:text-slate-400">
                 No bookmarked artifacts yet.
               </div>
             ) : (
@@ -867,7 +867,7 @@ export function EvidenceExplorer({
         {showSettingsDrawer && activeArtifact && parsedEvidence && (
           <div
             aria-label="Evidence display and filter settings"
-            className="pt-2.5 border-t border-slate-800/80 space-y-3"
+            className="pt-2.5 border-t border-slate-200 dark:border-slate-800/80 space-y-3"
           >
             {/* Display Controls Row */}
             <div className="flex flex-wrap items-center gap-2">
@@ -875,7 +875,7 @@ export function EvidenceExplorer({
                 <div
                   role="group"
                   aria-label="Evidence viewing mode"
-                  className="inline-flex items-center p-0.5 bg-slate-900 border border-slate-800 rounded-lg"
+                  className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg"
                 >
                   <button
                     type="button"
@@ -886,8 +886,8 @@ export function EvidenceExplorer({
                     aria-pressed={activeViewMode === 'formatted'}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                       activeViewMode === 'formatted'
-                        ? 'bg-sky-500/20 text-sky-200'
-                        : 'text-slate-400 hover:text-slate-100'
+                        ? 'bg-white dark:bg-sky-500/20 text-sky-800 dark:text-sky-200 shadow-xs dark:shadow-none'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
                     }`}
                   >
                     <TableIcon className="w-3.5 h-3.5" />
@@ -902,8 +902,8 @@ export function EvidenceExplorer({
                     aria-pressed={activeViewMode === 'raw'}
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                       activeViewMode === 'raw'
-                        ? 'bg-sky-500/20 text-sky-200'
-                        : 'text-slate-400 hover:text-slate-100'
+                        ? 'bg-white dark:bg-sky-500/20 text-sky-800 dark:text-sky-200 shadow-xs dark:shadow-none'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
                     }`}
                   >
                     <Code2 className="w-3.5 h-3.5" />
@@ -915,7 +915,7 @@ export function EvidenceExplorer({
               <div
                 role="group"
                 aria-label="Evidence font size"
-                className="inline-flex items-center bg-slate-900 border border-slate-800 rounded-lg p-0.5"
+                className="inline-flex items-center bg-slate-100 dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg p-0.5"
               >
                 {([14, 15, 16] as EvidenceFontSize[]).map((size) => (
                   <button
@@ -926,8 +926,8 @@ export function EvidenceExplorer({
                     aria-label={`Set font size to ${size}px`}
                     className={`px-2 py-1 min-h-[34px] text-[11px] font-mono rounded-md transition-colors ${
                       fontSize === size
-                        ? 'bg-slate-700 text-white'
-                        : 'text-slate-400 hover:text-slate-200'
+                        ? 'bg-white dark:bg-slate-700 text-slate-950 dark:text-white shadow-xs dark:shadow-none'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                     }`}
                   >
                     {size}px
@@ -941,8 +941,8 @@ export function EvidenceExplorer({
                 aria-pressed={wordWrap}
                 className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
                   wordWrap
-                    ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
-                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                    ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-300 dark:border-sky-500/50 text-sky-800 dark:text-sky-200'
+                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-slate-100'
                 }`}
               >
                 <WrapText className="w-3.5 h-3.5" />
@@ -956,8 +956,8 @@ export function EvidenceExplorer({
                   aria-pressed={effectiveCardMode}
                   className={`inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
                     effectiveCardMode
-                      ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
-                      : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                      ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-300 dark:border-sky-500/50 text-sky-800 dark:text-sky-200'
+                      : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-slate-100'
                   }`}
                 >
                   <LayoutList className="w-3.5 h-3.5" />
@@ -977,8 +977,8 @@ export function EvidenceExplorer({
                 aria-pressed={showMarkedOnly}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
                   showMarkedOnly
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                    ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/50 text-amber-800 dark:text-amber-300'
+                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-slate-100'
                 }`}
               >
                 <Filter className="w-3.5 h-3.5" />
@@ -994,8 +994,8 @@ export function EvidenceExplorer({
                 aria-pressed={showBookmarkedOnly}
                 className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
                   showBookmarkedOnly
-                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-300'
-                    : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                    ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/50 text-amber-800 dark:text-amber-300'
+                    : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-slate-100'
                 }`}
               >
                 <Bookmark className="w-3.5 h-3.5" />
@@ -1010,7 +1010,7 @@ export function EvidenceExplorer({
                       aria-label="Filter by hostname"
                       value={hostnameFilter}
                       onChange={(e) => setHostnameFilter(e.target.value)}
-                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      className="px-2.5 py-1.5 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200"
                     >
                       <option value="">All Hostnames</option>
                       {parsedEvidence.hostnames.map((host) => (
@@ -1028,7 +1028,7 @@ export function EvidenceExplorer({
                       onChange={(e) =>
                         setSeverityFilter(e.target.value as LogSeverityLevel | '')
                       }
-                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      className="px-2.5 py-1.5 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200"
                     >
                       <option value="">All Severities</option>
                       {parsedEvidence.severities.map((sev) => (
@@ -1044,7 +1044,7 @@ export function EvidenceExplorer({
                       aria-label="Filter by facility"
                       value={facilityFilter}
                       onChange={(e) => setFacilityFilter(e.target.value)}
-                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      className="px-2.5 py-1.5 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200"
                     >
                       <option value="">All Facilities</option>
                       {parsedEvidence.facilities.map((fac) => (
@@ -1067,8 +1067,8 @@ export function EvidenceExplorer({
                       aria-label="Sort logs chronologically"
                       className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
                         sortOrder !== 'original'
-                          ? 'bg-sky-500/15 border-sky-500/50 text-sky-200'
-                          : 'bg-slate-900 border-slate-800 text-slate-300 hover:text-slate-100'
+                          ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-300 dark:border-sky-500/50 text-sky-800 dark:text-sky-200'
+                          : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-slate-100'
                       }`}
                     >
                       <ArrowUpDown className="w-3.5 h-3.5" />
@@ -1090,7 +1090,7 @@ export function EvidenceExplorer({
                       aria-label="Filter by firewall action"
                       value={actionFilter}
                       onChange={(e) => setActionFilter(e.target.value)}
-                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      className="px-2.5 py-1.5 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200"
                     >
                       <option value="">All Actions</option>
                       {parsedEvidence.actions.map((act) => (
@@ -1105,7 +1105,7 @@ export function EvidenceExplorer({
                       aria-label="Filter by protocol"
                       value={protocolFilter}
                       onChange={(e) => setProtocolFilter(e.target.value)}
-                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      className="px-2.5 py-1.5 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200"
                     >
                       <option value="">All Protocols</option>
                       {parsedEvidence.protocols.map((proto) => (
@@ -1126,7 +1126,7 @@ export function EvidenceExplorer({
                       aria-label="Filter by protocol"
                       value={protocolFilter}
                       onChange={(e) => setProtocolFilter(e.target.value)}
-                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200"
+                      className="px-2.5 py-1.5 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200"
                     >
                       <option value="">All Protocols</option>
                       {parsedEvidence.protocols.map((proto) => (
@@ -1141,7 +1141,7 @@ export function EvidenceExplorer({
                       aria-label="Filter by endpoint host"
                       value={hostEndpointFilter}
                       onChange={(e) => setHostEndpointFilter(e.target.value)}
-                      className="px-2.5 py-1.5 min-h-[38px] bg-slate-900 border border-slate-800 rounded-lg text-xs text-slate-200 max-w-[200px]"
+                      className="px-2.5 py-1.5 min-h-[38px] bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-800 rounded-lg text-xs text-slate-800 dark:text-slate-200 max-w-[200px]"
                     >
                       <option value="">All Endpoints</option>
                       {parsedEvidence.hosts.map((host) => (
@@ -1158,7 +1158,7 @@ export function EvidenceExplorer({
                 <button
                   type="button"
                   onClick={handleResetFilters}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium text-slate-300 hover:text-white bg-slate-900 border border-slate-700 rounded-lg transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[38px] text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white bg-white dark:bg-slate-900 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
                   Reset Filters
@@ -1176,12 +1176,12 @@ export function EvidenceExplorer({
           <div
             role="tablist"
             aria-label="Forensic artifacts"
-            className={`hidden md:block md:w-56 lg:w-60 shrink-0 border-r border-slate-800/90 bg-slate-950/50 p-2 space-y-1 overflow-y-auto ${
+            className={`hidden md:block md:w-56 lg:w-60 shrink-0 border-r border-slate-200 dark:border-slate-800/90 bg-slate-50/80 dark:bg-slate-950/50 p-2 space-y-1 overflow-y-auto ${
               isFullscreen ? 'h-full' : 'max-h-[680px]'
             }`}
           >
             {visibleArtifacts.length === 0 ? (
-              <div className="p-4 text-center text-xs text-slate-400">
+              <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
                 No bookmarked artifacts yet.
               </div>
             ) : (
@@ -1194,41 +1194,41 @@ export function EvidenceExplorer({
         {activeArtifact && parsedEvidence && (
           <div className={`flex-1 flex flex-col min-w-0 ${isFullscreen ? 'min-h-0 h-full' : ''}`}>
             {/* Compact Single-Line Artifact Context Strip */}
-            <div className="px-3.5 py-2 border-b border-slate-800/80 bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <span className="font-semibold text-slate-100 truncate">{activeArtifact.label}</span>
-                <span aria-hidden="true" className="text-slate-600">·</span>
-                <span className="font-mono text-slate-400">{activeArtifact.category}</span>
+                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{activeArtifact.label}</span>
+                <span aria-hidden="true" className="text-slate-400 dark:text-slate-600">·</span>
+                <span className="font-mono text-slate-600 dark:text-slate-400">{activeArtifact.category}</span>
                 {activeArtifact.sourceDevice && (
                   <>
-                    <span aria-hidden="true" className="text-slate-600 hidden sm:inline">·</span>
-                    <span className="font-mono text-slate-300 hidden sm:inline">
+                    <span aria-hidden="true" className="text-slate-400 dark:text-slate-600 hidden sm:inline">·</span>
+                    <span className="font-mono text-slate-700 dark:text-slate-300 hidden sm:inline">
                       {activeArtifact.sourceDevice}
                     </span>
                   </>
                 )}
                 {activeArtifact.timezone && (
                   <>
-                    <span aria-hidden="true" className="text-slate-600 hidden lg:inline">·</span>
-                    <span className="font-mono text-slate-400 hidden lg:inline">
+                    <span aria-hidden="true" className="text-slate-400 dark:text-slate-600 hidden lg:inline">·</span>
+                    <span className="font-mono text-slate-600 dark:text-slate-400 hidden lg:inline">
                       {activeArtifact.timezone}
                     </span>
                   </>
                 )}
-                <span aria-hidden="true" className="text-slate-600 hidden xl:inline">·</span>
-                <span className="text-slate-400 hidden xl:inline">{formatLabel}</span>
+                <span aria-hidden="true" className="text-slate-400 dark:text-slate-600 hidden xl:inline">·</span>
+                <span className="text-slate-600 dark:text-slate-400 hidden xl:inline">{formatLabel}</span>
               </div>
 
-              <div className="flex items-center gap-2 text-[11px] font-mono text-slate-400 tabular-nums shrink-0">
+              <div className="flex items-center gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-400 tabular-nums shrink-0">
                 {totalMarkedAcrossAll > 0 && (
-                  <span className="text-amber-300">
+                  <span className="text-amber-700 dark:text-amber-300">
                     {totalMarkedAcrossAll} marked
                   </span>
                 )}
                 {isActiveBookmarked && (
                   <Bookmark
                     aria-label="Artifact bookmarked"
-                    className="w-3.5 h-3.5 text-amber-400 fill-amber-400"
+                    className="w-3.5 h-3.5 text-amber-500 dark:text-amber-400 fill-amber-500 dark:fill-amber-400"
                   />
                 )}
                 <span>{countSummary}</span>
@@ -1236,7 +1236,7 @@ export function EvidenceExplorer({
                   <button
                     type="button"
                     onClick={handleResetFilters}
-                    className="text-sky-400 hover:text-sky-300 font-sans font-medium"
+                    className="text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-sans font-medium"
                   >
                     Reset
                   </button>
@@ -1252,7 +1252,7 @@ export function EvidenceExplorer({
                   savedScrollPositions.current[activeArtifact.id] = e.currentTarget.scrollTop;
                 }
               }}
-              className={`bg-slate-950 overflow-x-auto overflow-y-auto ${viewerMaxHeightClass}`}
+              className={`bg-white dark:bg-slate-950 overflow-x-auto overflow-y-auto ${viewerMaxHeightClass}`}
             >
               {activeViewMode === 'raw' || parsedEvidence.format === 'raw' ? (
                 <RawEvidenceRenderer

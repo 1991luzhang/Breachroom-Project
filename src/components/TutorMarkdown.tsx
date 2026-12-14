@@ -181,7 +181,7 @@ function renderInlineNodes(
         nodes.push(
           <code
             key={`${keyPrefix}-code-${step}`}
-            className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono text-[12px] text-sky-200 break-words"
+            className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 font-mono text-[12px] text-sky-800 dark:text-sky-200 break-words"
           >
             {m[1]}
           </code>
@@ -202,7 +202,7 @@ function renderInlineNodes(
               href={href}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-sky-300 hover:text-sky-200 underline underline-offset-2"
+              className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 hover:text-sky-800 dark:hover:text-sky-200 underline underline-offset-2"
             >
               <span>{label}</span>
               <ExternalLink className="w-3 h-3 shrink-0" aria-hidden="true" />
@@ -220,7 +220,10 @@ function renderInlineNodes(
       const m = remaining.match(/^\*\*([^*]+)\*\*/);
       if (m) {
         nodes.push(
-          <strong key={`${keyPrefix}-b-${step}`} className="font-semibold text-slate-50">
+          <strong
+            key={`${keyPrefix}-b-${step}`}
+            className="font-semibold text-slate-950 dark:text-slate-50"
+          >
             {renderInlineNodes(m[1], knownArtifactSet, onCiteEvidence, `${keyPrefix}-b-${step}`)}
           </strong>
         );
@@ -232,7 +235,7 @@ function renderInlineNodes(
       const m = remaining.match(/^\*([^*\n]+)\*/);
       if (m) {
         nodes.push(
-          <em key={`${keyPrefix}-i-${step}`} className="italic text-slate-200">
+          <em key={`${keyPrefix}-i-${step}`} className="italic text-slate-800 dark:text-slate-200">
             {renderInlineNodes(m[1], knownArtifactSet, onCiteEvidence, `${keyPrefix}-i-${step}`)}
           </em>
         );
@@ -264,7 +267,7 @@ function renderInlineNodes(
                 })
               }
               title={`Jump to evidence ${label}`}
-              className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/40 text-sky-300 font-mono text-[12px] tabular-nums transition-colors align-baseline"
+              className="inline-flex items-center mx-0.5 px-1.5 py-0.5 rounded bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 border border-sky-300 dark:border-sky-500/40 text-sky-800 dark:text-sky-300 font-mono text-[12px] tabular-nums transition-colors align-baseline"
             >
               {label}
             </button>
@@ -301,18 +304,18 @@ function CodeBlockCard({ lang, code }: { lang: string; code: string }) {
   };
 
   return (
-    <div className="my-2.5 rounded-lg border border-slate-800 bg-slate-950 overflow-hidden">
-      <div className="px-3 py-1.5 bg-slate-900/90 border-b border-slate-800 flex items-center justify-between gap-2 text-[11px] font-mono text-slate-400">
+    <div className="my-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 overflow-hidden">
+      <div className="px-3 py-1.5 bg-slate-100 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-[11px] font-mono text-slate-600 dark:text-slate-400">
         <span>{lang || 'snippet'}</span>
         <button
           type="button"
           aria-label="Copy code block"
           onClick={() => void handleCopy()}
-          className="inline-flex items-center gap-1 px-2 py-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-1 rounded text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white hover:bg-slate-200 dark:hover:bg-slate-800 transition-colors"
         >
           {copied ? (
             <>
-              <Check className="w-3 h-3 text-emerald-400" />
+              <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />
               <span>Copied</span>
             </>
           ) : (
@@ -323,7 +326,7 @@ function CodeBlockCard({ lang, code }: { lang: string; code: string }) {
           )}
         </button>
       </div>
-      <pre className="p-3 overflow-x-auto text-[12px] leading-relaxed font-mono text-slate-100 whitespace-pre">
+      <pre className="p-3 overflow-x-auto text-[12px] leading-relaxed font-mono text-slate-900 dark:text-slate-100 whitespace-pre">
         <code>{code}</code>
       </pre>
     </div>
@@ -340,17 +343,17 @@ export function TutorMarkdown({
     knownArtifactIds && knownArtifactIds.length > 0 ? new Set(knownArtifactIds) : null;
 
   return (
-    <div className="space-y-2.5 text-sm leading-relaxed text-slate-200 break-words">
+    <div className="space-y-2.5 text-sm leading-relaxed text-slate-800 dark:text-slate-200 break-words">
       {blocks.map((block, idx) => {
         const k = `blk-${idx}`;
         switch (block.type) {
           case 'heading': {
             const cls =
               block.level === 1
-                ? 'text-base font-bold text-slate-50 pt-1'
+                ? 'text-base font-bold text-slate-950 dark:text-slate-50 pt-1'
                 : block.level === 2
-                  ? 'text-sm font-semibold text-slate-100 pt-1'
-                  : 'text-xs font-semibold text-sky-300 pt-0.5';
+                  ? 'text-sm font-semibold text-slate-900 dark:text-slate-100 pt-1'
+                  : 'text-xs font-semibold text-sky-700 dark:text-sky-300 pt-0.5';
             return (
               <p key={k} className={cls}>
                 {renderInlineNodes(block.text, knownSet, onCiteEvidence, k)}
@@ -365,7 +368,7 @@ export function TutorMarkdown({
             );
           case 'ul':
             return (
-              <ul key={k} className="space-y-1 pl-5 list-disc text-slate-200">
+              <ul key={k} className="space-y-1 pl-5 list-disc text-slate-800 dark:text-slate-200">
                 {block.items.map((item, j) => (
                   <li key={`${k}-li-${j}`}>
                     {renderInlineNodes(item, knownSet, onCiteEvidence, `${k}-li-${j}`)}
@@ -375,7 +378,7 @@ export function TutorMarkdown({
             );
           case 'ol':
             return (
-              <ol key={k} className="space-y-1 pl-5 list-decimal text-slate-200">
+              <ol key={k} className="space-y-1 pl-5 list-decimal text-slate-800 dark:text-slate-200">
                 {block.items.map((item, j) => (
                   <li key={`${k}-li-${j}`}>
                     {renderInlineNodes(item, knownSet, onCiteEvidence, `${k}-li-${j}`)}
@@ -387,7 +390,7 @@ export function TutorMarkdown({
             return (
               <blockquote
                 key={k}
-                className="rounded-lg border border-slate-800 bg-slate-900/75 px-3.5 py-2.5 text-xs text-slate-300 space-y-1"
+                className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100/80 dark:bg-slate-900/75 px-3.5 py-2.5 text-xs text-slate-700 dark:text-slate-300 space-y-1"
               >
                 {block.lines.map((qLine, j) => (
                   <p key={`${k}-q-${j}`}>

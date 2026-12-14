@@ -154,11 +154,11 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
 
   return (
     <div className="space-y-6">
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h3 className="text-sm font-semibold text-slate-100">Edge Stateful Firewall Policy (Top-Down First Match)</h3>
-            <p className="text-xs text-slate-400">
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Edge Stateful Firewall Policy (Top-Down First Match)</h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               Reorder specificity and toggle ALLOW / DENY. Any valid policy passing all legitimate &amp; unauthorized traffic checks is accepted.
             </p>
           </div>
@@ -173,16 +173,16 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
           </button>
         </div>
 
-        <div className="divide-y divide-slate-800">
+        <div className="divide-y divide-slate-200 dark:divide-slate-800">
           {rules.map((rule, idx) => (
             <div key={rule.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex items-center gap-3 min-w-0">
-                <span className="w-7 h-7 rounded-md bg-slate-950 border border-slate-800 flex items-center justify-center text-xs font-mono text-slate-400 tabular-nums shrink-0">
+                <span className="w-7 h-7 rounded-md bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums shrink-0">
                   {idx + 1}
                 </span>
                 <div className="min-w-0">
-                  <p className="text-sm font-medium text-slate-100 truncate">{rule.label}</p>
-                  <p className="text-xs font-mono text-slate-400 truncate">
+                  <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">{rule.label}</p>
+                  <p className="text-xs font-mono text-slate-600 dark:text-slate-400 truncate">
                     {rule.srcCidr} → {rule.dstCidr} ({rule.dstLabel}) · {rule.protocol}/{rule.port}
                   </p>
                 </div>
@@ -194,8 +194,8 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
                   onClick={() => toggleAction(rule.id)}
                   className={`px-3 py-1.5 text-xs font-mono font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                     rule.action === 'ALLOW'
-                      ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-300'
-                      : 'bg-rose-500/15 border-rose-500/50 text-rose-300'
+                      ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/50 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-rose-50 dark:bg-rose-500/15 border-rose-400 dark:border-rose-500/50 text-rose-700 dark:text-rose-300'
                   }`}
                 >
                   {rule.action}
@@ -205,7 +205,7 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
                   onClick={() => moveRule(idx, -1)}
                   disabled={idx === 0}
                   aria-label="Move rule up"
-                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200 border border-slate-700"
+                  className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
                 >
                   <ArrowUp className="w-3.5 h-3.5" />
                 </button>
@@ -214,7 +214,7 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
                   onClick={() => moveRule(idx, 1)}
                   disabled={idx === rules.length - 1}
                   aria-label="Move rule down"
-                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 disabled:opacity-30 text-slate-200 border border-slate-700"
+                  className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                 </button>
@@ -222,35 +222,35 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
             </div>
           ))}
 
-          <div className="p-3.5 bg-slate-950/60 flex items-center justify-between gap-3">
+          <div className="p-3.5 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
-              <span className="w-7 h-7 rounded-md bg-slate-950 border border-slate-800 flex items-center justify-center text-xs font-mono text-slate-500 shrink-0">
+              <span className="w-7 h-7 rounded-md bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-center text-xs font-mono text-slate-500 shrink-0">
                 ∞
               </span>
               <div className="min-w-0">
-                <p className="text-xs font-semibold text-slate-300">Implicit Deny (Unmatched Traffic)</p>
+                <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">Implicit Deny (Unmatched Traffic)</p>
                 <p className="text-xs font-mono text-slate-500">
                   0.0.0.0/0 → 0.0.0.0/0 · ANY/ANY · Applied automatically if no rule above matches
                 </p>
               </div>
             </div>
-            <span className="text-xs font-mono font-semibold text-rose-400 shrink-0">DENY</span>
+            <span className="text-xs font-mono font-semibold text-rose-600 dark:text-rose-400 shrink-0">DENY</span>
           </div>
         </div>
       </div>
 
-      <div className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 text-xs text-slate-400 leading-relaxed space-y-1">
-        <p className="font-semibold text-slate-200">Stateless ACL vs. Stateful Firewall Architecture</p>
+      <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1">
+        <p className="font-semibold text-slate-800 dark:text-slate-200">Stateless ACL vs. Stateful Firewall Architecture</p>
         <p>
-          This perimeter appliance is <strong className="text-slate-300">stateful</strong>: once an inbound TCP/443 or TCP/22 session is allowed, return packets to the client&apos;s ephemeral port are permitted automatically via the session state table. On a <strong className="text-slate-300">stateless router ACL</strong> (e.g., Cisco IOS extended ACL or AWS NACL), you would also need an explicit outbound/return rule matching ephemeral TCP ports (1024–65535) or the <code className="text-slate-300">established</code> flag.
+          This perimeter appliance is <strong className="text-slate-800 dark:text-slate-300">stateful</strong>: once an inbound TCP/443 or TCP/22 session is allowed, return packets to the client&apos;s ephemeral port are permitted automatically via the session state table. On a <strong className="text-slate-800 dark:text-slate-300">stateless router ACL</strong> (e.g., Cisco IOS extended ACL or AWS NACL), you would also need an explicit outbound/return rule matching ephemeral TCP ports (1024–65535) or the <code className="text-slate-800 dark:text-slate-300">established</code> flag.
         </p>
       </div>
 
       {results && (
-        <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4 space-y-3">
+        <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 shadow-sm dark:shadow-none">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold text-slate-200">Packet Simulation Trace</span>
-            <span className="text-xs font-mono text-slate-400 tabular-nums">
+            <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Packet Simulation Trace</span>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
               {results.filter((r) => r.pass).length} / {results.length} compliant
             </span>
           </div>
@@ -259,19 +259,21 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
               <div
                 key={probe.id}
                 className={`p-3 rounded-lg border flex items-start justify-between gap-3 ${
-                  pass ? 'bg-emerald-950/20 border-emerald-800/60' : 'bg-rose-950/30 border-rose-800/70'
+                  pass
+                    ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60'
+                    : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70'
                 }`}
               >
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-100">{probe.label}</p>
-                  <p className="text-xs font-mono text-slate-400 truncate">
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{probe.label}</p>
+                  <p className="text-xs font-mono text-slate-600 dark:text-slate-400 truncate">
                     {probe.srcIp} → {probe.dstIp} ({probe.dstLabel}) · {probe.protocol}/{probe.port}
                   </p>
-                  <p className="text-xs text-slate-400 mt-1">
-                    Matched: <span className="text-slate-200">{matchedRule}</span> ({actual})
+                  <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
+                    Matched: <span className="text-slate-900 dark:text-slate-200">{matchedRule}</span> ({actual})
                   </p>
                 </div>
-                <span className={`inline-flex items-center gap-1 text-xs font-medium shrink-0 ${pass ? 'text-emerald-400' : 'text-rose-400'}`}>
+                <span className={`inline-flex items-center gap-1 text-xs font-medium shrink-0 ${pass ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
                   {pass ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
                   {pass ? 'Pass' : `Need ${probe.expectedAction}`}
                 </span>
@@ -279,7 +281,7 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
             ))}
           </div>
           {results.every((r) => r.pass) && (
-            <div className="flex items-center gap-2 text-xs text-emerald-300 pt-1">
+            <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300 pt-1">
               <CheckCircle2 className="w-4 h-4" />
               <span>All {results.length} legitimate and unauthorized flows enforced accurately. Perimeter locked.</span>
             </div>
@@ -288,8 +290,8 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
       )}
 
       {serverError && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
+          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>{serverError}</span>
         </div>
       )}

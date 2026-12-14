@@ -3,7 +3,7 @@
 ## 1. Data Invariants
 1. **Default Deny**: All unspecified paths under `/databases/{database}/documents` are rejected (`allow read, write: if false`).
 2. **Identity Integrity**: Every document under `/users/{userId}` and its subcollections (`/private`, `/progress`, `/rooms`, `/tutorThreads`, `/tutorThreads/{threadId}/messages`) requires `request.auth.uid == userId`, `request.auth.token.email_verified == true`, and `incoming().uid == request.auth.uid`.
-3. **PII Isolation**: User email addresses are stored exclusively in `/users/{userId}/private/{docId}` (`docId == 'info'`) and are never readable by other signed-in users or anonymous callers.
+3. **PII & Private Ledger Isolation**: User email addresses and private ledgers (`docId in ['info', 'deletedChallenges', 'encounterHistory']`) are stored exclusively in `/users/{userId}/private/{docId}` (`allow delete: if false;`), require `isOwner(userId)` (plus `email_verified == true` for `deletedChallenges` and `encounterHistory`), and are never readable by other signed-in users or anonymous callers.
 4. **Server-Authoritative Competitive Campaign & Private Grading Data**:
    - `/leaderboard/{userId}` is publicly readable and **never** client-writable (`allow create, update, delete: if false`).
    - `/userCampaignProgress/{userId}`, `/campaignSessions/{sessionId}`, `/dynamicSessions/{sessionId}`, `/dynamicStats/{subjectId}`, `/savedScenarios/{challengeId}`, `/userSavedChallenges/{entryId}`, `/dynamicChallengeAttempts/{attemptId}`, `/privateCriteria/{sessionId}`, `/usageQuotas/{quotaId}`, `/rateLimits/{bucketId}`, and `/systemHealth/{docId}` are **never** readable or writable from client SDKs (`allow read, write: if false`).
@@ -13,7 +13,7 @@
 5. **Terminal State Locking on Finalized Room Outcomes**:
    - `/users/{userId}/rooms/{roomId}` enforces write-once immutability (`allow update: if false; allow delete: if false;`) so finalized competitive room outcomes (`solved` with `250..3500` pts or `unsuccessful` with `0` pts) cannot be overwritten or farmed after finalization.
    - Cross-field validation enforces `outcome == 'unsuccessful' => bestScore == 0 && firstAttemptSuccess != true`, and `outcome == 'solved' (or legacy omitted) => bestScore >= 250 && forfeited != true`.
-6. **Bounded Arrays & Strict Keys**: Arrays (`readIntelIds <= 10`, `unlockedAchievements <= 12`, `evidence <= 12`, `recommendedReportSections <= 10`, `revealedHints <= 3`, `attemptHistory <= 20`) and all strings (`callsign <= 24`, `uid <= 128`, `tutorMessages.text <= 12000`, `briefing <= 8000`, `objective <= 2000`, `lastSubmittedAnswer <= 12000`) are strictly size-bounded and checked with `keys().hasAll(...)` / `keys().hasOnly(...)`.
+6. **Bounded Arrays & Strict Keys**: Arrays (`readIntelIds <= 10`, `unlockedAchievements <= 12`, `evidence <= 12`, `recommendedReportSections <= 10`, `revealedHints <= 3`, `attemptHistory <= 20`, `deletedIds <= 250`, `encounterHistory.entries <= 300`) and all strings (`callsign <= 24`, `uid <= 128`, `tutorMessages.text <= 12000`, `briefing <= 8000`, `objective <= 2000`, `lastSubmittedAnswer <= 12000`) are strictly size-bounded and checked with `keys().hasAll(...)` / `keys().hasOnly(...)`.
 7. **Immutable Ownership & Server Timestamps**: `uid`, `challengeId`, and `createdAt` cannot change on update, `createdAt` / `updatedAt` / `completedAt` must equal `request.time`, and `/tutorThreads/{threadId}/messages/{messageId}` messages are immutable after creation.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
@@ -31,5 +31,7 @@
 12. **Client Timestamp Manipulation**: User A creates `/users/userA` with backdated `createdAt` not equal to `request.time` -> **PERMISSION_DENIED**.
 13. **Cross-User Saved Challenge Read/List**: User B attempts `get` or `list` on `/users/userA/savedChallenges` -> **PERMISSION_DENIED**.
 14. **Completed Saved Challenge Tampering**: User A attempts to alter `status`, `bestScore`, or `solved` on a completed `/users/userA/savedChallenges/{challengeId}` -> **PERMISSION_DENIED**.
-15. **Academy Progress Tampering & Cross-User Access**: User B reads/lists `/users/userA/academyProgress` OR User A attempts to overwrite `firstAttempt`, lower `bestScorePercent`, or downgrade `'independent'` `completionType` -> **PERMISSION_DENIED**.
+15. **Academy Progress Tampering & Cross-User Access**: User B reads/lists `/users/userA/academyProgress` OR User A attempts to overwrite `firstAttempt`, lower `bestScorePercent`, or revert a `'completed'` challenge back to `'in_progress'`/`'not_started'` -> **PERMISSION_DENIED**.
+16. **Encounter History Wiping, Deletion, or Cross-User Access**: User B reads `/users/userA/private/encounterHistory` OR User A attempts `delete` or shrinking `entries` below existing count (unless at the 300-entry sliding cap) -> **PERMISSION_DENIED**.
+
 

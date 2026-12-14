@@ -396,7 +396,7 @@ export async function fetchAccountEntitlements(
 }
 
 export const CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE =
-  'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.';
+  'No new challenges are currently available for this selection. Please try again later or choose another topic.';
 
 export class GenerateChallengeError extends Error {
   public readonly status: number;

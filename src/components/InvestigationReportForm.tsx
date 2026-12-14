@@ -137,24 +137,24 @@ export function InvestigationReportForm({
     <div className="space-y-4">
       <form
         onSubmit={onSubmit}
-        className="bg-slate-900/70 border border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-4"
+        className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-4 shadow-xs dark:shadow-none"
       >
         {/* Mode Switch & Counter */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
           <div className="space-y-1">
             <label
               htmlFor={answerFormat === 'freeform' ? 'dynamic-answer-input' : 'structured-rootCause'}
-              className="text-sm font-semibold text-slate-100 block"
+              className="text-sm font-semibold text-slate-900 dark:text-slate-100 block"
             >
               Your Investigation Answer &amp; Remediation Plan
             </label>
-            <div className="flex items-center gap-2 text-xs font-mono text-slate-400 tabular-nums">
+            <div className="flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
               <span>
                 Attempt {Math.min(maxAttempts, isCompleted ? attemptsUsed : attemptsUsed + 1)} /{' '}
                 {maxAttempts}
               </span>
               <span aria-hidden="true">·</span>
-              <span className={effectiveLength > maxChars ? 'text-rose-400' : ''}>
+              <span className={effectiveLength > maxChars ? 'text-rose-600 dark:text-rose-400' : ''}>
                 {effectiveLength.toLocaleString()} / {maxChars.toLocaleString()} chars
               </span>
             </div>
@@ -163,7 +163,7 @@ export function InvestigationReportForm({
           <div
             role="group"
             aria-label="Answer format"
-            className="inline-flex items-center p-1 bg-slate-950 border border-slate-800 rounded-lg"
+            className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
           >
             <button
               type="button"
@@ -175,7 +175,7 @@ export function InvestigationReportForm({
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 answerFormat === 'freeform'
                   ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
               }`}
             >
               <FileEdit className="w-3.5 h-3.5" />
@@ -191,7 +191,7 @@ export function InvestigationReportForm({
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
                 answerFormat === 'structured'
                   ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
               }`}
             >
               <LayoutList className="w-3.5 h-3.5" />
@@ -210,14 +210,14 @@ export function InvestigationReportForm({
             value={answer}
             onChange={(e) => onChangeAnswer(e.target.value)}
             placeholder="Explain the root cause, cite specific indicators from the evidence above, state safe containment and remediation steps, and include how you would verify the fix..."
-            className="w-full p-3.5 bg-slate-950 border border-slate-700 rounded-lg text-sm text-slate-100 placeholder:text-slate-500 focus:border-sky-500 disabled:opacity-60 leading-relaxed"
+            className="w-full p-3.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500 disabled:opacity-60 leading-relaxed"
           />
         ) : (
           <div className="space-y-3.5">
-            <p className="text-xs text-slate-400 leading-relaxed">
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               Complete the sections relevant to this incident. Sections marked{' '}
-              <span className="text-sky-400 font-medium">Recommended</span> align with the grading
-              rubric for this difficulty tier.
+              <span className="text-sky-700 dark:text-sky-400 font-medium">Recommended</span> align
+              with the grading rubric for this difficulty tier.
             </p>
             <div className="grid grid-cols-1 gap-3">
               {STRUCTURED_REPORT_FIELDS.map((field) => {
@@ -227,12 +227,14 @@ export function InvestigationReportForm({
                     <div className="flex items-center justify-between gap-2">
                       <label
                         htmlFor={`structured-${field.key}`}
-                        className="text-xs font-semibold text-slate-200"
+                        className="text-xs font-semibold text-slate-800 dark:text-slate-200"
                       >
                         {field.label}
                       </label>
                       {isRecommended && (
-                        <span className="text-[11px] font-medium text-sky-400">Recommended</span>
+                        <span className="text-[11px] font-medium text-sky-700 dark:text-sky-400">
+                          Recommended
+                        </span>
                       )}
                     </div>
                     <textarea
@@ -242,7 +244,7 @@ export function InvestigationReportForm({
                       value={structuredReport[field.key] ?? ''}
                       onChange={(e) => onChangeStructuredField(field.key, e.target.value)}
                       placeholder={field.placeholder}
-                      className="w-full p-2.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-500 disabled:opacity-60 leading-relaxed"
+                      className="w-full p-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500 disabled:opacity-60 leading-relaxed"
                     />
                   </div>
                 );
@@ -254,10 +256,10 @@ export function InvestigationReportForm({
         {submitError && (
           <div
             role="alert"
-            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-xs"
+            className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-xs"
           >
             <div className="flex items-start gap-2.5">
-              <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
               <span className="leading-relaxed">{submitError}</span>
             </div>
             {!isCompleted && composedText.trim().length > 0 && (
@@ -265,7 +267,7 @@ export function InvestigationReportForm({
                 type="button"
                 onClick={onRetrySubmit}
                 disabled={submitting || viewingSolution}
-                className="px-3 py-2 min-h-[38px] text-xs font-semibold bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/50 text-rose-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-end sm:self-center"
+                className="px-3 py-2 min-h-[38px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-500/50 text-rose-900 dark:text-rose-100 rounded-md transition-colors whitespace-nowrap shrink-0 self-end sm:self-center"
               >
                 Retry Evaluation
               </button>
@@ -277,9 +279,9 @@ export function InvestigationReportForm({
           <div
             role="dialog"
             aria-label="Confirm viewing solution"
-            className="p-4 rounded-lg border border-amber-700/70 bg-amber-950/25 space-y-3"
+            className="p-4 rounded-lg border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/25 space-y-3"
           >
-            <p className="text-xs text-amber-100 leading-relaxed">
+            <p className="text-xs text-amber-950 dark:text-amber-100 leading-relaxed">
               Viewing the solution will end this challenge. You can review the full technical
               explanation and start a new challenge afterward.
             </p>
@@ -288,7 +290,7 @@ export function InvestigationReportForm({
                 type="button"
                 onClick={onCancelConfirmViewSolution}
                 disabled={viewingSolution}
-                className="px-3.5 py-2 min-h-[40px] text-xs font-medium bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                className="px-3.5 py-2 min-h-[40px] text-xs font-medium bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-transparent text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
               >
                 Keep Investigating
               </button>
@@ -306,7 +308,7 @@ export function InvestigationReportForm({
 
         {(!hideSubmitButton || !isCompleted) && (
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               {isCompleted
                 ? 'Challenge review complete.'
                 : 'Graded against the scenario rubric; vendor-equivalent solutions earn full credit.'}
@@ -318,7 +320,7 @@ export function InvestigationReportForm({
                   type="button"
                   onClick={onOpenConfirmViewSolution}
                   disabled={submitting || viewingSolution || confirmViewSolution}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] text-xs font-medium bg-slate-900 hover:bg-slate-800 disabled:opacity-50 border border-slate-700/80 text-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] text-xs font-medium bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 border border-slate-300 dark:border-slate-700/80 text-slate-700 dark:text-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   {viewingSolution ? (
                     <>
@@ -327,7 +329,7 @@ export function InvestigationReportForm({
                     </>
                   ) : (
                     <>
-                      <BookOpen className="w-3.5 h-3.5 text-amber-400" />
+                      <BookOpen className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                       View Solution
                     </>
                   )}
@@ -383,14 +385,14 @@ export function InvestigationNotebook({
   return (
     <section
       aria-label="Investigation Notebook"
-      className="bg-slate-900/70 border border-slate-800 rounded-xl p-4 space-y-2"
+      className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-2 shadow-xs dark:shadow-none"
     >
       <div className="flex items-center justify-between gap-2">
         <label
           htmlFor={inputId}
-          className="inline-flex items-center gap-2 text-xs font-semibold text-slate-200"
+          className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200"
         >
-          <NotebookPen className="w-3.5 h-3.5 text-sky-400" />
+          <NotebookPen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
           Investigation Notebook
         </label>
         <span className="text-[11px] text-slate-500">
@@ -403,7 +405,7 @@ export function InvestigationNotebook({
         value={notes}
         onChange={(e) => onChangeNotes(e.target.value)}
         placeholder="Track hypotheses, timelines, correlated IPs, ASN paths, or commands to double-check..."
-        className="w-full p-3 bg-slate-950/90 border border-slate-800 rounded-lg text-xs font-mono text-slate-200 placeholder:text-slate-600 focus:border-sky-500 leading-relaxed"
+        className="w-full p-3 bg-slate-50 dark:bg-slate-950/90 border border-slate-300 dark:border-slate-800 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:border-sky-500 leading-relaxed"
       />
     </section>
   );

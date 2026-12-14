@@ -458,4 +458,55 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       dynamicView.unmount();
     }
   });
+
+  it('displays a dismissible quota notice and preserves the typed question draft on Academy provider_daily_quota', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error:
+            'Ask Gemini has reached its daily AI model limit (estimated reset in ~15m). Your question draft was preserved and no tutor quota was deducted—progressive hints, deterministic grading, and the official solution walkthrough remain available.',
+          errorCode: 'provider_daily_quota',
+          retryable: false,
+          retryAfterSeconds: 900,
+        }),
+        {
+          status: 503,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      )
+    );
+
+    render(
+      <AskGeminiPanel
+        challengeType="academy"
+        threadKey="academy:aaa-04"
+        challengeId="aaa-04"
+        challengeTitle="RADIUS Privilege Escalation"
+        domain="AAA & Identity"
+        difficulty="Medium"
+        isCompleted={false}
+        knownArtifactIds={['ev-1']}
+      />
+    );
+
+    const textarea = screen.getByLabelText('Ask Gemini about this challenge') as HTMLTextAreaElement;
+    fireEvent.change(textarea, {
+      target: { value: 'How does Cisco-AVPair shell:priv-lvl=15 work?' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send question to Ask Gemini' }));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(/daily AI model limit/i);
+    expect(alert).toHaveTextContent(/progressive hints, deterministic grading/i);
+    expect(alert.className).toContain('bg-amber-950/40');
+
+    // Question draft remains intact in the composer so the learner never loses their input
+    expect(
+      (screen.getByLabelText('Ask Gemini about this challenge') as HTMLTextAreaElement).value
+    ).toBe('How does Cisco-AVPair shell:priv-lvl=15 work?');
+
+    // Learner can dismiss the notice cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss tutor notice' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
 });

@@ -79,7 +79,7 @@ export function CampaignModeView({
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800/80">
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2.5 text-xs">
             <button
@@ -88,13 +88,13 @@ export function CampaignModeView({
                 soundFX.click();
                 onBackHome();
               }}
-              className="inline-flex items-center gap-1 font-medium text-slate-400 hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Home
             </button>
 
-            <span className="text-slate-700" aria-hidden="true">·</span>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
 
             <button
               type="button"
@@ -102,17 +102,17 @@ export function CampaignModeView({
                 soundFX.click();
                 onSwitchToDynamic();
               }}
-              className="inline-flex items-center gap-1 font-medium text-sky-400 hover:text-sky-300 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1 font-medium text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 transition-colors whitespace-nowrap shrink-0"
             >
               Train in Dynamic Challenge Mode
               <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <h1 className="text-xl sm:text-2xl font-bold text-slate-100 tracking-tight">
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
             Campaign Mode · Prove Your Skills
           </h1>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-slate-600 dark:text-slate-400">
             10 Sequential Standardized Rooms · Max 3 Attempts per Room · Untimed · Official Verified Rankings
           </p>
         </div>
@@ -138,37 +138,37 @@ export function CampaignModeView({
 
       <section
         aria-label="Campaign Mode Scorecard"
-        className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-900/50 border border-slate-800/80 rounded-xl px-4 py-3.5"
+        className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800/80 rounded-xl px-4 py-3.5 shadow-xs dark:shadow-none"
       >
         <div>
-          <p className="text-[11px] text-slate-400">Rooms Completed</p>
-          <p className="text-lg sm:text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">Rooms Completed</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
             {stats.roomsCompleted} / 10
           </p>
         </div>
         <div>
-          <p className="text-[11px] text-slate-400">Rooms Solved</p>
-          <p className="text-lg sm:text-xl font-bold font-mono text-emerald-400 tabular-nums mt-0.5">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">Rooms Solved</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums mt-0.5">
             {stats.roomsSolved}
           </p>
         </div>
         <div>
-          <p className="text-[11px] text-slate-400">Total Campaign Score</p>
-          <p className="text-lg sm:text-xl font-bold font-mono text-sky-400 tabular-nums mt-0.5">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">Total Campaign Score</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-sky-700 dark:text-sky-400 tabular-nums mt-0.5">
             {stats.totalScore.toLocaleString()}
           </p>
         </div>
         <div>
-          <p className="text-[11px] text-slate-400">First-Attempt Rate</p>
-          <p className="text-lg sm:text-xl font-bold font-mono text-slate-100 tabular-nums mt-0.5">
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">First-Attempt Rate</p>
+          <p className="text-lg sm:text-xl font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
             {stats.firstAttemptSuccessRate !== null ? `${stats.firstAttemptSuccessRate}%` : '—'}
           </p>
         </div>
       </section>
 
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 rounded-xl border border-slate-800 bg-slate-900/50 text-xs text-slate-300">
+      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 text-xs text-slate-700 dark:text-slate-300 shadow-xs dark:shadow-none">
         <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
           <span>
             Developing fundamentals or warming up before official rooms? Practice untimed AI-generated scenarios in Dynamic Challenge Mode first.
           </span>
@@ -179,13 +179,13 @@ export function CampaignModeView({
             soundFX.click();
             onSwitchToDynamic();
           }}
-          className="text-emerald-400 hover:text-emerald-300 font-semibold whitespace-nowrap shrink-0"
+          className="text-emerald-700 dark:text-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-300 font-semibold whitespace-nowrap shrink-0"
         >
           Train Your Skills →
         </button>
       </div>
 
-      <div className="flex items-center gap-1 border-b border-slate-800/80 overflow-x-auto">
+      <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800/80 overflow-x-auto">
         <button
           type="button"
           onClick={() => {
@@ -194,8 +194,8 @@ export function CampaignModeView({
           }}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 ${
             subView === 'rooms'
-              ? 'border-sky-400 text-sky-300'
-              : 'border-transparent text-slate-400 hover:text-slate-100'
+              ? 'border-sky-600 dark:border-sky-400 text-sky-700 dark:text-sky-300'
+              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
           }`}
         >
           <Shield className="w-3.5 h-3.5" />
@@ -210,8 +210,8 @@ export function CampaignModeView({
           }}
           className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 -mb-px transition-colors whitespace-nowrap shrink-0 ${
             subView === 'leaderboard'
-              ? 'border-sky-400 text-sky-300'
-              : 'border-transparent text-slate-400 hover:text-slate-100'
+              ? 'border-sky-600 dark:border-sky-400 text-sky-700 dark:text-sky-300'
+              : 'border-transparent text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
           }`}
         >
           <Trophy className="w-3.5 h-3.5" />
@@ -229,7 +229,7 @@ export function CampaignModeView({
       ) : (
         <section className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-900/80 border border-slate-800/90 rounded-lg w-fit">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800/90 rounded-lg w-fit">
               {(['All', 'Easy', 'Medium', 'Hard', 'Expert'] as const).map((level) => (
                 <button
                   key={level}
@@ -241,7 +241,7 @@ export function CampaignModeView({
                   className={`px-2.5 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     difficultyFilter === level
                       ? 'bg-sky-500 text-slate-950 font-semibold'
-                      : 'text-slate-400 hover:text-slate-100'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                   }`}
                 >
                   {level}
@@ -249,7 +249,7 @@ export function CampaignModeView({
               ))}
             </div>
 
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-slate-600 dark:text-slate-400">
               Sequential progression · Up to 3 evaluated attempts &amp; 3 optional hints per room
             </p>
           </div>
@@ -265,20 +265,20 @@ export function CampaignModeView({
               return (
                 <div
                   key={room.id}
-                  className={`p-4 sm:p-5 rounded-xl border transition-colors flex flex-col justify-between gap-3.5 ${
+                  className={`p-4 sm:p-5 rounded-xl border transition-colors flex flex-col justify-between gap-3.5 shadow-xs dark:shadow-none ${
                     record
                       ? solved
-                        ? 'bg-slate-900/70 border-emerald-800/45'
-                        : 'bg-slate-900/70 border-amber-800/45'
+                        ? 'bg-white dark:bg-slate-900/70 border-emerald-300 dark:border-emerald-800/45'
+                        : 'bg-white dark:bg-slate-900/70 border-amber-300 dark:border-amber-800/45'
                       : unlocked
-                      ? 'bg-slate-900/70 border-slate-800/90 hover:border-slate-700'
-                      : 'bg-slate-900/35 border-slate-800/60 opacity-75'
+                      ? 'bg-white dark:bg-slate-900/70 border-slate-200 dark:border-slate-800/90 hover:border-slate-300 dark:hover:border-slate-700'
+                      : 'bg-slate-100/70 dark:bg-slate-900/35 border-slate-200/80 dark:border-slate-800/60 opacity-80'
                   }`}
                 >
                   <div className="space-y-2">
-                    <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
+                    <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                       <div className="flex items-center gap-1.5 min-w-0 truncate">
-                        <span className="font-mono font-semibold text-sky-400 tabular-nums shrink-0">
+                        <span className="font-mono font-semibold text-sky-700 dark:text-sky-400 tabular-nums shrink-0">
                           Room {String(room.id).padStart(2, '0')}
                         </span>
                         <span aria-hidden="true">·</span>
@@ -288,16 +288,16 @@ export function CampaignModeView({
                       </div>
                       {record ? (
                         solved ? (
-                          <span className="inline-flex items-center gap-1 font-medium text-emerald-400 shrink-0">
+                          <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400 shrink-0">
                             <CheckCircle2 className="w-3.5 h-3.5" /> Solved
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 font-medium text-amber-300 shrink-0">
+                          <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300 shrink-0">
                             <XCircle className="w-3.5 h-3.5" /> Unsuccessful
                           </span>
                         )
                       ) : unlocked ? (
-                        <span className="text-sky-400 font-medium shrink-0">Ready</span>
+                        <span className="text-sky-700 dark:text-sky-400 font-medium shrink-0">Ready</span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-slate-500 shrink-0">
                           <Lock className="w-3.5 h-3.5" /> Locked
@@ -306,19 +306,19 @@ export function CampaignModeView({
                     </div>
 
                     <div>
-                      <h3 className="text-base sm:text-lg font-semibold text-slate-100 leading-snug">
+                      <h3 className="text-base sm:text-lg font-semibold text-slate-900 dark:text-slate-100 leading-snug">
                         {room.title}
                       </h3>
-                      <p className="text-xs text-slate-400 mt-0.5">{room.subtitle}</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">{room.subtitle}</p>
                     </div>
 
-                    <p className="text-xs sm:text-sm text-slate-300 leading-relaxed line-clamp-2">
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed line-clamp-2">
                       {room.briefing}
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-800/70 flex items-center justify-between gap-3">
-                    <div className="text-xs font-mono text-slate-400 tabular-nums truncate">
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800/70 flex items-center justify-between gap-3">
+                    <div className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums truncate">
                       {record
                         ? solved
                           ? `Official: ${record.bestScore.toLocaleString()} pts${firstTry ? ' · 1st Attempt' : ''} · ${room.threatIntel.mitreId}`
@@ -336,9 +336,9 @@ export function CampaignModeView({
                       className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
                         unlocked
                           ? record
-                            ? 'bg-slate-800 hover:bg-slate-700 text-slate-100'
+                            ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100'
                             : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                          : 'bg-slate-900 border border-slate-800 text-slate-500 cursor-not-allowed'
+                          : 'bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
                       }`}
                     >
                       {record ? 'Replay Room' : unlocked ? 'Enter Room' : 'Complete Previous'}

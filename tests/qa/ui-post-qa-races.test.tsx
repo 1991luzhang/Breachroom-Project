@@ -193,7 +193,7 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
     );
 
     // 1. Start Generate A
-    const genBtn = await screen.findByRole('button', { name: /Generate Challenge/i });
+    const genBtn = await screen.findByRole('button', { name: /Generate New Challenge/i });
     fireEvent.click(genBtn);
     const cancelBtn = await screen.findByRole('button', { name: /Cancel/i });
 
@@ -202,7 +202,7 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
     expect(screen.queryByRole('button', { name: /Cancel/i })).not.toBeInTheDocument();
 
     // 3. Immediately start Generate B
-    const genBtnAgain = await screen.findByRole('button', { name: /Generate Challenge/i });
+    const genBtnAgain = await screen.findByRole('button', { name: /Generate New Challenge/i });
     fireEvent.click(genBtnAgain);
     await screen.findByRole('button', { name: /Cancel/i });
     expect(genCall).toBe(2);
@@ -320,7 +320,7 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
     });
 
     expect(screen.queryByText(/Alice feedback must never leak to Bob/i)).not.toBeInTheDocument();
-    expect(await screen.findByRole('button', { name: /Generate Challenge/i })).not.toBeDisabled();
+    expect(await screen.findByRole('button', { name: /Generate New Challenge/i })).not.toBeDisabled();
   });
 
   it('BUG-08 session recovery race: switching to Challenge B during Challenge A expired-session recovery does NOT corrupt Challenge B sessionId', async () => {

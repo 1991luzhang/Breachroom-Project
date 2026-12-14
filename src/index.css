@@ -1,16 +1,40 @@
 @import "tailwindcss";
 
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
+:root {
+  --br-bg: #f8fafc;
+  --br-surface: #ffffff;
+  --br-surface-subtle: #f1f5f9;
+  --br-border: #e2e8f0;
+  --br-text: #0f172a;
+  --br-text-muted: #475569;
+  --br-accent: #0284c7;
+  --br-focus: #0284c7;
+}
+
+.dark {
+  --br-bg: #0b1120;
+  --br-surface: #0f172a;
+  --br-surface-subtle: #020617;
+  --br-border: #1e293b;
+  --br-text: #f1f5f9;
+  --br-text-muted: #94a3b8;
+  --br-accent: #38bdf8;
+  --br-focus: #38bdf8;
+}
+
 @layer base {
   html, body {
     font-family: var(--font-sans);
-    background-color: #0b1120;
-    color: #f1f5f9;
+    background-color: var(--br-bg);
+    color: var(--br-text);
     scroll-behavior: smooth;
     overflow-x: clip;
   }
@@ -30,7 +54,7 @@
   }
 
   :focus-visible {
-    outline: 2px solid #38bdf8;
+    outline: 2px solid var(--br-focus);
     outline-offset: 2px;
   }
 }

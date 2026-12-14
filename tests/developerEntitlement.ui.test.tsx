@@ -76,10 +76,10 @@ describe('DynamicChallengeWorkspace — Developer Unlimited Quota UI', () => {
 
     expect(screen.queryByText(/available today/i)).toBeNull();
 
-    // Selecting Expert difficulty is unlocked and keeps Generate Challenge enabled
+    // Selecting Expert difficulty is unlocked and keeps Generate New Challenge enabled
     const expertBtn = screen.getByRole('button', { name: 'Expert' });
     fireEvent.click(expertBtn);
-    const generateBtn = screen.getByRole('button', { name: /Generate Challenge/i });
+    const generateBtn = screen.getByRole('button', { name: /Generate New Challenge/i });
     expect((generateBtn as HTMLButtonElement).disabled).toBe(false);
   });
 

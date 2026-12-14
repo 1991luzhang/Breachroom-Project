@@ -1,6 +1,7 @@
 import type { User } from 'firebase/auth';
 import {
   collection,
+  deleteField,
   doc,
   getDocs,
   limit,
@@ -14,11 +15,15 @@ import {
   ACADEMY_TOPIC_BY_SLUG,
   type AcademyAttemptSnapshot,
   type AcademyChallengeProgress,
-  type AcademyCompletionType,
+  type AcademyChallengeStatus,
   type AcademyDraftState,
   type AcademyTopicSlug,
 } from '../../shared/academy';
-import { mergeAcademyProgress } from './academyStorage';
+import {
+  hasMeaningfulDraftContent,
+  isLegacyAcademyCompletedRecord,
+  mergeAcademyProgress,
+} from './academyStorage';
 import {
   auth,
   db,
@@ -127,7 +132,12 @@ function sanitizeDraftState(raw: unknown): AcademyDraftState {
   };
 }
 
-function docToAcademyProgress(
+/**
+ * Parses and migrates a Firestore `/users/{userId}/academyProgress/{challengeId}` document,
+ * seamlessly converting legacy `independent` and `solution_assisted` records into `Completed`
+ * without losing historical score, attempt, hint, favorite, or draft data.
+ */
+export function docToAcademyProgress(
   raw: Record<string, unknown>,
   docId: string
 ): AcademyChallengeProgress | null {
@@ -136,18 +146,6 @@ function docToAcademyProgress(
   const topicSlug = raw.topicSlug as AcademyTopicSlug;
   if (!ACADEMY_TOPIC_BY_SLUG[topicSlug]) return null;
 
-  const status =
-    raw.status === 'completed'
-      ? 'completed'
-      : raw.status === 'in_progress'
-        ? 'in_progress'
-        : 'not_started';
-  const completionType: AcademyCompletionType =
-    raw.completionType === 'independent'
-      ? 'independent'
-      : raw.completionType === 'solution_assisted'
-        ? 'solution_assisted'
-        : 'none';
   const revealedHintIndexes = Array.isArray(raw.revealedHintIndexes)
     ? raw.revealedHintIndexes
         .filter((i): i is number => typeof i === 'number' && Number.isInteger(i) && i >= 0 && i <= 2)
@@ -159,30 +157,62 @@ function docToAcademyProgress(
         .slice(0, 3)
     : [];
 
-  return {
-    uid: typeof raw.uid === 'string' ? raw.uid : undefined,
+  const attemptsCount = Math.max(0, Math.min(5000, Number(raw.attemptsCount ?? 0)));
+  const draft = sanitizeDraftState(raw.draft);
+  const firstAttempt = sanitizeAttemptSnapshot(raw.firstAttempt);
+  const bestAttempt = sanitizeAttemptSnapshot(raw.bestAttempt);
+  const latestAttempt = sanitizeAttemptSnapshot(raw.latestAttempt);
+
+  const completed = isLegacyAcademyCompletedRecord(raw);
+  const status: AcademyChallengeStatus = completed
+    ? 'completed'
+    : raw.status === 'in_progress' ||
+        attemptsCount > 0 ||
+        revealedHintIndexes.length > 0 ||
+        hasMeaningfulDraftContent(draft)
+      ? 'in_progress'
+      : 'not_started';
+
+  const updatedAt = toIsoString(raw.updatedAt);
+  const lastPlayedAt = toIsoString(raw.lastPlayedAt);
+  const firstCompletedAt =
+    typeof raw.firstCompletedAt === 'string' && raw.firstCompletedAt
+      ? raw.firstCompletedAt
+      : completed
+        ? updatedAt
+        : null;
+
+  const parsed: AcademyChallengeProgress = {
     challengeId,
     topicSlug,
     status,
-    completed: Boolean(raw.completed),
-    completionType,
+    completed,
     solutionViewed: Boolean(raw.solutionViewed),
     favorite: Boolean(raw.favorite),
-    attemptsCount: Math.max(0, Math.min(5000, Number(raw.attemptsCount ?? 0))),
-    bestScorePercent: Math.max(0, Math.min(100, Number(raw.bestScorePercent ?? 0))),
-    firstAttempt: sanitizeAttemptSnapshot(raw.firstAttempt),
-    bestAttempt: sanitizeAttemptSnapshot(raw.bestAttempt),
-    latestAttempt: sanitizeAttemptSnapshot(raw.latestAttempt),
+    attemptsCount,
+    bestScorePercent: Math.max(
+      0,
+      Math.min(100, Number(raw.bestScorePercent ?? 0)),
+      bestAttempt?.scorePercent ?? 0,
+      firstAttempt?.scorePercent ?? 0,
+      latestAttempt?.scorePercent ?? 0
+    ),
+    firstAttempt,
+    bestAttempt,
+    latestAttempt,
     revealedHintIndexes,
     revealedHints,
-    draft: sanitizeDraftState(raw.draft),
-    lastPlayedAt: toIsoString(raw.lastPlayedAt),
-    firstCompletedAt:
-      typeof raw.firstCompletedAt === 'string' && raw.firstCompletedAt
-        ? raw.firstCompletedAt
-        : null,
-    updatedAt: toIsoString(raw.updatedAt),
+    draft,
+    lastPlayedAt,
+    firstCompletedAt,
+    updatedAt,
   };
+
+  if (typeof raw.uid === 'string' && raw.uid) {
+    parsed.uid = raw.uid;
+  }
+
+  return parsed;
 }
 
 /**
@@ -195,15 +225,12 @@ export function mergeAcademyProgressAuthoritatively(
   local: AcademyChallengeProgress,
   uid: string
 ): AcademyChallengeProgress {
-  const merged = remote ? mergeAcademyProgress(remote, local) : { ...local };
-  const safeCompletionType: AcademyCompletionType =
-    remote?.completionType === 'independent' || merged.completionType === 'independent'
-      ? 'independent'
-      : remote?.completionType === 'solution_assisted' || merged.completionType === 'solution_assisted'
-        ? 'solution_assisted'
-        : 'none';
-  const safeCompleted = Boolean(remote?.completed || merged.completed || safeCompletionType !== 'none');
-  const safeStatus = safeCompleted
+  const merged = remote ? mergeAcademyProgress(remote, local) : mergeAcademyProgress(local, local);
+  const remoteCompleted = remote
+    ? isLegacyAcademyCompletedRecord(remote as unknown as Record<string, unknown>)
+    : false;
+  const safeCompleted = Boolean(remoteCompleted || merged.completed);
+  const safeStatus: AcademyChallengeStatus = safeCompleted
     ? 'completed'
     : merged.status === 'in_progress' || remote?.status === 'in_progress'
       ? 'in_progress'
@@ -235,7 +262,6 @@ export function mergeAcademyProgressAuthoritatively(
     topicSlug: remote?.topicSlug ?? local.topicSlug,
     status: safeStatus,
     completed: safeCompleted,
-    completionType: safeCompletionType,
     solutionViewed: Boolean(remote?.solutionViewed || merged.solutionViewed),
     favorite: Boolean(merged.favorite),
     attemptsCount: Math.max(
@@ -288,8 +314,7 @@ export async function loadAllAcademyProgressFromFirestore(
 /**
  * Atomically reads, merges, and persists Academy challenge progress inside a Firestore
  * transaction so concurrent sessions across multiple devices can never clobber completed
- * status, independent completions, best scores, or immutable first-attempt records.
- * Returns the authoritative merged progress record persisted to Firestore.
+ * status, best scores, or immutable first-attempt records, while migrating legacy records.
  */
 export async function saveAcademyProgressToFirestore(
   user: User,
@@ -304,8 +329,9 @@ export async function saveAcademyProgressToFirestore(
   try {
     const authoritative = await runTransaction(db, async (tx) => {
       const snap = await tx.get(docRef);
-      const liveRemote = snap.exists()
-        ? docToAcademyProgress(snap.data() as Record<string, unknown>, progress.challengeId)
+      const snapData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+      const liveRemote = snapData
+        ? docToAcademyProgress(snapData, progress.challengeId)
         : null;
       const effectiveRemote = liveRemote ?? existingRemoteHint ?? null;
       const merged = mergeAcademyProgressAuthoritatively(effectiveRemote, progress, user.uid);
@@ -313,7 +339,6 @@ export async function saveAcademyProgressToFirestore(
       const baseFields = {
         status: merged.status,
         completed: merged.completed,
-        completionType: merged.completionType,
         solutionViewed: merged.solutionViewed,
         favorite: merged.favorite,
         attemptsCount: merged.attemptsCount,
@@ -340,6 +365,7 @@ export async function saveAcademyProgressToFirestore(
       } else {
         tx.update(docRef, {
           ...baseFields,
+          ...(snapData && 'completionType' in snapData ? { completionType: deleteField() } : {}),
           updatedAt: serverTimestamp(),
         });
       }

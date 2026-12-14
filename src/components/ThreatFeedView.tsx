@@ -18,15 +18,15 @@ export function ThreatFeedView({ readIntelIds, onMarkIntelRead, onLaunchRoom }: 
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-800">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
         <div className="space-y-1.5 max-w-2xl">
-          <h1 className="text-3xl font-bold text-slate-100">Active Threat Intelligence Feed</h1>
-          <p className="text-sm text-slate-400 leading-relaxed">
+          <h1 className="text-3xl font-bold text-slate-900 dark:text-slate-100">Active Threat Intelligence Feed</h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
             Every escape room is modeled on verified attacker behavior, MITRE ATT&amp;CK techniques, and current threat advisories. Review an advisory to log analyst progress or launch its linked simulation.
           </p>
         </div>
 
-        <div className="flex items-center gap-1 p-1 bg-slate-900 border border-slate-800 rounded-lg shrink-0">
+        <div className="flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shrink-0">
           {(['All', 'Critical', 'High'] as const).map((tab) => (
             <button
               key={tab}
@@ -38,7 +38,7 @@ export function ThreatFeedView({ readIntelIds, onMarkIntelRead, onLaunchRoom }: 
               className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
                 severityFilter === tab
                   ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-100'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
               {tab}
@@ -58,10 +58,10 @@ export function ThreatFeedView({ readIntelIds, onMarkIntelRead, onLaunchRoom }: 
               onMouseEnter={() => {
                 if (!isRead) onMarkIntelRead(threatIntel.id);
               }}
-              className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between"
+              className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden flex flex-col justify-between shadow-xs dark:shadow-none"
             >
               {room.image && (
-                <div className="relative h-44 bg-slate-950 overflow-hidden border-b border-slate-800">
+                <div className="relative h-44 bg-slate-900 dark:bg-slate-950 overflow-hidden border-b border-slate-200 dark:border-slate-800">
                   <img
                     src={room.image}
                     alt={threatIntel.title}
@@ -78,17 +78,17 @@ export function ThreatFeedView({ readIntelIds, onMarkIntelRead, onLaunchRoom }: 
 
               <div className="p-5 space-y-4 flex-1 flex flex-col justify-between">
                 <div className="space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
                     <span>
                       Room {String(room.id).padStart(2, '0')} · {threatIntel.actorPattern}
                     </span>
                     <span className="inline-flex items-center gap-1 font-mono">
                       {isRead ? (
-                        <span className="text-emerald-400 inline-flex items-center gap-1">
+                        <span className="text-emerald-700 dark:text-emerald-400 inline-flex items-center gap-1">
                           <CheckCircle2 className="w-3.5 h-3.5" /> Reviewed
                         </span>
                       ) : (
-                        <span className="text-slate-400 inline-flex items-center gap-1">
+                        <span className="text-slate-600 dark:text-slate-400 inline-flex items-center gap-1">
                           <Radar className="w-3.5 h-3.5" /> {threatIntel.mitreId}
                         </span>
                       )}
@@ -96,18 +96,18 @@ export function ThreatFeedView({ readIntelIds, onMarkIntelRead, onLaunchRoom }: 
                   </div>
 
                   <div>
-                    <h2 className="text-lg font-semibold text-slate-100">{threatIntel.title}</h2>
-                    <p className="text-xs font-mono text-sky-400 mt-0.5">{threatIntel.cveOrCampaign}</p>
+                    <h2 className="text-lg font-semibold text-slate-900 dark:text-slate-100">{threatIntel.title}</h2>
+                    <p className="text-xs font-mono text-sky-700 dark:text-sky-400 mt-0.5">{threatIntel.cveOrCampaign}</p>
                   </div>
 
-                  <p className="text-sm text-slate-300 leading-relaxed">{threatIntel.summary}</p>
+                  <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">{threatIntel.summary}</p>
 
-                  <div className="bg-slate-950/70 border border-slate-800 rounded-lg p-3.5 space-y-1.5">
-                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-300">
-                      <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                  <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-1.5">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-300">
+                      <ShieldAlert className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
                       Observed Attacker Indicators
                     </div>
-                    <ul className="text-xs text-slate-400 space-y-1 list-disc list-inside">
+                    <ul className="text-xs text-slate-600 dark:text-slate-400 space-y-1 list-disc list-inside">
                       {threatIntel.indicators.map((ind) => (
                         <li key={ind}>{ind}</li>
                       ))}
@@ -115,14 +115,14 @@ export function ThreatFeedView({ readIntelIds, onMarkIntelRead, onLaunchRoom }: 
                   </div>
                 </div>
 
-                <div className="pt-3 border-t border-slate-800 flex items-center justify-between gap-3">
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
                   <button
                     type="button"
                     onClick={() => {
                       soundFX.click();
                       onMarkIntelRead(threatIntel.id);
                     }}
-                    className="text-xs font-medium text-slate-400 hover:text-slate-200 transition-colors"
+                    className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 transition-colors"
                   >
                     {isRead ? 'Brief Logged' : 'Mark Brief Reviewed'}
                   </button>

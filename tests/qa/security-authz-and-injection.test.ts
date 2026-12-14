@@ -367,7 +367,7 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
       .send({ difficulty: 'Medium' });
     expect(timeoutGen.status).toBe(504);
     expect(timeoutGen.body.error).toBe(
-      'New challenges are temporarily unavailable. Please try again shortly or play an available challenge.'
+      'No new challenges are currently available for this selection. Please try again later or choose another topic.'
     );
     expect(timeoutGen.body.errorCode).toBe('service_outage');
 

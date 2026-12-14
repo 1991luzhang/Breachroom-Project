@@ -336,7 +336,7 @@ export interface AcademyRevealSolutionResponse {
   revealedAt: string;
 }
 
-export type AcademyCompletionType = 'none' | 'independent' | 'solution_assisted';
+export type AcademyChallengeStatus = 'not_started' | 'in_progress' | 'completed';
 
 export interface AcademyAttemptSnapshot {
   attemptNumber: number;
@@ -359,9 +359,8 @@ export interface AcademyChallengeProgress {
   uid?: string;
   challengeId: string;
   topicSlug: AcademyTopicSlug;
-  status: 'not_started' | 'in_progress' | 'completed';
+  status: AcademyChallengeStatus;
   completed: boolean;
-  completionType: AcademyCompletionType;
   solutionViewed: boolean;
   favorite: boolean;
   attemptsCount: number;
@@ -387,7 +386,6 @@ export function createEmptyAcademyProgress(
     topicSlug,
     status: 'not_started',
     completed: false,
-    completionType: 'none',
     solutionViewed: false,
     favorite: false,
     attemptsCount: 0,

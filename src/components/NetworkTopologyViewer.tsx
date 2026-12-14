@@ -15,6 +15,7 @@ import type {
   NetworkTopologyNode,
   TopologyNodeType,
 } from '../types/game';
+import { useUiSettings } from '../contexts/UiSettingsContext';
 import { soundFX } from '../utils/sound';
 
 interface NetworkTopologyViewerProps {
@@ -24,22 +25,23 @@ interface NetworkTopologyViewerProps {
 }
 
 function NodeIcon({ type }: { type: TopologyNodeType }) {
+  const cls = 'w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0';
   switch (type) {
     case 'router':
-      return <Router className="w-4 h-4 text-sky-400 shrink-0" />;
+      return <Router className={cls} />;
     case 'switch':
-      return <Network className="w-4 h-4 text-sky-400 shrink-0" />;
+      return <Network className={cls} />;
     case 'firewall':
-      return <Shield className="w-4 h-4 text-sky-400 shrink-0" />;
+      return <Shield className={cls} />;
     case 'server':
-      return <Server className="w-4 h-4 text-sky-400 shrink-0" />;
+      return <Server className={cls} />;
     case 'endpoint':
-      return <Laptop className="w-4 h-4 text-sky-400 shrink-0" />;
+      return <Laptop className={cls} />;
     case 'cloud':
-      return <Cloud className="w-4 h-4 text-sky-400 shrink-0" />;
+      return <Cloud className={cls} />;
     case 'segment':
     default:
-      return <Globe className="w-4 h-4 text-sky-400 shrink-0" />;
+      return <Globe className={cls} />;
   }
 }
 
@@ -48,6 +50,7 @@ export function NetworkTopologyViewer({
   evidence,
   onInspectEvidence,
 }: NetworkTopologyViewerProps) {
+  const { isDark } = useUiSettings();
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     topology.nodes[0]?.id ?? null
   );
@@ -104,19 +107,19 @@ export function NetworkTopologyViewer({
   return (
     <section
       aria-label="Network Topology"
-      className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden"
+      className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs dark:shadow-none"
     >
-      <div className="px-4 py-3 border-b border-slate-800 bg-slate-950/60 flex flex-wrap items-center justify-between gap-2">
+      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-2">
         <div className="space-y-0.5">
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <h2 className="text-sm font-semibold text-slate-100">Network Topology</h2>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Network Topology</h2>
             <span aria-hidden="true">·</span>
-            <span className="font-mono tabular-nums text-slate-300">
+            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
               {topology.nodes.length} nodes · {topology.links.length} links
             </span>
           </div>
           {topology.summary && (
-            <p className="text-xs text-slate-400">{topology.summary}</p>
+            <p className="text-xs text-slate-600 dark:text-slate-400">{topology.summary}</p>
           )}
         </div>
         <span className="text-[11px] text-slate-500">
@@ -125,7 +128,7 @@ export function NetworkTopologyViewer({
       </div>
 
       {/* Interactive SVG diagram */}
-      <div className="p-4 bg-slate-950/70 overflow-x-auto">
+      <div className="p-4 bg-slate-100/70 dark:bg-slate-950/70 overflow-x-auto">
         <svg
           viewBox={`0 0 ${layout.width} ${layout.height}`}
           className="w-full min-w-[440px] max-h-[300px]"
@@ -151,7 +154,15 @@ export function NetworkTopologyViewer({
                   y1={fromPos.y}
                   x2={toPos.x}
                   y2={toPos.y}
-                  stroke={isConnected ? '#38bdf8' : '#334155'}
+                  stroke={
+                    isConnected
+                      ? isDark
+                        ? '#38bdf8'
+                        : '#0284c7'
+                      : isDark
+                        ? '#334155'
+                        : '#94a3b8'
+                  }
                   strokeWidth={isConnected ? 2 : 1.5}
                   strokeDasharray={isConnected ? undefined : '4 3'}
                 />
@@ -160,7 +171,7 @@ export function NetworkTopologyViewer({
                     x={midX}
                     y={midY - 6}
                     textAnchor="middle"
-                    className="fill-slate-400 text-[10px] font-mono select-none"
+                    className="fill-slate-600 dark:fill-slate-400 text-[10px] font-mono select-none"
                   >
                     {linkCaption.slice(0, 26)}
                   </text>
@@ -199,21 +210,37 @@ export function NetworkTopologyViewer({
                   width={164}
                   height={56}
                   rx={10}
-                  fill={isSelected ? '#0f172a' : '#0b1324'}
-                  stroke={isSelected ? '#38bdf8' : '#334155'}
-                  strokeWidth={isSelected ? 2 : 1}
+                  fill={
+                    isDark
+                      ? isSelected
+                        ? '#0f172a'
+                        : '#0b1324'
+                      : isSelected
+                        ? '#f0f9ff'
+                        : '#ffffff'
+                  }
+                  stroke={
+                    isSelected
+                      ? isDark
+                        ? '#38bdf8'
+                        : '#0284c7'
+                      : isDark
+                        ? '#334155'
+                        : '#cbd5e1'
+                  }
+                  strokeWidth={isSelected ? 2 : 1.2}
                 />
                 <text
                   x={12}
                   y={22}
-                  className="fill-slate-100 text-[11px] font-semibold select-none"
+                  className="fill-slate-900 dark:fill-slate-100 text-[11px] font-semibold select-none"
                 >
                   {node.label.slice(0, 20)}
                 </text>
                 <text
                   x={12}
                   y={38}
-                  className="fill-slate-400 text-[10px] font-mono select-none"
+                  className="fill-slate-600 dark:fill-slate-400 text-[10px] font-mono select-none"
                 >
                   {(node.ipOrCidr || node.zone || node.type).slice(0, 22)}
                 </text>
@@ -224,7 +251,7 @@ export function NetworkTopologyViewer({
       </div>
 
       {/* Accessible node selector buttons + Selected node inspector */}
-      <div className="p-4 border-t border-slate-800 space-y-4">
+      <div className="p-4 border-t border-slate-200 dark:border-slate-800 space-y-4">
         <div className="flex flex-wrap gap-2">
           {topology.nodes.map((node) => {
             const isSelected = selectedNode?.id === node.id;
@@ -239,8 +266,8 @@ export function NetworkTopologyViewer({
                 aria-pressed={isSelected}
                 className={`inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium rounded-lg border transition-colors ${
                   isSelected
-                    ? 'bg-sky-500/15 border-sky-500/60 text-sky-200'
-                    : 'bg-slate-950 border-slate-800 text-slate-300 hover:text-slate-100'
+                    ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-400 dark:border-sky-500/60 text-sky-900 dark:text-sky-200'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-slate-100'
                 }`}
               >
                 <NodeIcon type={node.type} />
@@ -251,34 +278,34 @@ export function NetworkTopologyViewer({
         </div>
 
         {selectedNode && (
-          <div className="bg-slate-950/80 border border-slate-800 rounded-lg p-3.5 space-y-3">
+          <div className="bg-slate-50 dark:bg-slate-950/80 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <NodeIcon type={selectedNode.type} />
-                <span className="text-sm font-semibold text-slate-100">
+                <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
                   {selectedNode.label}
                 </span>
-                <span className="text-xs font-mono text-slate-400 capitalize">
+                <span className="text-xs font-mono text-slate-500 dark:text-slate-400 capitalize">
                   ({selectedNode.type})
                 </span>
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-300">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-slate-700 dark:text-slate-300">
                 {selectedNode.ipOrCidr && <span>{selectedNode.ipOrCidr}</span>}
                 {selectedNode.ipOrCidr && selectedNode.zone && (
-                  <span aria-hidden="true" className="text-slate-600">·</span>
+                  <span aria-hidden="true" className="text-slate-400 dark:text-slate-600">·</span>
                 )}
-                {selectedNode.zone && <span className="text-slate-400">{selectedNode.zone}</span>}
+                {selectedNode.zone && <span className="text-slate-600 dark:text-slate-400">{selectedNode.zone}</span>}
               </div>
             </div>
 
             {selectedNode.role && (
-              <p className="text-xs text-slate-300 leading-relaxed">{selectedNode.role}</p>
+              <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">{selectedNode.role}</p>
             )}
 
             {selectedNodeLinks.length > 0 && (
               <div className="space-y-1">
-                <p className="text-[11px] font-semibold text-slate-400">Logical Connections</p>
-                <div className="flex flex-wrap gap-2 text-xs font-mono text-slate-300">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">Logical Connections</p>
+                <div className="flex flex-wrap gap-2 text-xs font-mono text-slate-700 dark:text-slate-300">
                   {selectedNodeLinks.map((link, idx) => {
                     const peerId = link.from === selectedNode.id ? link.to : link.from;
                     const peer = nodeMap.get(peerId);
@@ -286,7 +313,7 @@ export function NetworkTopologyViewer({
                     return (
                       <span
                         key={`peer-${idx}-${peerId}`}
-                        className="px-2 py-1 bg-slate-900 border border-slate-800 rounded text-[11px]"
+                        className="px-2 py-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded text-[11px]"
                       >
                         ↔ {peer?.label ?? peerId}
                         {detail ? ` (${detail})` : ''}
@@ -298,8 +325,8 @@ export function NetworkTopologyViewer({
             )}
 
             {selectedNode.evidenceIds && selectedNode.evidenceIds.length > 0 && (
-              <div className="space-y-1.5 pt-1 border-t border-slate-800/80">
-                <p className="text-[11px] font-semibold text-slate-400">
+              <div className="space-y-1.5 pt-1 border-t border-slate-200 dark:border-slate-800/80">
+                <p className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                   Associated Evidence Artifacts
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -314,7 +341,7 @@ export function NetworkTopologyViewer({
                           soundFX.click();
                           onInspectEvidence(ev.id);
                         }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium bg-sky-500/10 hover:bg-sky-500/20 border border-sky-500/40 text-sky-300 rounded-lg transition-colors"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-medium bg-sky-50 dark:bg-sky-500/10 hover:bg-sky-100 dark:hover:bg-sky-500/20 border border-sky-300 dark:border-sky-500/40 text-sky-800 dark:text-sky-300 rounded-lg transition-colors"
                       >
                         <FileText className="w-3.5 h-3.5" />
                         Inspect: {ev.label}

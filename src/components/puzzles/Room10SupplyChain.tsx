@@ -205,9 +205,9 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
 
   return (
     <div className="space-y-6">
-      <div className="bg-slate-900/90 border border-slate-800 rounded-xl overflow-hidden">
-        <div className="px-4 py-3 border-b border-slate-800 flex flex-wrap items-center justify-between gap-2">
-          <span className="text-sm font-semibold text-slate-100">Supply-Chain Evidence Artifacts</span>
+      <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+          <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">Supply-Chain Evidence Artifacts</span>
           <div className="flex flex-wrap gap-1.5">
             {[
               { id: 'sbom', label: '1. SBOM & SHA-256' },
@@ -223,8 +223,8 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                 }}
                 className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
                   evidenceTab === tab.id
-                    ? 'bg-sky-500/20 border-sky-500/60 text-sky-200'
-                    : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
                 }`}
               >
                 {tab.label}
@@ -236,7 +236,7 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
         <div className="p-5">
           {evidenceTab === 'sbom' && (
             <div className="space-y-3">
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 Compare full 64-character (256-bit) SHA-256 digests and lifecycle scripts against the signed lockfile. Click the tampered package to flag it for quarantine.
               </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -253,25 +253,25 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                       }}
                       className={`text-left p-3.5 rounded-lg border transition-colors space-y-1.5 ${
                         isSelected
-                          ? 'bg-sky-950/40 border-sky-500/70'
-                          : 'bg-slate-950/60 border-slate-800 hover:border-slate-700'
+                          ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-400 dark:border-sky-500/70'
+                          : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <p className="text-xs font-mono font-semibold text-slate-100">{art.name}</p>
-                        {isSelected && <span className="text-xs text-sky-300 font-medium">Selected</span>}
+                        <p className="text-xs font-mono font-semibold text-slate-900 dark:text-slate-100">{art.name}</p>
+                        {isSelected && <span className="text-xs text-sky-700 dark:text-sky-300 font-medium">Selected</span>}
                       </div>
-                      <p className="text-xs font-mono text-slate-400 break-all">
+                      <p className="text-xs font-mono text-slate-600 dark:text-slate-400 break-all">
                         Signed SBOM: {art.signedHash}
                       </p>
-                      <p className="text-xs font-mono text-sky-300 break-all">
+                      <p className="text-xs font-mono text-sky-700 dark:text-sky-300 break-all">
                         Build Artifact: {art.actualHash}
                       </p>
-                      <p className="text-xs text-slate-400">
-                        Provenance: <span className="text-slate-300">{art.slsaStatus}</span>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        Provenance: <span className="text-slate-800 dark:text-slate-300">{art.slsaStatus}</span>
                       </p>
-                      <p className="text-xs font-mono text-slate-400">
-                        Scripts: <span className="text-slate-300">{art.lifecycleScripts}</span>
+                      <p className="text-xs font-mono text-slate-600 dark:text-slate-400">
+                        Scripts: <span className="text-slate-800 dark:text-slate-300">{art.lifecycleScripts}</span>
                       </p>
                     </button>
                   );
@@ -282,12 +282,12 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
 
           {evidenceTab === 'provenance' && (
             <div className="space-y-3">
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 CI/CD registry publish audit &amp; Kubernetes deployment rollouts showing build provenance gaps and affected workloads:
               </p>
               <div className="space-y-2">
                 {BUILD_PROVENANCE_LOGS.map((line) => (
-                  <div key={line} className="p-3 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-slate-200 break-all">
+                  <div key={line} className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg font-mono text-xs text-slate-800 dark:text-slate-200 break-all">
                     {line}
                   </div>
                 ))}
@@ -297,15 +297,15 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
 
           {evidenceTab === 'telemetry' && (
             <div className="space-y-3">
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-slate-600 dark:text-slate-400">
                 Production cluster egress DNS queries. Load the suspicious Base64 subdomain into the decoder below to recover the C2 endpoint.
               </p>
               <div className="space-y-2">
                 {DNS_QUERIES.map((q) => (
-                  <div key={q.id} className="p-3 bg-slate-950 border border-slate-800 rounded-lg font-mono text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                  <div key={q.id} className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg font-mono text-xs text-slate-700 dark:text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div className="min-w-0">
                       <span className="text-slate-500 block">{q.pod}</span>
-                      <span className="break-all text-slate-200">{q.label}</span>
+                      <span className="break-all text-slate-800 dark:text-slate-200">{q.label}</span>
                     </div>
                     {q.encoded && (
                       <button
@@ -314,7 +314,7 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                           soundFX.click();
                           setBase64Input(q.encoded);
                         }}
-                        className="px-3 py-1.5 text-xs bg-slate-800 hover:bg-slate-700 text-sky-300 rounded-lg border border-slate-700 whitespace-nowrap shrink-0"
+                        className="px-3 py-1.5 text-xs bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-sky-700 dark:text-sky-300 rounded-lg border border-slate-300 dark:border-slate-700 whitespace-nowrap shrink-0"
                       >
                         Load into Decoder
                       </button>
@@ -328,12 +328,12 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 bg-slate-900/90 border border-slate-800 rounded-xl p-5 space-y-4">
+        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
           <div className="flex items-center gap-2">
-            <Terminal className="w-4 h-4 text-sky-400" />
-            <h3 className="text-sm font-semibold text-slate-100">Base64 Payload Decoder</h3>
+            <Terminal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Base64 Payload Decoder</h3>
           </div>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-slate-600 dark:text-slate-400">
             Paste a Base64-encoded indicator from Runtime &amp; DNS Telemetry (or click &quot;Load into Decoder&quot; in Tab 3).
           </p>
 
@@ -343,35 +343,35 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
               value={base64Input}
               onChange={(e) => setBase64Input(e.target.value)}
               placeholder="Paste Base64 string to decode..."
-              className="flex-1 px-3 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100 placeholder:text-slate-500"
+              className="flex-1 px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
             />
             <button
               type="button"
               onClick={runDecode}
-              className="px-4 py-2 text-xs font-semibold bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-100 rounded-lg whitespace-nowrap shrink-0"
+              className="px-4 py-2 text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg whitespace-nowrap shrink-0"
             >
               Decode Base64
             </button>
           </div>
 
           {decodedPreview && (
-            <div className="p-3 bg-slate-950 border border-sky-800/60 rounded-lg font-mono text-xs text-emerald-300 flex items-center gap-2">
+            <div className="p-3 bg-emerald-50 dark:bg-slate-950 border border-emerald-200 dark:border-sky-800/60 rounded-lg font-mono text-xs text-emerald-800 dark:text-emerald-300 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0" />
               <span className="break-all">Decoded Payload: {decodedPreview}</span>
             </div>
           )}
         </div>
 
-        <div className="lg:col-span-7 bg-slate-900/90 border border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4">
+        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
           <div className="space-y-3">
             <div className="flex items-center gap-2">
-              <Lock className="w-4 h-4 text-sky-400" />
-              <h3 className="text-sm font-semibold text-slate-100">Supply-Chain Containment &amp; Recovery Seal</h3>
+              <Lock className="w-4 h-4 text-sky-600 dark:text-sky-400" />
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Supply-Chain Containment &amp; Recovery Seal</h3>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label htmlFor="hash-prefix-input" className="block text-xs text-slate-300 mb-1">
+                <label htmlFor="hash-prefix-input" className="block text-xs text-slate-700 dark:text-slate-300 mb-1">
                   Tampered Artifact SHA-256 Prefix (6+ hex chars)
                 </label>
                 <input
@@ -380,12 +380,12 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                   value={hashPrefixInput}
                   onChange={(e) => setHashPrefixInput(e.target.value)}
                   placeholder="e.g. 3a7c9e"
-                  className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                 />
               </div>
 
               <div>
-                <label htmlFor="c2-domain-input" className="block text-xs text-slate-300 mb-1">
+                <label htmlFor="c2-domain-input" className="block text-xs text-slate-700 dark:text-slate-300 mb-1">
                   Decoded Exfiltration C2 Domain
                 </label>
                 <input
@@ -394,16 +394,16 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                   value={c2DomainInput}
                   onChange={(e) => setC2DomainInput(e.target.value)}
                   placeholder="Decoded domain..."
-                  className="w-full px-3.5 py-2 bg-slate-950 border border-slate-700 rounded-lg text-xs font-mono text-slate-100"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                 />
               </div>
             </div>
 
             <div className="space-y-2 pt-1">
-              <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/70 border border-slate-800 rounded-lg">
+              <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg">
                 <div>
-                  <span className="text-xs text-slate-200 font-medium block">1. DNS Egress Sinkhole Rule</span>
-                  <span className="text-xs text-slate-400">Blocks C2 egress, but alone does not remove malicious code or stolen secrets</span>
+                  <span className="text-xs text-slate-800 dark:text-slate-200 font-medium block">1. DNS Egress Sinkhole Rule</span>
+                  <span className="text-xs text-slate-600 dark:text-slate-400">Blocks C2 egress, but alone does not remove malicious code or stolen secrets</span>
                 </div>
                 <button
                   type="button"
@@ -413,18 +413,18 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                   }}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
                     sinkholeEnabled
-                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                      ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   {sinkholeEnabled ? 'Active' : 'Inactive'}
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/70 border border-slate-800 rounded-lg">
+              <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg">
                 <div>
-                  <span className="text-xs text-slate-200 font-medium block">2. Quarantine Artifact &amp; Rotate CI/CD + Runtime Secrets</span>
-                  <span className="text-xs text-slate-400">Revoke npm_ci_release_04, registry keys, and production pod secrets</span>
+                  <span className="text-xs text-slate-800 dark:text-slate-200 font-medium block">2. Quarantine Artifact &amp; Rotate CI/CD + Runtime Secrets</span>
+                  <span className="text-xs text-slate-600 dark:text-slate-400">Revoke npm_ci_release_04, registry keys, and production pod secrets</span>
                 </div>
                 <button
                   type="button"
@@ -434,18 +434,18 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                   }}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
                     rotatePipelineSecrets
-                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                      ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   {rotatePipelineSecrets ? 'Executed' : 'Pending'}
                 </button>
               </div>
 
-              <div className="flex items-center justify-between gap-3 p-3 bg-slate-950/70 border border-slate-800 rounded-lg">
+              <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg">
                 <div>
-                  <span className="text-xs text-slate-200 font-medium block">3. Trusted Rebuild of Affected Deployments</span>
-                  <span className="text-xs text-slate-400">Rebuild auth-api-prod &amp; billing-worker-prod from verified SLSA provenance</span>
+                  <span className="text-xs text-slate-800 dark:text-slate-200 font-medium block">3. Trusted Rebuild of Affected Deployments</span>
+                  <span className="text-xs text-slate-600 dark:text-slate-400">Rebuild auth-api-prod &amp; billing-worker-prod from verified SLSA provenance</span>
                 </div>
                 <button
                   type="button"
@@ -455,8 +455,8 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
                   }}
                   className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
                     rebuildAffectedDeployments
-                      ? 'bg-emerald-500/20 border-emerald-500/60 text-emerald-300'
-                      : 'bg-slate-800 border-slate-700 text-slate-400'
+                      ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
                   }`}
                 >
                   {rebuildAffectedDeployments ? 'Scheduled' : 'Pending'}
@@ -478,8 +478,8 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-950/40 border-rose-800/80 text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
+          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>{errorMsg}</span>
         </div>
       )}

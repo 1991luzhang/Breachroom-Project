@@ -134,12 +134,16 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
     );
     await briefingToggle.click();
 
-    await page.getByRole('button', { name: 'Room actions' }).click();
-    await page.getByRole('menuitem', { name: 'Mute audio' }).click();
-    await page.getByRole('button', { name: 'Room actions' }).click();
-    await page.getByRole('menuitem', { name: 'Unmute audio' }).click();
+    // Test global sound & theme controls in the main navigation header
+    const globalSoundToggle = page.getByTestId('global-sound-toggle');
+    await expect(globalSoundToggle).toHaveAttribute('aria-label', 'Mute audio');
+    await globalSoundToggle.click();
+    await expect(globalSoundToggle).toHaveAttribute('aria-label', 'Unmute audio');
+    await globalSoundToggle.click();
+    await expect(globalSoundToggle).toHaveAttribute('aria-label', 'Mute audio');
 
     await page.getByRole('button', { name: 'Room actions' }).click();
+    await expect(page.getByRole('menuitem', { name: /Mute audio|Unmute audio/i })).toHaveCount(0);
     await page.getByRole('menuitem', { name: 'View Solution (Forfeits Points)' }).click();
     await expect(
       page.getByRole('alertdialog', { name: /Reveal Solution & Forfeit Competitive Points/i })
