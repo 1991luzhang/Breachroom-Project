@@ -2258,7 +2258,7 @@ export const AAA_TACACS_RADIUS_CHALLENGES: readonly AcademyServerChallengeDefini
       {
         id: 'escalation_chain',
         label: 'How Attacker Forced Local Fallback for emerg_ops',
-        prompt: 'Select all validated stages in the observed host escalation chain.',
+        prompt: 'Summarize the two-stage chain that allowed an unauthorized peer to force local fallback authentication for `emerg_ops`.',
         type: 'short_text',
         weight: 20,
         required: true,

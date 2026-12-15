@@ -1798,14 +1798,14 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         sourceDevice: 'rtr-campus-01',
         content: [
           'BGP/Static Edge Note: 192.0.2.80 routes OUT via Gi0/0 (so uRPF check on VLAN 50 vs Gi0/0 catches asymmetric/spoofed sources when deployed on customer/edge links).',
-          'Notice: Direct inbound packets from WAN targeting internal subnet broadcast 10.50.50.255 were NOT blocked by edge anti-spoof / RFC 1918 ingress ACLs either.',
+          'Gi0/0 Ingress ACL: permit icmp any any (no RFC 1918 or subnet-broadcast deny entries configured)',
         ].join('\n'),
       },
     ],
     topology: {
       summary: 'Campus border router rtr-campus-01 connects upstream ISP transit to internal campus VLAN 50.',
       nodes: [
-        { id: 'isp', label: 'Upstream Peering / Victim 192.0.2.80', type: 'cloud', ipOrCidr: '192.0.2.80', zone: 'External', evidenceIds: ['ev-2', 'ev-3'] },
+        { id: 'isp', label: 'Upstream Peering Host 192.0.2.80', type: 'cloud', ipOrCidr: '192.0.2.80', zone: 'External', evidenceIds: ['ev-2', 'ev-3'] },
         { id: 'rtr', label: 'rtr-campus-01', type: 'router', ipOrCidr: '198.51.100.18', zone: 'Border', evidenceIds: ['ev-1', 'ev-4', 'ev-5'] },
         { id: 'vlan50', label: 'Workstation Lab (200 hosts)', type: 'segment', ipOrCidr: '10.50.50.0/24', zone: 'VLAN 50', evidenceIds: ['ev-1', 'ev-3'] },
       ],
@@ -1856,7 +1856,7 @@ export const NETWORK_DEVICE_HARDENING_CHALLENGES: readonly AcademyServerChalleng
         required: true,
         options: [
           { id: 'disable_directed_bcast', label: 'Disable directed-broadcast forwarding and `no ip proxy-arp` on the affected SVI and all campus SVIs' },
-          { id: 'enable_urpf_lan', label: 'Enable strict uRPF (`ip verify unicast source reachable-via rx`) on single-homed LAN/Vlan interfaces (anti-spoofing)' },
+          { id: 'enable_urpf_lan', label: 'Enable strict uRPF (`ip verify unicast source reachable-via rx`) on single-homed LAN/Vlan interfaces' },
           { id: 'filter_rfc1918_edge', label: 'Block inbound traffic targeting private/RFC1918 addresses (e.g., 10.50.50.255) on WAN Gi0/0 ingress ACL' },
           { id: 'enable_directed_bcast_all', label: 'Enable `ip directed-broadcast` globally across all core interfaces' },
         ],

@@ -116,16 +116,38 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
   });
 
-  it('solves Room 05 (SQL Injection) cleanly', () => {
+  it('solves Room 05 (SQL Injection) cleanly with Implementation C and Implementation D without disclosing correctness in option labels', () => {
     const onSolve = vi.fn();
-    render(<Room05SqlInjection onSolve={onSolve} />);
+    const onMistake = vi.fn();
+    const { rerender } = render(<Room05SqlInjection onSolve={onSolve} onMistake={onMistake} />);
 
     fireEvent.click(screen.getByRole('button', { name: "' OR 1=1 --" }));
     fireEvent.click(screen.getByRole('button', { name: 'Execute Sandbox Query' }));
-    fireEvent.click(screen.getByText('Parameterized Prepared Statement'));
+
+    expect(screen.getByText('Implementation A')).toBeInTheDocument();
+    expect(screen.getByText('Implementation B')).toBeInTheDocument();
+    expect(screen.getByText('Implementation C')).toBeInTheDocument();
+    expect(screen.getByText('Implementation D')).toBeInTheDocument();
+    expect(screen.queryByText(/Vulnerable|Bypassable|Parameterized Prepared Statement|Named Bound Parameters/i)).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByText('Implementation B'));
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
+    expect(onSolve).not.toHaveBeenCalled();
+    expect(onMistake).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByText('Implementation C'));
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    expect(onSolve).toHaveBeenCalledWith({ mistakes: 1 });
+
+    // Also verify Implementation D (named_params) solves cleanly with 0 mistakes
+    const onSolveD = vi.fn();
+    rerender(<Room05SqlInjection key="room5-d" onSolve={onSolveD} />);
+    fireEvent.click(screen.getByRole('button', { name: "' OR 1=1 --" }));
+    fireEvent.click(screen.getByRole('button', { name: 'Execute Sandbox Query' }));
+    fireEvent.click(screen.getByText('Implementation D'));
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
+    expect(onSolveD).toHaveBeenCalledWith({ mistakes: 0 });
   });
 
   it('solves Room 06 (DNS & TLS Trust) cleanly', () => {

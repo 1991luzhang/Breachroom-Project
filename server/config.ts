@@ -232,7 +232,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     allowedOrigins.push(process.env.APP_URL.trim());
   }
 
-  const geminiTimeoutMs = parsePositiveInt(process.env.GEMINI_TIMEOUT_MS, 25_000, 50, 120_000);
+  const geminiTimeoutMs = parsePositiveInt(process.env.GEMINI_TIMEOUT_MS, 30_000, 50, 120_000);
   const generationDeadlineMs = parsePositiveInt(
     process.env.GENERATION_DEADLINE_MS,
     40_000,

@@ -371,7 +371,7 @@ export function verifyCampaignRoomSolution(
       if (sol.selectedPatch !== 'prepared' && sol.selectedPatch !== 'named_params') {
         return {
           valid: false,
-          reason: 'A parameterized query implementation (positional prepared statement or named bound parameters) is required as the primary fix.',
+          reason: 'Selected implementation still mixes user input with SQL syntax; select an implementation that binds query parameters strictly as data.',
         };
       }
       return { valid: true };

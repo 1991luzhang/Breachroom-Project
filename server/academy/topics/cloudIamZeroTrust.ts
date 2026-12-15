@@ -768,7 +768,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
           'def authenticate_request(req):',
           '    user = req.headers.get("X-Forwarded-User")',
           '    if not user: abort(401)',
-          '    return lookup_user(user)  # BUG: Blindly trusts plaintext X-Forwarded-User; no signed IAP JWT or mTLS check!',
+          '    return lookup_user(user)',
         ].join('\n'),
       },
       {
@@ -778,7 +778,7 @@ export const CLOUD_IAM_ZT_CHALLENGES: readonly AcademyServerChallengeDefinition[
         formatHint: 'config',
         sourceDevice: 'aws-vpc',
         content: [
-          'Ingress Rule 1: TCP/8080 from 10.70.0.0/16 (Entire VPC CIDR allowed instead of sg-iap-gw-01 only!)',
+          'Ingress Rule 1: ALLOW TCP/8080 from 10.70.0.0/16 (peer sg-iap-gw-01 IP: 10.70.1.10/32)',
         ].join('\n'),
       },
       {

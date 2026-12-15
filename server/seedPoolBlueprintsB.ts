@@ -24,7 +24,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         content: [
           '2026-12-04T02:11:04Z 198.51.100.232 "POST /api/v1/avatar-upload HTTP/1.1" 201 184 "saved=/var/www/portal/uploads/avatar_cmd.jsp"',
           '2026-12-04T02:11:19Z 198.51.100.232 "GET /uploads/avatar_cmd.jsp?op=bootstrap HTTP/1.1" 200 62',
-          '# Note: /var/www/portal/uploads/ lacked noexec/script-handler disablement in Nginx/Tomcat routing.',
+          '# nginx location /uploads/ { proxy_pass http://127.0.0.1:8080/uploads/; }',
         ].join('\n'),
       },
       {
@@ -51,7 +51,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
           'tcp   ESTAB  0  0  10.160.12.30:49812  198.51.100.233:8443  users:((".dbus-cache",pid=4912,fd=3))',
           '$ findmnt /dev/shm',
           'TARGET    SOURCE  FSTYPE  OPTIONS',
-          '/dev/shm  tmpfs   tmpfs   rw,nosuid,nodev   # Note: mounted WITHOUT noexec!',
+          '/dev/shm  tmpfs   tmpfs   rw,nosuid,nodev   0 0',
         ].join('\n'),
       },
       {
@@ -69,7 +69,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         formatHint: 'syslog',
         content: [
           '2026-12-04T02:16:02Z FW-APP-01 %FW-4-DENY: proto=TCP src=10.160.12.30:51204 dst=10.160.20.10:22 action=DROP',
-          '# Confirms internal SSH lateral movement from PORTAL-APP-03 was blocked by east-west host firewalling.',
+          '2026-12-04T02:16:08Z FW-APP-01 %FW-4-DENY: proto=TCP src=10.160.12.30:51210 dst=10.160.20.10:22 action=DROP',
         ].join('\n'),
       },
       {
@@ -169,11 +169,10 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         content: [
           'module(load="imudp")',
           'input(type="imudp" port="514")',
-          '# Trusts raw RFC3164 HOSTNAME header field without sender IP verification or mTLS (RFC 5425 TCP/6514 not configured)',
           '$ActionQueueType LinkedList',
           '$ActionQueueSize 5000',
-          '# Netstat / capture on SYSLOG-COLLECT-01:',
-          '# 12,400 UDP/514 datagrams with payload "<132>Dec  5 04:10:02 FW-CORE-01 %SEC_LOGIN-4-LOGIN_FAILED..." arrived from workstation IP 10.30.44.19!',
+          '# tcpdump -i eth0 udp port 514 summary:',
+          '12,400 UDP/514 packets src=10.30.44.19 -> dst=10.10.90.10:514 payload_prefix="<132>Dec  5 04:10:02 FW-CORE-01 %SEC_LOGIN-4-LOGIN_FAILED"',
         ].join('\n'),
       },
       {
@@ -183,7 +182,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         content: [
           'index=sec_auth _indextime=2026-12-05T04:12:10Z host=DC-PROD-01 (10.10.5.10, NTP=SYNCED_UTC) event_time=2026-12-05T04:12:09Z msg="Kerberos TGT issued user=svc_deploy src=10.10.60.22"',
           'index=sec_linux _indextime=2026-12-05T04:12:18Z host=JUMP-02 (10.10.60.22, chronyd=STOPPED, local_tz=EST_NO_OFFSET) event_time=2026-12-04T23:12:17Z msg="sudo: svc_deploy -> root COMMAND=/bin/bash"',
-          '# SIEM correlation rule requires |event_time(DC) - event_time(JUMP-02)| <= 300s; computed delta was 18,008s (5 hours) -> 0 alerts fired!',
+          'siem_rule="DC_TGT_PLUS_SUDO" window_max_delta_sec=300 matched_events=0',
         ].join('\n'),
       },
     ],
@@ -194,7 +193,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         formatHint: 'syslog',
         content: [
           '2026-12-05T04:10:45Z SYSLOG-COLLECT-01 rsyslogd-pstats: main Q: size=5000 enqueued=19420 full=3180 discarded.full=3180',
-          '# UDP flood from 10.30.44.19 overflowed the 5,000-message in-memory queue, dropping 3,180 legitimate UDP syslog events.',
+          '2026-12-05T04:10:46Z SYSLOG-COLLECT-01 rsyslogd-pstats: imudp(514): submitted=15840',
         ].join('\n'),
       },
       {
@@ -214,7 +213,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         formatHint: 'syslog',
         content: [
           'FW-CORE-01# show logging | include LOGIN_FAILED',
-          '# 0 login failures on FW-CORE-01; confirms all 12,400 SIEM events for FW-CORE-01 were forged over UDP/514 by 10.30.44.19.',
+          '(0 matching log entries found in local buffer)',
         ].join('\n'),
       },
       {
@@ -225,7 +224,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
           'ip access-list extended ACL-TO-SIEM-MGMT',
           ' 10 permit udp any host 10.10.90.10 eq 514',
           ' 20 permit tcp any host 10.10.90.10 eq 6514',
-          '# User workstation VLAN 30 (10.30.44.0/24) was permitted to send raw UDP/514 directly to SYSLOG-COLLECT-01.',
+          '! Applied inbound on VLAN 30 (10.30.44.0/24) and MGMT SVIs',
         ].join('\n'),
       },
     ],
@@ -315,7 +314,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         formatHint: 'config',
         content: [
           'scan_profile = "DMZ_WEEKLY_COMPLIANCE"',
-          'target_cidrs = ["172.16.40.0/24"]   # Note: New DMZ subnet 172.16.70.0/24 (203.0.113.64/28) never added!',
+          'target_cidrs = ["172.16.40.0/24"]',
           'detection_method = "dpkg_rpm_package_db_only"',
           'filesystem_binary_sbom_scan = false',
           'kev_epss_priority_override = false',
@@ -470,7 +469,6 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
           '# /etc/ssh/sshd_config.d/00-emergency-debug.conf (created manually 2026-12-01, unmanaged):',
           'PermitRootLogin yes',
           'PasswordAuthentication yes',
-          '# Note: OpenSSH uses FIRST-MATCH-WINS! Because Include appears at the top, 00-emergency-debug.conf overrides main sshd_config!',
         ].join('\n'),
       },
       {
@@ -512,7 +510,6 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         content: [
           '# FW-BASTION-EDGE:',
           'permit tcp any host 203.0.113.90 eq 22',
-          '# Exposed TCP/22 to 0.0.0.0/0 without VPN/WireGuard or IP allowlisting.',
         ].join('\n'),
       },
       {
@@ -521,7 +518,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         formatHint: 'syslog',
         content: [
           '2026-12-07T03:19:08Z BASTION-PROD-01 edr[501]: user=root src_ip=198.51.100.119 cmd="cat /etc/shadow && ls -la /home/*/.ssh"',
-          '# Bastion enforce-forwarding-only had no private SSH keys stored on disk, but /etc/shadow hashes were read!',
+          '2026-12-07T03:19:10Z BASTION-PROD-01 edr[501]: user=root key_scan="/home/*/.ssh" private_keys_found=0',
         ].join('\n'),
       },
     ],
@@ -610,7 +607,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         content: [
           '2026-12-08T07:51:10Z FS-CORP-02 smbd-audit[3100]: client=10.170.10.42 user=CORP\\svc_fileindex share=\\\\FS-CORP-02\\Operations op=RENAME src="Q4_Forecast.xlsx" dst="Q4_Forecast.xlsx.locked26"',
           '2026-12-08T07:51:11Z FS-CORP-02 smbd-audit[3100]: client=10.170.10.42 user=CORP\\svc_fileindex share=\\\\FS-CORP-02\\Operations op=CREATE file="_README_RESTORE.txt" (rate=420 files/sec)',
-          '# FS-CORP-02 local OS processes clean: encryption is occurring remotely over SMB/445 from 10.170.10.42!',
+          '2026-12-08T07:51:12Z FS-CORP-02 edr-proc[402]: host=FS-CORP-02 suspicious_local_exec=0 active_smb_writers=10.170.10.42',
         ].join('\n'),
       },
       {
@@ -631,7 +628,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         formatHint: 'firewall',
         content: [
           '# VLAN 10 (10.170.10.0/24 User Workstations) -> VLAN 20 (10.170.20.0/24 File Servers): TCP/445 PERMIT',
-          '# VLAN 10 (10.170.10.0/24 User Workstations) -> VLAN 99 (10.170.99.0/24 Backup Plane): TCP/443,445,22 PERMIT (Drift: should be restricted to PAW Bastion 10.170.98.5 only!)',
+          '# VLAN 10 (10.170.10.0/24 User Workstations) -> VLAN 99 (10.170.99.0/24 Backup Plane): TCP/443,445,22 PERMIT (PAW Bastion: 10.170.98.5)',
         ].join('\n'),
       },
       {
@@ -759,7 +756,6 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
           '  const tenantId = req.auth.tenantId;',
           '  const statusFilter = String(req.query.status ?? "OPEN");',
           '  const sortCol = String(req.query.sort ?? "created_at");',
-          '  // Parameterized tenantId, but interpolated statusFilter and sortCol directly!',
           '  const sql = `SELECT id, total_cents, status FROM orders WHERE tenant_id = $1 AND status = \'${statusFilter}\' ORDER BY ${sortCol} DESC`;',
           '  const result = await dbPool.query(sql, [tenantId]);',
           '  return res.json(result.rows);',
@@ -784,7 +780,6 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         content: [
           'rolname     | rolsuper | rolbypassrls | accessible_tables',
           'ord_app_db  | t        | t            | orders, api_credentials, pg_shadow, pg_read_server_files',
-          '# Application pool connected using a PostgreSQL SUPERUSER role with BYPASSRLS!',
         ].join('\n'),
       },
       {
@@ -918,7 +913,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
           '    runs-on: self-hosted-prod',
           '    steps:',
           '      - uses: actions/checkout@v4',
-          '      - uses: thirdparty-tools/changelog-fmt@v2   # mutable floating tag, NOT pinned to 40-char commit SHA!',
+          '      - uses: thirdparty-tools/changelog-fmt@v2',
           '      - run: docker build -t registry.corp.internal/prod/checkout-worker:1.8.4 . && docker push registry.corp.internal/prod/checkout-worker:1.8.4',
         ].join('\n'),
       },
@@ -927,7 +922,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         category: 'CI/CD Runner Log',
         formatHint: 'syslog',
         content: [
-          '2026-12-10T17:04:12Z GH-RUNNER-02 runner[2190]: step="thirdparty-tools/changelog-fmt@v2" resolved_sha=88bad19f00c2 (upstream tag @v2 force-pushed 22m ago!)',
+          '2026-12-10T17:04:12Z GH-RUNNER-02 runner[2190]: step="thirdparty-tools/changelog-fmt@v2" resolved_sha=88bad19f00c2 tag_updated=2026-12-10T16:42:00Z',
           '2026-12-10T17:04:14Z GH-RUNNER-02 egress-fw: proto=TCP src=10.190.10.22:50912 dst=198.51.100.245:443 bytes_out=4810 (POST /collect env+DOCKER_AUTH)',
           '2026-12-10T17:04:15Z GH-RUNNER-02 auditd: step modified ./src/bootstrap.js before docker build -> pushed image sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 (cosign_signature=NONE)',
         ].join('\n'),
@@ -944,7 +939,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
           'metadata:',
           '  name: prod-cosign-verify',
           'spec:',
-          '  mode: warn   # Left in warn-only mode; unsigned/tampered 1.8.4 image was admitted into prod!',
+          '  mode: warn',
         ].join('\n'),
       },
       {
@@ -952,7 +947,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
         category: 'Runner Security Audit',
         formatHint: 'config',
         content: [
-          'RunnerMode: persistent-non-ephemeral (reuses /home/runner workspace and Docker daemon cache across jobs!)',
+          'RunnerMode: persistent-non-ephemeral (shared /home/runner workspace and Docker daemon cache across jobs)',
           'EgressPolicy: 0.0.0.0/0 unrestricted internet egress',
           'SecretsExposedInJobEnv: ["PROD_REGISTRY_TOKEN", "STRIPE_WEBHOOK_SIGNING_SECRET", "GITHUB_TOKEN(write-all)"]',
         ].join('\n'),

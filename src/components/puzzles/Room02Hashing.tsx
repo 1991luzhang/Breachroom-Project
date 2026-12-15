@@ -189,7 +189,7 @@ export function Room02Hashing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'bcrypt logarithmic cost factor is too low against modern GPUs. Raise bcrypt cost to at least 12 (2^12 iterations).',
+        text: 'bcrypt logarithmic cost factor is too low against modern GPUs. Increase the cost factor.',
       });
       return;
     }
@@ -205,7 +205,7 @@ export function Room02Hashing({
         onMistake?.();
         setFeedback({
           type: 'error',
-          text: 'Argon2id configuration is below OWASP baseline: configure at least 19 MiB memory with >= 2 iterations (or >= 46 MiB with >= 1 iteration) and parallelism >= 1.',
+          text: 'Argon2id memory cost or iteration count is below the minimum baseline for brute-force resistance.',
         });
         return;
       }
@@ -337,7 +337,7 @@ export function Room02Hashing({
               }}
               className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
                 perUserSalt
-                  ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                  ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
               }`}
             >
@@ -363,7 +363,7 @@ export function Room02Hashing({
                 className="w-full accent-sky-600 dark:accent-sky-400"
               />
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Recommended: cost 12–14 (each +1 doubles CPU work). Note: bcrypt truncates inputs at 72 bytes.
+                Each +1 increases CPU work exponentially (2^cost rounds). Note: bcrypt truncates inputs at 72 bytes.
               </p>
             </div>
           )}
@@ -426,14 +426,14 @@ export function Room02Hashing({
               </div>
 
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                OWASP baseline: &gt;= 19 MiB with t &gt;= 2 (or &gt;= 46 MiB with t &gt;= 1), p &gt;= 1. Argon2id does not use a bcrypt work factor.
+                Configure independent memory cost (MiB), time iterations (t), and parallelism lanes (p) for brute-force resistance. Argon2id does not use a bcrypt work factor.
               </p>
             </div>
           )}
 
           {(selectedAlgo === 'md5' || selectedAlgo === 'sha256') && (
             <div className="p-3.5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg text-xs text-slate-600 dark:text-slate-400">
-              {selectedAlgo.toUpperCase()} has no tunable work factor or memory hardness—modern GPUs evaluate billions of guesses per second even when salted.
+              {selectedAlgo.toUpperCase()} has a fixed digest cost with no tunable work factor or memory-hardness parameters.
             </div>
           )}
 

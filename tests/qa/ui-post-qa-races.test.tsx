@@ -197,11 +197,12 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
     fireEvent.click(genBtn);
     const cancelBtn = await screen.findByRole('button', { name: /Cancel/i });
 
-    // 2. Cancel A
+    // 2. Cancel A (from Library tab)
     fireEvent.click(cancelBtn);
     expect(screen.queryByRole('button', { name: /Cancel/i })).not.toBeInTheDocument();
 
-    // 3. Immediately start Generate B
+    // 3. Return to New Challenge tab and immediately start Generate B
+    fireEvent.click(screen.getByRole('button', { name: /^New Challenge$/i }));
     const genBtnAgain = await screen.findByRole('button', { name: /Generate New Challenge/i });
     fireEvent.click(genBtnAgain);
     await screen.findByRole('button', { name: /Cancel/i });

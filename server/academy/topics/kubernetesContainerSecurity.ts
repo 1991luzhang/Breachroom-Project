@@ -1604,7 +1604,7 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
         sourceDevice: 'kyverno-01',
         content: [
           'spec:',
-          '  validationFailureAction: Audit  # Also left in Audit mode instead of Enforce!',
+          '  validationFailureAction: Audit',
           '  rules:',
           '  - name: check-corp-cosign',
           '    verifyImages:',
@@ -1613,12 +1613,12 @@ export const K8S_CONTAINER_CHALLENGES: readonly AcademyServerChallengeDefinition
       },
       {
         id: 'ev-4',
-        label: 'Image Pattern Gap Observation',
+        label: 'Cluster Registry Admission Policy Summary',
         category: 'Policy',
         formatHint: 'text',
         sourceDevice: 'sec-arch',
         content: [
-          'Notice check-corp-cosign only matched `registry.corp.internal/*` — any external registry (`public.registry.example/*`) wasn’t even blocked by the image list!',
+          'Admission Standard: Workloads may only use approved internal container registries backed by signed cryptographic digests.',
         ].join('\n'),
       },
       {

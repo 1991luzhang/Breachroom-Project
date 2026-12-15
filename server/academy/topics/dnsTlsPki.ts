@@ -948,8 +948,10 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         formatHint: 'text',
         sourceDevice: 'app-admin-01',
         content: [
-          '# Backend trusts any request forwarded by gw-admin-01 unless X-Client-Verify == FAILED',
-          '# Does NOT verify CN or OU against an allow-list',
+          'def authorize_admin(req):',
+          '    if req.headers.get("X-Client-Verify") == "FAILED":',
+          '        abort(403)',
+          '    return allow_admin_action(req)',
         ].join('\n'),
       },
     ],
@@ -1797,9 +1799,9 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         content: [
           'server:',
           '    interface: 10.100.0.53',
-          '    # private-address: 10.0.0.0/8 is commented out!',
-          '    # private-address: 172.16.0.0/12 is commented out!',
-          '    # private-address: 192.168.0.0/16 is commented out!',
+          '    # private-address: 10.0.0.0/8',
+          '    # private-address: 172.16.0.0/12',
+          '    # private-address: 192.168.0.0/16',
           '    cache-min-ttl: 0',
         ].join('\n'),
       },
@@ -1811,7 +1813,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
         sourceDevice: 'dns-corp-01',
         content: [
           '19:10:01Z reply ext-widget.example. 0 IN A 198.51.100.120',
-          '19:10:04Z reply ext-widget.example. 0 IN A 10.100.1.5  (External domain returned RFC1918 IP!)',
+          '19:10:04Z reply ext-widget.example. 0 IN A 10.100.1.5',
         ].join('\n'),
       },
       {
@@ -1825,12 +1827,12 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           'Issuer: CN = Corp Private Root CA',
           'X509v3 Basic Constraints: critical, CA:TRUE, pathlen:0',
           'X509v3 Key Usage: critical, Certificate Sign, CRL Sign',
-          '# X509v3 Name Constraints: NONE (Permits signing for ANY DNS namespace including *.corp.internal!)',
+          'X509v3 Name Constraints: <not present>',
         ].join('\n'),
       },
       {
         id: 'ev-4',
-        label: 'Rogue Leaf Certificate Presented Against Client Mesh',
+        label: 'Presented Leaf Certificate on Client Mesh',
         category: 'PKI Artifact',
         formatHint: 'text',
         sourceDevice: 'envoy-mesh-01',
@@ -1850,7 +1852,6 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           'validation_context:',
           '  trusted_ca:',
           '    filename: /etc/envoy/corp-private-root.pem',
-          '  # match_typed_subject_alt_names omitted — verifies CA trust chain ONLY, skips SAN hostname check!',
         ].join('\n'),
       },
       {
@@ -1863,13 +1864,11 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
           {
             incident: 'INC-ACA-PKI-10',
             target_service: 'auth-api.corp.internal (10.100.1.5:8443)',
-            dns_rebinding_domain: 'ext-widget.example',
+            observed_dns_query: 'ext-widget.example',
+            observed_resolved_ip: '10.100.1.5',
+            presented_tls_leaf_san: 'portal.vendor-dev.example',
             subca_issuer: 'Vendor-Dev-SubCA',
-            findings: [
-              'External domain resolved to 10.100.1.5 due to disabled private-address filtering',
-              'Vendor-Dev-SubCA lacked Name Constraints limiting it to .vendor-dev.example',
-              'Envoy accepted portal.vendor-dev.example cert when connecting to auth-api.corp.internal',
-            ],
+            tls_handshake_result: 'accepted_upstream_connection',
           },
           null,
           2

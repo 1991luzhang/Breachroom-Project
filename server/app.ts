@@ -218,7 +218,7 @@ function buildPublicChallengePayload(
     recommendedReportSections: Array.isArray(session.recommendedReportSections)
       ? session.recommendedReportSections
       : [],
-    hintsTotal: 3,
+    hintsTotal: safeHints.length > 0 ? safeHints.length : 3,
     hintsRevealed: safeHintsRevealed,
     revealedHints: safeHints.slice(0, safeHintsRevealed),
     hintPenaltyPerHint: HINT_PENALTY_POINTS,
@@ -2737,6 +2737,8 @@ export async function createApp(deps: AppDependencies = {}) {
     }
   };
 
+  const inFlightResumeSessions = new Map<string, Promise<DynamicChallengeSession>>();
+
   const rehydrateFromRequestBody = async (params: {
     uid: string;
     challengeId: string;
@@ -3023,29 +3025,36 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      let activeSession: DynamicChallengeSession | null = null;
-      if (entry.activeSessionId) {
-        const existing = await store.getDynamicSessionById(entry.activeSessionId, 'user', uid);
-        if (
-          existing &&
-          existing.challengeId === scenario.challengeId &&
-          !existing.isReplay &&
-          existing.runMode !== 'replay' &&
-          existing.status !== 'completed'
-        ) {
-          activeSession = existing;
+      const resumeLockKey = `${uid}:${scenario.challengeId}`;
+      const resolveOrCreateActiveSession = async (): Promise<DynamicChallengeSession> => {
+        if (entry.activeSessionId && UUID_REGEX.test(entry.activeSessionId)) {
+          const existing = await store.getDynamicSessionById(entry.activeSessionId, 'user', uid);
+          if (
+            existing &&
+            existing.challengeId === scenario.challengeId &&
+            !existing.isReplay &&
+            existing.runMode !== 'replay' &&
+            existing.status !== 'completed'
+          ) {
+            return existing;
+          }
         }
-      }
 
-      if (!activeSession) {
         const now = Date.now();
-        activeSession = {
+        const rawHints = Array.isArray(scenario.hints) ? scenario.hints : [];
+        const safeHints: [string, string, string] = [
+          rawHints[0] ?? 'Review the primary evidence artifacts for initial anomalies.',
+          rawHints[1] ?? 'Correlate timestamps, identities, and configuration changes across artifacts.',
+          rawHints[2] ?? 'Focus on the root cause and concrete containment steps supported by the logs.',
+        ];
+        const safeEvidence = Array.isArray(scenario.evidence) ? scenario.evidence : [];
+        const created: DynamicChallengeSession = {
           sessionId: crypto.randomUUID(),
           challengeId: scenario.challengeId,
           runMode: 'primary',
           isReplay: false,
           generatedAt: scenario.generatedAt,
-          version: scenario.version,
+          version: scenario.version ?? 1,
           incidentId: scenario.incidentId,
           environment: scenario.environment,
           severity: scenario.severity,
@@ -3058,24 +3067,30 @@ export async function createApp(deps: AppDependencies = {}) {
           title: scenario.title,
           briefing: scenario.briefing,
           objective: scenario.objective,
-          evidence: scenario.evidence,
+          evidence: safeEvidence,
           topology: scenario.topology ?? null,
-          recommendedReportSections: scenario.recommendedReportSections,
-          hints: scenario.hints,
-          hintsRevealed: entry.hintsRevealed,
+          recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
+            ? scenario.recommendedReportSections
+            : undefined,
+          hints: safeHints,
+          hintsRevealed: Math.min(safeHints.length, Math.max(0, entry.hintsRevealed ?? 0)),
           expectedAnswer: scenario.expectedAnswer,
           ...(scenario.acceptableAlternativeAnswers?.length
             ? { acceptableAlternativeAnswers: scenario.acceptableAlternativeAnswers }
             : {}),
-          evaluationCriteria: scenario.evaluationCriteria,
+          evaluationCriteria: Array.isArray(scenario.evaluationCriteria)
+            ? scenario.evaluationCriteria
+            : [],
           rubric: scenario.rubric,
-          explanation: scenario.explanation,
+          explanation: scenario.explanation ?? scenario.expectedAnswer,
           ...(scenario.incidentSummary ? { incidentSummary: scenario.incidentSummary } : {}),
           ...(scenario.rootCause ? { rootCause: scenario.rootCause } : {}),
           ...(scenario.supportingEvidence?.length
             ? { supportingEvidence: scenario.supportingEvidence }
             : {}),
-          stepByStepExplanation: scenario.stepByStepExplanation,
+          stepByStepExplanation: Array.isArray(scenario.stepByStepExplanation)
+            ? scenario.stepByStepExplanation
+            : [],
           ...(scenario.containmentSteps?.length
             ? { containmentSteps: scenario.containmentSteps }
             : {}),
@@ -3089,34 +3104,50 @@ export async function createApp(deps: AppDependencies = {}) {
             ? { verificationSteps: scenario.verificationSteps }
             : {}),
           ...(scenario.keyTakeaways?.length ? { keyTakeaways: scenario.keyTakeaways } : {}),
-          keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
-          cybersecurityConcepts: scenario.cybersecurityConcepts,
-          defensiveRecommendations: scenario.defensiveRecommendations,
+          keyEvidenceSupportingSolution: Array.isArray(scenario.keyEvidenceSupportingSolution)
+            ? scenario.keyEvidenceSupportingSolution
+            : [],
+          cybersecurityConcepts: Array.isArray(scenario.cybersecurityConcepts)
+            ? scenario.cybersecurityConcepts
+            : [],
+          defensiveRecommendations: Array.isArray(scenario.defensiveRecommendations)
+            ? scenario.defensiveRecommendations
+            : [],
           ...(scenario.canonicalScenario
             ? { canonicalScenario: scenario.canonicalScenario }
             : {}),
           ...(scenario.qualityAssurance
             ? { qualityAssurance: scenario.qualityAssurance }
             : {}),
-          maxScore: scenario.maxScore,
-          attemptsUsed: entry.attemptsCount,
-          maxAttempts: entry.maxAttempts,
-          bestPointsAwarded: entry.bestScore,
-          bestScorePercent: entry.attemptsCount > 0 ? entry.bestScorePercent : undefined,
-          statsAttemptRecorded: entry.attemptsCount > 0,
-          statsSolvedRecorded: entry.solved,
-          gaveUp: entry.gaveUp,
+          maxScore: scenario.maxScore ?? 1000,
+          attemptsUsed: entry.attemptsCount ?? 0,
+          maxAttempts: entry.maxAttempts ?? config.maxDynamicAttempts,
+          bestPointsAwarded: entry.bestScore ?? 0,
+          bestScorePercent: (entry.attemptsCount ?? 0) > 0 ? entry.bestScorePercent : undefined,
+          statsAttemptRecorded: (entry.attemptsCount ?? 0) > 0,
+          statsSolvedRecorded: Boolean(entry.solved),
+          gaveUp: Boolean(entry.gaveUp),
           servedFromFallbackPool: scenario.source === 'offline_practice',
           status: 'active',
           gradingStartedAt: null,
           gradingLockExpiresAt: null,
           gradingLockId: null,
           retryCount: 0,
-          cachedEvaluation: entry.latestEvaluation,
+          cachedEvaluation: entry.latestEvaluation ?? null,
         };
-        await store.createDynamicSession(activeSession);
-        await store.recordSavedChallengeSessionLink(uid, scenario.challengeId, activeSession.sessionId);
+        await store.createDynamicSession(created);
+        await store.recordSavedChallengeSessionLink(uid, scenario.challengeId, created.sessionId);
+        return created;
+      };
+
+      let inFlight = inFlightResumeSessions.get(resumeLockKey);
+      if (!inFlight) {
+        inFlight = resolveOrCreateActiveSession().finally(() => {
+          inFlightResumeSessions.delete(resumeLockKey);
+        });
+        inFlightResumeSessions.set(resumeLockKey, inFlight);
       }
+      const activeSession = await inFlight;
 
       res.json({
         challenge: buildPublicChallengePayload(activeSession, {
@@ -3193,13 +3224,20 @@ export async function createApp(deps: AppDependencies = {}) {
 
       const { scenario, entry } = lookup;
       const now = Date.now();
+      const rawReplayHints = Array.isArray(scenario.hints) ? scenario.hints : [];
+      const safeReplayHints: [string, string, string] = [
+        rawReplayHints[0] ?? 'Review the primary evidence artifacts for initial anomalies.',
+        rawReplayHints[1] ?? 'Correlate timestamps, identities, and configuration changes across artifacts.',
+        rawReplayHints[2] ?? 'Focus on the root cause and concrete containment steps supported by the logs.',
+      ];
+      const safeReplayEvidence = Array.isArray(scenario.evidence) ? scenario.evidence : [];
       const replaySession: DynamicChallengeSession = {
         sessionId: crypto.randomUUID(),
         challengeId: scenario.challengeId,
         runMode: 'replay',
         isReplay: true,
         generatedAt: scenario.generatedAt,
-        version: scenario.version,
+        version: scenario.version ?? 1,
         incidentId: scenario.incidentId,
         environment: scenario.environment,
         severity: scenario.severity,
@@ -3212,24 +3250,30 @@ export async function createApp(deps: AppDependencies = {}) {
         title: scenario.title,
         briefing: scenario.briefing,
         objective: scenario.objective,
-        evidence: scenario.evidence,
+        evidence: safeReplayEvidence,
         topology: scenario.topology ?? null,
-        recommendedReportSections: scenario.recommendedReportSections,
-        hints: scenario.hints,
+        recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
+          ? scenario.recommendedReportSections
+          : undefined,
+        hints: safeReplayHints,
         hintsRevealed: 0,
         expectedAnswer: scenario.expectedAnswer,
         ...(scenario.acceptableAlternativeAnswers?.length
           ? { acceptableAlternativeAnswers: scenario.acceptableAlternativeAnswers }
           : {}),
-        evaluationCriteria: scenario.evaluationCriteria,
+        evaluationCriteria: Array.isArray(scenario.evaluationCriteria)
+          ? scenario.evaluationCriteria
+          : [],
         rubric: scenario.rubric,
-        explanation: scenario.explanation,
+        explanation: scenario.explanation ?? scenario.expectedAnswer,
         ...(scenario.incidentSummary ? { incidentSummary: scenario.incidentSummary } : {}),
         ...(scenario.rootCause ? { rootCause: scenario.rootCause } : {}),
         ...(scenario.supportingEvidence?.length
           ? { supportingEvidence: scenario.supportingEvidence }
           : {}),
-        stepByStepExplanation: scenario.stepByStepExplanation,
+        stepByStepExplanation: Array.isArray(scenario.stepByStepExplanation)
+          ? scenario.stepByStepExplanation
+          : [],
         ...(scenario.containmentSteps?.length
           ? { containmentSteps: scenario.containmentSteps }
           : {}),
@@ -3243,18 +3287,24 @@ export async function createApp(deps: AppDependencies = {}) {
           ? { verificationSteps: scenario.verificationSteps }
           : {}),
         ...(scenario.keyTakeaways?.length ? { keyTakeaways: scenario.keyTakeaways } : {}),
-        keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
-        cybersecurityConcepts: scenario.cybersecurityConcepts,
-        defensiveRecommendations: scenario.defensiveRecommendations,
+        keyEvidenceSupportingSolution: Array.isArray(scenario.keyEvidenceSupportingSolution)
+          ? scenario.keyEvidenceSupportingSolution
+          : [],
+        cybersecurityConcepts: Array.isArray(scenario.cybersecurityConcepts)
+          ? scenario.cybersecurityConcepts
+          : [],
+        defensiveRecommendations: Array.isArray(scenario.defensiveRecommendations)
+          ? scenario.defensiveRecommendations
+          : [],
         ...(scenario.canonicalScenario
           ? { canonicalScenario: scenario.canonicalScenario }
           : {}),
         ...(scenario.qualityAssurance
           ? { qualityAssurance: scenario.qualityAssurance }
           : {}),
-        maxScore: scenario.maxScore,
+        maxScore: scenario.maxScore ?? 1000,
         attemptsUsed: 0,
-        maxAttempts: entry.maxAttempts,
+        maxAttempts: entry.maxAttempts ?? config.maxDynamicAttempts,
         bestPointsAwarded: 0,
         gaveUp: false,
         servedFromFallbackPool: scenario.source === 'offline_practice',
@@ -3577,7 +3627,13 @@ export async function createApp(deps: AppDependencies = {}) {
       const actor = resolveActor(req);
       const sessionId = sanitizeText(req.params.sessionId, 64);
       if (!UUID_REGEX.test(sessionId)) {
-        res.status(400).json({ error: 'Invalid challenge session ID format.' });
+        res.status(400).json({
+          error: 'Invalid challenge session ID format.',
+          errorCode: 'invalid_session_id',
+          recoverableSession: true,
+          attemptConsumed: false,
+          answerPreserved: true,
+        });
         return;
       }
 
@@ -3610,6 +3666,7 @@ export async function createApp(deps: AppDependencies = {}) {
                 ? 'Your security session timed out. Resume this saved challenge to continue without losing progress.'
                 : 'Challenge session does not exist. Start or resume a challenge.',
             errorCode: result.status === 'expired' ? 'session_expired' : 'session_not_found',
+            recoverableSession: true,
             attemptConsumed: false,
             answerPreserved: true,
           });
@@ -3664,7 +3721,13 @@ export async function createApp(deps: AppDependencies = {}) {
     const actor = resolveActor(req);
     const sessionId = sanitizeText(req.params.sessionId, 64);
     if (!UUID_REGEX.test(sessionId)) {
-      res.status(400).json({ error: 'Invalid challenge session ID format.' });
+      res.status(400).json({
+        error: 'Invalid challenge session ID format.',
+        errorCode: 'invalid_session_id',
+        recoverableSession: true,
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
       return;
     }
 
@@ -3708,7 +3771,13 @@ export async function createApp(deps: AppDependencies = {}) {
     );
 
     if (lockResult.status === 'not_found') {
-      res.status(404).json({ error: 'Challenge session does not exist. Start a new challenge.' });
+      res.status(404).json({
+        error: 'Challenge session does not exist. Start or resume a challenge.',
+        errorCode: 'session_not_found',
+        recoverableSession: true,
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
       return;
     }
     if (lockResult.status === 'expired') {
@@ -3716,6 +3785,7 @@ export async function createApp(deps: AppDependencies = {}) {
         error:
           'Your security session timed out. Resume this saved challenge to continue without losing your answer or an attempt.',
         errorCode: 'session_expired',
+        recoverableSession: true,
         attemptConsumed: false,
         answerPreserved: true,
       });
@@ -4061,7 +4131,13 @@ export async function createApp(deps: AppDependencies = {}) {
       const actor = resolveActor(req);
       const sessionId = sanitizeText(req.params.sessionId, 64);
       if (!UUID_REGEX.test(sessionId)) {
-        res.status(400).json({ error: 'Invalid challenge session ID format.' });
+        res.status(400).json({
+          error: 'Invalid challenge session ID format.',
+          errorCode: 'invalid_session_id',
+          recoverableSession: true,
+          attemptConsumed: false,
+          answerPreserved: true,
+        });
         return;
       }
 
@@ -4088,7 +4164,13 @@ export async function createApp(deps: AppDependencies = {}) {
 
         const result = await store.giveUpDynamicSession(sessionId, actor.ownerType, actor.ownerId);
         if (result.status === 'not_found') {
-          res.status(404).json({ error: 'Challenge session does not exist. Start a new challenge.' });
+          res.status(404).json({
+            error: 'Challenge session does not exist. Start or resume a challenge.',
+            errorCode: 'session_not_found',
+            recoverableSession: true,
+            attemptConsumed: false,
+            answerPreserved: true,
+          });
           return;
         }
         if (result.status === 'expired') {
@@ -4096,6 +4178,7 @@ export async function createApp(deps: AppDependencies = {}) {
             error:
               'Your security session timed out. Resume this saved challenge to continue without losing progress.',
             errorCode: 'session_expired',
+            recoverableSession: true,
             attemptConsumed: false,
             answerPreserved: true,
           });
@@ -4259,7 +4342,12 @@ export async function createApp(deps: AppDependencies = {}) {
 
       if (challengeType === 'dynamic') {
         const rawSessionId = sanitizeText(body.sessionId, 80);
-        const sessionId = rawSessionId.startsWith('review-') ? '' : rawSessionId;
+        const sessionId =
+          rawSessionId.startsWith('review-') ||
+          rawSessionId.startsWith('fs-') ||
+          rawSessionId.startsWith('sync-')
+            ? ''
+            : rawSessionId;
         const challengeId = sanitizeText(body.challengeId, 64);
         if (!sessionId && !challengeId) {
           res.status(400).json({ error: 'A valid sessionId or challengeId is required.' });

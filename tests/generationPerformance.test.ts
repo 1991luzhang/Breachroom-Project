@@ -1485,4 +1485,172 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       vi.useRealTimers();
     }
   });
+
+  it('cools down a stalled primary after Stage 1 timeout and recovers Stage 2 by retrying fallback on transient 503', async () => {
+    vi.useFakeTimers();
+    try {
+      const config = loadServerConfig({
+        dataDir: createTempDir(),
+        geminiApiKey: 'test-key-expert',
+        geminiModelGenerate: 'gemini-4-hydrogen',
+        geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite'],
+        geminiTimeoutMs: 30_000,
+        generationDeadlineMs: 40_000,
+        generationPipelineMode: 'multi_stage',
+        aiReviewMode: 'off',
+      });
+      const logger = new StructuredLogger(true);
+      const metrics = new MetricsRegistry();
+      const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+
+      const canonicalPayload = {
+        incidentId: 'INC-EXP-RECOVERY',
+        domain: easyRef.domain,
+        difficulty: 'Easy',
+        severity: 'Medium',
+        title: easyRef.title,
+        technicalEnvironment: {
+          organizationType: 'Multi-site Financial Enterprise',
+          vendorPlatforms: ['Cisco IOS-XE 17.9', 'Cisco ISE 3.2'],
+          architectureSummary:
+            'Branch router BR-RTR-01 authenticates VTY management logins via TACACS+ server CORP-ISE-01 (10.10.50.10).',
+          networkSegments: [
+            { name: 'Branch Mgmt', cidr: '10.10.50.0/24', zone: 'corp-mgmt', purpose: 'AAA' },
+            { name: 'DMZ', cidr: '198.51.100.0/24', zone: 'external', purpose: 'Peer' },
+          ],
+        },
+        networkTopology: {
+          summary: 'BR-RTR-01 connected to CORP-ISE-01',
+          nodes: [
+            { id: 'n1', label: 'BR-RTR-01', type: 'router', zone: 'corp-mgmt', ipOrCidr: '10.10.50.1' },
+            { id: 'n2', label: 'CORP-ISE-01', type: 'server', zone: 'corp-mgmt', ipOrCidr: '10.10.50.10' },
+          ],
+          links: [{ from: 'n1', to: 'n2', label: 'TACACS+ TCP/49' }],
+        },
+        intendedSecurityRequirements: [
+          'Enforce centralized TACACS+ authentication on VTY management plane.',
+        ],
+        actualDeviceState: [
+          {
+            deviceName: 'BR-RTR-01',
+            platform: 'Cisco IOS-XE 17.9',
+            role: 'Branch Gateway Router',
+            interfacesOrEndpoints: ['GigabitEthernet0/0 (198.51.100.1)'],
+            actualConfigurationState: 'aaa authentication login default group tacacs+ none',
+            deviationFromPolicy: 'Uses "none" fallback instead of "local".',
+          },
+        ],
+        incidentTimeline: [
+          {
+            timestamp: '2026-12-10T09:14:02Z',
+            actorOrDevice: 'BR-RTR-01',
+            event: 'TACACS+ 10.10.50.10 became unreachable',
+            evidenceId: 'ev-2',
+          },
+          {
+            timestamp: '2026-12-10T09:14:18Z',
+            actorOrDevice: '198.51.100.22',
+            event: 'SSH login succeeded with method none for ops_temp',
+            evidenceId: 'ev-2',
+          },
+        ],
+        rootCause: {
+          summary: 'BR-RTR-01 AAA authentication falls back to "none" during TACACS+ outage.',
+          mechanism: 'IOS-XE sequential fallback reaches "none" and permits passwordless access.',
+          primaryDeviceOrComponent: 'BR-RTR-01',
+          exploitedOrBrokenControl: 'AAA fallback method list',
+        },
+        evidenceRelationships: [
+          {
+            evidenceId: 'ev-1',
+            artifactType: 'Cisco IOS-XE Config',
+            sourceDevice: 'BR-RTR-01',
+            provesWhat: 'Shows group tacacs+ none misconfiguration',
+            correlatesWithIds: ['ev-2'],
+          },
+          {
+            evidenceId: 'ev-2',
+            artifactType: 'Syslog',
+            sourceDevice: 'BR-RTR-01',
+            provesWhat: 'Records unreachable TACACS+ 10.10.50.10 and method none SSH login',
+            correlatesWithIds: ['ev-1'],
+          },
+        ],
+        expectedAnswers: {
+          primaryAnswer: easyRef.expectedAnswer,
+          requiredFindings: ['group tacacs+ none fallback', 'Replace none with local'],
+          acceptableAlternativeAnswers: ['Use local-case fallback with secondary TACACS+ peer'],
+        },
+        remediationSteps: [
+          {
+            stepOrder: 1,
+            targetDeviceOrControl: 'BR-RTR-01',
+            action: 'Replace fallback none with local',
+            vendorCommandsOrControls: ['aaa authentication login default group tacacs+ local'],
+            operationalImpactNote: 'Verify console break-glass first.',
+          },
+        ],
+        expectedPostRemediationBehavior: ['Unauthenticated logins fail if TACACS+ is unreachable.'],
+      };
+
+      const stage2Models: string[] = [];
+      let stage1Call = 0;
+      let stage2FallbackCalls = 0;
+      const mockGenerateContent = vi.fn(
+        async (params: {
+          model: string;
+          config?: { abortSignal?: AbortSignal; responseSchema?: { required?: string[] } };
+        }) => {
+          const req = params.config?.responseSchema?.required ?? [];
+          if (req.includes('technicalEnvironment')) {
+            stage1Call += 1;
+            if (stage1Call === 1) {
+              // Simulate a Stage 1 stall on gemini-4-hydrogen past its 10s cap
+              return new Promise<never>((_resolve, reject) => {
+                params.config?.abortSignal?.addEventListener(
+                  'abort',
+                  () => reject(new Error('Aborted')),
+                  { once: true }
+                );
+              });
+            }
+            return {
+              text: JSON.stringify(canonicalPayload),
+              usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 300 },
+            };
+          }
+          stage2Models.push(params.model);
+          if (params.model === 'gemini-3.5-flash-lite') {
+            stage2FallbackCalls += 1;
+            if (stage2FallbackCalls === 1) {
+              // Simulate fallback returning a brief transient 503 during Stage 2
+              const err = Object.assign(new Error('503 UNAVAILABLE'), { status: 503 });
+              throw err;
+            }
+          }
+          return {
+            text: JSON.stringify(easyRef),
+            usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 800 },
+          };
+        }
+      );
+
+      const gateway = createGeminiGateway(config, logger, metrics, mockGenerateContent as never);
+      const genPromise = gateway.generateScenario({
+        difficulty: 'Easy',
+        domain: easyRef.domain,
+        avoidTitles: [],
+      });
+
+      await vi.advanceTimersByTimeAsync(15_000);
+      const scenario = await genPromise;
+
+      expect(scenario.title).toBe(easyRef.title);
+      // Stage 2 stays on gemini-3.5-flash-lite across a transient 503 instead of failing back to stalled gemini-4-hydrogen
+      expect(stage2Models).toEqual(['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
+      expect(metrics.snapshot().generationPerformance.deadlineExceededCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

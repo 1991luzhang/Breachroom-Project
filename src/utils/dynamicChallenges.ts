@@ -30,10 +30,10 @@ import {
 const DYNAMIC_READ_TIMEOUT_MS = 15_000;
 const DYNAMIC_MUTATION_TIMEOUT_MS = 45_000;
 const DYNAMIC_HINT_TIMEOUT_MS = 20_000;
-const DYNAMIC_GENERATE_TIMEOUT_MS = 65_000;
+const DYNAMIC_GENERATE_TIMEOUT_MS = 75_000;
 const DYNAMIC_STREAM_HEADER_TIMEOUT_MS = 25_000;
 const DYNAMIC_STREAM_INACTIVITY_TIMEOUT_MS = 35_000;
-const DYNAMIC_STREAM_OVERALL_TIMEOUT_MS = 75_000;
+const DYNAMIC_STREAM_OVERALL_TIMEOUT_MS = 85_000;
 
 function buildHeaders(idToken?: string | null, idempotencyKey?: string): Record<string, string> {
   const headers: Record<string, string> = {
@@ -422,12 +422,26 @@ export class GenerateChallengeError extends Error {
   }
 }
 
+const DYNAMIC_SESSION_UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const RECOVERABLE_SESSION_ERROR_CODES = new Set<string>([
+  'invalid_session_id',
+  'session_not_found',
+  'session_expired',
+]);
+
+export function isValidDynamicSessionId(sessionId: string | null | undefined): boolean {
+  return typeof sessionId === 'string' && DYNAMIC_SESSION_UUID_REGEX.test(sessionId.trim());
+}
+
 export class DynamicChallengeApiError extends Error {
   public readonly status: number;
   public readonly errorCode?: string;
   public readonly requestId?: string;
   public readonly attemptConsumed?: boolean;
   public readonly answerPreserved?: boolean;
+  public readonly recoverableSession?: boolean;
 
   constructor(
     message: string,
@@ -437,6 +451,7 @@ export class DynamicChallengeApiError extends Error {
       requestId?: string;
       attemptConsumed?: boolean;
       answerPreserved?: boolean;
+      recoverableSession?: boolean;
     }
   ) {
     super(message);
@@ -446,7 +461,17 @@ export class DynamicChallengeApiError extends Error {
     this.requestId = options.requestId;
     this.attemptConsumed = options.attemptConsumed;
     this.answerPreserved = options.answerPreserved;
+    this.recoverableSession = options.recoverableSession;
   }
+}
+
+export function isRecoverableDynamicSessionError(err: unknown): boolean {
+  if (!(err instanceof DynamicChallengeApiError)) return false;
+  if (err.recoverableSession === true) return true;
+  if (err.errorCode && RECOVERABLE_SESSION_ERROR_CODES.has(err.errorCode)) {
+    return true;
+  }
+  return err.status === 404 || err.status === 410;
 }
 
 export async function generateDynamicChallenge(
@@ -798,6 +823,8 @@ export async function revealDynamicChallengeHint(
       DynamicHintRevealResponse & {
         error?: string;
         errorCode?: string;
+        code?: string;
+        recoverableSession?: boolean;
         attemptConsumed?: boolean;
         answerPreserved?: boolean;
       }
@@ -812,11 +839,19 @@ export async function revealDynamicChallengeHint(
     });
 
     if (!response.ok) {
+      const errorCode =
+        typeof data?.errorCode === 'string'
+          ? data.errorCode
+          : typeof data?.code === 'string'
+            ? data.code
+            : undefined;
       throw new DynamicChallengeApiError(
         data?.error || `Failed to reveal hint (${response.status}).`,
         {
           status: response.status,
-          errorCode: typeof data?.errorCode === 'string' ? data.errorCode : undefined,
+          errorCode,
+          recoverableSession:
+            typeof data?.recoverableSession === 'boolean' ? data.recoverableSession : undefined,
           attemptConsumed:
             typeof data?.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
           answerPreserved:
@@ -865,6 +900,8 @@ export async function submitDynamicChallengeAnswer(
       DynamicChallengeEvaluation & {
         error?: string;
         errorCode?: string;
+        code?: string;
+        recoverableSession?: boolean;
         attemptConsumed?: boolean;
         answerPreserved?: boolean;
       }
@@ -879,11 +916,19 @@ export async function submitDynamicChallengeAnswer(
     });
 
     if (!response.ok) {
+      const errorCode =
+        typeof data?.errorCode === 'string'
+          ? data.errorCode
+          : typeof data?.code === 'string'
+            ? data.code
+            : undefined;
       throw new DynamicChallengeApiError(
         data?.error || `Failed to evaluate answer (${response.status}).`,
         {
           status: response.status,
-          errorCode: typeof data?.errorCode === 'string' ? data.errorCode : undefined,
+          errorCode,
+          recoverableSession:
+            typeof data?.recoverableSession === 'boolean' ? data.recoverableSession : undefined,
           attemptConsumed:
             typeof data?.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
           answerPreserved:
@@ -925,6 +970,8 @@ export async function giveUpDynamicChallenge(
       DynamicChallengeEvaluation & {
         error?: string;
         errorCode?: string;
+        code?: string;
+        recoverableSession?: boolean;
         attemptConsumed?: boolean;
         answerPreserved?: boolean;
       }
@@ -938,11 +985,19 @@ export async function giveUpDynamicChallenge(
     });
 
     if (!response.ok) {
+      const errorCode =
+        typeof data?.errorCode === 'string'
+          ? data.errorCode
+          : typeof data?.code === 'string'
+            ? data.code
+            : undefined;
       throw new DynamicChallengeApiError(
         data?.error || `Failed to end challenge (${response.status}).`,
         {
           status: response.status,
-          errorCode: typeof data?.errorCode === 'string' ? data.errorCode : undefined,
+          errorCode,
+          recoverableSession:
+            typeof data?.recoverableSession === 'boolean' ? data.recoverableSession : undefined,
           attemptConsumed:
             typeof data?.attemptConsumed === 'boolean' ? data.attemptConsumed : undefined,
           answerPreserved:
@@ -1137,7 +1192,7 @@ export async function syncSavedChallengeFromServer(
       data?.error || `Unable to synchronize saved challenge (${response.status}).`,
       {
         status: response.status,
-        errorCode: data?.code,
+        errorCode: (data as { errorCode?: string; code?: string } | null)?.errorCode ?? data?.code,
         requestId:
           typeof data?.requestId === 'string' && data.requestId
             ? data.requestId
@@ -1170,6 +1225,7 @@ export async function resumeSavedChallenge(
   const { response, data } = await fetchJsonWithTimeout<
     ResumeChallengeResponse & {
       error?: string;
+      errorCode?: string;
       code?: string;
     }
   >(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/resume`, {
@@ -1192,10 +1248,10 @@ export async function resumeSavedChallenge(
         : {}
     ),
   });
-  if (!response.ok || !data) {
+  if (!response.ok || !data || !data.challenge) {
     throw new DynamicChallengeApiError(
       data?.error || `Unable to resume saved challenge (${response.status}).`,
-      { status: response.status, errorCode: data?.code }
+      { status: response.status, errorCode: data?.errorCode ?? data?.code }
     );
   }
   return {
@@ -1222,6 +1278,7 @@ export async function replaySavedChallenge(
   const { response, data } = await fetchJsonWithTimeout<
     ReplayChallengeResponse & {
       error?: string;
+      errorCode?: string;
       code?: string;
     }
   >(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/replay`, {
@@ -1244,10 +1301,10 @@ export async function replaySavedChallenge(
         : {}
     ),
   });
-  if (!response.ok || !data) {
+  if (!response.ok || !data || !data.challenge) {
     throw new DynamicChallengeApiError(
       data?.error || `Unable to start replay (${response.status}).`,
-      { status: response.status, errorCode: data?.code }
+      { status: response.status, errorCode: data?.errorCode ?? data?.code }
     );
   }
   return {
@@ -1266,6 +1323,7 @@ export async function reviewSavedChallenge(
   const { response, data } = await fetchJsonWithTimeout<
     ReviewChallengeResponse & {
       error?: string;
+      errorCode?: string;
       code?: string;
     }
   >(
@@ -1297,7 +1355,7 @@ export async function reviewSavedChallenge(
   if (!response.ok || !data) {
     throw new DynamicChallengeApiError(
       data?.error || `Unable to open review (${response.status}).`,
-      { status: response.status, errorCode: data?.code }
+      { status: response.status, errorCode: data?.errorCode ?? data?.code }
     );
   }
   return {

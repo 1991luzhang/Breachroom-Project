@@ -59,6 +59,7 @@ interface Props {
   onRequestSignIn: () => void;
   busyChallengeId: string | null;
   busyAction: 'resume' | 'replay' | 'review' | 'delete' | null;
+  hideEmptyState?: boolean;
 }
 
 const DIFFICULTY_OPTIONS: Array<Difficulty | 'all'> = [
@@ -101,6 +102,7 @@ export function DynamicChallengeLibrary({
   onRequestSignIn,
   busyChallengeId,
   busyAction,
+  hideEmptyState = false,
 }: Props) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
@@ -424,12 +426,12 @@ export function DynamicChallengeLibrary({
       )}
 
       {/* Loading State */}
-      {loading && items.length === 0 && (
+      {loading && items.length === 0 && !hideEmptyState && (
         <LoadingStateCard compact title="Loading saved challenges..." />
       )}
 
       {/* Empty States */}
-      {!loading && items.length === 0 && !error && (
+      {!loading && items.length === 0 && !error && !hideEmptyState && (
         <EmptyStateCard
           icon={<FolderArchive className="w-7 h-7 text-slate-400 dark:text-slate-500" />}
           title={

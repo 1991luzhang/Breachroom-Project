@@ -19,6 +19,8 @@ export interface InvestigationTaskFieldProps {
   metaTone?: 'default' | 'accent';
   /** Optional format example shown below the input. */
   formatExample?: string;
+  /** Optional selection-mode guidance (e.g., "Select one option" vs "Select all that apply"). */
+  selectionHint?: string;
   /** Inline per-field evaluation feedback shown after submission. */
   evaluation?: InvestigationTaskFieldEval | null;
   /** True when the user edited this field after the last evaluation check. */
@@ -39,6 +41,7 @@ export function InvestigationTaskField({
   metaText,
   metaTone = 'default',
   formatExample,
+  selectionHint,
   evaluation,
   modifiedSinceEvaluation = false,
   children,
@@ -69,6 +72,12 @@ export function InvestigationTaskField({
       </div>
 
       <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{prompt}</p>
+
+      {selectionHint && (
+        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+          {selectionHint}
+        </p>
+      )}
 
       {children}
 

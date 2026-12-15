@@ -235,7 +235,7 @@ export function Room07JwtMfa({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
-            <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Active Identity Sessions</span>
+            <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Active Identity Sessions (Select all compromised)</span>
             <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{revokedIds.length} revoked</span>
           </div>
           <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -329,13 +329,13 @@ export function Room07JwtMfa({
         <div>
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Identity Plane Hardening &amp; Containment</h3>
           <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-            Architecture context: Distributed microservices verify IdP tokens via JWKS (asymmetric RS256/ES256 preferred; strict HS256 is also valid when confined to a single symmetric trust boundary).
+            Configure token signature verification, claim enforcement, enterprise MFA policy, and session credential rotation for the SSO environment (select one policy per group).
           </p>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
           <div className="space-y-2">
-            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">JWT Signature Verification Policy</p>
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">JWT Signature Verification Policy (Select one)</p>
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
@@ -345,11 +345,11 @@ export function Room07JwtMfa({
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   jwtPolicy === 'honor_header'
-                    ? 'bg-slate-200 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-slate-100'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Trust Header &quot;alg&quot; (Vulnerable)
+                Verify Using Token Header &quot;alg&quot;
               </button>
               <button
                 type="button"
@@ -359,11 +359,11 @@ export function Room07JwtMfa({
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   jwtPolicy === 'strict_rs256_es256'
-                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Strict RS256 / ES256 JWKS Allowlist (Recommended for distributed services)
+                Strict RS256 / ES256 JWKS Allowlist
               </button>
               <button
                 type="button"
@@ -373,17 +373,17 @@ export function Room07JwtMfa({
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   jwtPolicy === 'strict_hs256'
-                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Strict HS256 Allowlist (Valid for single-service symmetric secret)
+                Strict HS256 Symmetric Allowlist
               </button>
             </div>
           </div>
 
           <div className="space-y-2">
-            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">Enterprise MFA Enforcement</p>
+            <p className="text-xs font-medium text-slate-700 dark:text-slate-300">Enterprise MFA Enforcement (Select one)</p>
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
@@ -393,11 +393,11 @@ export function Room07JwtMfa({
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   mfaPolicy === 'push_approve'
-                    ? 'bg-slate-200 dark:bg-slate-800 border-slate-400 dark:border-slate-600 text-slate-900 dark:text-slate-100'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Simple Push Approve (Vulnerable to MFA fatigue bombing)
+                Simple Push Approve
               </button>
               <button
                 type="button"
@@ -407,11 +407,11 @@ export function Room07JwtMfa({
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   mfaPolicy === 'number_match'
-                    ? 'bg-amber-50 dark:bg-amber-500/20 border-amber-400 dark:border-amber-500/60 text-amber-800 dark:text-amber-200'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Push with Number Matching (Stops fatigue, still phishable via AiTM)
+                Push with Number Matching
               </button>
               <button
                 type="button"
@@ -421,11 +421,11 @@ export function Room07JwtMfa({
                 }}
                 className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
                   mfaPolicy === 'fido2_webauthn'
-                    ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
+                    ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                FIDO2 / WebAuthn Hardware Keys (Phishing-resistant, origin-bound)
+                FIDO2 / WebAuthn Hardware Keys
               </button>
             </div>
           </div>

@@ -1019,7 +1019,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
           '# Authorized Secondary Nameservers:',
           '# Public zones secondary: NS-EXT-02 (203.0.113.54) using TSIG key "tsig-ext-sync"',
           '# Internal zones secondary: NS-INT-02 (10.10.53.11) using TSIG key "tsig-int-sync"',
-          '# Note: NS-EXT-01 (203.0.113.53) should NEVER serve corp.example.internal to external clients.',
+          '# External DMZ resolver: NS-EXT-01 (203.0.113.53) — public authoritative view only',
         ].join('\n'),
       },
       {
@@ -1193,7 +1193,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
         content: [
           '$ getcap /usr/bin/python3.11',
           '/usr/bin/python3.11 cap_net_raw=ep',
-          '# Granted 3 weeks earlier for a network latency script instead of restricting raw sockets.',
+          '# Applied 2026-11-04 under change ticket CHG-4410',
         ].join('\n'),
       },
     ],
@@ -1433,11 +1433,11 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
         content: [
           'server {',
           '  listen 10.60.10.10:443 ssl;',
+          '  server_name pay-gw.corp.internal;',
           '  ssl_protocols TLSv1.3;',
           '  ssl_client_certificate /etc/pki/tls/corp-root-and-subca.pem;',
           '  ssl_verify_client on;',
           '  ssl_verify_depth 2;',
-          '  # Note: ssl_crl and ssl_ocsp directives not configured; relying on external OCSP fetcher daemon',
           '}',
         ].join('\n'),
       },
@@ -1474,7 +1474,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
         content: [
           '# PAY-GW-01 nftables outbound policy:',
           'ip daddr 10.60.20.0/24 tcp dport 5432 accept',
-          'ip daddr 10.60.5.0/24 tcp dport { 80, 8080 } drop comment "PKI HTTP CRL/OCSP ports omitted from egress allowlist"',
+          'ip daddr 10.60.5.0/24 tcp dport { 80, 8080 } drop comment "drop_pki_http"',
         ].join('\n'),
       },
       {
@@ -1492,7 +1492,6 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
         formatHint: 'config',
         content: [
           'location /v1/settlement/ {',
-          '  # Accepts any valid certificate signed by CORP-SUBCA-01 without DN/SAN allowlist or short-lived cert enforcement',
           '  proxy_set_header X-SSL-Client-DN $ssl_client_s_dn;',
           '  proxy_pass http://127.0.0.1:9000;',
           '}',
@@ -1774,7 +1773,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
           'user_id | email_alias          | password_digest                                                  | webhook_ct_hex_prefix',
           '1041    | a.smith@corp.example | ef92b778bafe771e89245b89ecbc08a44a4e166c06659911881f383d4473e94f | 9a4f1c82b011e4d9',
           '1098    | j.chen@corp.example  | ef92b778bafe771e89245b89ecbc08a44a4e166c06659911881f383d4473e94f | 9a4f1c82b01172a1',
-          '# Note: Both webhook secrets begin with "whsec_live_" -> identical 11-byte keystream XOR prefix 9a4f1c82b011...',
+          '# Secret plaintext schema: whsec_live_<24_alnum>',
         ].join('\n'),
       },
     ],
@@ -1796,7 +1795,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
         formatHint: 'syslog',
         content: [
           '2026-11-29T07:12:04Z DB-REPLICA-01 postgres[4410]: user=analytics_etl host=10.75.30.12 query="SELECT user_id, password_digest, webhook_ct FROM users"',
-          '2026-11-29T07:12:05Z DB-REPLICA-01 security-note: analytics_etl role had broad SELECT on users table exposing raw digests and static-nonce ciphertexts to ETL workers.',
+          '2026-11-29T07:12:05Z DB-REPLICA-01 postgres[4410]: role=analytics_etl granted_table=users columns="user_id,password_digest,webhook_ct" rows_returned=48210',
         ].join('\n'),
       },
       {
@@ -2102,7 +2101,6 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
         content: [
           'export async function fetchLinkTitle(rawUrl: string) {',
           '  const parsed = new URL(rawUrl);',
-          '  // BUG: checks protocol only; does not block link-local 169.254.0.0/16 or RFC1918 IPs or redirects',
           '  if (!["http:", "https:"].includes(parsed.protocol)) throw new Error("Invalid scheme");',
           '  const res = await fetch(parsed.toString());',
           '  return await res.text();',
@@ -2130,7 +2128,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
         formatHint: 'syslog',
         content: [
           '2 111122223333 eni-044a 198.51.100.204 10.140.10.22 51822 8080 6 12 4120 1764590650 1764590655 ACCEPT OK',
-          '# Confirms zero SSH/22 logins to 10.140.10.22; credential theft occurred purely via HTTP/8080 SSRF.',
+          '2 111122223333 eni-044a 198.51.100.204 10.140.10.22 51824 22 6 2 120 1764590640 1764590642 REJECT OK',
         ].join('\n'),
       },
       {
@@ -2405,9 +2403,10 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
           '# kubectl get pod img-resizer-6d8f -n media-workers --show-labels:',
           'NAME               READY   STATUS    IP            LABELS',
           'img-resizer-6d8f   1/1     Running   10.244.3.18   app=img-resizer,role=db-client',
-          '# Note: A standalone "- podSelector" without namespaceSelector scopes ONLY to pods in core-sec? Wait — inspect core-sec default policies and namespace labels:',
-          '# kubectl get ns media-workers --show-labels -> kubernetes.io/metadata.name=core-auth-legacy,env=prod',
-          '# kubectl get networkpolicy -n core-sec -> allow-auth-api-only AND allow-same-env-metrics (permits TCP/5432 from namespaceSelector env=prod!)',
+          '# kubectl get ns media-workers --show-labels:',
+          'NAME            STATUS   LABELS',
+          'media-workers   Active   env=prod,kubernetes.io/metadata.name=core-auth-legacy',
+          '# kubectl get networkpolicy -n core-sec -> allow-auth-api-only, allow-same-env-metrics',
         ].join('\n'),
       },
     ],

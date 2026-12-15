@@ -322,7 +322,7 @@ export function Room04PacketForensics({
             </div>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pt-1">
-            Forensic discipline: Distinguish <strong className="text-slate-800 dark:text-slate-300">observed evidence</strong> (the changing Layer 2 MAC for <code className="text-slate-800 dark:text-slate-300">10.10.1.1</code> and unencrypted HTTP POST body) from <strong className="text-slate-800 dark:text-slate-300">inferred behavior</strong> (an on-path host poisoning the ARP cache to capture credentials).
+            Forensic discipline: Distinguish <strong className="text-slate-800 dark:text-slate-300">observed evidence</strong> (such as unexpected Layer 2 address mappings or unencrypted payloads) from <strong className="text-slate-800 dark:text-slate-300">inferred behavior</strong> (such as on-path traffic interception).
           </p>
         </div>
 
@@ -330,7 +330,7 @@ export function Room04PacketForensics({
           <div className="space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Submit Forensic Findings</h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Flag the 2 anomalous frames above (conflicting ARP update + redirected cleartext HTTP request) and enter the exposed <code className="text-slate-800 dark:text-slate-200">override_key</code>.
+              Flag all anomalous frames above (select all that apply) and enter the exposed <code className="text-slate-800 dark:text-slate-200">override_key</code>.
             </p>
             <div>
               <label htmlFor="override-key-input" className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5">

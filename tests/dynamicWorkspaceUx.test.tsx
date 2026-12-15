@@ -488,15 +488,22 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     const generateButton = screen.getByRole('button', { name: 'Generate New Challenge' });
     fireEvent.click(generateButton);
 
-    // Simple loading message appears and button becomes disabled against duplicate submissions
+    // Immediately switches to Challenge Library tab and displays progress inside Library
+    const libraryTab = screen.getByRole('button', { name: /Challenge Library/i });
+    expect(libraryTab).toHaveAttribute('aria-pressed', 'true');
     await screen.findByText('Finding a matching challenge...');
+    expect(screen.getByTestId('library-generation-progress')).toBeInTheDocument();
+    expect(screen.queryByText(/pre-validated/i)).not.toBeInTheDocument();
+
+    // Switching back to New Challenge tab while in-flight keeps Generate disabled against duplicate submissions
+    fireEvent.click(screen.getByRole('button', { name: /^New Challenge$/i }));
     const busyButton = screen.getByRole('button', { name: /Generating Challenge/i });
     expect(busyButton).toBeDisabled();
     fireEvent.click(busyButton);
     expect(generateCalls).toBe(1);
-    expect(screen.queryByText(/pre-validated/i)).not.toBeInTheDocument();
 
-    // Update stream to validation stage and verify simple message updates cleanly
+    // Return to Challenge Library tab and verify live progress updates cleanly
+    fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));
     streamHolder.controller?.enqueue(
       encoder.encode(
         `event: progress\ndata: ${JSON.stringify({
@@ -509,12 +516,100 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     );
     await screen.findByText('Validating challenge...');
 
-    // Cancel returns cleanly to ready state
+    // Cancel aborts cleanly and returning to New Challenge tab re-enables generation
     fireEvent.click(screen.getByRole('button', { name: /Cancel/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('library-generation-progress')).not.toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^New Challenge$/i }));
     await waitFor(() => {
       expect(screen.getByRole('button', { name: 'Generate New Challenge' })).toBeEnabled();
     });
     expect(generateCalls).toBe(1);
+  });
+
+  it('switches to Library tab on Generate New Challenge, adds and opens the challenge, removes the Setup button, and lets users reconfigure via New Challenge tab', async () => {
+    mockCurrentUser = null;
+    let resolveGenerate!: (res: Response) => void;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/dynamic-challenges/generate')) {
+        return await new Promise<Response>((resolve) => {
+          resolveGenerate = resolve;
+        });
+      }
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: false,
+            tier: 'guest',
+            status: 'active',
+            dailyUsed: 0,
+            dailyLimit: 2,
+            monthlyUsed: 0,
+            monthlyLimit: 10,
+            allowedDifficulties: ['Easy', 'Medium'],
+            currentPeriodEnd: null,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    render(
+      <DynamicChallengeWorkspace
+        onBackHome={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    // 1. Starts on New Challenge tab (no Setup button anywhere)
+    expect(screen.getByRole('button', { name: /^New Challenge$/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.queryByRole('button', { name: /^Setup$/i })).not.toBeInTheDocument();
+
+    // 2. Click Generate New Challenge -> immediately switches to Challenge Library tab with progress
+    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
+    expect(screen.getByRole('button', { name: /Challenge Library/i })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+    expect(screen.getByTestId('library-generation-progress')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Cybersecurity Domain')).not.toBeInTheDocument();
+
+    // 3. Resolve generation -> saves to library and automatically opens the challenge
+    resolveGenerate(
+      new Response(
+        JSON.stringify(
+          makeMockChallenge({
+            challengeId: 'chal-flow-01',
+            sessionId: 'sess-flow-01',
+            title: 'BGP Route Leak in Transit Edge',
+          })
+        ),
+        { status: 200 }
+      )
+    );
+    await screen.findByText('BGP Route Leak in Transit Edge');
+
+    // 4. Active workspace has NO Setup button in header or overflow menu
+    expect(screen.queryByRole('button', { name: /^Setup$/i })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Challenge details and actions/i }));
+    expect(screen.queryByRole('menuitem', { name: /Setup/i })).not.toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: /Open Challenge Library/i })).toBeInTheDocument();
+
+    // 5. Return to Challenge Library -> newly generated challenge is present in library
+    fireEvent.click(screen.getByRole('menuitem', { name: /Open Challenge Library/i }));
+    expect(await screen.findByText('BGP Route Leak in Transit Edge')).toBeInTheDocument();
+
+    // 6. Click New Challenge tab -> opens setup configuration even when a challenge exists
+    fireEvent.click(screen.getByRole('button', { name: /^New Challenge$/i }));
+    expect(screen.getByLabelText('Cybersecurity Domain')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Generate New Challenge' })).toBeEnabled();
   });
 
   it('removes Statistics, Quota & How It Works and dashboard stats while placing compact daily remaining quota directly below Generate New Challenge', async () => {

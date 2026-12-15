@@ -45,24 +45,64 @@ export interface RehydrationClientSnapshot {
   attemptHistory?: SavedChallengeAttemptRecord[];
 }
 
-function resolveSealSecretKey(config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>): Buffer {
-  const configured = process.env.SCENARIO_SEAL_SECRET?.trim() || config.geminiApiKey?.trim() || '';
-  if (!configured) {
+const DIFFICULTY_DEFAULT_MAX_SCORE: Record<ChallengeDifficulty, number> = {
+  Easy: 600,
+  Medium: 800,
+  Hard: 1000,
+  Expert: 1200,
+};
+
+function deriveSealKey(secret: string): Buffer {
+  return crypto
+    .createHmac('sha256', secret)
+    .update('breachroom:sealed-scenario:v1')
+    .digest();
+}
+
+function resolveCandidateSealSecretKeys(
+  config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>
+): Buffer[] {
+  const rawSecrets: string[] = [];
+  const pushUnique = (val: string | undefined | null) => {
+    const trimmed = typeof val === 'string' ? val.trim() : '';
+    if (trimmed && !rawSecrets.includes(trimmed)) {
+      rawSecrets.push(trimmed);
+    }
+  };
+
+  // 1. Dedicated primary seal secret (recommended for production stability across API key changes)
+  pushUnique(process.env.SCENARIO_SEAL_SECRET);
+
+  // 2. Optional rotated/previous secrets (comma-separated) for seamless zero-downtime key rotation
+  const previousRaw = process.env.SCENARIO_SEAL_PREVIOUS_SECRETS;
+  if (typeof previousRaw === 'string' && previousRaw.trim()) {
+    for (const part of previousRaw.split(',').slice(0, 10)) {
+      pushUnique(part);
+    }
+  }
+
+  // 3. Fallback to GEMINI_API_KEY so challenges sealed before SCENARIO_SEAL_SECRET was introduced remain recoverable
+  pushUnique(config.geminiApiKey);
+
+  if (rawSecrets.length === 0) {
     if (config.isProduction) {
       throw new InvalidSealedScenarioError(
         'Server scenario sealing secret is not configured in production.',
         'seal_secret_missing'
       );
     }
-    return crypto
-      .createHmac('sha256', NONPROD_FALLBACK_SEAL_KEY)
-      .update('breachroom:sealed-scenario:v1')
-      .digest();
+    return [deriveSealKey(NONPROD_FALLBACK_SEAL_KEY)];
   }
-  return crypto
-    .createHmac('sha256', configured)
-    .update('breachroom:sealed-scenario:v1')
-    .digest();
+
+  const keys = rawSecrets.map(deriveSealKey);
+  if (!config.isProduction) {
+    keys.push(deriveSealKey(NONPROD_FALLBACK_SEAL_KEY));
+  }
+  return keys;
+}
+
+function resolveSealSecretKey(config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>): Buffer {
+  return resolveCandidateSealSecretKeys(config)[0];
 }
 
 function stripTransientFieldsForSealing(scenario: SavedScenarioRecord): SavedScenarioRecord {
@@ -102,31 +142,101 @@ export function sealScenarioRecord(
   return token;
 }
 
-function isValidSealedScenarioObject(
+function normalizeUnsealedScenarioRecord(
   parsed: unknown,
   expectedUid: string,
   expectedChallengeId: string
-): parsed is SavedScenarioRecord {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+): SavedScenarioRecord | null {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
   const rec = parsed as Record<string, unknown>;
-  if (rec.ownerUid !== expectedUid || rec.challengeId !== expectedChallengeId) return false;
-  if (typeof rec.title !== 'string' || !rec.title.trim()) return false;
-  if (typeof rec.domain !== 'string' || !rec.domain.trim()) return false;
+  if (rec.ownerUid !== expectedUid || rec.challengeId !== expectedChallengeId) return null;
+  if (typeof rec.title !== 'string' || !rec.title.trim()) return null;
+  if (typeof rec.domain !== 'string' || !rec.domain.trim()) return null;
   if (
     rec.difficulty !== 'Easy' &&
     rec.difficulty !== 'Medium' &&
     rec.difficulty !== 'Hard' &&
     rec.difficulty !== 'Expert'
   ) {
-    return false;
+    return null;
   }
-  if (typeof rec.briefing !== 'string' || typeof rec.objective !== 'string') return false;
-  if (!Array.isArray(rec.evidence)) return false;
-  if (!Array.isArray(rec.hints) || rec.hints.length !== 3) return false;
+  if (typeof rec.briefing !== 'string' || typeof rec.objective !== 'string') return null;
+  if (!Array.isArray(rec.evidence)) return null;
+  if (
+    !Array.isArray(rec.hints) ||
+    rec.hints.length < 1 ||
+    rec.hints.length > 3 ||
+    !rec.hints.every((h) => typeof h === 'string')
+  ) {
+    return null;
+  }
   if (typeof rec.expectedAnswer !== 'string' || !Array.isArray(rec.evaluationCriteria)) {
-    return false;
+    return null;
   }
-  return true;
+
+  const difficulty = rec.difficulty as ChallengeDifficulty;
+  const sanitizeStrings = (val: unknown): string[] =>
+    Array.isArray(val) ? val.filter((item): item is string => typeof item === 'string') : [];
+  const defaultMaxScore = DIFFICULTY_DEFAULT_MAX_SCORE[difficulty] ?? 1000;
+  const maxScore =
+    typeof rec.maxScore === 'number' && Number.isFinite(rec.maxScore) && rec.maxScore > 0
+      ? Math.round(rec.maxScore)
+      : defaultMaxScore;
+  const generatedAt = sanitizeIsoTimestamp(rec.generatedAt, new Date().toISOString());
+  const source: SavedScenarioRecord['source'] =
+    rec.source === 'offline_practice' ? 'offline_practice' : 'live_generated';
+  const severity: SavedScenarioRecord['severity'] =
+    rec.severity === 'Low' ||
+    rec.severity === 'Medium' ||
+    rec.severity === 'High' ||
+    rec.severity === 'Critical'
+      ? rec.severity
+      : 'Medium';
+  const incidentId =
+    typeof rec.incidentId === 'string' && rec.incidentId.trim()
+      ? rec.incidentId.trim()
+      : `INC-${expectedChallengeId.slice(0, 8).toUpperCase()}`;
+  const environment =
+    typeof rec.environment === 'string' && rec.environment.trim()
+      ? rec.environment.trim()
+      : 'Enterprise Environment';
+  const rawHints = rec.hints as string[];
+  const normalizedHints: [string, string, string] = [
+    rawHints[0] ?? 'Review the primary incident evidence carefully.',
+    rawHints[1] ?? rawHints[0] ?? 'Correlate timestamps and identifiers across artifacts.',
+    rawHints[2] ?? rawHints[rawHints.length - 1] ?? 'Verify containment and remediation steps.',
+  ];
+
+  return {
+    ...(rec as unknown as SavedScenarioRecord),
+    ownerUid: expectedUid,
+    challengeId: expectedChallengeId,
+    incidentId,
+    environment,
+    severity,
+    title: rec.title,
+    domain: rec.domain,
+    difficulty,
+    briefing: rec.briefing,
+    objective: rec.objective,
+    evidence: rec.evidence as SavedScenarioRecord['evidence'],
+    topology: (rec.topology as SavedScenarioRecord['topology']) ?? null,
+    hints: normalizedHints,
+    expectedAnswer: rec.expectedAnswer,
+    evaluationCriteria: sanitizeStrings(rec.evaluationCriteria),
+    explanation: typeof rec.explanation === 'string' ? rec.explanation : rec.expectedAnswer,
+    stepByStepExplanation: sanitizeStrings(rec.stepByStepExplanation),
+    keyEvidenceSupportingSolution: sanitizeStrings(rec.keyEvidenceSupportingSolution),
+    cybersecurityConcepts: sanitizeStrings(rec.cybersecurityConcepts),
+    defensiveRecommendations: sanitizeStrings(rec.defensiveRecommendations),
+    recommendedReportSections: Array.isArray(rec.recommendedReportSections)
+      ? sanitizeStrings(rec.recommendedReportSections)
+      : undefined,
+    maxScore,
+    source,
+    version: typeof rec.version === 'number' && Number.isFinite(rec.version) ? rec.version : 1,
+    generatedAt,
+  };
 }
 
 export function unsealScenarioRecord(
@@ -161,15 +271,22 @@ export function unsealScenarioRecord(
     throw new InvalidSealedScenarioError('Invalid sealed scenario cryptographic envelope.');
   }
 
-  const key = resolveSealSecretKey(config);
-  let inflated: Buffer;
-  try {
-    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-    decipher.setAAD(buildAad(expectedUid, expectedChallengeId));
-    decipher.setAuthTag(authTag);
-    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    inflated = zlib.inflateSync(decrypted, { maxOutputLength: 1024 * 1024 });
-  } catch {
+  const candidateKeys = resolveCandidateSealSecretKeys(config);
+  const aad = buildAad(expectedUid, expectedChallengeId);
+  let inflated: Buffer | null = null;
+  for (const key of candidateKeys) {
+    try {
+      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+      decipher.setAAD(aad);
+      decipher.setAuthTag(authTag);
+      const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+      inflated = zlib.inflateSync(decrypted, { maxOutputLength: 1024 * 1024 });
+      break;
+    } catch {
+      // Try next candidate key if configured (supports seamless key rotation)
+    }
+  }
+  if (!inflated) {
     throw new InvalidSealedScenarioError(
       'Sealed scenario signature verification failed or belongs to another account.',
       'sealed_scenario_auth_failed'
@@ -183,11 +300,12 @@ export function unsealScenarioRecord(
     throw new InvalidSealedScenarioError('Corrupted sealed scenario payload.');
   }
 
-  if (!isValidSealedScenarioObject(parsed, expectedUid, expectedChallengeId)) {
+  const normalized = normalizeUnsealedScenarioRecord(parsed, expectedUid, expectedChallengeId);
+  if (!normalized) {
     throw new InvalidSealedScenarioError('Sealed scenario failed ownership or schema validation.');
   }
 
-  return parsed;
+  return normalized;
 }
 
 export function signCompletionProof(
@@ -209,11 +327,25 @@ export function verifyCompletionProof(
   config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>
 ): boolean {
   if (typeof proof !== 'string' || !proof.trim()) return false;
-  const expected = signCompletionProof(uid, challengeId, config);
-  const a = Buffer.from(proof.trim(), 'utf8');
-  const b = Buffer.from(expected, 'utf8');
-  if (a.length !== b.length) return false;
-  return crypto.timingSafeEqual(a, b);
+  const trimmed = proof.trim();
+  const a = Buffer.from(trimmed, 'utf8');
+  let candidateKeys: Buffer[];
+  try {
+    candidateKeys = resolveCandidateSealSecretKeys(config);
+  } catch {
+    return false;
+  }
+  for (const key of candidateKeys) {
+    const expected = crypto
+      .createHmac('sha256', key)
+      .update(`completed:${uid}:${challengeId}`)
+      .digest('base64url');
+    const b = Buffer.from(expected, 'utf8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function sanitizeIsoTimestamp(raw: unknown, fallbackIso: string): string {
@@ -295,17 +427,53 @@ function sanitizeRehydrationEvaluation(
   const obj = raw as Record<string, unknown>;
   const scorePercent = clampInt(obj.scorePercent, 0, 100, 0);
   const score = clampInt(obj.score, 0, scenario.maxScore, 0);
+  const pointsAwarded = clampInt(obj.pointsAwarded, 0, scenario.maxScore, 0);
   const maxAttempts = clampInt(obj.maxAttempts, 1, 10, 3);
   const attemptsUsed = clampInt(obj.attemptsUsed, 0, maxAttempts, 0);
-  const hintsUsed = clampInt(obj.hintsUsed, 0, 3, 0);
+  const hintsUsed = clampInt(obj.hintsUsed, 0, Math.max(1, scenario.hints.length), 0);
   const resultStatus =
     obj.resultStatus === 'correct' || obj.resultStatus === 'partially_correct'
       ? obj.resultStatus
       : 'incorrect';
   const sanitizeStrList = (val: unknown) =>
     Array.isArray(val)
-      ? val.filter((item): item is string => typeof item === 'string').slice(0, 20)
+      ? val.filter((item): item is string => typeof item === 'string' && item.trim().length > 0).slice(0, 20)
       : [];
+  const unsupportedAssumptions = sanitizeStrList(obj.unsupportedAssumptions);
+  const dangerousRecommendations = sanitizeStrList(obj.dangerousRecommendations);
+  const rubricBreakdown = Array.isArray(obj.rubricBreakdown)
+    ? obj.rubricBreakdown
+        .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item)))
+        .slice(0, 12)
+        .map((item) => {
+          const category =
+            typeof item.category === 'string' && item.category.trim()
+              ? item.category.trim().slice(0, 120)
+              : null;
+          if (!category) return null;
+          const pct = clampInt(item.scorePercent, 0, 100, 0);
+          const assessment: 'strong' | 'partial' | 'missing' | 'incorrect' =
+            item.assessment === 'strong' ||
+            item.assessment === 'partial' ||
+            item.assessment === 'missing' ||
+            item.assessment === 'incorrect'
+              ? item.assessment
+              : pct >= 80
+                ? 'strong'
+                : pct >= 40
+                  ? 'partial'
+                  : 'missing';
+          return {
+            category,
+            maxWeight: clampInt(item.maxWeight ?? item.weight, 0, 100, 0),
+            scorePercent: pct,
+            assessment,
+            rationale:
+              typeof item.rationale === 'string' ? item.rationale.slice(0, 800) : '',
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
   const feedback =
     typeof obj.feedback === 'string' && obj.feedback.trim()
       ? obj.feedback.slice(0, 4000)
@@ -317,13 +485,16 @@ function sanitizeRehydrationEvaluation(
     correct: resultStatus === 'correct' && Boolean(obj.correct),
     scorePercent,
     score,
-    pointsAwarded: 0,
+    pointsAwarded,
     maxScore: scenario.maxScore,
     hintsUsed,
     hintPenalty: hintsUsed * 75,
     feedback,
     whatYouGotRight: sanitizeStrList(obj.whatYouGotRight ?? obj.keyPointsCovered),
     whatYouMissed: sanitizeStrList(obj.whatYouMissed ?? obj.keyPointsMissed),
+    ...(unsupportedAssumptions.length > 0 ? { unsupportedAssumptions } : {}),
+    ...(dangerousRecommendations.length > 0 ? { dangerousRecommendations } : {}),
+    ...(rubricBreakdown.length > 0 ? { rubricBreakdown } : {}),
     keyPointsCovered: sanitizeStrList(obj.keyPointsCovered ?? obj.whatYouGotRight),
     keyPointsMissed: sanitizeStrList(obj.keyPointsMissed ?? obj.whatYouMissed),
     recommendedNextSteps: sanitizeStrList(obj.recommendedNextSteps),
@@ -333,7 +504,7 @@ function sanitizeRehydrationEvaluation(
     canRetry: !completed && attemptsUsed < maxAttempts,
     completed,
     gaveUp: verifiedCompletion && Boolean(obj.gaveUp),
-    alreadySubmitted: true,
+    alreadySubmitted: completed,
     solutionBreakdown: null,
   };
 }
@@ -355,10 +526,14 @@ export function sanitizeRehydrationSnapshot(params: {
       ? (rawSnapshot as Record<string, unknown>)
       : {};
   const maxAttempts = clampInt(obj.maxAttempts, 1, 10, defaultMaxAttempts);
-  const attemptsCount = clampInt(obj.attemptsCount, 0, maxAttempts, 0);
-  const hintsRevealed = clampInt(obj.hintsRevealed, 0, 3, 0);
-  const bestScore = clampInt(obj.bestScore, 0, scenario.maxScore, 0);
-  const bestScorePercent = clampInt(obj.bestScorePercent, 0, 100, 0);
+  const maxHints = Math.max(1, scenario.hints.length);
+  const legacyRevealedHintsLen = Array.isArray(obj.revealedHints) ? obj.revealedHints.length : 0;
+  const hintsRevealed = clampInt(
+    obj.hintsRevealed ?? legacyRevealedHintsLen,
+    0,
+    maxHints,
+    0
+  );
   const replayCount = clampInt(obj.replayCount, 0, 500, 0);
   const lastPlayedAt = sanitizeIsoTimestamp(obj.lastPlayedAt, scenario.generatedAt);
 
@@ -412,6 +587,25 @@ export function sanitizeRehydrationSnapshot(params: {
     });
   }
 
+  const rawAttemptsCount = clampInt(
+    obj.attemptsCount ?? obj.attemptsUsed ?? latestEvaluation?.attemptsUsed ?? attempts.length,
+    0,
+    maxAttempts,
+    0
+  );
+  const attemptsCount = Math.min(
+    maxAttempts,
+    Math.max(rawAttemptsCount, latestEvaluation?.attemptsUsed ?? 0, attempts.filter((a) => a.runMode !== 'replay').length)
+  );
+  const bestScore = Math.max(
+    clampInt(obj.bestScore, 0, scenario.maxScore, 0),
+    latestEvaluation?.score ?? 0
+  );
+  const bestScorePercent = Math.max(
+    clampInt(obj.bestScorePercent, 0, 100, 0),
+    latestEvaluation?.scorePercent ?? 0
+  );
+
   return {
     entry: {
       challengeId: scenario.challengeId,
@@ -435,7 +629,7 @@ export function sanitizeRehydrationSnapshot(params: {
       attemptsCount,
       maxAttempts,
       replayCount,
-      hintsRevealed,
+      hintsRevealed: Math.min(maxHints, Math.max(hintsRevealed, latestEvaluation?.hintsUsed ?? 0)),
       favorite: Boolean(obj.favorite),
       lastPlayedAt,
       completedAt,

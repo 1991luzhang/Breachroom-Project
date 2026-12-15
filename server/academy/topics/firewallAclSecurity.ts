@@ -110,7 +110,6 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         weight: 25,
         required: true,
         placeholder: 'Enter exact vendor CLI or policy configuration command',
-        formatExample: 'Enter exact vendor CLI or policy configuration command',
       },
     ],
     gradingRules: [
@@ -986,7 +985,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       {
         id: 'bypass_mechanism',
         label: 'Why the Packets Bypassed Filtering',
-        prompt: 'Select the accurate technical explanation of how the offending ACL entry bypassed firewall protection.',
+        prompt: 'Explain technically why the offending ACL entry allowed the crafted probes to bypass firewall filtering.',
         type: 'short_text',
         weight: 25,
         required: true,
@@ -995,7 +994,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
       {
         id: 'remediation_strategy',
         label: 'Architectural Fix',
-        prompt: 'Select all controls needed to remediate the stateless ACL bypass.',
+        prompt: 'Select the primary architectural control needed to remediate the stateless ACL bypass.',
         type: 'single_select',
         weight: 25,
         required: true,

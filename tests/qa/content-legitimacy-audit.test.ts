@@ -16,6 +16,7 @@ import { validateAcademyChallenges } from '../../server/academy/validator';
 import { SEED_FALLBACK_POOL_SCENARIOS } from '../../server/fallbackPool';
 import { ALL_DYNAMIC_DOMAINS } from '../../shared/dynamicDomains';
 import {
+  EVIDENCE_CONTENT_SPOILER_PATTERN,
   EVIDENCE_LABEL_SPOILER_PATTERN,
   validateScenarioQuality,
 } from '../../server/scenarioQuality';
@@ -92,6 +93,66 @@ describe('Comprehensive Cybersecurity Content Accuracy & Legitimacy Audit', () =
 
       expect(room6Source).not.toMatch(/placeholder\s*=\s*["'`][^"'`]*7c4a8d09/i);
       expect(room10Source).not.toMatch(/placeholder\s*=\s*["'`][^"'`]*9f8e7d6c/i);
+    });
+
+    it('removes answer-disclosing option labels across Campaign puzzles and accepts both prepared and named_params in Room 5', () => {
+      const puzzleDir = path.join(WORKSPACE_ROOT, 'src/components/puzzles');
+      const puzzleFiles = fs
+        .readdirSync(puzzleDir)
+        .filter((f) => /^Room\d+.*\.tsx$/.test(f))
+        .sort();
+      expect(puzzleFiles).toHaveLength(10);
+
+      for (const file of puzzleFiles) {
+        const src = fs.readFileSync(path.join(puzzleDir, file), 'utf8');
+        expect(
+          src,
+          `${file} must not include correctness tags in option labels`
+        ).not.toMatch(/\(\s*(?:Vulnerable(?:\s+to\b[^)]*)?|Bypassable|Recommended\s+for\b[^)]*|Valid\s+for\b[^)]*|Stops\s+fatigue[^)]*)\s*\)/i);
+      }
+
+      const room5Source = fs.readFileSync(path.join(puzzleDir, 'Room05SqlInjection.tsx'), 'utf8');
+      for (const neutralLabel of [
+        'Implementation A',
+        'Implementation B',
+        'Implementation C',
+        'Implementation D',
+      ]) {
+        expect(room5Source).toContain(neutralLabel);
+      }
+
+      const room2Source = fs.readFileSync(path.join(puzzleDir, 'Room02Hashing.tsx'), 'utf8');
+      expect(room2Source).not.toMatch(/Recommended:\s*cost\s*12/i);
+      expect(room2Source).not.toMatch(/OWASP baseline:.*19 MiB/i);
+
+      expect(
+        verifyCampaignRoomSolution(5, {
+          exploitPayload: "' OR 1=1 --",
+          selectedPatch: 'prepared',
+          strictValidation: false,
+        }).valid
+      ).toBe(true);
+      expect(
+        verifyCampaignRoomSolution(5, {
+          exploitPayload: "admin' --",
+          selectedPatch: 'named_params',
+          strictValidation: true,
+        }).valid
+      ).toBe(true);
+      expect(
+        verifyCampaignRoomSolution(5, {
+          exploitPayload: "' OR 1=1 --",
+          selectedPatch: 'concat',
+          strictValidation: true,
+        }).valid
+      ).toBe(false);
+      expect(
+        verifyCampaignRoomSolution(5, {
+          exploitPayload: "' OR 1=1 --",
+          selectedPatch: 'escape-naive',
+          strictValidation: true,
+        }).valid
+      ).toBe(false);
     });
 
     it('authoritatively validates canonical solutions and rejects defective submissions across all 10 rooms', () => {
@@ -358,12 +419,19 @@ describe('Comprehensive Cybersecurity Content Accuracy & Legitimacy Audit', () =
   });
 
   describe('4. Dynamic Generation Quality Gate & Rubric Hardening', () => {
-    it('flags spoiler evidence labels in validateScenarioQuality', () => {
+    it('flags spoiler evidence labels and inline editorial spoiler comments in validateScenarioQuality', () => {
       const base = structuredClone(SEED_FALLBACK_POOL_SCENARIOS[0]);
       base.evidence[0].label = `${base.evidence[0].label} (Root Cause)`;
       const res = validateScenarioQuality(base, { enforceDifficultyArtifactBounds: true });
       expect(res.valid).toBe(false);
       expect(res.errors.some((e) => /spoiler/i.test(e))).toBe(true);
+
+      const inlineSpoiler = structuredClone(SEED_FALLBACK_POOL_SCENARIOS[0]);
+      inlineSpoiler.evidence[0].content = `${inlineSpoiler.evidence[0].content}\n// BUG: checks protocol only`;
+      expect(EVIDENCE_CONTENT_SPOILER_PATTERN.test(inlineSpoiler.evidence[0].content)).toBe(true);
+      const res2 = validateScenarioQuality(inlineSpoiler, { enforceDifficultyArtifactBounds: true });
+      expect(res2.valid).toBe(false);
+      expect(res2.errors.some((e) => /editorial spoiler comment/i.test(e))).toBe(true);
     });
 
     it('auto-rejects scenarios with critical technical errors, unsafe remediation, or failed blind solve', () => {

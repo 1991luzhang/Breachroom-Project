@@ -7,22 +7,22 @@ import { soundFX } from '../../utils/sound';
 const PATCH_OPTIONS = [
   {
     id: 'concat',
-    label: 'Template Concatenation (Vulnerable)',
+    label: 'Implementation A',
     code: "db.query(`SELECT id, role FROM users WHERE username = '${username}' AND status = 'active'`)",
   },
   {
     id: 'escape-naive',
-    label: 'Naive Quote Strip Only (Bypassable)',
+    label: 'Implementation B',
     code: "db.query(\"SELECT id, role FROM users WHERE username = '\" + username.replace(\"'\", \"\") + \"'\")",
   },
   {
     id: 'prepared',
-    label: 'Parameterized Prepared Statement',
+    label: 'Implementation C',
     code: "db.execute('SELECT id, role FROM users WHERE username = ? AND status = ?', [username, 'active'])",
   },
   {
     id: 'named_params',
-    label: 'Named Bound Parameters / ORM Query',
+    label: 'Implementation D',
     code: "db.query('SELECT id, role FROM users WHERE username = :username AND status = :status', { username, status: 'active' })",
   },
 ];
@@ -95,7 +95,7 @@ export function Room05SqlInjection({
       setStage('patch');
       setFeedback({
         type: 'info',
-        text: `Injection confirmed: ${evalResult.summary} Now deploy a parameterized fix.`,
+        text: `Injection confirmed: ${evalResult.summary} Now select and deploy the remediation query implementation.`,
       });
     } else {
       soundFX.error();
@@ -148,7 +148,7 @@ export function Room05SqlInjection({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'That implementation still mixes untrusted input with SQL syntax. Choose Positional Prepared Statements or Named Bound Parameters.',
+        text: 'That implementation still mixes untrusted input with SQL syntax. Choose an implementation that binds user input strictly as parameters.',
       });
       return;
     }
@@ -166,7 +166,7 @@ export function Room05SqlInjection({
         </span>
         <span className="text-slate-400 dark:text-slate-600">/</span>
         <span className={stage === 'patch' ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-slate-500 dark:text-slate-400'}>
-          Stage 2: Parameterized Patch
+          Stage 2: Query Implementation
         </span>
       </div>
 
@@ -177,7 +177,7 @@ export function Room05SqlInjection({
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Fictional Staging SQL Query Sandbox</h3>
           </div>
           <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
-            {stage === 'exploit' ? 'Mode: Vulnerable Concatenation' : 'Mode: Patch Verification'}
+            {stage === 'exploit' ? 'Mode: Vulnerable Concatenation' : 'Mode: Implementation Verification'}
           </span>
         </div>
 
@@ -230,7 +230,7 @@ export function Room05SqlInjection({
         ) : (
           <div className="space-y-4 pt-2">
             <p className="text-xs text-slate-700 dark:text-slate-300">
-              <strong className="text-slate-900 dark:text-slate-100">Primary Control:</strong> Choose a parameterized query implementation so <code className="text-amber-700 dark:text-amber-300 font-semibold">{payloadInput}</code> is bound strictly as literal data, never parsed as SQL syntax:
+              <strong className="text-slate-900 dark:text-slate-100">Primary Control:</strong> Select one query implementation below so <code className="text-amber-700 dark:text-amber-300 font-semibold">{payloadInput}</code> is bound strictly as literal data, never parsed as SQL syntax:
             </p>
             <div className="space-y-2.5">
               {PATCH_OPTIONS.map((opt) => (

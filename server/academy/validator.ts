@@ -33,10 +33,13 @@ const MANGLED_SCRUBBER_RE =
   /\b(?:the identified resource\/setting|the hardened configuration directive|an investigated host|the affected IP\/subnet|the affected interface|the affected service port|an access switch port|the affected value|the flagged host)\b/i;
 
 const EDITORIAL_SPOILER_COMMENT_RE =
-  /(?:^|\n)\s*(?:[!#;]\s*(?:Notice|Note|Missing|Hint|Spoiler)\s*:|[!#]\s*No\s+(?:`?[a-z0-9_-]+`?\s+){1,6}(?:configured|enabled|attached|restriction)|.*<--\s*inadvertently)|\(\s*(?:benign\b[^)]*|Scheduled NTP[^)]*-\s*benign|vulnerable to CVE-[^)]*|attacker\s+blocked[^)]*|served\s+ingress-nginx[^)]*JWT!)\s*\)/i;
+  /(?:^|\n)\s*(?:[!#;]\s*(?:Notice|Note|Missing|Hint|Spoiler)\s*:|[!#]\s*No\s+(?:`?[a-z0-9_-]+`?\s+){1,6}(?:configured|enabled|attached|restriction)|.*<--\s*inadvertently)|(?:#|\/\/)\s*(?:BUG:|Also\s+left\s+in\b|Blindly\s+trusts\b)|\(Drift:\s*should\s+be|\(\s*(?:benign\b[^)]*|Scheduled NTP[^)]*-\s*benign|vulnerable to CVE-[^)]*|attacker\s+blocked[^)]*|served\s+ingress-nginx[^)]*JWT!)\s*\)/i;
 
 const EDITORIAL_SPOILER_LABEL_RE =
   /(?:\(\s*(?:distractor|operational\s+noise|benign|noise|decoy|false\s+positive|red\s+herring)\s*\)|\bmalicious\s+escape\s+pod\b)/i;
+
+const OPTION_LEAK_RE =
+  /\(\s*(?:vulnerable(?:\s+to\b[^)]*)?|bypassable|recommended(?:\s+for\b[^)]*)?|correct|valid\s+for\b[^)]*|invalid|wrong|stops\s+fatigue[^)]*|weak|insecure|unsafe|distractor|benign|decoy)\s*\)/i;
 
 function normalizeLeakToken(text: string): string {
   return text.toLowerCase().replace(/\s+/g, ' ').trim();
@@ -528,6 +531,41 @@ export function validateAcademyChallenges(
           challengeId: cid,
           severity: 'error',
           message: `Select field "${field.id}" must have at least 3 options`,
+        });
+      }
+      if (field.options) {
+        for (const opt of field.options) {
+          if (OPTION_LEAK_RE.test(opt.label) || (opt.description && OPTION_LEAK_RE.test(opt.description))) {
+            errors.push({
+              challengeId: cid,
+              severity: 'error',
+              message: `Option "${opt.id}" on field "${field.id}" contains an unintentional correctness clue`,
+            });
+          }
+        }
+      }
+      if (field.type === 'short_text' && /^select\b/i.test(field.prompt.trim())) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `short_text field "${field.id}" prompt starts with "Select..." (mismatch with free-text input)`,
+        });
+      }
+      if (field.type === 'single_select' && /\bselect\s+all\b/i.test(field.prompt)) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `single_select field "${field.id}" prompt uses "Select all" wording`,
+        });
+      }
+      if (
+        field.type === 'multi_select' &&
+        /^select\s+the\s+(?:best|primary|single|strongest|most)\b/i.test(field.prompt.trim())
+      ) {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `multi_select field "${field.id}" prompt implies single selection`,
         });
       }
       if (field.type === 'evidence_ref') {

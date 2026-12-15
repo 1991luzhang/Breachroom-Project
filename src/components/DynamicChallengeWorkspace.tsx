@@ -3,9 +3,8 @@ import {
   ArrowLeft,
   BookOpen,
   FolderArchive,
+  Loader2,
   MoreHorizontal,
-  Plus,
-  RefreshCw,
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
@@ -47,6 +46,8 @@ import {
   GenerateChallengeError,
   generateDynamicChallengeStream,
   giveUpDynamicChallenge,
+  isRecoverableDynamicSessionError,
+  isValidDynamicSessionId,
   loadLocalDynamicStats,
   recordLocalDynamicStats,
   replaySavedChallenge,
@@ -102,6 +103,7 @@ import { DynamicChallengeSetup } from './dynamic/DynamicChallengeSetup';
 import {
   getResultMeta,
   getRubricAssessmentStyles,
+  getSimpleLoadingStatus,
   INITIAL_DYNAMIC_DRAFT,
   INITIAL_LIBRARY_QUERY,
 } from './dynamic/dynamicWorkspaceHelpers';
@@ -125,6 +127,7 @@ import {
   InvestigationNotebookSection,
   InvestigationTasksSection,
   LoadingStateCard,
+  StatusBanner,
   SubmissionControlsSection,
   WorkspaceEvidenceTopologySection,
   type ChallengeHeaderMetaItem,
@@ -142,7 +145,7 @@ const DynamicChallengeLibrary = lazy(() =>
 
 export { INITIAL_DYNAMIC_DRAFT };
 
-type DynamicSectionTab = 'generate' | 'library';
+type DynamicView = 'generate' | 'library' | 'workspace';
 
 interface Props {
   muted?: boolean;
@@ -168,6 +171,7 @@ export function DynamicChallengeWorkspace({
   const uidScope = user?.uid ?? null;
   const uidScopeRef = useRef<string | null>(uidScope);
   uidScopeRef.current = uidScope;
+  const prevUidScopeRef = useRef<string | null>(uidScope);
   const authEpochRef = useRef(0);
   const genAbortRef = useRef<AbortController | null>(null);
   const metadataAbortRef = useRef<AbortController | null>(null);
@@ -206,7 +210,9 @@ export function DynamicChallengeWorkspace({
   const effectiveSelectedDomain =
     selectedDomain === 'Random Domain' ? 'Any Domain' : selectedDomain;
 
-  const [activeSection, setActiveSection] = useState<DynamicSectionTab>('generate');
+  const [activeView, setActiveView] = useState<DynamicView>(() =>
+    draft?.challenge ? 'workspace' : 'generate'
+  );
   const [libraryQuery, setLibraryQuery] = useState<SavedChallengeLibraryQuery>(INITIAL_LIBRARY_QUERY);
   const [libraryData, setLibraryData] = useState<SavedChallengeLibraryResponse | null>(null);
   const [rawLibrarySummaries, setRawLibrarySummaries] = useState<SavedChallengeSummary[] | null>(null);
@@ -250,7 +256,6 @@ export function DynamicChallengeWorkspace({
   );
   const [evidenceView, setEvidenceView] = useState<EvidenceTopologyView>('evidence');
   const [favoriteOverrides, setFavoriteOverrides] = useState<Record<string, boolean>>({});
-  const [showSetupView, setShowSetupView] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
@@ -285,9 +290,11 @@ export function DynamicChallengeWorkspace({
     Array<keyof StructuredReportDraft>
   >([]);
 
+  const challengeIdentity = challenge?.challengeId || challenge?.sessionId || null;
+
   useEffect(() => {
     setModifiedAfterEvalKeys([]);
-  }, [challenge?.sessionId]);
+  }, [challengeIdentity]);
   const [entitlement, setEntitlement] = useState<AccountEntitlement | null>(null);
 
   const generatingRef = useRef(false);
@@ -303,17 +310,24 @@ export function DynamicChallengeWorkspace({
   const pendingSubmitKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const pendingHintKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
   const pendingGiveUpKeyRef = useRef<{ fingerprint: string; key: string } | null>(null);
+  const inFlightSessionRecoveryRef = useRef<{
+    challengeId: string;
+    promise: Promise<string | null>;
+  } | null>(null);
+  const proactiveRecoveryAttemptedRef = useRef<string | null>(null);
   const isMountedRef = useRef(true);
   const activeSessionIdRef = useRef<string | null>(challenge?.sessionId ?? null);
   activeSessionIdRef.current = challenge?.sessionId ?? null;
   const activeChallengeIdRef = useRef<string | null>(challenge?.challengeId ?? null);
   activeChallengeIdRef.current = challenge?.challengeId ?? null;
+  const activeChallengeIdentityRef = useRef<string | null>(challengeIdentity);
+  activeChallengeIdentityRef.current = challengeIdentity;
   const evaluationRef = useRef<HTMLElement | null>(null);
   const evidenceSectionRef = useRef<HTMLDivElement | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const savedScrollYRef = useRef<number>(0);
-  const lastSavedDraftRef = useRef<{ sessionId: string | null; sig: string | null }>({
-    sessionId: null,
+  const lastSavedDraftRef = useRef<{ challengeKey: string | null; sig: string | null }>({
+    challengeKey: null,
     sig: null,
   });
 
@@ -336,6 +350,8 @@ export function DynamicChallengeWorkspace({
       pendingSubmitKeyRef.current = null;
       pendingHintKeyRef.current = null;
       pendingGiveUpKeyRef.current = null;
+      inFlightSessionRecoveryRef.current = null;
+      proactiveRecoveryAttemptedRef.current = null;
       genAbortRef.current?.abort();
       genAbortRef.current = null;
       metadataAbortRef.current?.abort();
@@ -388,11 +404,10 @@ export function DynamicChallengeWorkspace({
   useEffect(() => {
     setTutorSelectedEvidence(null);
     setEvidenceFocusTarget(null);
-    if (challenge?.sessionId) {
-      setShowSetupView(false);
+    if (challengeIdentity) {
       setEvidenceView('evidence');
     }
-  }, [challenge?.sessionId]);
+  }, [challengeIdentity]);
 
   useEffect(() => {
     if (!challenge) {
@@ -403,7 +418,7 @@ export function DynamicChallengeWorkspace({
     if (!exists) {
       setActiveArtifactId(challenge.evidence[0]?.id ?? null);
     }
-  }, [challenge?.sessionId, challenge?.evidence, activeArtifactId]);
+  }, [challengeIdentity, challenge?.evidence, activeArtifactId]);
 
   useEffect(() => {
     if (evidenceView === 'topology' && !hasTopology) {
@@ -427,6 +442,10 @@ export function DynamicChallengeWorkspace({
 
   // Immediately abort stale requests & clear account-specific workspace state on user switch / sign-out
   useEffect(() => {
+    if (prevUidScopeRef.current === uidScope) {
+      return;
+    }
+    prevUidScopeRef.current = uidScope;
     authEpochRef.current += 1;
     genOpIdRef.current += 1;
     submitOpIdRef.current += 1;
@@ -437,6 +456,8 @@ export function DynamicChallengeWorkspace({
     pendingSubmitKeyRef.current = null;
     pendingHintKeyRef.current = null;
     pendingGiveUpKeyRef.current = null;
+    inFlightSessionRecoveryRef.current = null;
+    proactiveRecoveryAttemptedRef.current = null;
     genAbortRef.current?.abort();
     genAbortRef.current = null;
     metadataAbortRef.current?.abort();
@@ -477,8 +498,7 @@ export function DynamicChallengeWorkspace({
     setEvidenceFocusTarget(null);
     setBusyChallengeId(null);
     setBusyAction(null);
-    setActiveSection('generate');
-    setShowSetupView(false);
+    setActiveView('generate');
     setFavoriteOverrides({});
 
     if (!onStatsChange) {
@@ -1022,7 +1042,7 @@ export function DynamicChallengeWorkspace({
       markedLines,
     });
   }, [
-    challenge?.sessionId,
+    challengeIdentity,
     challenge?.isReplay,
     isReviewMode,
     isCompleted,
@@ -1036,13 +1056,13 @@ export function DynamicChallengeWorkspace({
 
   useEffect(() => {
     if (!authReady || !challenge || !draftSignature || isReviewMode || challenge.isReplay || isCompleted) {
-      if (!challenge?.sessionId) {
-        lastSavedDraftRef.current = { sessionId: null, sig: null };
+      if (!challengeIdentity) {
+        lastSavedDraftRef.current = { challengeKey: null, sig: null };
       }
       return;
     }
-    if (lastSavedDraftRef.current.sessionId !== challenge.sessionId) {
-      lastSavedDraftRef.current = { sessionId: challenge.sessionId, sig: draftSignature };
+    if (lastSavedDraftRef.current.challengeKey !== challengeIdentity) {
+      lastSavedDraftRef.current = { challengeKey: challengeIdentity, sig: draftSignature };
       return;
     }
     if (lastSavedDraftRef.current.sig === draftSignature) {
@@ -1050,7 +1070,7 @@ export function DynamicChallengeWorkspace({
     }
     const scopeAtEffect = uidScope;
     const epochAtEffect = authEpochRef.current;
-    const sessionIdAtEffect = challenge.sessionId;
+    const challengeKeyAtEffect = challengeIdentity;
     const challengeIdAtEffect = challenge.challengeId ?? null;
     const signatureAtEffect = draftSignature;
     const timer = window.setTimeout(() => {
@@ -1058,11 +1078,11 @@ export function DynamicChallengeWorkspace({
         !isMountedRef.current ||
         authEpochRef.current !== epochAtEffect ||
         uidScopeRef.current !== scopeAtEffect ||
-        activeSessionIdRef.current !== sessionIdAtEffect
+        activeChallengeIdentityRef.current !== challengeKeyAtEffect
       ) {
         return;
       }
-      lastSavedDraftRef.current = { sessionId: sessionIdAtEffect, sig: signatureAtEffect };
+      lastSavedDraftRef.current = { challengeKey: challengeKeyAtEffect, sig: signatureAtEffect };
       const payload = {
         answer,
         answerFormat,
@@ -1071,7 +1091,7 @@ export function DynamicChallengeWorkspace({
         bookmarkedEvidenceIds,
         markedLines,
       };
-      if (scopeAtEffect && challengeIdAtEffect && challenge.savedToLibrary) {
+      if (scopeAtEffect && challengeIdAtEffect && challenge.savedToLibrary !== false) {
         setDraftSyncState('saving');
         const opUser = user;
         const targetChallengeId = challengeIdAtEffect;
@@ -1104,13 +1124,13 @@ export function DynamicChallengeWorkspace({
             isMountedRef.current &&
             authEpochRef.current === epochAtEffect &&
             uidScopeRef.current === scopeAtEffect &&
-            activeSessionIdRef.current === sessionIdAtEffect
+            activeChallengeIdentityRef.current === challengeKeyAtEffect
           ) {
             setDraftSyncState(firestoreOk || serverOk ? 'saved' : 'idle');
           }
         })();
       } else if (!scopeAtEffect) {
-        const localId = challengeIdAtEffect || sessionIdAtEffect;
+        const localId = challengeIdAtEffect || challengeKeyAtEffect || challenge.sessionId;
         updateGuestChallengeDraft(localId, payload);
         setDraftSyncState('saved');
       }
@@ -1141,7 +1161,9 @@ export function DynamicChallengeWorkspace({
   };
 
   const isDifficultyAllowed =
-    !entitlement || entitlement.allowedDifficulties.includes(difficulty);
+    !entitlement ||
+    !Array.isArray(entitlement.allowedDifficulties) ||
+    entitlement.allowedDifficulties.includes(difficulty);
 
   const visibleDomainCategories = useMemo(() => {
     if (selectedCategoryId === 'all') return DYNAMIC_DOMAIN_CATEGORIES;
@@ -1239,6 +1261,7 @@ export function DynamicChallengeWorkspace({
     setHintError(null);
     setSubmitError(null);
     setConfirmViewSolution(false);
+    setActiveView('library');
 
     try {
       const token = scopeAtStart ? await getFreshToken() : null;
@@ -1360,6 +1383,7 @@ export function DynamicChallengeWorkspace({
       if (!scopeAtStart) {
         const guestSave = saveGuestChallengeToLocalLibrary(next);
         setGuestSavedFlag(guestSave.saved ? 'saved' : guestSave.libraryFull ? 'full' : null);
+        setLibraryData(queryGuestChallengeLibrary(libraryQueryRef.current));
       } else {
         setGuestSavedFlag(null);
         if (typeof buildSignatureFromPublicChallenge === 'function') {
@@ -1421,7 +1445,6 @@ export function DynamicChallengeWorkspace({
           );
         }
       }
-      setActiveSection('generate');
       setDraftSyncState('idle');
       setActiveDraft((prev) => ({
         ...prev,
@@ -1441,7 +1464,7 @@ export function DynamicChallengeWorkspace({
       }));
       setActiveArtifactId(next.evidence[0]?.id ?? null);
       setEvidenceView('evidence');
-      setShowSetupView(false);
+      setActiveView('workspace');
       setTutorSelectedEvidence(null);
       setEvidenceFocusTarget(null);
       void refreshDynamicMetadata();
@@ -1578,60 +1601,186 @@ export function DynamicChallengeWorkspace({
     ]
   );
 
-  const recoverExpiredDynamicSession = async (
-    token: string | null,
-    expectedChallengeId: string,
-    isStale: () => boolean
-  ): Promise<string | null> => {
-    if (
-      !challenge ||
-      !user ||
-      !token ||
-      !challenge.challengeId ||
-      challenge.challengeId !== expectedChallengeId ||
-      !challenge.savedToLibrary ||
-      isStale()
-    ) {
-      return null;
-    }
-    const isReplayTarget = Boolean(challenge.isReplay);
-    let data;
-    try {
-      data = isReplayTarget
-        ? await replaySavedChallenge(expectedChallengeId, token)
-        : await resumeSavedChallenge(expectedChallengeId, token);
-    } catch (err) {
-      if (isStale()) return null;
-      if (err instanceof DynamicChallengeApiError && (err.status === 404 || err.status === 410)) {
-        const rehydrate = await getLiveRehydrationPayload(expectedChallengeId);
-        if (isStale() || !rehydrate) throw err;
-        data = isReplayTarget
-          ? await replaySavedChallenge(expectedChallengeId, token, rehydrate)
-          : await resumeSavedChallenge(expectedChallengeId, token, rehydrate);
-      } else {
-        throw err;
+  const recoverDynamicSession = useCallback(
+    async (
+      token: string | null,
+      expectedChallengeId: string,
+      isStale: () => boolean
+    ): Promise<string | null> => {
+      if (
+        !challenge ||
+        !user ||
+        !token ||
+        !challenge.challengeId ||
+        challenge.challengeId !== expectedChallengeId ||
+        challenge.savedToLibrary === false ||
+        isStale()
+      ) {
+        return null;
       }
-    }
-    if (isStale() || activeChallengeIdRef.current !== expectedChallengeId) {
-      return null;
-    }
-    const freshSessionId = data.challenge.sessionId;
-    setActiveDraft((prev) =>
-      prev.challenge && prev.challenge.challengeId === expectedChallengeId
-        ? {
+
+      const existingInFlight = inFlightSessionRecoveryRef.current;
+      if (existingInFlight && existingInFlight.challengeId === expectedChallengeId) {
+        const sharedSessionId = await existingInFlight.promise;
+        if (isStale() || activeChallengeIdRef.current !== expectedChallengeId) {
+          return null;
+        }
+        return sharedSessionId;
+      }
+
+      const isReplayTarget = Boolean(challenge.isReplay);
+      const recoveryPromise = (async (): Promise<string | null> => {
+        let data: ResumeChallengeResponse | ReplayChallengeResponse;
+        try {
+          data = isReplayTarget
+            ? await replaySavedChallenge(expectedChallengeId, token)
+            : await resumeSavedChallenge(expectedChallengeId, token);
+        } catch (err) {
+          if (isStale()) return null;
+          if (
+            err instanceof DynamicChallengeApiError &&
+            (err.status === 404 || err.status === 410)
+          ) {
+            const rehydrate = await getLiveRehydrationPayload(expectedChallengeId);
+            if (isStale() || !rehydrate) throw err;
+            data = isReplayTarget
+              ? await replaySavedChallenge(expectedChallengeId, token, rehydrate)
+              : await resumeSavedChallenge(expectedChallengeId, token, rehydrate);
+          } else {
+            throw err;
+          }
+        }
+        if (isStale() || activeChallengeIdRef.current !== expectedChallengeId) {
+          return null;
+        }
+        const freshSessionId = data?.challenge?.sessionId;
+        if (!isValidDynamicSessionId(freshSessionId)) {
+          return null;
+        }
+        activeSessionIdRef.current = freshSessionId;
+        const refreshedSeal = data?.challenge?.sealedScenario;
+        if (refreshedSeal) {
+          const cachedHydration = hydrationCacheRef.current.get(expectedChallengeId);
+          if (cachedHydration) {
+            hydrationCacheRef.current.set(expectedChallengeId, {
+              ...cachedHydration,
+              sealedScenario: refreshedSeal,
+            });
+          }
+        }
+        setActiveDraft((prev) => {
+          if (!prev.challenge || prev.challenge.challengeId !== expectedChallengeId) {
+            return prev;
+          }
+          const serverHints = Array.isArray(data.challenge.revealedHints)
+            ? data.challenge.revealedHints
+            : [];
+          const prevHints = Array.isArray(prev.challenge.revealedHints)
+            ? prev.challenge.revealedHints
+            : [];
+          const mergedRevealedHints =
+            serverHints.length >= prevHints.length ? serverHints : prevHints;
+          const mergedHintsRevealed = Math.max(
+            prev.challenge.hintsRevealed ?? 0,
+            data.challenge.hintsRevealed ?? 0,
+            mergedRevealedHints.length
+          );
+          const mergedAttemptsUsed = Math.max(
+            prev.challenge.attemptsUsed ?? 0,
+            data.challenge.attemptsUsed ?? 0
+          );
+          const mergedMaxAttempts =
+            data.challenge.maxAttempts ?? prev.challenge.maxAttempts ?? 3;
+          return {
             ...prev,
             challenge: {
               ...prev.challenge,
               sessionId: freshSessionId,
-              ...(data.challenge.sealedScenario
-                ? { sealedScenario: data.challenge.sealedScenario }
-                : {}),
+              expiresAt: data.challenge.expiresAt ?? prev.challenge.expiresAt,
+              savedToLibrary: true,
+              hintsRevealed: mergedHintsRevealed,
+              revealedHints: mergedRevealedHints,
+              attemptsUsed: mergedAttemptsUsed,
+              maxAttempts: mergedMaxAttempts,
+              attemptsRemaining: Math.max(0, mergedMaxAttempts - mergedAttemptsUsed),
+              ...(refreshedSeal ? { sealedScenario: refreshedSeal } : {}),
             },
-          }
-        : prev
-    );
-    return freshSessionId;
-  };
+          };
+        });
+        return freshSessionId;
+      })();
+
+      inFlightSessionRecoveryRef.current = {
+        challengeId: expectedChallengeId,
+        promise: recoveryPromise,
+      };
+      try {
+        return await recoveryPromise;
+      } finally {
+        if (inFlightSessionRecoveryRef.current?.promise === recoveryPromise) {
+          inFlightSessionRecoveryRef.current = null;
+        }
+      }
+    },
+    [challenge, user, getLiveRehydrationPayload, setActiveDraft]
+  );
+
+  // Proactively validate & restore a real server gameplay session when an unfinished saved challenge
+  // is opened with a missing, synthetic (fs-/review-/sync-), malformed, or already-expired sessionId.
+  useEffect(() => {
+    if (
+      !authReady ||
+      !user ||
+      !challenge ||
+      !challenge.challengeId ||
+      challenge.savedToLibrary === false ||
+      isReviewMode ||
+      isCompleted
+    ) {
+      return;
+    }
+    const hasValidSessionFormat = isValidDynamicSessionId(challenge.sessionId);
+    const expiresAtMs = challenge.expiresAt ? Date.parse(challenge.expiresAt) : NaN;
+    const isAlreadyExpired = Number.isFinite(expiresAtMs) && expiresAtMs <= Date.now();
+    if (hasValidSessionFormat && !isAlreadyExpired) {
+      return;
+    }
+    const targetChallengeId = challenge.challengeId;
+    const attemptKey = `${targetChallengeId}:${challenge.sessionId ?? 'missing'}`;
+    if (proactiveRecoveryAttemptedRef.current === attemptKey) {
+      return;
+    }
+    proactiveRecoveryAttemptedRef.current = attemptKey;
+
+    const epochAtEffect = authEpochRef.current;
+    const scopeAtEffect = uidScopeRef.current;
+    const isStale = () =>
+      !isMountedRef.current ||
+      authEpochRef.current !== epochAtEffect ||
+      uidScopeRef.current !== scopeAtEffect ||
+      activeChallengeIdRef.current !== targetChallengeId;
+
+    void (async () => {
+      try {
+        const token = await getFreshToken();
+        if (!token || isStale()) return;
+        await recoverDynamicSession(token, targetChallengeId, isStale);
+      } catch {
+        // Silent best-effort proactive restore; action-time recovery still retries once on submit/hint/give-up
+      }
+    })();
+  }, [
+    authReady,
+    user,
+    challenge?.challengeId,
+    challenge?.sessionId,
+    challenge?.expiresAt,
+    challenge?.savedToLibrary,
+    isReviewMode,
+    isCompleted,
+    getFreshToken,
+    recoverDynamicSession,
+  ]);
 
   const handleRevealHint = async () => {
     if (
@@ -1649,16 +1798,18 @@ export function DynamicChallengeWorkspace({
     const epochAtStart = authEpochRef.current;
     const scopeAtStart = uidScopeRef.current;
     const expectedChallengeId = challenge.challengeId ?? null;
+    const expectedChallengeKey = expectedChallengeId || challenge.sessionId;
     let expectedSessionId = challenge.sessionId;
-    const isStale = () =>
+    const isChallengeStale = () =>
       !isMountedRef.current ||
       hintOpIdRef.current !== opId ||
       authEpochRef.current !== epochAtStart ||
       uidScopeRef.current !== scopeAtStart ||
-      activeSessionIdRef.current !== expectedSessionId ||
       (expectedChallengeId !== null && activeChallengeIdRef.current !== expectedChallengeId);
+    const isStale = () =>
+      isChallengeStale() || activeSessionIdRef.current !== expectedSessionId;
 
-    const hintFingerprint = `${expectedSessionId}|${challenge.hintsRevealed}`;
+    const hintFingerprint = `${expectedChallengeKey}|${challenge.hintsRevealed}`;
     const idempotencyKey =
       pendingHintKeyRef.current?.fingerprint === hintFingerprint
         ? pendingHintKeyRef.current.key
@@ -1671,24 +1822,49 @@ export function DynamicChallengeWorkspace({
     setHintError(null);
     try {
       const token = scopeAtStart ? await getFreshToken() : null;
+      if (
+        !isChallengeStale() &&
+        !isValidDynamicSessionId(expectedSessionId) &&
+        isValidDynamicSessionId(activeSessionIdRef.current)
+      ) {
+        expectedSessionId = activeSessionIdRef.current!;
+      }
       if (isStale()) return;
+
+      let recoveredBeforeCall = false;
+      if (
+        expectedChallengeId &&
+        token &&
+        challenge.savedToLibrary !== false &&
+        !isValidDynamicSessionId(expectedSessionId)
+      ) {
+        const preflightSessionId = await recoverDynamicSession(
+          token,
+          expectedChallengeId,
+          isChallengeStale
+        ).catch(() => null);
+        if (isChallengeStale()) return;
+        if (preflightSessionId) {
+          expectedSessionId = preflightSessionId;
+          activeSessionIdRef.current = preflightSessionId;
+          recoveredBeforeCall = true;
+        }
+      }
+      if (isStale()) return;
+
       let res;
       try {
         res = await revealDynamicChallengeHint(expectedSessionId, token, { idempotencyKey });
       } catch (err) {
-        if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
+        if (isRecoverableDynamicSessionError(err) && !recoveredBeforeCall) {
           if (isStale() || !expectedChallengeId) throw err;
-          const freshSessionId = await recoverExpiredDynamicSession(token, expectedChallengeId, isStale);
+          const freshSessionId = await recoverDynamicSession(
+            token,
+            expectedChallengeId,
+            isChallengeStale
+          );
           if (!freshSessionId) throw err;
-          if (
-            !isMountedRef.current ||
-            hintOpIdRef.current !== opId ||
-            authEpochRef.current !== epochAtStart ||
-            uidScopeRef.current !== scopeAtStart ||
-            activeChallengeIdRef.current !== expectedChallengeId
-          ) {
-            return;
-          }
+          if (isChallengeStale()) return;
           expectedSessionId = freshSessionId;
           activeSessionIdRef.current = freshSessionId;
           res = await revealDynamicChallengeHint(freshSessionId, token, { idempotencyKey });
@@ -1729,11 +1905,14 @@ export function DynamicChallengeWorkspace({
         );
       }
       setActiveDraft((prev) =>
-        prev.challenge && prev.challenge.sessionId === expectedSessionId
+        prev.challenge &&
+        prev.challenge.sessionId === expectedSessionId &&
+        (!expectedChallengeId || prev.challenge.challengeId === expectedChallengeId)
           ? {
               ...prev,
               challenge: {
                 ...prev.challenge,
+                sessionId: expectedSessionId,
                 hintsRevealed: res.hintsRevealed,
                 revealedHints: res.revealedHints,
               },
@@ -1788,17 +1967,19 @@ export function DynamicChallengeWorkspace({
     const epochAtStart = authEpochRef.current;
     const scopeAtStart = uidScopeRef.current;
     const expectedChallengeId = challenge.challengeId ?? null;
+    const expectedChallengeKey = expectedChallengeId || challenge.sessionId;
     const attemptsBeforeSubmit = challenge.attemptsUsed ?? 0;
     let expectedSessionId = challenge.sessionId;
-    const isStale = () =>
+    const isChallengeStale = () =>
       !isMountedRef.current ||
       submitOpIdRef.current !== opId ||
       authEpochRef.current !== epochAtStart ||
       uidScopeRef.current !== scopeAtStart ||
-      activeSessionIdRef.current !== expectedSessionId ||
       (expectedChallengeId !== null && activeChallengeIdRef.current !== expectedChallengeId);
+    const isStale = () =>
+      isChallengeStale() || activeSessionIdRef.current !== expectedSessionId;
 
-    const submitFingerprint = `${expectedSessionId}|${attemptsBeforeSubmit}|${trimmed}`;
+    const submitFingerprint = `${expectedChallengeKey}|${attemptsBeforeSubmit}|${trimmed}`;
     const idempotencyKey =
       pendingSubmitKeyRef.current?.fingerprint === submitFingerprint
         ? pendingSubmitKeyRef.current.key
@@ -1813,7 +1994,36 @@ export function DynamicChallengeWorkspace({
 
     try {
       const token = scopeAtStart ? await getFreshToken() : null;
+      if (
+        !isChallengeStale() &&
+        !isValidDynamicSessionId(expectedSessionId) &&
+        isValidDynamicSessionId(activeSessionIdRef.current)
+      ) {
+        expectedSessionId = activeSessionIdRef.current!;
+      }
       if (isStale()) return;
+
+      let recoveredBeforeCall = false;
+      if (
+        expectedChallengeId &&
+        token &&
+        challenge.savedToLibrary !== false &&
+        !isValidDynamicSessionId(expectedSessionId)
+      ) {
+        const preflightSessionId = await recoverDynamicSession(
+          token,
+          expectedChallengeId,
+          isChallengeStale
+        ).catch(() => null);
+        if (isChallengeStale()) return;
+        if (preflightSessionId) {
+          expectedSessionId = preflightSessionId;
+          activeSessionIdRef.current = preflightSessionId;
+          recoveredBeforeCall = true;
+        }
+      }
+      if (isStale()) return;
+
       let result: DynamicChallengeEvaluation;
       try {
         result = await submitDynamicChallengeAnswer(
@@ -1823,19 +2033,15 @@ export function DynamicChallengeWorkspace({
           { idempotencyKey }
         );
       } catch (err) {
-        if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
+        if (isRecoverableDynamicSessionError(err) && !recoveredBeforeCall) {
           if (isStale() || !expectedChallengeId) throw err;
-          const freshSessionId = await recoverExpiredDynamicSession(token, expectedChallengeId, isStale);
+          const freshSessionId = await recoverDynamicSession(
+            token,
+            expectedChallengeId,
+            isChallengeStale
+          );
           if (!freshSessionId) throw err;
-          if (
-            !isMountedRef.current ||
-            submitOpIdRef.current !== opId ||
-            authEpochRef.current !== epochAtStart ||
-            uidScopeRef.current !== scopeAtStart ||
-            activeChallengeIdRef.current !== expectedChallengeId
-          ) {
-            return;
-          }
+          if (isChallengeStale()) return;
           expectedSessionId = freshSessionId;
           activeSessionIdRef.current = freshSessionId;
           result = await submitDynamicChallengeAnswer(
@@ -1849,7 +2055,7 @@ export function DynamicChallengeWorkspace({
             (err instanceof DynamicChallengeApiError && (err.status === 504 || err.status === 408))) &&
           token &&
           expectedChallengeId &&
-          challenge.savedToLibrary &&
+          challenge.savedToLibrary !== false &&
           !challenge.isReplay
         ) {
           // Uncertain timeout outcome: check server-authoritative saved record before failing
@@ -1871,12 +2077,15 @@ export function DynamicChallengeWorkspace({
       pendingSubmitKeyRef.current = null;
       setModifiedAfterEvalKeys([]);
       setActiveDraft((prev) =>
-        prev.challenge && prev.challenge.sessionId === expectedSessionId
+        prev.challenge &&
+        prev.challenge.sessionId === expectedSessionId &&
+        (!expectedChallengeId || prev.challenge.challengeId === expectedChallengeId)
           ? {
               ...prev,
               evaluation: result,
               challenge: {
                 ...prev.challenge,
+                sessionId: expectedSessionId,
                 attemptsUsed: result.attemptsUsed ?? (prev.challenge.attemptsUsed ?? 0) + 1,
                 maxAttempts: result.maxAttempts ?? prev.challenge.maxAttempts ?? 3,
                 attemptsRemaining: result.attemptsRemaining ?? 0,
@@ -1887,14 +2096,19 @@ export function DynamicChallengeWorkspace({
 
       if (!scopeAtStart) {
         recordGuestChallengeEvaluation(
-          challenge.challengeId || challenge.sessionId,
+          challenge.challengeId || expectedSessionId,
           trimmed,
           result
         );
       } else if (user && user.emailVerified && challenge.challengeId && !challenge.isReplay) {
         const targetId = challenge.challengeId;
+        const cachedHydrationBefore = hydrationCacheRef.current.get(targetId);
         const updatedChallenge = {
           ...challenge,
+          sessionId: expectedSessionId,
+          ...(cachedHydrationBefore?.sealedScenario
+            ? { sealedScenario: cachedHydrationBefore.sealedScenario }
+            : {}),
           attemptsUsed: result.attemptsUsed ?? (challenge.attemptsUsed ?? 0) + 1,
           maxAttempts: result.maxAttempts ?? challenge.maxAttempts ?? 3,
           attemptsRemaining: result.attemptsRemaining ?? 0,
@@ -2037,16 +2251,18 @@ export function DynamicChallengeWorkspace({
     const epochAtStart = authEpochRef.current;
     const scopeAtStart = uidScopeRef.current;
     const expectedChallengeId = challenge.challengeId ?? null;
+    const expectedChallengeKey = expectedChallengeId || challenge.sessionId;
     let expectedSessionId = challenge.sessionId;
-    const isStale = () =>
+    const isChallengeStale = () =>
       !isMountedRef.current ||
       solutionOpIdRef.current !== opId ||
       authEpochRef.current !== epochAtStart ||
       uidScopeRef.current !== scopeAtStart ||
-      activeSessionIdRef.current !== expectedSessionId ||
       (expectedChallengeId !== null && activeChallengeIdRef.current !== expectedChallengeId);
+    const isStale = () =>
+      isChallengeStale() || activeSessionIdRef.current !== expectedSessionId;
 
-    const giveUpFingerprint = `${expectedSessionId}|giveup`;
+    const giveUpFingerprint = `${expectedChallengeKey}|giveup`;
     const idempotencyKey =
       pendingGiveUpKeyRef.current?.fingerprint === giveUpFingerprint
         ? pendingGiveUpKeyRef.current.key
@@ -2061,24 +2277,49 @@ export function DynamicChallengeWorkspace({
 
     try {
       const token = scopeAtStart ? await getFreshToken() : null;
+      if (
+        !isChallengeStale() &&
+        !isValidDynamicSessionId(expectedSessionId) &&
+        isValidDynamicSessionId(activeSessionIdRef.current)
+      ) {
+        expectedSessionId = activeSessionIdRef.current!;
+      }
       if (isStale()) return;
+
+      let recoveredBeforeCall = false;
+      if (
+        expectedChallengeId &&
+        token &&
+        challenge.savedToLibrary !== false &&
+        !isValidDynamicSessionId(expectedSessionId)
+      ) {
+        const preflightSessionId = await recoverDynamicSession(
+          token,
+          expectedChallengeId,
+          isChallengeStale
+        ).catch(() => null);
+        if (isChallengeStale()) return;
+        if (preflightSessionId) {
+          expectedSessionId = preflightSessionId;
+          activeSessionIdRef.current = preflightSessionId;
+          recoveredBeforeCall = true;
+        }
+      }
+      if (isStale()) return;
+
       let result: DynamicChallengeEvaluation;
       try {
         result = await giveUpDynamicChallenge(expectedSessionId, token, { idempotencyKey });
       } catch (err) {
-        if (err instanceof DynamicChallengeApiError && (err.status === 410 || err.status === 404)) {
+        if (isRecoverableDynamicSessionError(err) && !recoveredBeforeCall) {
           if (isStale() || !expectedChallengeId) throw err;
-          const freshSessionId = await recoverExpiredDynamicSession(token, expectedChallengeId, isStale);
+          const freshSessionId = await recoverDynamicSession(
+            token,
+            expectedChallengeId,
+            isChallengeStale
+          );
           if (!freshSessionId) throw err;
-          if (
-            !isMountedRef.current ||
-            solutionOpIdRef.current !== opId ||
-            authEpochRef.current !== epochAtStart ||
-            uidScopeRef.current !== scopeAtStart ||
-            activeChallengeIdRef.current !== expectedChallengeId
-          ) {
-            return;
-          }
+          if (isChallengeStale()) return;
           expectedSessionId = freshSessionId;
           activeSessionIdRef.current = freshSessionId;
           result = await giveUpDynamicChallenge(freshSessionId, token, { idempotencyKey });
@@ -2089,12 +2330,15 @@ export function DynamicChallengeWorkspace({
       if (isStale()) return;
       pendingGiveUpKeyRef.current = null;
       setActiveDraft((prev) =>
-        prev.challenge && prev.challenge.sessionId === expectedSessionId
+        prev.challenge &&
+        prev.challenge.sessionId === expectedSessionId &&
+        (!expectedChallengeId || prev.challenge.challengeId === expectedChallengeId)
           ? {
               ...prev,
               evaluation: result,
               challenge: {
                 ...prev.challenge,
+                sessionId: expectedSessionId,
                 attemptsUsed: result.attemptsUsed ?? prev.challenge.attemptsUsed ?? 0,
                 maxAttempts: result.maxAttempts ?? prev.challenge.maxAttempts ?? 3,
                 attemptsRemaining: 0,
@@ -2105,14 +2349,19 @@ export function DynamicChallengeWorkspace({
 
       if (!scopeAtStart) {
         recordGuestChallengeEvaluation(
-          challenge.challengeId || challenge.sessionId,
+          challenge.challengeId || expectedSessionId,
           '',
           result
         );
       } else if (user && user.emailVerified && challenge.challengeId && !challenge.isReplay) {
         const targetId = challenge.challengeId;
+        const cachedHydrationBefore = hydrationCacheRef.current.get(targetId);
         const updatedChallenge = {
           ...challenge,
+          sessionId: expectedSessionId,
+          ...(cachedHydrationBefore?.sealedScenario
+            ? { sealedScenario: cachedHydrationBefore.sealedScenario }
+            : {}),
           attemptsUsed: result.attemptsUsed ?? challenge.attemptsUsed ?? 0,
           maxAttempts: result.maxAttempts ?? challenge.maxAttempts ?? 3,
           attemptsRemaining: 0,
@@ -2244,8 +2493,7 @@ export function DynamicChallengeWorkspace({
       }));
       setActiveArtifactId(localRec.challenge.evidence[0]?.id ?? null);
       setEvidenceView('evidence');
-      setShowSetupView(false);
-      setActiveSection('generate');
+      setActiveView('workspace');
       return;
     }
 
@@ -2294,9 +2542,35 @@ export function DynamicChallengeWorkspace({
           try {
             data = await resumeSavedChallenge(challengeId, token, {
               sealedScenario: hydration.sealedScenario,
+              completionProof: hydration.completionProof,
               clientSnapshot: hydration.clientSnapshot,
             });
-          } catch {
+            if (user.emailVerified && data.challenge.sealedScenario) {
+              hydrationCacheRef.current.set(challengeId, {
+                ...hydration,
+                sealedScenario: data.challenge.sealedScenario,
+              });
+              void runTrackedFirestoreWrite(
+                () =>
+                  saveChallengeToFirestore(user, {
+                    challenge: data.challenge,
+                    summary: data.entry,
+                    draftState: data.draftState,
+                    latestEvaluation: data.latestEvaluation,
+                    lastSubmittedAnswer: data.lastSubmittedAnswer,
+                    attemptHistory: data.attemptHistory,
+                  }),
+                epochAtStart,
+                scopeAtStart
+              );
+            }
+          } catch (rehydrateErr) {
+            if (
+              rehydrateErr instanceof DynamicChallengeApiError &&
+              (rehydrateErr.status === 403 || rehydrateErr.errorCode === 'already_completed')
+            ) {
+              throw rehydrateErr;
+            }
             data = {
               challenge: hydration.reviewResponse.challenge,
               draftState: hydration.reviewResponse.draftState,
@@ -2320,6 +2594,7 @@ export function DynamicChallengeWorkspace({
         }
       }
       if (!isCurrentLibOp()) return;
+      proactiveRecoveryAttemptedRef.current = null;
       pendingSubmitKeyRef.current = null;
       pendingHintKeyRef.current = null;
       pendingGiveUpKeyRef.current = null;
@@ -2345,9 +2620,8 @@ export function DynamicChallengeWorkspace({
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
       setEvidenceView('evidence');
-      setShowSetupView(false);
       setDraftSyncState('idle');
-      setActiveSection('generate');
+      setActiveView('workspace');
     } catch (err) {
       if (!isCurrentLibOp()) return;
       soundFX.error();
@@ -2441,9 +2715,8 @@ export function DynamicChallengeWorkspace({
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
       setEvidenceView('evidence');
-      setShowSetupView(false);
       setDraftSyncState('idle');
-      setActiveSection('generate');
+      setActiveView('workspace');
     } catch (err) {
       if (!isCurrentLibOp()) return;
       soundFX.error();
@@ -2494,8 +2767,7 @@ export function DynamicChallengeWorkspace({
       }));
       setActiveArtifactId(localRec.challenge.evidence[0]?.id ?? null);
       setEvidenceView('evidence');
-      setShowSetupView(false);
-      setActiveSection('generate');
+      setActiveView('workspace');
       return;
     }
 
@@ -2619,8 +2891,7 @@ export function DynamicChallengeWorkspace({
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
       setEvidenceView('evidence');
-      setShowSetupView(false);
-      setActiveSection('generate');
+      setActiveView('workspace');
     } catch (err) {
       if (!isCurrentLibOp()) return;
       soundFX.error();
@@ -2879,9 +3150,7 @@ export function DynamicChallengeWorkspace({
   const rubricBreakdown = evaluation?.rubricBreakdown ?? [];
   const solutionBreakdown = isCompleted ? evaluation?.solutionBreakdown ?? null : null;
 
-  const isShowingActiveChallenge = Boolean(
-    activeSection === 'generate' && challenge && !showSetupView
-  );
+  const isShowingActiveChallenge = Boolean(activeView === 'workspace' && challenge);
   const isUnlimitedQuota = Boolean(
     entitlement && (entitlement.unlimitedQuota || entitlement.tier === 'developer')
   );
@@ -2987,7 +3256,7 @@ export function DynamicChallengeWorkspace({
             type="button"
             onClick={() => {
               soundFX.click();
-              setActiveSection('library');
+              setActiveView('library');
             }}
             className="text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 font-semibold whitespace-nowrap"
           >
@@ -3020,7 +3289,7 @@ export function DynamicChallengeWorkspace({
             type="button"
             onClick={() => {
               soundFX.click();
-              setActiveSection('library');
+              setActiveView('library');
             }}
             className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold whitespace-nowrap"
           >
@@ -3053,7 +3322,7 @@ export function DynamicChallengeWorkspace({
               type="button"
               onClick={() => {
                 soundFX.click();
-                setActiveSection('library');
+                setActiveView('library');
               }}
               className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md transition-colors whitespace-nowrap"
             >
@@ -3125,22 +3394,11 @@ export function DynamicChallengeWorkspace({
           backLabel="Back to Challenge Library"
           onBackToLibrary={() => {
             soundFX.click();
-            setActiveSection('library');
+            setActiveView('library');
             void refreshLibrary();
           }}
           secondaryBreadcrumb={
             <>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setShowSetupView(true);
-                }}
-                className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
-              >
-                <span>Setup</span>
-              </button>
               <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
               <button
                 type="button"
@@ -3225,21 +3483,7 @@ export function DynamicChallengeWorkspace({
                     onClick={() => {
                       soundFX.click();
                       setShowHeaderMenu(false);
-                      setShowSetupView(true);
-                    }}
-                    className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                  >
-                    <Plus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                    New Challenge Setup
-                  </button>
-
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      soundFX.click();
-                      setShowHeaderMenu(false);
-                      setActiveSection('library');
+                      setActiveView('library');
                       void refreshLibrary();
                     }}
                     className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
@@ -3283,7 +3527,7 @@ export function DynamicChallengeWorkspace({
           }
         />
       ) : (
-        /* Setup / Library Compact Top Header */
+        /* New Challenge / Library Compact Top Header */
         <header className="space-y-4 pb-4 border-b border-slate-200 dark:border-slate-800/90">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="space-y-1 min-w-0">
@@ -3299,21 +3543,6 @@ export function DynamicChallengeWorkspace({
                   <ArrowLeft className="w-3.5 h-3.5" />
                   Back to Home
                 </button>
-                {challenge && showSetupView && activeSection === 'generate' && (
-                  <>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFX.click();
-                        setShowSetupView(false);
-                      }}
-                      className="font-semibold text-sky-600 dark:text-sky-400 hover:text-sky-500 dark:hover:text-sky-300 transition-colors"
-                    >
-                      Return to Active Challenge →
-                    </button>
-                  </>
-                )}
               </div>
 
               <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
@@ -3332,7 +3561,7 @@ export function DynamicChallengeWorkspace({
             )}
           </div>
 
-          {/* Primary Setup vs Challenge Library Switcher */}
+          {/* Primary New Challenge vs Challenge Library Switcher */}
           <nav
             aria-label="Dynamic Challenge Mode sections"
             className="grid grid-cols-2 sm:inline-flex w-full sm:w-auto items-center p-1 bg-slate-100 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl gap-1"
@@ -3341,11 +3570,11 @@ export function DynamicChallengeWorkspace({
               type="button"
               onClick={() => {
                 soundFX.click();
-                setActiveSection('generate');
+                setActiveView('generate');
               }}
-              aria-pressed={activeSection === 'generate'}
+              aria-pressed={activeView !== 'library'}
               className={`min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold rounded-lg transition-colors ${
-                activeSection === 'generate'
+                activeView !== 'library'
                   ? 'bg-sky-500 text-slate-950'
                   : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-800/70'
               }`}
@@ -3358,12 +3587,12 @@ export function DynamicChallengeWorkspace({
               type="button"
               onClick={() => {
                 soundFX.click();
-                setActiveSection('library');
+                setActiveView('library');
                 void refreshLibrary();
               }}
-              aria-pressed={activeSection === 'library'}
+              aria-pressed={activeView === 'library'}
               className={`min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2.5 sm:px-4 py-2 min-h-[40px] text-xs sm:text-sm font-semibold rounded-lg transition-colors ${
-                activeSection === 'library'
+                activeView === 'library'
                   ? 'bg-sky-500 text-slate-950'
                   : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-white/70 dark:hover:bg-slate-800/70'
               }`}
@@ -3372,7 +3601,7 @@ export function DynamicChallengeWorkspace({
               <span className="truncate">Challenge Library</span>
               <span
                 className={`font-mono text-[11px] tabular-nums px-1.5 py-0.5 rounded shrink-0 ${
-                  activeSection === 'library'
+                  activeView === 'library'
                     ? 'bg-slate-950/20 text-slate-950'
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-200 border border-slate-200 dark:border-transparent'
                 }`}
@@ -3385,38 +3614,121 @@ export function DynamicChallengeWorkspace({
       )}
 
       {/* SECTION 1: CHALLENGE LIBRARY */}
-      {activeSection === 'library' ? (
-        <Suspense fallback={<LoadingStateCard compact title="Loading Challenge Library..." />}>
-          <DynamicChallengeLibrary
-            authenticated={Boolean(user)}
-            libraryData={libraryData}
-            loading={libraryLoading}
-            error={libraryError}
-            cloudSyncStatus={cloudSyncStatus}
-            cloudSyncError={cloudSyncError}
-            onRetrySync={() => void handleRetryCloudSync()}
-            firebaseIdentity={firebaseIdentity}
-            query={libraryQuery}
-            onQueryChange={(patch) => setLibraryQuery((prev) => ({ ...prev, ...patch }))}
-            onResetFilters={() => setLibraryQuery(INITIAL_LIBRARY_QUERY)}
-            onRefresh={() => void refreshLibrary()}
-            onResume={(id) => void handleResumeFromLibrary(id)}
-            onReplay={(id) => void handleReplayFromLibrary(id)}
-            onReview={(id) => void handleReviewFromLibrary(id)}
-            onToggleFavorite={(id, fav) => void handleToggleLibraryFavorite(id, fav)}
-            onDelete={(id) => void handleDeleteFromLibrary(id)}
-            onGoToGenerator={() => {
-              soundFX.click();
-              setShowSetupView(true);
-              setActiveSection('generate');
-            }}
-            onRequestSignIn={onRequestSignIn}
-            busyChallengeId={busyChallengeId}
-            busyAction={busyAction}
-          />
-        </Suspense>
+      {activeView === 'library' ? (
+        <div className="space-y-4">
+          {generating &&
+            (() => {
+              const loadingCopy = getSimpleLoadingStatus(genProgressCurrent, difficulty);
+              const targetDomainLabel =
+                effectiveSelectedDomain === 'Any Domain'
+                  ? selectedCategoryId === 'all'
+                    ? 'Any Domain'
+                    : DYNAMIC_DOMAIN_CATEGORIES.find((c) => c.id === selectedCategoryId)
+                        ?.shortLabel ?? 'Any Domain'
+                  : effectiveSelectedDomain;
+              return (
+                <div
+                  data-testid="library-generation-progress"
+                  role="status"
+                  aria-live="polite"
+                  className="bg-white dark:bg-slate-900/80 border border-sky-200 dark:border-sky-500/40 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3"
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin shrink-0 mt-0.5" />
+                    <div className="space-y-1 min-w-0">
+                      <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {loadingCopy.title}
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-400">
+                        {loadingCopy.detail}
+                      </p>
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        {difficulty} · {targetDomainLabel}
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end gap-2.5 shrink-0">
+                    <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                      {genElapsedSec}s
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleCancelGeneration}
+                      className="px-3 py-1.5 min-h-[36px] text-xs font-medium bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+          {genError && !generating && (
+            <StatusBanner
+              tone="error"
+              title={
+                genErrorCode === 'generation_deadline_exceeded'
+                  ? 'Challenge Generation Timed Out'
+                  : 'Unable to Load Challenge'
+              }
+              actions={
+                <>
+                  {!user && (
+                    <button
+                      type="button"
+                      onClick={onRequestSignIn}
+                      className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Sign In
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => void handleGenerate()}
+                    disabled={generating || !isDifficultyAllowed}
+                    className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/15 dark:bg-rose-500/20 hover:bg-rose-500/25 dark:hover:bg-rose-500/30 border border-rose-500/40 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors whitespace-nowrap"
+                  >
+                    Try Again
+                  </button>
+                </>
+              }
+            >
+              {genError}
+            </StatusBanner>
+          )}
+
+          <Suspense fallback={<LoadingStateCard compact title="Loading Challenge Library..." />}>
+            <DynamicChallengeLibrary
+              authenticated={Boolean(user)}
+              libraryData={libraryData}
+              loading={libraryLoading}
+              error={libraryError}
+              cloudSyncStatus={cloudSyncStatus}
+              cloudSyncError={cloudSyncError}
+              onRetrySync={() => void handleRetryCloudSync()}
+              firebaseIdentity={firebaseIdentity}
+              query={libraryQuery}
+              onQueryChange={(patch) => setLibraryQuery((prev) => ({ ...prev, ...patch }))}
+              onResetFilters={() => setLibraryQuery(INITIAL_LIBRARY_QUERY)}
+              onRefresh={() => void refreshLibrary()}
+              onResume={(id) => void handleResumeFromLibrary(id)}
+              onReplay={(id) => void handleReplayFromLibrary(id)}
+              onReview={(id) => void handleReviewFromLibrary(id)}
+              onToggleFavorite={(id, fav) => void handleToggleLibraryFavorite(id, fav)}
+              onDelete={(id) => void handleDeleteFromLibrary(id)}
+              onGoToGenerator={() => {
+                soundFX.click();
+                setActiveView('generate');
+              }}
+              onRequestSignIn={onRequestSignIn}
+              busyChallengeId={busyChallengeId}
+              busyAction={busyAction}
+              hideEmptyState={generating || Boolean(genError)}
+            />
+          </Suspense>
+        </div>
       ) : !isShowingActiveChallenge ? (
-        /* SECTION 2: STREAMLINED DYNAMIC CHALLENGE SETUP */
+        /* SECTION 2: NEW CHALLENGE CONFIGURATION */
         <DynamicChallengeSetup
           authenticated={Boolean(user)}
           difficulty={difficulty}
@@ -3432,19 +3744,22 @@ export function DynamicChallengeWorkspace({
           dailyRemaining={dailyRemaining}
           isUnlimitedQuota={isUnlimitedQuota}
           generating={generating}
-          genProgressCurrent={genProgressCurrent}
-          genElapsedSec={genElapsedSec}
-          genError={genError}
-          genErrorCode={genErrorCode}
-          onSelectDifficulty={(level) =>
-            setActiveDraft((prev) => ({ ...prev, difficulty: level }))
-          }
-          onSelectCategory={handleSelectCategory}
-          onSelectDomain={(nextDomain) =>
-            setActiveDraft((prev) => ({ ...prev, selectedDomain: nextDomain }))
-          }
+          onSelectDifficulty={(level) => {
+            setGenError(null);
+            setGenErrorCode(null);
+            setActiveDraft((prev) => ({ ...prev, difficulty: level }));
+          }}
+          onSelectCategory={(categoryId) => {
+            setGenError(null);
+            setGenErrorCode(null);
+            handleSelectCategory(categoryId);
+          }}
+          onSelectDomain={(nextDomain) => {
+            setGenError(null);
+            setGenErrorCode(null);
+            setActiveDraft((prev) => ({ ...prev, selectedDomain: nextDomain }));
+          }}
           onGenerate={() => void handleGenerate()}
-          onCancelGeneration={handleCancelGeneration}
           onRequestSignIn={onRequestSignIn}
         />
       ) : (
@@ -3623,7 +3938,7 @@ export function DynamicChallengeWorkspace({
                   type="button"
                   onClick={() => {
                     soundFX.click();
-                    setActiveSection('library');
+                    setActiveView('library');
                     void refreshLibrary();
                   }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] text-xs font-medium bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
@@ -3635,13 +3950,13 @@ export function DynamicChallengeWorkspace({
                   type="button"
                   onClick={() => {
                     soundFX.click();
-                    setShowSetupView(true);
+                    setActiveView('generate');
                   }}
                   disabled={generating}
                   className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
                 >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  Start Another Challenge
+                  <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  New Challenge
                 </button>
               </div>
             )}
@@ -3695,7 +4010,9 @@ export function DynamicChallengeWorkspace({
                   challengeTitle={challenge.title}
                   domain={challenge.domain}
                   difficulty={challenge.difficulty}
-                  sessionId={challenge.sessionId}
+                  sessionId={
+                    isValidDynamicSessionId(challenge.sessionId) ? challenge.sessionId : undefined
+                  }
                   challengeId={challenge.challengeId ?? undefined}
                   isCompleted={isCompleted}
                   sealedScenario={

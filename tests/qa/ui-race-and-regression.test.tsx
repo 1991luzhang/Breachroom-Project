@@ -166,8 +166,9 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
       expect(screen.queryByRole('button', { name: /^Cancel$/i })).not.toBeInTheDocument();
     });
 
-    // Immediately re-generate after cancel -> succeeds cleanly
-    const genBtnAfterCancel = screen.getByRole('button', { name: /Generate New Challenge/i });
+    // Return to New Challenge tab and immediately re-generate after cancel -> succeeds cleanly
+    fireEvent.click(screen.getByRole('button', { name: /^New Challenge$/i }));
+    const genBtnAfterCancel = await screen.findByRole('button', { name: /Generate New Challenge/i });
     expect(genBtnAfterCancel).not.toBeDisabled();
     fireEvent.click(genBtnAfterCancel);
 

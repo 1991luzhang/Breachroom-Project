@@ -604,6 +604,13 @@ export function AcademyChallengeWorkspace({
         prompt={field.prompt}
         metaText={fieldEval ? `${fieldEval.scorePercent}%` : `${field.weight} pts`}
         formatExample={field.formatExample}
+        selectionHint={
+          field.type === 'single_select'
+            ? 'Select one option'
+            : field.type === 'multi_select'
+              ? 'Select all that apply'
+              : undefined
+        }
         evaluation={
           fieldEval
             ? {

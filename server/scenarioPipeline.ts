@@ -2737,7 +2737,7 @@ export function buildStage1DesignPrompt(params: {
     `- Use ONLY RFC 5737 public IPs (192.0.2.x, 198.51.100.x, 203.0.113.x), RFC 1918 private IPs, RFC 6598 (100.64.0.0/10), or 169.254.0.0/16, and fictional domains (.internal, .corp, .example).`,
     `- Every incidentTimeline timestamp MUST be valid ISO-8601 UTC in strict chronological order (3-6 events).`,
     `- Any cryptographic hash labeled SHA-256, SHA-1, or MD5 MUST use exact valid hex length (64, 40, or 32 hex chars) or append "..." when abbreviated (e.g., sha256: 7a8b9c0d1e2f...).`,
-    `- Keep every field crisp (1-2 sentences max, 2-4 devices, 2-4 remediation steps). Neutral topology labels only (no "Compromised"/"Attacker"/"Malicious").`,
+    `- Keep every field crisp (1-2 sentences max, 2-4 devices, 2-4 remediation steps). Neutral topology labels and neutral artifact labels only (never "Compromised"/"Attacker"/"Malicious"/"Vulnerable"/"Recommended").`,
     `- Actual device state MUST unambiguously cause the observed symptoms; remediation MUST use valid, safe vendor commands.`,
   ]
     .filter(Boolean)
@@ -2760,7 +2760,7 @@ export function buildStage2ContentPrompt(params: {
       ? `CRITICAL ISSUES TO FIX:\n- ${params.correctiveFeedback.join('\n- ')}`
       : '',
     `Strict Generation & Conciseness Rules:`,
-    `- Emit EVERY planned evidenceId (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) as pure, realistic multiline technical artifacts: EXACTLY 5 to 12 distinct lines per artifact separated by \\n (never 1 line, never >15 lines, under 1400 chars each, zero prose commentary inside artifacts). Never emit multi-KB PEM certs, DNSSEC RRSIG base64 dumps, or long JWT/key blobs (truncate any key/cert/signature/token body past ~48 chars with "...").`,
+    `- Emit EVERY planned evidenceId (${params.canonical.evidenceRelationships.map((r) => r.evidenceId).join(', ')}) as pure, realistic multiline technical artifacts: EXACTLY 5 to 12 distinct lines per artifact separated by \\n (never 1 line, never >15 lines, under 1400 chars each, zero prose commentary or inline "# Note:" / "// BUG:" spoiler comments inside artifacts). Never emit multi-KB PEM certs, DNSSEC RRSIG base64 dumps, or long JWT/key blobs (truncate any key/cert/signature/token body past ~48 chars with "...").`,
     `- Match exact vendor syntax (Cisco IOS ACLs = wildcard masks; Cisco ASA ACLs = subnet masks; JSON/NDJSON must parse cleanly with JSON.parse).`,
     `- Any cryptographic hash labeled SHA-256, SHA-1, or MD5 MUST use exact valid hex length (64, 40, or 32 hex chars) or append "..." when abbreviated (e.g., sha256: 7a8b9c0d1e2f...).`,
     `- Every IPv4 address, CIDR, hostname, or indicator mentioned in briefing MUST appear verbatim in at least one evidence[] artifact content or topology (never introduce an uncorroborated IP in briefing).`,

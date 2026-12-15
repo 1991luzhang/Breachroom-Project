@@ -6,14 +6,10 @@ import {
   pickRandomDynamicDomain,
   type DynamicDomainCategory,
 } from '../../data/dynamicDomains';
-import type {
-  AccountEntitlement,
-  Difficulty,
-  GenerationProgressEvent,
-} from '../../types/game';
+import type { AccountEntitlement, Difficulty } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 import { StatusBanner } from '../workspace';
-import { DIFFICULTIES, getSimpleLoadingStatus } from './dynamicWorkspaceHelpers';
+import { DIFFICULTIES } from './dynamicWorkspaceHelpers';
 
 export interface DynamicChallengeSetupProps {
   authenticated: boolean;
@@ -30,15 +26,10 @@ export interface DynamicChallengeSetupProps {
   dailyRemaining: number | null;
   isUnlimitedQuota: boolean;
   generating: boolean;
-  genProgressCurrent: GenerationProgressEvent | null;
-  genElapsedSec: number;
-  genError: string | null;
-  genErrorCode: string | null;
   onSelectDifficulty: (difficulty: Difficulty) => void;
   onSelectCategory: (categoryId: string) => void;
   onSelectDomain: (domain: string) => void;
   onGenerate: () => void;
-  onCancelGeneration: () => void;
   onRequestSignIn: () => void;
 }
 
@@ -57,15 +48,10 @@ export function DynamicChallengeSetup({
   dailyRemaining,
   isUnlimitedQuota,
   generating,
-  genProgressCurrent,
-  genElapsedSec,
-  genError,
-  genErrorCode,
   onSelectDifficulty,
   onSelectCategory,
   onSelectDomain,
   onGenerate,
-  onCancelGeneration,
   onRequestSignIn,
 }: DynamicChallengeSetupProps) {
   return (
@@ -286,75 +272,6 @@ export function DynamicChallengeSetup({
           )}
         </div>
       </section>
-
-      {generating &&
-        (() => {
-          const loadingCopy = getSimpleLoadingStatus(genProgressCurrent, difficulty);
-          return (
-            <div
-              className="bg-white dark:bg-slate-900/75 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex items-start justify-between gap-3"
-              aria-live="polite"
-            >
-              <div className="flex items-start gap-3">
-                <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {loadingCopy.title}
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {loadingCopy.detail}
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-2.5 shrink-0">
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                  {genElapsedSec}s
-                </span>
-                <button
-                  type="button"
-                  onClick={onCancelGeneration}
-                  className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors whitespace-nowrap"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          );
-        })()}
-
-      {genError && (
-        <StatusBanner
-          tone="error"
-          title={
-            genErrorCode === 'generation_deadline_exceeded'
-              ? 'Challenge Generation Timed Out'
-              : 'Unable to Load Challenge'
-          }
-          actions={
-            <>
-              {!authenticated && (
-                <button
-                  type="button"
-                  onClick={onRequestSignIn}
-                  className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  Sign In
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onGenerate}
-                disabled={generating || !isDifficultyAllowed}
-                className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/15 dark:bg-rose-500/20 hover:bg-rose-500/25 dark:hover:bg-rose-500/30 border border-rose-500/40 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors whitespace-nowrap"
-              >
-                Try Again
-              </button>
-            </>
-          }
-        >
-          {genError}
-        </StatusBanner>
-      )}
     </div>
   );
 }

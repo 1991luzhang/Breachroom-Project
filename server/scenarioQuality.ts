@@ -86,7 +86,7 @@ export const DIFFICULTY_STANDARDS: Record<ChallengeDifficulty, DifficultyStandar
     difficulty: 'Expert',
     minArtifacts: 5,
     maxArtifacts: 10,
-    maxArtifactsPrompt: 8,
+    maxArtifactsPrompt: 6,
     reserveTokensGenerate: 5600,
     recommendedSections: [
       'rootCause',
@@ -97,7 +97,7 @@ export const DIFFICULTY_STANDARDS: Record<ChallengeDifficulty, DifficultyStandar
       'verification',
     ],
     reasoningGuidance:
-      'Design a multi-stage enterprise, data center, cloud, or telecom incident requiring deep correlation across 5 to 8 (up to 10) realistic artifacts including vendor configs (Cisco IOS/IOS-XE/IOS-XR, Junos, Linux, firewall, or cloud JSON) with sufficient inline context.',
+      'Design a multi-stage enterprise, data center, cloud, or telecom incident requiring deep correlation across 5 to 6 realistic artifacts including vendor configs (Cisco IOS/IOS-XE/IOS-XR, Junos, Linux, firewall, or cloud JSON) with sufficient inline context.',
     distractorGuidance:
       'Include subtle red herrings, configuration drift, and legitimate high-volume operational events so analysts must prove causal links strictly from observed timestamps, IPs, ASNs, hashes, or policies.',
     operationalGuidance:
@@ -184,6 +184,9 @@ const TOPOLOGY_SPOILER_PATTERN =
 
 export const EVIDENCE_LABEL_SPOILER_PATTERN =
   /(?:\(\s*(?:distractor|operational\s+noise|benign(?:\s+noise)?|red\s+herring|decoy|root\s+cause|exploit|primary\s+defect)\s*\)|\b(?:malicious|attacker(?:'s)?|backdoored|compromised|rogue)\s+(?:pod|manifest|host|script|payload|implant|beacon)\b)/i;
+
+export const EVIDENCE_CONTENT_SPOILER_PATTERN =
+  /(?:(?:^|\n)\s*(?:#|\/\/|;|!)\s*(?:BUG|Notice|Note|Spoiler|Hint)\s*:|\(Drift:\s*should\s+be|\bWait\s*[—-]\s*inspect\b)/i;
 
 const PLACEHOLDER_PATTERN =
   /(?:\bTODO\b|\bTBD\b|<insert\b|\[\s*placeholder\s*\]|lorem ipsum|example_log_here)/i;
@@ -510,9 +513,17 @@ export function validateScenarioQuality(
 
     publicCorpusParts.push(ev.content);
     scanTextForTechnicalInconsistencies(ev.content, evTag, errors, warnings);
+    if (EVIDENCE_CONTENT_SPOILER_PATTERN.test(ev.content)) {
+      errors.push(
+        `${evTag} contains an inline editorial spoiler comment (e.g., # Note: / // BUG:); evidence must present raw technical telemetry only.`
+      );
+    }
   }
 
   scanTextForTechnicalInconsistencies(candidate.briefing, 'Briefing', errors, warnings);
+  if (EVIDENCE_CONTENT_SPOILER_PATTERN.test(candidate.briefing)) {
+    errors.push('Briefing contains an inline editorial spoiler marker.');
+  }
   scanTextForTechnicalInconsistencies(candidate.expectedAnswer, 'ExpectedAnswer', errors, warnings);
 
   // 3. Solution leakage check inside public text
