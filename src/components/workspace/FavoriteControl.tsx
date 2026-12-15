@@ -1,6 +1,6 @@
 import { Star } from 'lucide-react';
 
-export interface FavoriteAndHintControlsProps {
+export interface FavoriteControlProps {
   favorite: boolean;
   onToggleFavorite: () => void;
   favoriteDisabled?: boolean;
@@ -10,11 +10,11 @@ export interface FavoriteAndHintControlsProps {
  * Standardized upper-right Favorite control shared across
  * Training Academy and Dynamic Challenge Mode.
  */
-export function FavoriteAndHintControls({
+export function FavoriteControl({
   favorite,
   onToggleFavorite,
   favoriteDisabled = false,
-}: FavoriteAndHintControlsProps) {
+}: FavoriteControlProps) {
   return (
     <div
       role="group"

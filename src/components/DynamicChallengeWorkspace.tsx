@@ -125,7 +125,7 @@ import {
   ChallengeBriefingAndObjective,
   ChallengeWorkspaceHeader,
   EvaluationFeedbackSection,
-  FloatingAskGeminiButton,
+  FloatingWorkspaceActions,
   hasMeaningfulTopology,
   InvestigationNotebookSection,
   InvestigationTasksSection,
@@ -3136,7 +3136,7 @@ export function DynamicChallengeWorkspace({
           <span className="inline-flex items-center gap-1.5">
             <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
             <span>
-              <strong className="text-sky-950 dark:text-sky-200">Unranked Replay Practice:</strong> Replaying saved scenario. Original best score remains preserved.
+              <strong className="text-sky-950 dark:text-sky-200">Unranked Challenge Replay:</strong> Replaying saved scenario. Original best score remains preserved.
             </span>
           </span>
           <button
@@ -3169,7 +3169,7 @@ export function DynamicChallengeWorkspace({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                Replay Practice
+                Replay Challenge
               </button>
             )}
             <button
@@ -3230,7 +3230,7 @@ export function DynamicChallengeWorkspace({
   const mappedAttemptHistory = attemptHistory.map((item) => ({
     attemptNumber: item.attemptNumber,
     scorePercent: item.evaluation.scorePercent ?? 0,
-    statusLabel: `${item.runMode === 'replay' ? 'Replay Practice' : 'Primary Run'} (${item.evaluation.score} pts)`,
+    statusLabel: `${item.runMode === 'replay' ? 'Replay Challenge' : 'Primary Run'} (${item.evaluation.score} pts)`,
     submittedAnswer: item.submittedAnswer,
   }));
 
@@ -3285,11 +3285,6 @@ export function DynamicChallengeWorkspace({
           localSaveStatusLabel={localSaveStatusLabel}
           favorite={isActiveChallengeFavorited}
           onToggleFavorite={handleToggleActiveChallengeFavorite}
-          hintsRevealed={challenge.hintsRevealed ?? 0}
-          hintsTotal={challenge.hintsTotal ?? 3}
-          revealedHints={challenge.revealedHints ?? []}
-          hintError={hintError}
-          hintNote={`-${(challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)} pts`}
           statusBanner={activeStatusBanner}
           overflowMenu={
             <div ref={headerMenuRef} className="relative">
@@ -4066,18 +4061,37 @@ export function DynamicChallengeWorkspace({
             )}
 
             {/* Persistent Floating Hint & Ask Gemini Controls */}
-            <FloatingAskGeminiButton
-              open={showTutor}
-              onClick={() => {
-                soundFX.click();
-                openTutorDrawer();
-              }}
+            <FloatingWorkspaceActions
               hint={{
                 hintsRevealed: challenge.hintsRevealed ?? 0,
                 hintsTotal: challenge.hintsTotal ?? 3,
+                revealedHints: challenge.revealedHints ?? [],
                 revealingHint,
-                hintDisabled: isCompleted,
+                revealDisabled: isCompleted,
+                hintError,
+                hintPenaltyNotice:
+                  challenge.isReplay || challenge.unrankedPractice
+                    ? 'Unranked Challenge Replay — revealing hints carries no official score penalty.'
+                    : `Revealing a new hint deducts ${challenge.hintPenaltyPerHint ?? 75} pts from this challenge score.`,
+                currentDeductionNotice:
+                  !(challenge.isReplay || challenge.unrankedPractice) &&
+                  (challenge.hintsRevealed ?? 0) > 0
+                    ? `Current deduction applied: -${
+                        (challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)
+                      } pts`
+                    : null,
                 onRevealHint: () => void handleRevealHint(),
+              }}
+              askGemini={{
+                open: showTutor,
+                onClick: () => {
+                  soundFX.click();
+                  if (showTutor) {
+                    closeTutorDrawer();
+                  } else {
+                    openTutorDrawer();
+                  }
+                },
               }}
             />
 

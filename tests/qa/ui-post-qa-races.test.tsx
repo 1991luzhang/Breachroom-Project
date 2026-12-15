@@ -381,8 +381,9 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
       />
     );
 
-    const hintBtns = await screen.findAllByRole('button', { name: /Hint \(0\/3\)/i });
-    fireEvent.click(hintBtns[0]);
+    const hintToggle = await screen.findByRole('button', { name: /Hint \(0\/3\)/i });
+    fireEvent.click(hintToggle);
+    fireEvent.click(await screen.findByRole('button', { name: /Reveal Next Hint/i }));
     await waitFor(() => expect(resolveResumeA).not.toBeNull());
 
     // Switch to Challenge B while Challenge A's recovery resume is in flight
@@ -515,26 +516,28 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
         />
       );
 
-      const hintBtn = screen.getByRole('button', { name: /Reveal Hint \(0\/3\)/i });
+      const hintToggle = screen.getByRole('button', { name: /Hint \(0\/3\)/i });
+      fireEvent.click(hintToggle);
+      const revealNextBtn = screen.getByRole('button', { name: /Reveal Next Hint/i });
 
-      // Rapid accidental double-click
-      fireEvent.click(hintBtn);
-      fireEvent.click(hintBtn);
+      // Rapid accidental double-click on Reveal Next Hint reveals ONLY 1 hint
+      fireEvent.click(revealNextBtn);
+      fireEvent.click(revealNextBtn);
 
-      expect(screen.getByRole('button', { name: /Reveal Hint \(1\/3\)/i })).toBeDisabled();
-      expect(screen.queryByRole('button', { name: /Reveal Hint \(2\/3\)/i })).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: /Hint \(1\/3\)/i })).toBeEnabled();
+      expect(revealNextBtn).toBeDisabled();
+      expect(screen.queryByRole('button', { name: /Hint \(2\/3\)/i })).not.toBeInTheDocument();
 
       // Advance past the 600ms anti-double-click cooldown
       await act(async () => {
         vi.advanceTimersByTime(CAMPAIGN_HINT_DOUBLE_CLICK_GUARD_MS + 50);
       });
 
-      const hintBtnAfterCooldown = screen.getByRole('button', { name: /Reveal Hint \(1\/3\)/i });
-      expect(hintBtnAfterCooldown).not.toBeDisabled();
+      expect(revealNextBtn).not.toBeDisabled();
 
       // Intentional second click reveals hint 2
-      fireEvent.click(hintBtnAfterCooldown);
-      expect(screen.getByRole('button', { name: /Reveal Hint \(2\/3\)/i })).toBeInTheDocument();
+      fireEvent.click(revealNextBtn);
+      expect(screen.getByRole('button', { name: /Hint \(2\/3\)/i })).toBeInTheDocument();
     } finally {
       vi.useRealTimers();
     }

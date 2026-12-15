@@ -45,7 +45,7 @@ import {
   ChallengeBriefingAndObjective,
   ChallengeWorkspaceHeader,
   EvaluationFeedbackSection,
-  FloatingAskGeminiButton,
+  FloatingWorkspaceActions,
   InvestigationNotebookSection,
   InvestigationTaskField,
   InvestigationTasksSection,
@@ -825,12 +825,12 @@ export function AcademyChallengeWorkspace({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg transition-colors"
           >
             <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-            Practice Again
+            Replay Challenge
           </button>
         )}
         {practiceMode && (
           <span className="text-xs font-medium text-sky-700 dark:text-sky-300">
-            Practice Replay Active — your best &amp; first attempt records remain preserved
+            Challenge Replay Active — your best &amp; first attempt records remain preserved
           </span>
         )}
       </div>
@@ -873,11 +873,6 @@ export function AcademyChallengeWorkspace({
         onRetryCloudSync={onRetryCloudSync}
         favorite={currentProgress.favorite}
         onToggleFavorite={handleToggleFavorite}
-        hintsRevealed={hintsRevealedCount}
-        hintsTotal={challenge.hintsTotal}
-        revealedHints={currentProgress.revealedHints}
-        hintError={hintError}
-        hintNote="Free learning guidance"
         statusBanner={statusBanner}
       />
 
@@ -943,7 +938,7 @@ export function AcademyChallengeWorkspace({
             onRetry={hasAnyAnswerInput ? () => void handleSubmit() : undefined}
             helperText={
               practiceMode
-                ? 'Practice replay active — best score and first attempt remain preserved.'
+                ? 'Challenge replay active — best score and first attempt remain preserved.'
                 : 'Unlimited attempts with instant deterministic validation.'
             }
             showViewSolutionButton={!isSolutionUnlocked}
@@ -1021,17 +1016,22 @@ export function AcademyChallengeWorkspace({
       )}
 
       {/* Persistent Floating Hint & Ask Gemini Controls */}
-      <FloatingAskGeminiButton
-        open={showTutor}
-        onClick={() => {
-          soundFX.click();
-          setShowTutor(true);
-        }}
+      <FloatingWorkspaceActions
         hint={{
           hintsRevealed: hintsRevealedCount,
           hintsTotal: challenge.hintsTotal,
+          revealedHints: currentProgress.revealedHints,
           revealingHint,
+          hintError,
+          hintPenaltyNotice: 'Free learning guidance — revealing hints carries no score penalty.',
           onRevealHint: () => void handleRevealNextHint(),
+        }}
+        askGemini={{
+          open: showTutor,
+          onClick: () => {
+            soundFX.click();
+            setShowTutor((prev) => !prev);
+          },
         }}
       />
 

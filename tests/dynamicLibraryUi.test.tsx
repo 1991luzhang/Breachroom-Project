@@ -374,6 +374,7 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
         screen.getByDisplayValue('Restored draft BGP root cause findings')
       ).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole('button', { name: /Hint.*\(1\/3\)/i }));
     expect(screen.getByText(/Inspect outbound route-map on neighbor 198.51.100.2/i)).toBeInTheDocument();
     expect(screen.queryByLabelText('Elapsed challenge timer')).not.toBeInTheDocument();
     expect(screen.queryByText('02:05')).not.toBeInTheDocument();
@@ -392,9 +393,9 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
       screen.getByText(/Replace "none" fallback with "local"/i)
     ).toBeInTheDocument();
 
-    // 3. Start Replay Practice directly from Review -> shows Unranked Replay Practice banner
-    fireEvent.click(screen.getByRole('button', { name: /Replay Practice/i }));
-    expect(await screen.findByText(/Unranked Replay Practice:/i)).toBeInTheDocument();
+    // 3. Start Replay Challenge directly from Review -> shows Unranked Challenge Replay banner
+    fireEvent.click(screen.getByRole('button', { name: /Replay Challenge/i }));
+    expect(await screen.findByText(/Unranked Challenge Replay:/i)).toBeInTheDocument();
 
     // Verify zero calls to /generate or /submit occurred during Resume, Review, and Replay
     expect(calledUrls.some((u) => u.includes('/generate'))).toBe(false);

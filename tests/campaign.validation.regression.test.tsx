@@ -509,7 +509,7 @@ describe('Training Academy Answer State, Normalization & Race Condition Regressi
 
     // Type domain & immediately submit -> 1st call returns HTTP 500
     fireEvent.change(domainInput, { target: { value: 'internal.corp.example' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit Investigation/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Submit Answer$/i }));
 
     expect(
       await screen.findByText(/Temporary grading outage\. Your answers were preserved and no attempt was recorded\./i)
@@ -518,7 +518,7 @@ describe('Training Academy Answer State, Normalization & Race Condition Regressi
     expect(onUpdateProgress).not.toHaveBeenCalled();
 
     // 2nd submit -> returns missing feedback on Remediation Directive
-    fireEvent.click(screen.getByRole('button', { name: /Submit Investigation/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Submit Answer$/i }));
     expect(await screen.findByText(/Missing:/i)).toBeInTheDocument();
     expect(screen.getAllByText(/No response submitted\./i).length).toBeGreaterThanOrEqual(1);
 
@@ -528,7 +528,7 @@ describe('Training Academy Answer State, Normalization & Race Condition Regressi
     expect(screen.getByText(/Modified since last check/i)).toBeInTheDocument();
 
     // 3rd submit immediately after typing -> sends latest answers and completes cleanly
-    fireEvent.click(screen.getByRole('button', { name: /Submit Investigation/i }));
+    fireEvent.click(screen.getByRole('button', { name: /^Re-submit Answer$/i }));
     expect(await screen.findByText('Challenge Solved')).toBeInTheDocument();
 
     const latestProgressCall = onUpdateProgress.mock.calls[onUpdateProgress.mock.calls.length - 1][0];

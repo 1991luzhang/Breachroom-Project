@@ -400,7 +400,7 @@ export function Room08Ransomware({
               type="button"
               onClick={handleContain}
               disabled={submitting}
-              className="inline-flex items-center justify-center gap-2 flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
             >
               <ShieldCheck className="w-4 h-4" />
               {submitting ? 'Verifying...' : `Execute Network Containment (${isolatedIds.length} hosts)`}

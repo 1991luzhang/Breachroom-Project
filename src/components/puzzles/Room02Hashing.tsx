@@ -442,7 +442,7 @@ export function Room02Hashing({
               type="button"
               onClick={handleSubmitPolicy}
               disabled={submitting}
-              className="flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              className="inline-flex items-center justify-center min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
             >
               {submitting ? 'Verifying...' : 'Rotate Credentials & Unlock Door'}
             </button>

@@ -882,7 +882,9 @@ export function AskGeminiPanel({
       {/* Conversation Scroll Area */}
       <div
         ref={messagesScrollRef}
-        className={`flex-1 overflow-y-auto px-4 py-4 space-y-3.5 bg-slate-50 dark:bg-slate-950/60 ${bodyHeightClass}`}
+        className={`flex-1 overflow-y-auto px-4 py-4 space-y-3.5 bg-slate-50 dark:bg-slate-950/60 ${
+          isDrawer ? 'pb-16 lg:pb-4' : ''
+        } ${bodyHeightClass}`}
       >
         {messages.length === 0 && !streaming && (
           <div className="space-y-4">

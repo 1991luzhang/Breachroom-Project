@@ -306,7 +306,7 @@ export function CampaignModeView({
                           : 'bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
                       }`}
                     >
-                      {record ? 'Replay Room' : unlocked ? 'Enter Room' : 'Complete Previous'}
+                      {record ? 'Replay Challenge' : unlocked ? 'Enter Room' : 'Complete Previous'}
                       {unlocked && <ArrowRight className="w-3.5 h-3.5" />}
                     </button>
                   </div>

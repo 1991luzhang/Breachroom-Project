@@ -1,19 +1,16 @@
-import { useEffect, useRef, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
-  ChevronDown,
   Cloud,
   CloudOff,
-  Lightbulb,
   Loader2,
   RefreshCw,
 } from 'lucide-react';
 import type { CloudSyncStatus } from '../../types/game';
 import {
-  FavoriteAndHintControls,
-  type FavoriteAndHintControlsProps,
-} from './FavoriteAndHintControls';
+  FavoriteControl,
+  type FavoriteControlProps,
+} from './FavoriteControl';
 
 export interface ChallengeHeaderMetaItem {
   id: string;
@@ -21,7 +18,7 @@ export interface ChallengeHeaderMetaItem {
   tone?: 'default' | 'accent' | 'success' | 'warning' | 'mono';
 }
 
-export interface ChallengeWorkspaceHeaderProps extends FavoriteAndHintControlsProps {
+export interface ChallengeWorkspaceHeaderProps extends FavoriteControlProps {
   title: string;
   difficulty: string;
   domain: string;
@@ -35,11 +32,6 @@ export interface ChallengeWorkspaceHeaderProps extends FavoriteAndHintControlsPr
   onRetryCloudSync?: () => void;
   localSaveStatusLabel?: string | null;
   overflowMenu?: ReactNode;
-  hintsRevealed: number;
-  hintsTotal: number;
-  revealedHints: string[];
-  hintError?: string | null;
-  hintNote?: string | null;
   statusBanner?: ReactNode;
 }
 
@@ -76,7 +68,7 @@ function getMetaToneClass(tone: ChallengeHeaderMetaItem['tone']): string {
 /**
  * Section 1: Standardized Challenge Header shared between Training Academy
  * and Dynamic Challenge Mode. Places navigation, title, difficulty, security
- * domain, Favorite & Hint controls, sync status, and revealed hints identically.
+ * domain, Favorite control, sync status, and status banners identically.
  */
 export function ChallengeWorkspaceHeader({
   title,
@@ -95,35 +87,8 @@ export function ChallengeWorkspaceHeader({
   favorite,
   onToggleFavorite,
   favoriteDisabled,
-  hintsRevealed,
-  hintsTotal,
-  revealedHints,
-  hintError,
-  hintNote,
   statusBanner,
 }: ChallengeWorkspaceHeaderProps) {
-  const hintsDisclosureRef = useRef<HTMLDetailsElement | null>(null);
-  const hintErrorRef = useRef<HTMLDivElement | null>(null);
-  const prevRevealedCountRef = useRef(revealedHints.length);
-  const prevHintErrorRef = useRef<string | null | undefined>(hintError);
-
-  useEffect(() => {
-    if (revealedHints.length > prevRevealedCountRef.current) {
-      if (hintsDisclosureRef.current) {
-        hintsDisclosureRef.current.open = true;
-        hintsDisclosureRef.current.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-      }
-    }
-    prevRevealedCountRef.current = revealedHints.length;
-  }, [revealedHints.length]);
-
-  useEffect(() => {
-    if (hintError && hintError !== prevHintErrorRef.current) {
-      hintErrorRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
-    }
-    prevHintErrorRef.current = hintError;
-  }, [hintError]);
-
   return (
     <header
       data-workspace-section="header"
@@ -187,7 +152,7 @@ export function ChallengeWorkspaceHeader({
         </div>
       </div>
 
-      {/* Primary Title + Domain/Difficulty Metadata (Left) and Favorite + Hint Controls (Upper-Right) */}
+      {/* Primary Title + Domain/Difficulty Metadata (Left) and Favorite Control (Upper-Right) */}
       <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
         <div className="min-w-0 space-y-1.5">
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight leading-snug text-balance break-words">
@@ -216,7 +181,7 @@ export function ChallengeWorkspaceHeader({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0 md:justify-end">
-          <FavoriteAndHintControls
+          <FavoriteControl
             favorite={favorite}
             onToggleFavorite={onToggleFavorite}
             favoriteDisabled={favoriteDisabled}
@@ -224,56 +189,6 @@ export function ChallengeWorkspaceHeader({
           {overflowMenu}
         </div>
       </div>
-
-      {/* Hint Error Banner */}
-      {hintError && (
-        <div
-          ref={hintErrorRef}
-          role="alert"
-          className="flex items-center gap-2 px-3.5 py-2.5 rounded-lg border bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/70 text-rose-800 dark:text-rose-200 text-xs"
-        >
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
-          <span>{hintError}</span>
-        </div>
-      )}
-
-      {/* Unlocked Hints Disclosure (rendered cleanly right beneath header controls) */}
-      {revealedHints.length > 0 && (
-        <details
-          ref={hintsDisclosureRef}
-          open
-          className="bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 rounded-xl group"
-        >
-          <summary className="px-4 py-2.5 min-h-[40px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs select-none">
-            <span className="font-semibold text-amber-900 dark:text-amber-300 inline-flex items-center gap-1.5">
-              <Lightbulb className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>
-                Hints Revealed ({hintsRevealed}/{hintsTotal})
-              </span>
-            </span>
-            <span className="inline-flex items-center gap-2 font-mono text-[11px] text-amber-800 dark:text-amber-400/90 tabular-nums">
-              {hintNote && <span>{hintNote}</span>}
-              <ChevronDown
-                className="w-3.5 h-3.5 transition-transform group-open:rotate-180"
-                aria-hidden="true"
-              />
-            </span>
-          </summary>
-          <ol className="px-4 pb-3 pt-2 border-t border-amber-200/80 dark:border-amber-800/35 space-y-1.5">
-            {revealedHints.map((hint, idx) => (
-              <li
-                key={`revealed-hint-${idx}`}
-                className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed"
-              >
-                <span className="font-mono text-xs font-semibold text-amber-800 dark:text-amber-300 mr-2">
-                  Hint {idx + 1}:
-                </span>
-                {hint}
-              </li>
-            ))}
-          </ol>
-        </details>
-      )}
 
       {/* Optional Mode-Specific Contextual Banner */}
       {statusBanner}

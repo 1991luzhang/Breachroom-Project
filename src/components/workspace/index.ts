@@ -1,7 +1,7 @@
 export {
-  FavoriteAndHintControls,
-  type FavoriteAndHintControlsProps,
-} from './FavoriteAndHintControls';
+  FavoriteControl,
+  type FavoriteControlProps,
+} from './FavoriteControl';
 export {
   ChallengeWorkspaceHeader,
   type ChallengeHeaderMetaItem,
@@ -44,7 +44,8 @@ export {
   type EvaluationRubricItem,
 } from './EvaluationFeedbackSection';
 export {
-  FloatingAskGeminiButton,
-  type FloatingAskGeminiButtonProps,
+  FloatingWorkspaceActions,
+  type FloatingAskGeminiConfig,
   type FloatingHintConfig,
-} from './FloatingAskGeminiButton';
+  type FloatingWorkspaceActionsProps,
+} from './FloatingWorkspaceActions';

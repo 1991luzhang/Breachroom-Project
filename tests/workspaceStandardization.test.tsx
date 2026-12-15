@@ -292,7 +292,7 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
     const headerEl = container.querySelector('[data-workspace-section="header"]') as HTMLElement;
     expect(screen.getByRole('button', { name: /Back to Training Academy/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /^Favorite$/i })).toBeInTheDocument();
-    const floatingHintBtn = container.querySelector(
+    const floatingHintBtn = document.body.querySelector(
       'button[data-hint-floating="true"]'
     ) as HTMLButtonElement;
     expect(floatingHintBtn).toBeInTheDocument();
@@ -520,7 +520,7 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
       'aria-pressed',
       'true'
     );
-    const dynamicFloatingHintBtn = container.querySelector(
+    const dynamicFloatingHintBtn = document.body.querySelector(
       'button[data-hint-floating="true"]'
     ) as HTMLButtonElement;
     expect(dynamicFloatingHintBtn).toBeInTheDocument();
@@ -732,13 +732,13 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
       />
     );
     expect(await screen.findByText(ACADEMY_SUMMARY.title)).toBeInTheDocument();
-    const academyFloatingDock = academyView.container.querySelector(
+    const academyFloatingDock = document.body.querySelector(
       '[data-floating-workspace-actions="true"]'
     ) as HTMLElement | null;
-    const academyFloatingHintBtn = academyView.container.querySelector(
+    const academyFloatingHintBtn = document.body.querySelector(
       'button[data-hint-floating="true"]'
     ) as HTMLButtonElement | null;
-    const academyFloatingBtn = academyView.container.querySelector(
+    const academyFloatingBtn = document.body.querySelector(
       'button[data-ask-gemini-trigger="primary"][data-ask-gemini-floating="true"]'
     ) as HTMLButtonElement | null;
     expect(academyFloatingDock).toBeTruthy();
@@ -752,14 +752,13 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
 
     fireEvent.click(academyFloatingBtn!);
     expect(await screen.findByLabelText('Ask Gemini Cybersecurity Tutor')).toBeInTheDocument();
-    expect(
-      academyView.container.querySelector('button[data-ask-gemini-floating="true"]')
-    ).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Close Ask Gemini/i }));
+    expect(academyFloatingDock?.getAttribute('data-ask-gemini-open')).toBe('true');
+    expect(academyFloatingDock?.className).toContain('lg:right-[464px]');
+    expect(academyFloatingBtn?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.body.querySelector('button[data-hint-floating="true"]')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'Close Ask Gemini' }));
     await waitFor(() => {
-      expect(
-        academyView.container.querySelector('button[data-ask-gemini-floating="true"]')
-      ).toBeTruthy();
+      expect(academyFloatingDock?.getAttribute('data-ask-gemini-open')).toBe('false');
     });
     academyView.unmount();
 
@@ -786,13 +785,13 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
       />
     );
     expect(await screen.findByText(dynamicChallenge.title)).toBeInTheDocument();
-    const dynamicFloatingDock = dynamicView.container.querySelector(
+    const dynamicFloatingDock = document.body.querySelector(
       '[data-floating-workspace-actions="true"]'
     ) as HTMLElement | null;
-    const dynamicFloatingHintBtn = dynamicView.container.querySelector(
+    const dynamicFloatingHintBtn = document.body.querySelector(
       'button[data-hint-floating="true"]'
     ) as HTMLButtonElement | null;
-    const dynamicFloatingBtn = dynamicView.container.querySelector(
+    const dynamicFloatingBtn = document.body.querySelector(
       'button[data-ask-gemini-trigger="primary"][data-ask-gemini-floating="true"]'
     ) as HTMLButtonElement | null;
     expect(dynamicFloatingDock).toBeTruthy();
@@ -806,9 +805,10 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
 
     fireEvent.click(dynamicFloatingBtn!);
     expect(await screen.findByLabelText('Ask Gemini Cybersecurity Tutor')).toBeInTheDocument();
-    expect(
-      dynamicView.container.querySelector('button[data-ask-gemini-floating="true"]')
-    ).toBeNull();
+    expect(dynamicFloatingDock?.getAttribute('data-ask-gemini-open')).toBe('true');
+    expect(dynamicFloatingDock?.className).toContain('lg:right-[464px]');
+    expect(dynamicFloatingBtn?.getAttribute('aria-expanded')).toBe('true');
+    expect(document.body.querySelector('button[data-hint-floating="true"]')).toBeTruthy();
   });
 
   it('hydrates legacy free-form Dynamic drafts into structured Investigation Tasks without data loss', async () => {

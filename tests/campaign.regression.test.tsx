@@ -254,16 +254,29 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
 
     const headerEl = container.querySelector('[data-workspace-section="header"]') as HTMLElement;
     expect(headerEl.querySelector('button')?.textContent).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Reveal Hint (0/3)' })).toBeInTheDocument();
-    expect(headerEl).toContainElement(screen.getByRole('button', { name: 'Reveal Hint (0/3)' }));
+    const floatingHintButtons = document.body.querySelectorAll('button[data-hint-floating="true"]');
+    expect(floatingHintButtons).toHaveLength(1);
+    const floatingHintBtn = floatingHintButtons[0] as HTMLButtonElement;
+    expect(floatingHintBtn).toHaveTextContent('Hint (0/3)');
+    expect(headerEl).not.toContainElement(floatingHintBtn);
     const verifyUnlockBtn = screen.getByRole('button', { name: 'Verify & Unlock Door' });
     const viewSolutionBtn = screen.getByTestId('campaign-view-solution-btn');
     expect(viewSolutionBtn).toHaveTextContent(/^View Solution$/i);
     expect(headerEl).not.toContainElement(viewSolutionBtn);
     expect(verifyUnlockBtn.parentElement).toContainElement(viewSolutionBtn);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Reveal Hint (0/3)' }));
-    expect(screen.getByText(/Optional Hints \(1 of 3 unlocked\)/)).toBeInTheDocument();
+    // Opening Hint Panel does NOT consume a hint and displays -75 pts penalty notice beforehand
+    fireEvent.click(floatingHintBtn);
+    const hintPanel = document.body.querySelector('[data-hint-panel="true"]') as HTMLElement;
+    expect(hintPanel).toBeInTheDocument();
+    expect(hintPanel).toHaveTextContent(/3 remaining/i);
+    expect(hintPanel).toHaveTextContent(/-?\s*75 pts/i);
+    expect(floatingHintBtn).toHaveTextContent('Hint (0/3)');
+
+    // Clicking Reveal Next Hint unlocks Hint 1 and updates counter to Hint (1/3)
+    fireEvent.click(screen.getByRole('button', { name: /Reveal Next Hint/i }));
+    expect(floatingHintBtn).toHaveTextContent('Hint (1/3)');
+    expect(hintPanel).toHaveTextContent(ROOMS[0].hints[0]);
 
     // Solve Room 01 -> unlocks unified Solution & Analysis in canonical 7-section order
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));

@@ -5,8 +5,8 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  ClipboardCheck,
   Eye,
-  Lightbulb,
   LogIn,
   MoreHorizontal,
   RotateCcw,
@@ -39,7 +39,10 @@ import {
   buildCampaignSolutionAnalysis,
   SolutionAndAnalysisSection,
 } from './SolutionAndAnalysisSection';
-import { ChallengeBriefingAndObjective } from './workspace';
+import {
+  ChallengeBriefingAndObjective,
+  FloatingWorkspaceActions,
+} from './workspace';
 import { Room01Phishing } from './puzzles/Room01Phishing';
 import { Room02Hashing } from './puzzles/Room02Hashing';
 import { Room03Firewall } from './puzzles/Room03Firewall';
@@ -136,11 +139,6 @@ export function RoomWorkspace({
   const [showSolutionDuringReplay, setShowSolutionDuringReplay] = useState(false);
 
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
-  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
-    return window.matchMedia('(max-width: 1023px)').matches;
-  });
-  const [virtualKeyboardOpen, setVirtualKeyboardOpen] = useState(false);
   const [resetSeed, setResetSeed] = useState(0);
   const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
   const [roomLockedOnServer, setRoomLockedOnServer] = useState(false);
@@ -284,18 +282,6 @@ export function RoomWorkspace({
   }, [room.id, resetSeed, uidScope]);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
-    const mql = window.matchMedia('(max-width: 1023px)');
-    const sync = () => setIsMobileViewport(mql.matches);
-    sync();
-    if (typeof mql.addEventListener === 'function') {
-      mql.addEventListener('change', sync);
-      return () => mql.removeEventListener('change', sync);
-    }
-    return undefined;
-  }, []);
-
-  useEffect(() => {
     if (!showOverflowMenu) return;
     const handlePointerDown = (e: MouseEvent) => {
       if (overflowMenuRef.current && !overflowMenuRef.current.contains(e.target as Node)) {
@@ -312,35 +298,6 @@ export function RoomWorkspace({
       document.removeEventListener('keydown', handleKeyDown);
     };
   }, [showOverflowMenu]);
-
-  useEffect(() => {
-    if (!isMobileViewport || typeof window === 'undefined') {
-      setVirtualKeyboardOpen(false);
-      return;
-    }
-    const vv = window.visualViewport;
-    const checkViewport = () => {
-      if (!vv) {
-        setVirtualKeyboardOpen(false);
-        return;
-      }
-      const keyboardLikely =
-        window.innerHeight - vv.height > 120 || vv.height < window.innerHeight * 0.8;
-      setVirtualKeyboardOpen(keyboardLikely);
-    };
-    const handleFocusChange = () => {
-      window.setTimeout(checkViewport, 100);
-    };
-    checkViewport();
-    document.addEventListener('focusin', handleFocusChange);
-    document.addEventListener('focusout', handleFocusChange);
-    vv?.addEventListener('resize', checkViewport);
-    return () => {
-      document.removeEventListener('focusin', handleFocusChange);
-      document.removeEventListener('focusout', handleFocusChange);
-      vv?.removeEventListener('resize', checkViewport);
-    };
-  }, [isMobileViewport]);
 
   const finalizeUnsuccessfulCompetitiveRun = (params: {
     evaluatedAttempts: number;
@@ -974,7 +931,7 @@ export function RoomWorkspace({
         setForfeitError(null);
         setShowForfeitConfirm(true);
       }}
-      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
     >
       <Eye className="w-4 h-4 shrink-0" />
       View Solution
@@ -1043,161 +1000,161 @@ export function RoomWorkspace({
   const attemptsRemaining = Math.max(0, MAX_ROOM_ATTEMPTS - attemptsUsed);
 
   return (
-    <div className={`space-y-4 ${isMobileViewport && !finalizedSummary ? 'pb-20' : ''}`}>
-      <div
+    <div className="space-y-5 pb-24" data-workspace-mode="campaign">
+      <header
         data-workspace-section="header"
-        className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800/80"
+        className="pb-4 border-b border-slate-200 dark:border-slate-800/90 space-y-3"
       >
-        <div className="space-y-1 min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
             <button
               type="button"
               onClick={() => {
                 soundFX.click();
                 onBack();
               }}
-              className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center gap-1.5 font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
             >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Back to Campaign
+              <ArrowLeft className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Back to Campaign</span>
             </button>
             {onBackHome && (
               <>
-                <span aria-hidden="true">·</span>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                  ·
+                </span>
                 <button
                   type="button"
                   onClick={() => {
                     soundFX.click();
                     onBackHome();
                   }}
-                  className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
                 >
-                  Back to Home
+                  <span>Back to Home</span>
                 </button>
               </>
             )}
-            <span aria-hidden="true">·</span>
-            <span className="text-sky-700 dark:text-sky-400 font-semibold font-mono tabular-nums">
-              Room {String(room.id).padStart(2, '0')}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{room.difficulty}</span>
-            <span aria-hidden="true">·</span>
-            <span className="truncate">{room.domain}</span>
-            {!finalizedSummary && (
-              <>
-                <span aria-hidden="true">·</span>
-                {isReplaySession || hasPriorCompletion ? (
-                  <span className="text-emerald-700 dark:text-emerald-300 font-medium">
-                    Educational Replay · Official Result Locked
-                  </span>
-                ) : (
-                  <span
-                    className={`font-mono tabular-nums font-medium ${
-                      attemptsRemaining === 1
-                        ? 'text-amber-700 dark:text-amber-300'
-                        : 'text-slate-800 dark:text-slate-200'
-                    }`}
-                  >
-                    Attempts: {attemptsRemaining} / {MAX_ROOM_ATTEMPTS} left
-                  </span>
-                )}
-              </>
-            )}
           </div>
-          <h1 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight leading-snug">
-            {room.title}
-          </h1>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {!isMobileViewport && !finalizedSummary && (
-            <>
+        <div className="flex flex-col md:flex-row md:items-start justify-between gap-3">
+          <div className="min-w-0 space-y-1.5">
+            <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight leading-snug text-balance break-words">
+              {room.title}
+            </h1>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
+              <span className="text-sky-700 dark:text-sky-400 font-semibold font-mono tabular-nums">
+                Room {String(room.id).padStart(2, '0')}
+              </span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                ·
+              </span>
+              <span className="font-medium text-slate-800 dark:text-slate-200">{room.domain}</span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                ·
+              </span>
+              <span className="font-semibold text-slate-800 dark:text-slate-200">{room.difficulty}</span>
+              {!finalizedSummary && (
+                <>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                    ·
+                  </span>
+                  {isReplaySession || hasPriorCompletion ? (
+                    <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                      Educational Replay · Official Result Locked
+                    </span>
+                  ) : (
+                    <span
+                      className={`font-mono tabular-nums font-medium ${
+                        attemptsRemaining === 1
+                          ? 'text-amber-700 dark:text-amber-300'
+                          : 'text-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      Attempts: {attemptsRemaining} / {MAX_ROOM_ATTEMPTS} left
+                    </span>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0 md:justify-end">
+            {!finalizedSummary && (isReplaySession || hasPriorCompletion) && (
               <button
                 type="button"
-                onClick={handleRevealHint}
-                disabled={hintsRevealed >= 3 || hintCooldownActive}
-                className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 disabled:opacity-50 border border-slate-300 dark:border-slate-800 text-amber-700 dark:text-amber-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                onClick={() => {
+                  soundFX.click();
+                  setShowSolutionDuringReplay((v) => !v);
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <Lightbulb className="w-3.5 h-3.5" />
-                {hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
+                <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                {showSolutionDuringReplay ? 'Return to Replay' : 'Solution & Analysis'}
+              </button>
+            )}
+
+            <div ref={overflowMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setShowOverflowMenu((v) => !v)}
+                aria-label="Room actions"
+                aria-expanded={showOverflowMenu}
+                className="min-w-[40px] min-h-[40px] sm:min-w-[38px] sm:min-h-[38px] inline-flex items-center justify-center bg-white dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white rounded-lg transition-colors"
+              >
+                <MoreHorizontal className="w-4 h-4" aria-hidden="true" />
               </button>
 
-              {(isReplaySession || hasPriorCompletion) && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setShowSolutionDuringReplay((v) => !v);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              {showOverflowMenu && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-1.5 w-60 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 rounded-xl shadow-xl dark:shadow-2xl py-1.5 z-40"
                 >
-                  <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                  {showSolutionDuringReplay ? 'Back to Replay' : 'Solution & Analysis'}
-                </button>
-              )}
-            </>
-          )}
+                  <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800/90 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
+                    <p className="font-mono text-slate-800 dark:text-slate-300">
+                      {room.threatIntel.mitreId}
+                    </p>
+                    <p className="truncate">{room.threatIntel.actorPattern}</p>
+                  </div>
 
-          <div ref={overflowMenuRef} className="relative">
-            <button
-              type="button"
-              onClick={() => setShowOverflowMenu((v) => !v)}
-              aria-label="Room actions"
-              aria-expanded={showOverflowMenu}
-              className="min-w-[38px] min-h-[38px] inline-flex items-center justify-center bg-white dark:bg-slate-900/90 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white rounded-lg transition-colors"
-            >
-              <MoreHorizontal className="w-4 h-4" />
-            </button>
+                  {(isReplaySession || hasPriorCompletion) && !finalizedSummary && (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          soundFX.click();
+                          setShowSolutionDuringReplay((v) => !v);
+                          setShowOverflowMenu(false);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                        {showSolutionDuringReplay ? 'Return to Replay' : 'Solution & Analysis'}
+                      </button>
 
-            {showOverflowMenu && (
-              <div
-                role="menu"
-                className="absolute right-0 mt-1.5 w-60 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700/90 rounded-xl shadow-xl dark:shadow-2xl py-1.5 z-40"
-              >
-                <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800/90 text-[11px] text-slate-500 dark:text-slate-400 space-y-0.5">
-                  <p className="font-mono text-slate-800 dark:text-slate-300">
-                    {room.threatIntel.mitreId}
-                  </p>
-                  <p className="truncate">{room.threatIntel.actorPattern}</p>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          soundFX.click();
+                          setResetSeed((s) => s + 1);
+                          setShowOverflowMenu(false);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                        Reset Replay Workspace
+                      </button>
+                    </>
+                  )}
                 </div>
-
-                {(isReplaySession || hasPriorCompletion) && !finalizedSummary && (
-                  <>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        soundFX.click();
-                        setShowSolutionDuringReplay((v) => !v);
-                        setShowOverflowMenu(false);
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
-                    >
-                      <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                      {showSolutionDuringReplay ? 'Back to Replay Workspace' : 'View Solution & Analysis'}
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        soundFX.click();
-                        setResetSeed((s) => s + 1);
-                        setShowOverflowMenu(false);
-                      }}
-                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                      Reset replay workspace
-                    </button>
-                  </>
-                )}
-              </div>
-            )}
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Sections 2 & 3: Incident Briefing & Investigation Objective */}
       <ChallengeBriefingAndObjective
@@ -1249,45 +1206,31 @@ export function RoomWorkspace({
             }}
             className="text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 font-semibold whitespace-nowrap shrink-0"
           >
-            {showSolutionDuringReplay ? 'Return to Puzzle Replay' : 'View Solution & Analysis'}
+            {showSolutionDuringReplay ? 'Return to Replay' : 'Solution & Analysis'}
           </button>
-        </div>
-      )}
-
-      {hintsRevealed > 0 && !finalizedSummary && !showSolutionDuringReplay && (
-        <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 rounded-xl p-4 space-y-2.5">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-amber-800 dark:text-amber-300">
-              Optional Hints ({hintsRevealed} of 3 unlocked)
-            </span>
-            <span className="font-mono text-amber-700 dark:text-amber-400/80 tabular-nums">
-              {isReplaySession || hasPriorCompletion
-                ? 'Educational Replay (No Score Change)'
-                : `-${hintsRevealed * 75} pts deduction`}
-            </span>
-          </div>
-          <div className="space-y-2">
-            {room.hints.slice(0, hintsRevealed).map((hint, i) => (
-              <p key={hint} className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-                <span className="font-mono text-xs text-amber-800 dark:text-amber-300 font-semibold mr-2">
-                  Hint {i + 1}:
-                </span>
-                {hint}
-              </p>
-            ))}
-          </div>
         </div>
       )}
 
       <div className="min-w-0 space-y-5">
         {finalizedSummary ? (
-          <div
+          <section
+            data-workspace-section="evaluation-feedback"
+            aria-labelledby={`campaign-eval-heading-${room.id}`}
             className={`bg-white dark:bg-slate-900 border rounded-xl p-5 sm:p-7 space-y-5 shadow-xs dark:shadow-none ${
               finalizedSummary.outcome === 'solved'
                 ? 'border-emerald-300 dark:border-emerald-700/60'
                 : 'border-amber-300 dark:border-amber-700/60'
             }`}
           >
+            <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+              <ClipboardCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+              <h2
+                id={`campaign-eval-heading-${room.id}`}
+                className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400"
+              >
+                Evaluation Feedback
+              </h2>
+            </div>
             <div className="flex items-start gap-3.5">
               <div
                 className={`w-10 h-10 rounded-xl border flex items-center justify-center shrink-0 ${
@@ -1375,9 +1318,10 @@ export function RoomWorkspace({
               <button
                 type="button"
                 onClick={handleStartEducationalReplay}
-                className="min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-transparent text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-transparent text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Replay Room (Educational)
+                <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                Replay Challenge
               </button>
 
               <div className="flex flex-wrap items-center gap-2.5">
@@ -1400,7 +1344,7 @@ export function RoomWorkspace({
                 )}
               </div>
             </div>
-          </div>
+          </section>
         ) : showSolutionDuringReplay && (isReplaySession || hasPriorCompletion) ? (
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-7 space-y-5 shadow-xs dark:shadow-none">
             <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
@@ -1420,7 +1364,7 @@ export function RoomWorkspace({
                 }}
                 className="min-h-[38px] px-3.5 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                Return to Educational Replay
+                Return to Replay
               </button>
             </div>
 
@@ -1497,28 +1441,25 @@ export function RoomWorkspace({
         )}
       </div>
 
-      {isMobileViewport && !virtualKeyboardOpen && !finalizedSummary && (
-        <div
-          role="region"
-          aria-label="Room actions bar"
-          className="fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
-        >
-          <div className="flex items-center gap-2 max-w-lg mx-auto">
-            <button
-              type="button"
-              onClick={handleRevealHint}
-              disabled={hintsRevealed >= 3 || hintCooldownActive}
-              aria-label={hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
-              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 disabled:opacity-50 border border-slate-300 dark:border-slate-800 text-amber-700 dark:text-amber-300 rounded-lg transition-colors whitespace-nowrap"
-            >
-              <Lightbulb className="w-4 h-4 shrink-0" />
-              <span>
-                {hintsRevealed >= 3 ? 'All Hints Shown' : `Hint (${hintsRevealed}/3)`}
-              </span>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* Persistent Floating Hint Control (Campaign Mode: Hint only, no Ask Gemini) */}
+      <FloatingWorkspaceActions
+        hint={{
+          hintsRevealed,
+          hintsTotal: 3,
+          revealedHints: room.hints.slice(0, hintsRevealed),
+          revealCooldownActive: hintCooldownActive,
+          revealDisabled: Boolean(finalizedSummary),
+          hintPenaltyNotice:
+            isReplaySession || hasPriorCompletion
+              ? 'Educational Replay — revealing hints carries no official score penalty.'
+              : 'Revealing a new hint deducts 75 pts from this room score (minimum score floor: 250 pts).',
+          currentDeductionNotice:
+            !isReplaySession && !hasPriorCompletion && hintsRevealed > 0
+              ? `Current deduction applied: -${hintsRevealed * 75} pts`
+              : null,
+          onRevealHint: handleRevealHint,
+        }}
+      />
     </div>
   );
 }

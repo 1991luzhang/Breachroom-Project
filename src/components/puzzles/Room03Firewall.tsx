@@ -169,16 +169,16 @@ export function Room03Firewall({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            {viewSolutionControl}
             <button
               type="button"
               onClick={runSimulation}
               disabled={submitting}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
-              <Play className="w-3.5 h-3.5" />
+              <Play className="w-4 h-4" />
               {submitting ? 'Verifying...' : 'Test Traffic Flow'}
             </button>
+            {viewSolutionControl}
           </div>
         </div>
 

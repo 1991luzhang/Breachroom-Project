@@ -639,7 +639,7 @@ export function DynamicChallengeLibrary({
                               className="w-full text-left px-3.5 py-2 min-h-[38px] text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
                             >
                               <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                              Replay Practice
+                              Replay Challenge
                             </button>
                           )}
 

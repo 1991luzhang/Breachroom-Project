@@ -504,8 +504,8 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
     fireEvent.click(nextRoomBtn);
     expect(onGoNextRoom).toHaveBeenCalledWith(2);
 
-    // Clicking Replay Room (Educational) re-opens puzzle in replay mode
-    fireEvent.click(screen.getByRole('button', { name: /Replay Room \(Educational\)/i }));
+    // Clicking Replay Challenge re-opens puzzle in replay mode
+    fireEvent.click(screen.getByRole('button', { name: /^Replay Challenge$/i }));
     expect(screen.getByText(/Educational Replay · Official Result Locked/i)).toBeInTheDocument();
 
     unmount();

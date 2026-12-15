@@ -420,10 +420,10 @@ describe('Ask Gemini Frontend Components & Integration', () => {
         />
       );
       expect(
-        campaignView.container.querySelectorAll('button[data-ask-gemini-trigger]')
+        document.body.querySelectorAll('button[data-ask-gemini-trigger]')
       ).toHaveLength(0);
       expect(
-        campaignView.container.querySelector('button[aria-label*="Ask Gemini"]')
+        document.body.querySelector('button[aria-label*="Ask Gemini"]')
       ).toBeNull();
       campaignView.unmount();
 
@@ -437,7 +437,7 @@ describe('Ask Gemini Frontend Components & Integration', () => {
           onDraftChange={vi.fn()}
         />
       );
-      const dynamicPrimaryTriggers = dynamicView.container.querySelectorAll(
+      const dynamicPrimaryTriggers = document.body.querySelectorAll(
         'button[data-ask-gemini-trigger="primary"]'
       );
       expect(dynamicPrimaryTriggers).toHaveLength(1);

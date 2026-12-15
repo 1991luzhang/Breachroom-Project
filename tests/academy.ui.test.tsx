@@ -310,9 +310,13 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
     expect(onRetryCloudSync).toHaveBeenCalledTimes(1);
 
-    // Reveal Hint 1 (free, no penalty)
+    // Reveal Hint 1 (free, no penalty) via shared Hint Panel without extra penalty on open
     fireEvent.click(screen.getByRole('button', { name: /Hint.*\(0\/3\)/i }));
+    expect(screen.getByText(/Free learning guidance — revealing hints carries no score penalty\./i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Hint.*\(0\/3\)/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Reveal Next Hint/i }));
     expect(await screen.findByText(SAMPLE_DEF.hints[0])).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Hint.*\(1\/3\)/i })).toBeInTheDocument();
 
     // Fill first field to enable Submit Answer -> partial result (50%)
     const firstField = SAMPLE_PUBLIC.investigationFields[0];
@@ -339,12 +343,12 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     expect(screen.getByText('Canonical Investigation Answers')).toBeInTheDocument();
     expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
 
-    // Verify Practice Again preserves First Attempt (50%) and Best Score (100%)
-    const practiceBtn = screen.getByRole('button', { name: 'Practice Again' });
+    // Verify Replay Challenge preserves First Attempt (50%) and Best Score (100%)
+    const practiceBtn = screen.getByRole('button', { name: 'Replay Challenge' });
     fireEvent.click(practiceBtn);
     await waitFor(() => {
       expect(
-        screen.getByText(/Practice Replay Active — your best & first attempt records remain preserved/)
+        screen.getByText(/Challenge Replay Active — your best & first attempt records remain preserved/)
       ).toBeInTheDocument();
     });
     expect(latestProgress).toBeDefined();

@@ -203,9 +203,9 @@ export function Room05SqlInjection({
               <button
                 type="button"
                 onClick={testVulnerableQuery}
-                className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                <Play className="w-3.5 h-3.5" />
+                <Play className="w-4 h-4" />
                 Execute Sandbox Query
               </button>
               {viewSolutionControl}
@@ -283,7 +283,7 @@ export function Room05SqlInjection({
                 type="button"
                 onClick={verifyPatch}
                 disabled={submitting}
-                className="inline-flex items-center justify-center gap-2 flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
               >
                 <ShieldCheck className="w-4 h-4" />
                 {submitting ? 'Verifying...' : 'Deploy Patch & Unlock Door'}
