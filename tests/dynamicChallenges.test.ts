@@ -164,6 +164,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     const config = loadServerConfig({
       dataDir,
       dynamicSessionTtlMs: 25,
+      quotaGuestDaily: 5,
     });
     const store = new LocalAtomicStore(config);
     const { app } = await createApp({

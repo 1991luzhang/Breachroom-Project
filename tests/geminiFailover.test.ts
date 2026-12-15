@@ -493,6 +493,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       geminiTimeoutMs: 500,
       aiReviewMode: 'off',
       fallbackChallengePoolEnabled: true,
+      quotaGuestDaily: 5,
       metricsToken: 'test-metrics-secret-1234',
     });
     const store = new LocalAtomicStore(config);

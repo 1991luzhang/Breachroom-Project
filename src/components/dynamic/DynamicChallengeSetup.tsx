@@ -33,6 +33,30 @@ export interface DynamicChallengeSetupProps {
   onRequestSignIn: () => void;
 }
 
+function formatQuotaResetTime(iso?: string, mode: 'daily' | 'monthly' = 'daily'): string | null {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  try {
+    if (mode === 'monthly') {
+      return dt.toLocaleDateString(undefined, {
+        month: 'short',
+        day: 'numeric',
+        timeZone: 'UTC',
+      }) + ' at 00:00 UTC';
+    }
+    return dt.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    });
+  } catch {
+    return iso;
+  }
+}
+
 export function DynamicChallengeSetup({
   authenticated,
   difficulty,
@@ -54,6 +78,10 @@ export function DynamicChallengeSetup({
   onGenerate,
   onRequestSignIn,
 }: DynamicChallengeSetupProps) {
+  const generationQuotaExhausted = !isUnlimitedQuota && (dailyQuotaDepleted || monthlyQuotaDepleted);
+  const dailyResetLabel = formatQuotaResetTime(entitlement?.dailyResetAt, 'daily');
+  const monthlyResetLabel = formatQuotaResetTime(entitlement?.monthlyResetAt, 'monthly');
+
   return (
     <div className="max-w-3xl space-y-5">
       {showQuotaWarning && (
@@ -77,9 +105,9 @@ export function DynamicChallengeSetup({
           {!isDifficultyAllowed
             ? `${difficulty} difficulty requires a signed-in account. Switch to Easy/Medium or sign in free.`
             : monthlyQuotaDepleted
-              ? `Monthly generation quota reached (${entitlement?.monthlyUsed ?? 0}/${entitlement?.monthlyLimit ?? 0} used this month). Resume or replay saved scenarios in your Challenge Library.`
+              ? `Monthly generation quota reached (${entitlement?.monthlyUsed ?? 0}/${entitlement?.monthlyLimit ?? 0} used this month).${monthlyResetLabel ? ` Resets ${monthlyResetLabel}.` : ' Resets on the 1st of next month (UTC).'} Campaign Mode, Training Academy, and your saved challenges remain playable.`
               : dailyQuotaDepleted
-                ? 'Daily generation quota reached. Resume or replay saved scenarios in your Challenge Library, or try again tomorrow.'
+                ? `Daily generation quota reached (${entitlement?.dailyUsed ?? 0}/${entitlement?.dailyLimit ?? 0} used today).${dailyResetLabel ? ` Resets ${dailyResetLabel}.` : ' Resets at 00:00 UTC.'} Campaign Mode, Training Academy, and your saved challenges remain playable.`
                 : `Monthly generation limit approaching (${monthlyRemaining ?? 0} of ${entitlement?.monthlyLimit ?? 0} remaining this month).`}
         </StatusBanner>
       )}
@@ -233,7 +261,7 @@ export function DynamicChallengeSetup({
             <button
               type="button"
               onClick={onGenerate}
-              disabled={generating || !isDifficultyAllowed}
+              disabled={generating || !isDifficultyAllowed || generationQuotaExhausted}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               {generating ? (
@@ -251,24 +279,42 @@ export function DynamicChallengeSetup({
           </div>
 
           {entitlement && (
-            <p
-              data-testid="dynamic-daily-quota-indicator"
-              className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 text-center sm:text-right"
-            >
-              {isUnlimitedQuota ? (
-                <>
-                  {entitlement.tier.toUpperCase()} Quota:{' '}
-                  <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
-                    Unlimited
-                  </span>
-                </>
-              ) : (
-                <>
-                  {entitlement.tier.toUpperCase()} Quota:{' '}
-                  {dailyRemaining ?? 0} / {entitlement.dailyLimit ?? 0} available today
-                </>
+            <div className="space-y-0.5 text-center sm:text-right">
+              <p
+                data-testid="dynamic-daily-quota-indicator"
+                className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400"
+              >
+                {isUnlimitedQuota ? (
+                  <>
+                    {entitlement.tier.toUpperCase()} Quota:{' '}
+                    <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                      Unlimited
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {entitlement.tier.toUpperCase()} Quota:{' '}
+                    {dailyRemaining ?? 0} / {entitlement.dailyLimit ?? 0} available today
+                    {entitlement.monthlyLimit !== null && (
+                      <>
+                        {' '}
+                        · {monthlyRemaining ?? 0} / {entitlement.monthlyLimit} this month
+                      </>
+                    )}
+                  </>
+                )}
+              </p>
+              {generationQuotaExhausted && (
+                <p
+                  data-testid="dynamic-quota-reset-indicator"
+                  className="text-[11px] text-amber-700 dark:text-amber-300"
+                >
+                  {monthlyQuotaDepleted
+                    ? `Monthly limit reached — next reset ${monthlyResetLabel ?? '1st of next month (00:00 UTC)'}.`
+                    : `Daily limit reached — next reset ${dailyResetLabel ?? '00:00 UTC'}.`}
+                </p>
               )}
-            </p>
+            </div>
           )}
         </div>
       </section>

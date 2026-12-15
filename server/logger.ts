@@ -145,6 +145,49 @@ export interface PerModelMetrics {
   cooldownReason: string | null;
 }
 
+export type MetricsAiStageKey = 'generation' | 'review' | 'evaluation' | 'tutoring';
+
+export interface PerStageMetrics {
+  requests: number;
+  successes: number;
+  failures: number;
+  promptTokens: number;
+  candidateTokens: number;
+  totalTokens: number;
+  fallbacks: number;
+}
+
+function createEmptyPerStageMetrics(): PerStageMetrics {
+  return {
+    requests: 0,
+    successes: 0,
+    failures: 0,
+    promptTokens: 0,
+    candidateTokens: 0,
+    totalTokens: 0,
+    fallbacks: 0,
+  };
+}
+
+export function normalizeMetricsStageKey(stage: string): MetricsAiStageKey {
+  switch (stage) {
+    case 'review':
+      return 'review';
+    case 'evaluate':
+    case 'evaluation':
+      return 'evaluation';
+    case 'tutor':
+    case 'tutoring':
+      return 'tutoring';
+    case 'design':
+    case 'generate':
+    case 'correct':
+    case 'generation':
+    default:
+      return 'generation';
+  }
+}
+
 function createEmptyPerModelMetrics(): PerModelMetrics {
   return {
     requests: 0,
@@ -206,15 +249,27 @@ export class MetricsRegistry {
   public geminiTutorFailure = 0;
   public geminiPromptTokens = 0;
   public geminiCandidateTokens = 0;
+  public geminiTutorTotalTokens = 0;
   public geminiTimeoutFailures = 0;
   public geminiMalformedFailures = 0;
   public geminiConservativeTokensCharged = 0;
   public generationDeadlineExceeded = 0;
   public generationQualityGateRejected = 0;
   public validatedPoolInstantHits = 0;
+  public quotaRefundsGeneration = 0;
+  public quotaRefundsTutor = 0;
+  public quotaReconciliationFailuresPersonal = 0;
+  public quotaReconciliationFailuresGlobal = 0;
+  public appBudgetRejections = 0;
   public cleanupRuns = 0;
   public cleanupDeletedRecords = 0;
   private readonly perModel = new Map<string, PerModelMetrics>();
+  private readonly perStage: Record<MetricsAiStageKey, PerStageMetrics> = {
+    generation: createEmptyPerStageMetrics(),
+    review: createEmptyPerStageMetrics(),
+    evaluation: createEmptyPerStageMetrics(),
+    tutoring: createEmptyPerStageMetrics(),
+  };
   private readonly recentGenerationProfiles: GenerationProfileSample[] = [];
 
   private ensureModel(model: string): PerModelMetrics {
@@ -227,11 +282,14 @@ export class MetricsRegistry {
     return entry;
   }
 
-  recordModelRequest(model: string): void {
+  recordModelRequest(model: string, stage?: string): void {
     this.ensureModel(model).requests += 1;
+    if (stage) {
+      this.perStage[normalizeMetricsStageKey(stage)].requests += 1;
+    }
   }
 
-  recordModelSuccess(model: string, promptTokens = 0, candidateTokens = 0): void {
+  recordModelSuccess(model: string, promptTokens = 0, candidateTokens = 0, stage?: string): void {
     const entry = this.ensureModel(model);
     entry.successes += 1;
     const safePrompt = Number.isFinite(promptTokens) && promptTokens > 0 ? Math.round(promptTokens) : 0;
@@ -240,16 +298,48 @@ export class MetricsRegistry {
     entry.promptTokens += safePrompt;
     entry.candidateTokens += safeCand;
     entry.totalTokens += safePrompt + safeCand;
+    if (stage) {
+      const stageEntry = this.perStage[normalizeMetricsStageKey(stage)];
+      stageEntry.successes += 1;
+      stageEntry.promptTokens += safePrompt;
+      stageEntry.candidateTokens += safeCand;
+      stageEntry.totalTokens += safePrompt + safeCand;
+    }
   }
 
-  recordModelFailure(model: string, category: ModelFailureCategoryKey): void {
+  recordModelFailure(model: string, category: ModelFailureCategoryKey, stage?: string): void {
     const entry = this.ensureModel(model);
     entry.failures += 1;
     entry.failuresByCategory[category] = (entry.failuresByCategory[category] ?? 0) + 1;
+    if (category === 'app_quota') {
+      this.appBudgetRejections += 1;
+    }
+    if (stage) {
+      this.perStage[normalizeMetricsStageKey(stage)].failures += 1;
+    }
   }
 
-  recordModelFailover(fromModel: string): void {
+  recordModelFailover(fromModel: string, stage?: string): void {
     this.ensureModel(fromModel).failoversOut += 1;
+    if (stage) {
+      this.perStage[normalizeMetricsStageKey(stage)].fallbacks += 1;
+    }
+  }
+
+  recordQuotaRefund(kind: 'generation' | 'tutor'): void {
+    if (kind === 'generation') {
+      this.quotaRefundsGeneration += 1;
+    } else {
+      this.quotaRefundsTutor += 1;
+    }
+  }
+
+  recordQuotaReconciliationFailure(scope: 'personal' | 'global'): void {
+    if (scope === 'personal') {
+      this.quotaReconciliationFailuresPersonal += 1;
+    } else {
+      this.quotaReconciliationFailuresGlobal += 1;
+    }
   }
 
   recordModelCooldownSkip(model: string): void {
@@ -342,18 +432,63 @@ export class MetricsRegistry {
 
   snapshot() {
     const models: Record<string, PerModelMetrics> = {};
+    let totalModelRequests = 0;
+    let totalModelFallbacks = 0;
+    let providerDailyQuotaFailures = 0;
+    let providerRpmLimitFailures = 0;
+    let providerTokenLimitFailures = 0;
     for (const [model, entry] of this.perModel.entries()) {
       models[model] = {
         ...entry,
         failuresByCategory: { ...entry.failuresByCategory },
       };
+      totalModelRequests += entry.requests;
+      totalModelFallbacks += entry.failoversOut;
+      providerDailyQuotaFailures += entry.failuresByCategory.provider_daily_quota ?? 0;
+      providerRpmLimitFailures += entry.failuresByCategory.provider_rpm_limit ?? 0;
+      providerTokenLimitFailures += entry.failuresByCategory.provider_token_limit ?? 0;
     }
+
+    const stages: Record<MetricsAiStageKey, PerStageMetrics> = {
+      generation: { ...this.perStage.generation },
+      review: { ...this.perStage.review },
+      evaluation: { ...this.perStage.evaluation },
+      tutoring: { ...this.perStage.tutoring },
+    };
+
+    const totalGenerationAttempts = this.geminiGenerateSuccess + this.geminiGenerateFailure;
+    const generationSuccessRate =
+      totalGenerationAttempts > 0
+        ? Number((this.geminiGenerateSuccess / totalGenerationAttempts).toFixed(4))
+        : 0;
+    const successfulLiveProfiles = this.recentGenerationProfiles.filter(
+      (s) => !s.servedFromPool && s.passed
+    );
+    const avgTokensPerSuccessfulGeneration =
+      successfulLiveProfiles.length > 0
+        ? Math.round(
+            successfulLiveProfiles.reduce((sum, s) => sum + s.totalTokens, 0) /
+              successfulLiveProfiles.length
+          )
+        : 0;
+    const avgTokensPerTutorResponse =
+      this.geminiTutorSuccess > 0
+        ? Math.round(
+            (this.geminiTutorTotalTokens > 0
+              ? this.geminiTutorTotalTokens
+              : this.perStage.tutoring.totalTokens) / this.geminiTutorSuccess
+          )
+        : 0;
+    const providerQuotaFailuresTotal =
+      providerDailyQuotaFailures + providerRpmLimitFailures + providerTokenLimitFailures;
+
     return {
       httpRequests: this.httpRequests,
       rateLimitBlocked: this.rateLimitBlocked,
       gemini: {
         generateSuccess: this.geminiGenerateSuccess,
         generateFailure: this.geminiGenerateFailure,
+        generationSuccessRate,
         evaluateSuccess: this.geminiEvaluateSuccess,
         evaluateFailure: this.geminiEvaluateFailure,
         tutorSuccess: this.geminiTutorSuccess,
@@ -363,7 +498,35 @@ export class MetricsRegistry {
         timeoutFailures: this.geminiTimeoutFailures,
         malformedFailures: this.geminiMalformedFailures,
         conservativeTokensCharged: this.geminiConservativeTokensCharged,
+        avgTokensPerSuccessfulGeneration,
+        avgTokensPerTutorResponse,
+        modelFallbackCount: totalModelFallbacks,
+        modelFallbackFrequency:
+          totalModelRequests > 0
+            ? Number((totalModelFallbacks / totalModelRequests).toFixed(4))
+            : 0,
+        providerQuotaFailures: {
+          dailyQuota: providerDailyQuotaFailures,
+          rpmLimit: providerRpmLimitFailures,
+          tokenLimit: providerTokenLimitFailures,
+          total: providerQuotaFailuresTotal,
+        },
+        appBudgetRejections: this.appBudgetRejections,
+        stages,
         models,
+      },
+      quotaAccounting: {
+        refunds: {
+          generation: this.quotaRefundsGeneration,
+          tutor: this.quotaRefundsTutor,
+          total: this.quotaRefundsGeneration + this.quotaRefundsTutor,
+        },
+        reconciliationFailures: {
+          personal: this.quotaReconciliationFailuresPersonal,
+          global: this.quotaReconciliationFailuresGlobal,
+          total:
+            this.quotaReconciliationFailuresPersonal + this.quotaReconciliationFailuresGlobal,
+        },
       },
       generationPerformance: this.getGenerationPerformanceSummary(),
       cleanup: {

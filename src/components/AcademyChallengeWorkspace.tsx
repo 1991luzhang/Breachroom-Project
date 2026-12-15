@@ -17,8 +17,10 @@ import { useAuth } from '../contexts/AuthContext';
 import type {
   CloudSyncStatus,
   TutorCitationTarget,
+  TutorQuotaSummary,
   TutorSelectedEvidence,
 } from '../types/game';
+import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import {
   fetchAcademyChallenge,
   revealAcademyHint,
@@ -89,8 +91,9 @@ export function AcademyChallengeWorkspace({
   onOpenChallenge,
   onRequestSignIn,
 }: AcademyChallengeWorkspaceProps) {
-  const { user } = useAuth();
+  const { user, getFreshToken } = useAuth();
   const scopeUid = user?.uid ?? null;
+  const [tutorQuota, setTutorQuota] = useState<TutorQuotaSummary | null>(null);
 
   const currentProgress: AcademyChallengeProgress = useMemo(
     () =>
@@ -158,10 +161,27 @@ export function AcademyChallengeWorkspace({
   const isMountedRef = useRef(true);
 
   useEffect(() => {
-    if (showTutor) {
-      setHasOpenedTutor(true);
-    }
-  }, [showTutor]);
+    if (!showTutor) return;
+    setHasOpenedTutor(true);
+    let cancelled = false;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const token = user && user.emailVerified ? await getFreshToken().catch(() => null) : null;
+        if (cancelled) return;
+        const ent = await fetchAccountEntitlements(token, controller.signal);
+        if (!cancelled && ent?.tutorQuota) {
+          setTutorQuota(ent.tutorQuota);
+        }
+      } catch {
+        // Non-blocking: Academy gameplay and tutor remain usable even if entitlement prefetch fails.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [showTutor, user, getFreshToken]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1065,6 +1085,8 @@ export function AcademyChallengeWorkspace({
             selectedEvidence={tutorSelectedEvidence}
             onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
             onCiteEvidence={handleJumpToArtifact}
+            quota={tutorQuota}
+            onQuotaUpdate={setTutorQuota}
             onRequestSignIn={onRequestSignIn}
             onClose={() => setShowTutor(false)}
           />

@@ -52,6 +52,37 @@ export function isVerifiedDeveloperUser(
   );
 }
 
+export interface QuotaResetWindows {
+  dailyResetAt: string;
+  monthlyResetAt: string;
+}
+
+export function getQuotaResetWindows(nowMs: number = Date.now()): QuotaResetWindows {
+  const now = new Date(nowMs);
+  const nextDayUtc = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  const nextMonthUtc = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth() + 1,
+    1,
+    0,
+    0,
+    0,
+    0
+  );
+  return {
+    dailyResetAt: new Date(nextDayUtc).toISOString(),
+    monthlyResetAt: new Date(nextMonthUtc).toISOString(),
+  };
+}
+
 export function resolveEffectiveEntitlement(
   uid: string | null,
   record: SubscriptionEntitlementRecord | null,
@@ -65,9 +96,9 @@ export function resolveEffectiveEntitlement(
       unlimitedQuota: false,
       isDeveloper: false,
       dailyLimit: config.quotaGuestDaily,
-      monthlyLimit: config.quotaGuestDaily * 30,
+      monthlyLimit: config.quotaGuestMonthly,
       tutorDailyLimit: config.quotaTutorGuestDaily,
-      tutorMonthlyLimit: config.quotaTutorGuestDaily * 30,
+      tutorMonthlyLimit: config.quotaTutorGuestMonthly,
       allowedDifficulties: ['Easy', 'Medium'],
       currentPeriodEnd: null,
     };

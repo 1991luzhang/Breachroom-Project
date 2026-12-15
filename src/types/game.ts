@@ -265,6 +265,7 @@ export interface DynamicChallengePublic {
   maxAttempts?: number;
   attemptsRemaining?: number;
   quotaRemainingDaily?: number | null;
+  quotaRemainingMonthly?: number | null;
   unlimitedQuota?: boolean;
   servedFromFallbackPool?: boolean;
   servedFromValidatedPool?: boolean;
@@ -547,6 +548,8 @@ export interface TutorQuotaSummary {
   dailyLimit: number | null;
   monthlyUsed: number;
   monthlyLimit: number | null;
+  dailyResetAt?: string;
+  monthlyResetAt?: string;
 }
 
 export interface AccountEntitlement {
@@ -559,6 +562,8 @@ export interface AccountEntitlement {
   dailyLimit: number | null;
   monthlyUsed: number;
   monthlyLimit: number | null;
+  dailyResetAt?: string;
+  monthlyResetAt?: string;
   tutorQuota?: TutorQuotaSummary;
   allowedDifficulties: Difficulty[];
   currentPeriodEnd: string | null;

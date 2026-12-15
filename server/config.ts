@@ -155,11 +155,13 @@ export interface ServerConfig {
   gmailAppPassword: string;
   feedbackFromEmail: string;
   quotaGuestDaily: number;
+  quotaGuestMonthly: number;
   quotaFreeDaily: number;
   quotaFreeMonthly: number;
   quotaProDaily: number;
   quotaProMonthly: number;
   quotaTutorGuestDaily: number;
+  quotaTutorGuestMonthly: number;
   quotaTutorFreeDaily: number;
   quotaTutorFreeMonthly: number;
   quotaTutorProDaily: number;
@@ -277,10 +279,12 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     overrides?.geminiModelEvaluate?.trim() ||
     process.env.GEMINI_MODEL_EVALUATE?.trim() ||
     defaultGeminiModel;
+  // Default Ask Gemini tutor independently to a live-verified, cost-efficient Flash-Lite model
+  // so tutoring does not consume higher-cost/stricter-quota flagship generation capacity.
   const geminiModelTutor =
     overrides?.geminiModelTutor?.trim() ||
     process.env.GEMINI_MODEL_TUTOR?.trim() ||
-    defaultGeminiModel;
+    'gemini-3.5-flash-lite';
 
   const sharedFallbackInput =
     overrides?.geminiFallbackModels !== undefined
@@ -335,9 +339,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
       : process.env.GEMINI_FALLBACK_MODELS_TUTOR !== undefined &&
           process.env.GEMINI_FALLBACK_MODELS_TUTOR.trim() !== ''
         ? process.env.GEMINI_FALLBACK_MODELS_TUTOR
-        : sharedFallbackInput !== undefined
-          ? sharedFallbacks
-          : undefined
+        : undefined
   ).models;
 
   const base: ServerConfig = {
@@ -388,7 +390,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiReserveTokensCorrect: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_CORRECT, 2800, 100, 100_000),
     geminiReserveTokensEvaluate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_EVALUATE, 2000, 100, 100_000),
     geminiReserveTokensReview: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_REVIEW, 1800, 100, 100_000),
-    geminiReserveTokensTutor: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_TUTOR, 1500, 100, 100_000),
+    geminiReserveTokensTutor: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_TUTOR, 900, 100, 100_000),
     geminiFailureTokenFloor: parsePositiveInt(process.env.GEMINI_FAILURE_TOKEN_FLOOR, 400, 50, 50_000),
     aiReviewMode: (() => {
       const raw = (process.env.AI_REVIEW_MODE || 'complex').trim().toLowerCase();
@@ -445,16 +447,18 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     gmailUser: process.env.GMAIL_USER?.trim() || '',
     gmailAppPassword: process.env.GMAIL_APP_PASSWORD?.replace(/\s+/g, '').trim() || '',
     feedbackFromEmail: process.env.FEEDBACK_FROM_EMAIL?.trim() || '',
-    quotaGuestDaily: parsePositiveInt(process.env.QUOTA_GUEST_DAILY, 2, 0, 1000),
-    quotaFreeDaily: parsePositiveInt(process.env.QUOTA_FREE_DAILY, 5, 1, 1000),
-    quotaFreeMonthly: parsePositiveInt(process.env.QUOTA_FREE_MONTHLY, 40, 1, 10000),
-    quotaProDaily: parsePositiveInt(process.env.QUOTA_PRO_DAILY, 50, 1, 5000),
-    quotaProMonthly: parsePositiveInt(process.env.QUOTA_PRO_MONTHLY, 500, 1, 50000),
-    quotaTutorGuestDaily: parsePositiveInt(process.env.QUOTA_TUTOR_GUEST_DAILY, 10, 0, 1000),
-    quotaTutorFreeDaily: parsePositiveInt(process.env.QUOTA_TUTOR_FREE_DAILY, 25, 1, 2000),
-    quotaTutorFreeMonthly: parsePositiveInt(process.env.QUOTA_TUTOR_FREE_MONTHLY, 200, 1, 20000),
-    quotaTutorProDaily: parsePositiveInt(process.env.QUOTA_TUTOR_PRO_DAILY, 150, 1, 5000),
-    quotaTutorProMonthly: parsePositiveInt(process.env.QUOTA_TUTOR_PRO_MONTHLY, 1500, 1, 50000),
+    quotaGuestDaily: parsePositiveInt(process.env.QUOTA_GUEST_DAILY, 1, 0, 1000),
+    quotaGuestMonthly: parsePositiveInt(process.env.QUOTA_GUEST_MONTHLY, 5, 0, 10000),
+    quotaFreeDaily: parsePositiveInt(process.env.QUOTA_FREE_DAILY, 3, 1, 1000),
+    quotaFreeMonthly: parsePositiveInt(process.env.QUOTA_FREE_MONTHLY, 30, 1, 10000),
+    quotaProDaily: parsePositiveInt(process.env.QUOTA_PRO_DAILY, 20, 1, 5000),
+    quotaProMonthly: parsePositiveInt(process.env.QUOTA_PRO_MONTHLY, 300, 1, 50000),
+    quotaTutorGuestDaily: parsePositiveInt(process.env.QUOTA_TUTOR_GUEST_DAILY, 3, 0, 1000),
+    quotaTutorGuestMonthly: parsePositiveInt(process.env.QUOTA_TUTOR_GUEST_MONTHLY, 15, 0, 20000),
+    quotaTutorFreeDaily: parsePositiveInt(process.env.QUOTA_TUTOR_FREE_DAILY, 10, 1, 2000),
+    quotaTutorFreeMonthly: parsePositiveInt(process.env.QUOTA_TUTOR_FREE_MONTHLY, 100, 1, 20000),
+    quotaTutorProDaily: parsePositiveInt(process.env.QUOTA_TUTOR_PRO_DAILY, 100, 1, 5000),
+    quotaTutorProMonthly: parsePositiveInt(process.env.QUOTA_TUTOR_PRO_MONTHLY, 1000, 1, 50000),
     globalGeminiDailyRequests: parsePositiveInt(process.env.GLOBAL_GEMINI_DAILY_REQUESTS, 500, 1, 1_000_000),
     globalGeminiMonthlyRequests: parsePositiveInt(process.env.GLOBAL_GEMINI_MONTHLY_REQUESTS, 10_000, 1, 10_000_000),
     globalGeminiDailyTokens: parsePositiveInt(process.env.GLOBAL_GEMINI_DAILY_TOKENS, 1_000_000, 100, 100_000_000),

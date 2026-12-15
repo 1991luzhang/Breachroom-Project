@@ -72,6 +72,9 @@ export interface TutorStreamResult {
 export class TutorClientError extends Error {
   public readonly status: number;
   public readonly errorCode?: string;
+  public readonly quotaScope?: string;
+  public readonly dailyResetAt?: string;
+  public readonly monthlyResetAt?: string;
   public readonly retryable?: boolean;
   public readonly retryAfterSeconds?: number;
   public readonly quota?: TutorQuotaInfo;
@@ -81,6 +84,9 @@ export class TutorClientError extends Error {
     status: number,
     options?: {
       errorCode?: string;
+      quotaScope?: string;
+      dailyResetAt?: string;
+      monthlyResetAt?: string;
       retryable?: boolean;
       retryAfterSeconds?: number;
       quota?: TutorQuotaInfo;
@@ -90,6 +96,9 @@ export class TutorClientError extends Error {
     this.name = 'TutorClientError';
     this.status = status;
     this.errorCode = options?.errorCode;
+    this.quotaScope = options?.quotaScope;
+    this.dailyResetAt = options?.dailyResetAt;
+    this.monthlyResetAt = options?.monthlyResetAt;
     this.retryable = options?.retryable;
     this.retryAfterSeconds = options?.retryAfterSeconds;
     this.quota = options?.quota;
@@ -104,6 +113,7 @@ export interface StreamTutorTimeoutOptions {
 
 export interface StreamTutorOptions {
   idToken?: string | null;
+  idempotencyKey?: string;
   signal?: AbortSignal;
   callbacks?: TutorStreamCallbacks;
   timeoutOptions?: StreamTutorTimeoutOptions;
@@ -113,7 +123,7 @@ export async function streamTutorQuestion(
   payload: TutorChatRequestPayload,
   options: StreamTutorOptions = {}
 ): Promise<TutorStreamResult> {
-  const { idToken, signal, callbacks, timeoutOptions } = options;
+  const { idToken, idempotencyKey, signal, callbacks, timeoutOptions } = options;
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -121,6 +131,9 @@ export async function streamTutorQuestion(
   };
   if (idToken) {
     headers.Authorization = `Bearer ${idToken}`;
+  }
+  if (idempotencyKey) {
+    headers['X-Idempotency-Key'] = idempotencyKey;
   }
 
   let session: Awaited<ReturnType<typeof openManagedStream>>;
@@ -160,6 +173,9 @@ export async function streamTutorQuestion(
       let errData: {
         error?: string;
         errorCode?: string;
+        quotaScope?: string;
+        dailyResetAt?: string;
+        monthlyResetAt?: string;
         retryable?: boolean;
         retryAfterSeconds?: number;
         quota?: TutorQuotaInfo;
@@ -184,6 +200,9 @@ export async function streamTutorQuestion(
         res.status,
         {
           errorCode: errData.errorCode,
+          quotaScope: errData.quotaScope,
+          dailyResetAt: errData.dailyResetAt,
+          monthlyResetAt: errData.monthlyResetAt,
           retryable: errData.retryable,
           retryAfterSeconds: errData.retryAfterSeconds,
           quota: errData.tutorQuota ?? errData.quota,

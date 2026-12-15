@@ -548,6 +548,7 @@ export interface CompleteVerifiedCampaignResult {
 export interface QuotaCheckResult {
   allowed: boolean;
   reason?: string;
+  quotaScope?: 'daily' | 'monthly' | 'failed_cap';
   dailyUsed: number;
   dailyLimit: number;
   monthlyUsed: number;
@@ -725,7 +726,7 @@ export interface PersistenceStore {
   readonly mode: 'local-atomic' | 'firestore-admin';
   healthCheck(): Promise<{ ok: boolean; mode: string }>;
   consumeRateLimit(bucketKey: string, limit: number, windowMs: number): Promise<RateLimitResult>;
-  getUsageQuota(subjectKey: string): Promise<UsageQuotaRecord>;
+  getUsageQuota(subjectKey: string, nowMs?: number): Promise<UsageQuotaRecord>;
   reserveGenerationQuota(
     subjectKey: string,
     dailyLimit: number,
@@ -755,7 +756,27 @@ export interface PersistenceStore {
   ): Promise<QuotaCheckResult>;
   refundGenerationQuota(subjectKey: string, options?: { countAsFailure?: boolean }): Promise<void>;
   recordTokenUsage(subjectKey: string, tokens: number): Promise<void>;
-  getTutorUsageQuota(subjectKey: string): Promise<UsageQuotaRecord>;
+  getTutorUsageQuota(subjectKey: string, nowMs?: number): Promise<UsageQuotaRecord>;
+  reserveTutorQuota(
+    subjectKey: string,
+    dailyLimit: number,
+    monthlyLimit: number,
+    options?: {
+      leaseTtlMs?: number;
+      nowMs?: number;
+      reservationId?: string;
+    }
+  ): Promise<QuotaReservationResult>;
+  commitTutorQuota(
+    subjectKey: string,
+    reservationId: string,
+    nowMs?: number
+  ): Promise<QuotaCommitResult>;
+  releaseTutorQuota(
+    subjectKey: string,
+    reservationId: string,
+    nowMs?: number
+  ): Promise<boolean>;
   checkAndConsumeTutorQuota(
     subjectKey: string,
     dailyLimit: number,
@@ -765,7 +786,12 @@ export interface PersistenceStore {
   recordTutorTokenUsage(subjectKey: string, tokens: number): Promise<void>;
   reserveGlobalGeminiAttemptBudget(
     limits: GlobalQuotaLimits,
-    reserveTokens: number
+    reserveTokens: number,
+    options?: {
+      reserveRequestHeadroom?: number;
+      reserveTokenHeadroom?: number;
+      nowMs?: number;
+    }
   ): Promise<GlobalBudgetReservationResult>;
   reconcileGlobalGeminiAttemptBudget(params: {
     reservedDailyTokens: number;
@@ -2283,9 +2309,9 @@ export class LocalAtomicStore implements PersistenceStore {
     });
   }
 
-  async getUsageQuota(subjectKey: string): Promise<UsageQuotaRecord> {
+  async getUsageQuota(subjectKey: string, nowMs?: number): Promise<UsageQuotaRecord> {
     return this.runWithLock(`quota:${subjectKey}`, () => {
-      const { dailyDate, monthlyDate } = getDateKeys();
+      const { dailyDate, monthlyDate } = getDateKeys(nowMs !== undefined ? new Date(nowMs) : new Date());
       const existing = this.quotas.get(subjectKey);
       if (!existing) {
         return {
@@ -2364,6 +2390,7 @@ export class LocalAtomicStore implements PersistenceStore {
       if (dailyFailed >= maxDailyFailed) {
         return {
           allowed: false,
+          quotaScope: 'failed_cap',
           reason: `Too many failed challenge generation attempts today (${maxDailyFailed}/day). Please try again later.`,
           dailyUsed,
           dailyLimit,
@@ -2375,6 +2402,7 @@ export class LocalAtomicStore implements PersistenceStore {
       if (dailyUsed + activeDailyCount >= dailyLimit) {
         return {
           allowed: false,
+          quotaScope: 'daily',
           reason: `Daily challenge limit reached (${dailyLimit}/day).`,
           dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
@@ -2386,6 +2414,7 @@ export class LocalAtomicStore implements PersistenceStore {
       if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
         return {
           allowed: false,
+          quotaScope: 'monthly',
           reason: `Monthly challenge limit reached (${monthlyLimit}/month).`,
           dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
@@ -2574,6 +2603,7 @@ export class LocalAtomicStore implements PersistenceStore {
       if (dailyFailed >= maxDailyFailed) {
         return {
           allowed: false,
+          quotaScope: 'failed_cap',
           reason: `Too many failed challenge generation attempts today (${maxDailyFailed}/day). Please try again later.`,
           dailyUsed,
           dailyLimit,
@@ -2585,6 +2615,7 @@ export class LocalAtomicStore implements PersistenceStore {
       if (dailyUsed + activeDailyCount >= dailyLimit) {
         return {
           allowed: false,
+          quotaScope: 'daily',
           reason: `Daily challenge limit reached (${dailyLimit}/day).`,
           dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
@@ -2596,6 +2627,7 @@ export class LocalAtomicStore implements PersistenceStore {
       if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
         return {
           allowed: false,
+          quotaScope: 'monthly',
           reason: `Monthly challenge limit reached (${monthlyLimit}/month).`,
           dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
@@ -2709,8 +2741,65 @@ export class LocalAtomicStore implements PersistenceStore {
     });
   }
 
-  async getTutorUsageQuota(subjectKey: string): Promise<UsageQuotaRecord> {
-    return this.getUsageQuota(buildTutorQuotaKey(subjectKey));
+  async getTutorUsageQuota(subjectKey: string, nowMs?: number): Promise<UsageQuotaRecord> {
+    return this.getUsageQuota(buildTutorQuotaKey(subjectKey), nowMs);
+  }
+
+  async reserveTutorQuota(
+    subjectKey: string,
+    dailyLimit: number,
+    monthlyLimit: number,
+    options?: {
+      leaseTtlMs?: number;
+      nowMs?: number;
+      reservationId?: string;
+    }
+  ): Promise<QuotaReservationResult> {
+    const res = await this.reserveGenerationQuota(
+      buildTutorQuotaKey(subjectKey),
+      dailyLimit,
+      monthlyLimit,
+      {
+        maxDailyFailed: Number.MAX_SAFE_INTEGER,
+        leaseTtlMs: options?.leaseTtlMs ?? 90_000,
+        nowMs: options?.nowMs,
+        reservationId: options?.reservationId,
+      }
+    );
+    if (!res.allowed) {
+      if (res.quotaScope === 'daily') {
+        return {
+          ...res,
+          reason: `Daily Ask Gemini tutor limit reached (${dailyLimit}/day).`,
+        };
+      }
+      if (res.quotaScope === 'monthly') {
+        return {
+          ...res,
+          reason: `Monthly Ask Gemini tutor limit reached (${monthlyLimit}/month).`,
+        };
+      }
+    }
+    return res;
+  }
+
+  async commitTutorQuota(
+    subjectKey: string,
+    reservationId: string,
+    nowMs?: number
+  ): Promise<QuotaCommitResult> {
+    return this.commitGenerationQuota(buildTutorQuotaKey(subjectKey), reservationId, nowMs);
+  }
+
+  async releaseTutorQuota(
+    subjectKey: string,
+    reservationId: string,
+    nowMs?: number
+  ): Promise<boolean> {
+    return this.releaseGenerationQuota(buildTutorQuotaKey(subjectKey), reservationId, {
+      countAsFailure: false,
+      nowMs,
+    });
   }
 
   async checkAndConsumeTutorQuota(
@@ -2725,25 +2814,33 @@ export class LocalAtomicStore implements PersistenceStore {
       const prev = this.quotas.get(tutorKey);
       const dailyUsed = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
       const monthlyUsed = prev && prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0;
+      const { active, activeDailyCount, activeMonthlyCount } = sanitizePendingQuotaReservations(
+        prev?.pendingReservations,
+        now,
+        dailyDate,
+        monthlyDate
+      );
 
-      if (dailyUsed >= dailyLimit) {
+      if (dailyUsed + activeDailyCount >= dailyLimit) {
         return {
           allowed: false,
+          quotaScope: 'daily',
           reason: `Daily Ask Gemini tutor limit reached (${dailyLimit}/day).`,
-          dailyUsed,
+          dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
-          monthlyUsed,
+          monthlyUsed: monthlyUsed + activeMonthlyCount,
           monthlyLimit,
         };
       }
 
-      if (monthlyUsed >= monthlyLimit) {
+      if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
         return {
           allowed: false,
+          quotaScope: 'monthly',
           reason: `Monthly Ask Gemini tutor limit reached (${monthlyLimit}/month).`,
-          dailyUsed,
+          dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
-          monthlyUsed,
+          monthlyUsed: monthlyUsed + activeMonthlyCount,
           monthlyLimit,
         };
       }
@@ -2757,6 +2854,8 @@ export class LocalAtomicStore implements PersistenceStore {
         monthlyDate,
         monthlyCount: monthlyUsed + 1,
         monthlyTokens: prev && prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
+        pendingReservations: active,
+        committedReservationIds: prev?.committedReservationIds,
         totalTokens: prev?.totalTokens ?? 0,
         expiresAt: computeQuotaExpiryMs(now, this.config.quotaRetentionDays),
         updatedAt: new Date(now).toISOString(),
@@ -2784,13 +2883,20 @@ export class LocalAtomicStore implements PersistenceStore {
 
   async reserveGlobalGeminiAttemptBudget(
     limits: GlobalQuotaLimits,
-    reserveTokens: number
+    reserveTokens: number,
+    options?: {
+      reserveRequestHeadroom?: number;
+      reserveTokenHeadroom?: number;
+      nowMs?: number;
+    }
   ): Promise<GlobalBudgetReservationResult> {
     const normalizedReserve = Number.isFinite(reserveTokens)
       ? Math.max(0, Math.round(reserveTokens))
       : 0;
+    const reqHeadroom = Math.max(0, Math.round(options?.reserveRequestHeadroom ?? 0));
+    const tokenHeadroom = Math.max(0, Math.round(options?.reserveTokenHeadroom ?? 0));
     return this.runWithLock(`quota:${GLOBAL_GEMINI_KEY}`, () => {
-      const now = Date.now();
+      const now = options?.nowMs ?? Date.now();
       const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
       const prev = this.quotas.get(GLOBAL_GEMINI_KEY);
       const dailyRequests = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
@@ -2800,10 +2906,15 @@ export class LocalAtomicStore implements PersistenceStore {
       const reservedDaily = prev && prev.dailyDate === dailyDate ? prev.reservedDailyTokens ?? 0 : 0;
       const reservedMonthly = prev && prev.monthlyDate === monthlyDate ? prev.reservedMonthlyTokens ?? 0 : 0;
 
-      if (dailyRequests >= limits.dailyRequestLimit) {
+      const effectiveDailyReqLimit = Math.max(1, limits.dailyRequestLimit - reqHeadroom);
+      const effectiveMonthlyReqLimit = Math.max(1, limits.monthlyRequestLimit - reqHeadroom);
+      if (dailyRequests >= (reqHeadroom > 0 ? effectiveDailyReqLimit : limits.dailyRequestLimit)) {
         return {
           allowed: false,
-          reason: 'Application-wide daily AI request ceiling reached. Please try again tomorrow.',
+          reason:
+            reqHeadroom > 0 && dailyRequests < limits.dailyRequestLimit
+              ? 'Shared AI capacity is temporarily reserved for active challenge grading. Please try again shortly.'
+              : 'Application-wide daily AI request ceiling reached. Please try again tomorrow.',
           reservedDailyTokens: 0,
           reservedMonthlyTokens: 0,
           dailyRequests,
@@ -2812,10 +2923,13 @@ export class LocalAtomicStore implements PersistenceStore {
           monthlyTokens,
         };
       }
-      if (monthlyRequests >= limits.monthlyRequestLimit) {
+      if (monthlyRequests >= (reqHeadroom > 0 ? effectiveMonthlyReqLimit : limits.monthlyRequestLimit)) {
         return {
           allowed: false,
-          reason: 'Application-wide monthly AI request ceiling reached.',
+          reason:
+            reqHeadroom > 0 && monthlyRequests < limits.monthlyRequestLimit
+              ? 'Shared AI capacity is temporarily reserved for active challenge grading. Please try again shortly.'
+              : 'Application-wide monthly AI request ceiling reached.',
           reservedDailyTokens: 0,
           reservedMonthlyTokens: 0,
           dailyRequests,
@@ -2838,10 +2952,16 @@ export class LocalAtomicStore implements PersistenceStore {
           ? limits.monthlyTokenLimit
           : normalizedReserve;
 
-      if (effectiveDaily + reserveDaily > limits.dailyTokenLimit) {
+      const effectiveDailyTokenLimit = Math.max(reserveDaily, limits.dailyTokenLimit - tokenHeadroom);
+      const effectiveMonthlyTokenLimit = Math.max(reserveMonthly, limits.monthlyTokenLimit - tokenHeadroom);
+
+      if (effectiveDaily + reserveDaily > (tokenHeadroom > 0 ? effectiveDailyTokenLimit : limits.dailyTokenLimit)) {
         return {
           allowed: false,
-          reason: 'Application-wide daily AI token ceiling reached. Please try again tomorrow.',
+          reason:
+            tokenHeadroom > 0 && effectiveDaily + reserveDaily <= limits.dailyTokenLimit
+              ? 'Shared AI capacity is temporarily reserved for active challenge grading. Please try again shortly.'
+              : 'Application-wide daily AI token ceiling reached. Please try again tomorrow.',
           reservedDailyTokens: 0,
           reservedMonthlyTokens: 0,
           dailyRequests,
@@ -2850,10 +2970,13 @@ export class LocalAtomicStore implements PersistenceStore {
           monthlyTokens,
         };
       }
-      if (effectiveMonthly + reserveMonthly > limits.monthlyTokenLimit) {
+      if (effectiveMonthly + reserveMonthly > (tokenHeadroom > 0 ? effectiveMonthlyTokenLimit : limits.monthlyTokenLimit)) {
         return {
           allowed: false,
-          reason: 'Application-wide monthly AI token ceiling reached.',
+          reason:
+            tokenHeadroom > 0 && effectiveMonthly + reserveMonthly <= limits.monthlyTokenLimit
+              ? 'Shared AI capacity is temporarily reserved for active challenge grading. Please try again shortly.'
+              : 'Application-wide monthly AI token ceiling reached.',
           reservedDailyTokens: 0,
           reservedMonthlyTokens: 0,
           dailyRequests,
@@ -5230,8 +5353,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         };
       });
     },
-    async getUsageQuota(subjectKey) {
-      const { dailyDate, monthlyDate } = getDateKeys();
+    async getUsageQuota(subjectKey, nowMs) {
+      const { dailyDate, monthlyDate } = getDateKeys(nowMs !== undefined ? new Date(nowMs) : new Date());
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const snap = await db.collection('usageQuotas').doc(docId).get();
       const data = snap.data() as Partial<UsageQuotaRecord> | undefined;
@@ -5276,6 +5399,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (dailyFailed >= maxDailyFailed) {
           return {
             allowed: false,
+            quotaScope: 'failed_cap',
             reason: `Too many failed challenge generation attempts today (${maxDailyFailed}/day). Please try again later.`,
             dailyUsed,
             dailyLimit,
@@ -5286,6 +5410,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (dailyUsed + activeDailyCount >= dailyLimit) {
           return {
             allowed: false,
+            quotaScope: 'daily',
             reason: `Daily challenge limit reached (${dailyLimit}/day).`,
             dailyUsed: dailyUsed + activeDailyCount,
             dailyLimit,
@@ -5296,6 +5421,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
           return {
             allowed: false,
+            quotaScope: 'monthly',
             reason: `Monthly challenge limit reached (${monthlyLimit}/month).`,
             dailyUsed: dailyUsed + activeDailyCount,
             dailyLimit,
@@ -5584,8 +5710,44 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         );
       });
     },
-    async getTutorUsageQuota(subjectKey) {
-      return firestoreStore.getUsageQuota(buildTutorQuotaKey(subjectKey));
+    async getTutorUsageQuota(subjectKey, nowMs) {
+      return firestoreStore.getUsageQuota(buildTutorQuotaKey(subjectKey), nowMs);
+    },
+    async reserveTutorQuota(subjectKey, dailyLimit, monthlyLimit, options) {
+      const res = await firestoreStore.reserveGenerationQuota(
+        buildTutorQuotaKey(subjectKey),
+        dailyLimit,
+        monthlyLimit,
+        {
+          maxDailyFailed: Number.MAX_SAFE_INTEGER,
+          leaseTtlMs: options?.leaseTtlMs ?? 90_000,
+          nowMs: options?.nowMs,
+          reservationId: options?.reservationId,
+        }
+      );
+      if (!res.allowed) {
+        if (res.quotaScope === 'daily') {
+          return { ...res, reason: `Daily Ask Gemini tutor limit reached (${dailyLimit}/day).` };
+        }
+        if (res.quotaScope === 'monthly') {
+          return { ...res, reason: `Monthly Ask Gemini tutor limit reached (${monthlyLimit}/month).` };
+        }
+      }
+      return res;
+    },
+    async commitTutorQuota(subjectKey, reservationId, nowMs) {
+      return firestoreStore.commitGenerationQuota(
+        buildTutorQuotaKey(subjectKey),
+        reservationId,
+        nowMs
+      );
+    },
+    async releaseTutorQuota(subjectKey, reservationId, nowMs) {
+      return firestoreStore.releaseGenerationQuota(
+        buildTutorQuotaKey(subjectKey),
+        reservationId,
+        { countAsFailure: false, nowMs }
+      );
     },
     async checkAndConsumeTutorQuota(subjectKey, dailyLimit, monthlyLimit) {
       const tutorKey = buildTutorQuotaKey(subjectKey);
@@ -5598,23 +5760,31 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
         const dailyUsed = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
         const monthlyUsed = prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0;
-        if (dailyUsed >= dailyLimit) {
+        const { active, activeDailyCount, activeMonthlyCount } = sanitizePendingQuotaReservations(
+          prev?.pendingReservations,
+          now,
+          dailyDate,
+          monthlyDate
+        );
+        if (dailyUsed + activeDailyCount >= dailyLimit) {
           return {
             allowed: false,
+            quotaScope: 'daily',
             reason: `Daily Ask Gemini tutor limit reached (${dailyLimit}/day).`,
-            dailyUsed,
+            dailyUsed: dailyUsed + activeDailyCount,
             dailyLimit,
-            monthlyUsed,
+            monthlyUsed: monthlyUsed + activeMonthlyCount,
             monthlyLimit,
           };
         }
-        if (monthlyUsed >= monthlyLimit) {
+        if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
           return {
             allowed: false,
+            quotaScope: 'monthly',
             reason: `Monthly Ask Gemini tutor limit reached (${monthlyLimit}/month).`,
-            dailyUsed,
+            dailyUsed: dailyUsed + activeDailyCount,
             dailyLimit,
-            monthlyUsed,
+            monthlyUsed: monthlyUsed + activeMonthlyCount,
             monthlyLimit,
           };
         }
@@ -5628,6 +5798,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           monthlyDate,
           monthlyCount: monthlyUsed + 1,
           monthlyTokens: prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
+          pendingReservations: active,
+          committedReservationIds: prev?.committedReservationIds ?? [],
           totalTokens: prev?.totalTokens ?? 0,
           expiresAt: expiresAtMs,
           expiresAtTimestamp: new Date(expiresAtMs),
@@ -5650,13 +5822,15 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     async recordTutorTokenUsage(subjectKey, tokens) {
       await firestoreStore.recordTokenUsage(buildTutorQuotaKey(subjectKey), tokens);
     },
-    async reserveGlobalGeminiAttemptBudget(limits, reserveTokens) {
+    async reserveGlobalGeminiAttemptBudget(limits, reserveTokens, options) {
       const normalizedReserve = Number.isFinite(reserveTokens)
         ? Math.max(0, Math.round(reserveTokens))
         : 0;
+      const reqHeadroom = Math.max(0, Math.round(options?.reserveRequestHeadroom ?? 0));
+      const tokenHeadroom = Math.max(0, Math.round(options?.reserveTokenHeadroom ?? 0));
       const ref = db.collection('usageQuotas').doc(globalDocId);
       return db.runTransaction(async (tx) => {
-        const now = Date.now();
+        const now = options?.nowMs ?? Date.now();
         const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
@@ -5667,10 +5841,15 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         const reservedDaily = prev?.dailyDate === dailyDate ? prev.reservedDailyTokens ?? 0 : 0;
         const reservedMonthly = prev?.monthlyDate === monthlyDate ? prev.reservedMonthlyTokens ?? 0 : 0;
 
-        if (dailyRequests >= limits.dailyRequestLimit) {
+        const effectiveDailyReqLimit = Math.max(1, limits.dailyRequestLimit - reqHeadroom);
+        const effectiveMonthlyReqLimit = Math.max(1, limits.monthlyRequestLimit - reqHeadroom);
+        if (dailyRequests >= (reqHeadroom > 0 ? effectiveDailyReqLimit : limits.dailyRequestLimit)) {
           return {
             allowed: false,
-            reason: 'Application-wide daily AI request ceiling reached. Please try again tomorrow.',
+            reason:
+              reqHeadroom > 0 && dailyRequests < limits.dailyRequestLimit
+                ? 'Shared AI capacity is temporarily reserved for active challenge grading. Please try again shortly.'
+                : 'Application-wide daily AI request ceiling reached. Please try again tomorrow.',
             reservedDailyTokens: 0,
             reservedMonthlyTokens: 0,
             dailyRequests,
@@ -5679,10 +5858,13 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             monthlyTokens,
           };
         }
-        if (monthlyRequests >= limits.monthlyRequestLimit) {
+        if (monthlyRequests >= (reqHeadroom > 0 ? effectiveMonthlyReqLimit : limits.monthlyRequestLimit)) {
           return {
             allowed: false,
-            reason: 'Application-wide monthly AI request ceiling reached.',
+            reason:
+              reqHeadroom > 0 && monthlyRequests < limits.monthlyRequestLimit
+                ? 'Shared AI capacity is temporarily reserved for active challenge grading. Please try again shortly.'
+                : 'Application-wide monthly AI request ceiling reached.',
             reservedDailyTokens: 0,
             reservedMonthlyTokens: 0,
             dailyRequests,
@@ -5703,10 +5885,16 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             ? limits.monthlyTokenLimit
             : normalizedReserve;
 
-        if (effectiveDaily + reserveDaily > limits.dailyTokenLimit) {
+        const effectiveDailyTokenLimit = Math.max(reserveDaily, limits.dailyTokenLimit - tokenHeadroom);
+        const effectiveMonthlyTokenLimit = Math.max(reserveMonthly, limits.monthlyTokenLimit - tokenHeadroom);
+
+        if (effectiveDaily + reserveDaily > (tokenHeadroom > 0 ? effectiveDailyTokenLimit : limits.dailyTokenLimit)) {
           return {
             allowed: false,
-            reason: 'Application-wide daily AI token ceiling reached. Please try again tomorrow.',
+            reason:
+              tokenHeadroom > 0 && effectiveDaily + reserveDaily <= limits.dailyTokenLimit
+                ? 'Shared AI capacity is temporarily reserved for active challenge grading. Please try again shortly.'
+                : 'Application-wide daily AI token ceiling reached. Please try again tomorrow.',
             reservedDailyTokens: 0,
             reservedMonthlyTokens: 0,
             dailyRequests,
@@ -5715,10 +5903,13 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             monthlyTokens,
           };
         }
-        if (effectiveMonthly + reserveMonthly > limits.monthlyTokenLimit) {
+        if (effectiveMonthly + reserveMonthly > (tokenHeadroom > 0 ? effectiveMonthlyTokenLimit : limits.monthlyTokenLimit)) {
           return {
             allowed: false,
-            reason: 'Application-wide monthly AI token ceiling reached.',
+            reason:
+              tokenHeadroom > 0 && effectiveMonthly + reserveMonthly <= limits.monthlyTokenLimit
+                ? 'Shared AI capacity is temporarily reserved for active challenge grading. Please try again shortly.'
+                : 'Application-wide monthly AI token ceiling reached.',
             reservedDailyTokens: 0,
             reservedMonthlyTokens: 0,
             dailyRequests,

@@ -716,6 +716,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
       geminiTimeoutMs: 500,
       aiReviewMode: 'off',
       fallbackChallengePoolEnabled: true,
+      quotaGuestDaily: 5,
     });
 
     const store = new LocalAtomicStore(config);

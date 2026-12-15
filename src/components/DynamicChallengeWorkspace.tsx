@@ -1483,6 +1483,9 @@ export function DynamicChallengeWorkspace({
       setGenError(classified.message);
       setGenErrorCode(classified.errorCode);
       setGenErrorDetails(classified);
+      if (classified.errorCode === 'app_quota') {
+        void refreshDynamicMetadata();
+      }
     } finally {
       if (genAbortRef.current === controller) {
         genAbortRef.current = null;

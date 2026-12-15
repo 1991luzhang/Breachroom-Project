@@ -15,7 +15,11 @@ import {
   verifyCampaignRoomSolution,
 } from './campaignSpecs';
 import { loadServerConfig, type ServerConfig } from './config';
-import { type ChallengeDifficulty, resolveEffectiveEntitlement } from './entitlements';
+import {
+  type ChallengeDifficulty,
+  getQuotaResetWindows,
+  resolveEffectiveEntitlement,
+} from './entitlements';
 import {
   classifyGeminiError,
   createGeminiGateway,
@@ -187,6 +191,7 @@ function buildPublicChallengePayload(
   session: DynamicChallengeSession,
   extra: {
     quotaRemainingDaily?: number | null;
+    quotaRemainingMonthly?: number | null;
     unlimitedQuota?: boolean;
     savedToLibrary?: boolean;
     libraryFull?: boolean;
@@ -236,6 +241,9 @@ function buildPublicChallengePayload(
     version: session.version ?? 1,
     ...(extra.quotaRemainingDaily !== undefined
       ? { quotaRemainingDaily: extra.quotaRemainingDaily }
+      : {}),
+    ...(extra.quotaRemainingMonthly !== undefined
+      ? { quotaRemainingMonthly: extra.quotaRemainingMonthly }
       : {}),
     ...(extra.unlimitedQuota !== undefined ? { unlimitedQuota: extra.unlimitedQuota } : {}),
     ...(extra.savedToLibrary !== undefined ? { savedToLibrary: extra.savedToLibrary } : {}),
@@ -361,19 +369,34 @@ export async function createApp(deps: AppDependencies = {}) {
   const feedbackMailer = deps.feedbackMailer ?? createFeedbackMailer(config);
   const feedbackDuplicateGuard = new FeedbackDuplicateGuard();
   const budgetGuard: GlobalBudgetGuard = {
-    reserveAttempt: (reserveTokens) =>
-      store.reserveGlobalGeminiAttemptBudget(
+    reserveAttempt: (reserveTokens, stage) => {
+      const tutorHeadroom =
+        stage === 'tutor'
+          ? {
+              reserveRequestHeadroom:
+                config.globalGeminiDailyRequests >= 5
+                  ? Math.min(10, Math.max(1, Math.floor(config.globalGeminiDailyRequests * 0.05)))
+                  : 0,
+              reserveTokenHeadroom:
+                config.globalGeminiDailyTokens >= config.geminiReserveTokensEvaluate * 4
+                  ? config.geminiReserveTokensEvaluate
+                  : 0,
+            }
+          : undefined;
+      return store.reserveGlobalGeminiAttemptBudget(
         {
           dailyRequestLimit: config.globalGeminiDailyRequests,
           monthlyRequestLimit: config.globalGeminiMonthlyRequests,
           dailyTokenLimit: config.globalGeminiDailyTokens,
           monthlyTokenLimit: config.globalGeminiMonthlyTokens,
         },
-        reserveTokens
-      ),
+        reserveTokens,
+        tutorHeadroom
+      );
+    },
     reconcileAttempt: (params) => store.reconcileGlobalGeminiAttemptBudget(params),
   };
-  const usingBuiltinGemini = !deps.gemini;
+  const usingBuiltinGemini = !deps.gemini || Boolean(deps.gemini.managesGlobalBudget);
   const gemini = deps.gemini ?? createGeminiGateway(config, logger, metrics, undefined, budgetGuard);
   const tokenVerifier = deps.tokenVerifier ?? createFirebaseTokenVerifier(config);
   const authMw = createAuthMiddleware(tokenVerifier, logger);
@@ -714,6 +737,23 @@ export async function createApp(deps: AppDependencies = {}) {
         store.getGlobalGeminiUsage(),
         store.getGlobalFeedbackUsage(config.feedbackGlobalDailyLimit),
       ]);
+      const dailyReqPct =
+        config.globalGeminiDailyRequests > 0
+          ? Number(((globalGeminiUsage.dailyRequests / config.globalGeminiDailyRequests) * 100).toFixed(2))
+          : 0;
+      const monthlyReqPct =
+        config.globalGeminiMonthlyRequests > 0
+          ? Number(((globalGeminiUsage.monthlyRequests / config.globalGeminiMonthlyRequests) * 100).toFixed(2))
+          : 0;
+      const dailyTokPct =
+        config.globalGeminiDailyTokens > 0
+          ? Number(((globalGeminiUsage.dailyTokens / config.globalGeminiDailyTokens) * 100).toFixed(2))
+          : 0;
+      const monthlyTokPct =
+        config.globalGeminiMonthlyTokens > 0
+          ? Number(((globalGeminiUsage.monthlyTokens / config.globalGeminiMonthlyTokens) * 100).toFixed(2))
+          : 0;
+
       res.json({
         ok: dbHealth.ok,
         databaseMode: dbHealth.mode,
@@ -733,6 +773,31 @@ export async function createApp(deps: AppDependencies = {}) {
           resetsAtUtc: globalFeedbackUsage.resetAtUtc,
         },
         globalGeminiUsage,
+        aiCostSummary: {
+          dailyRequestsUsed: globalGeminiUsage.dailyRequests,
+          dailyRequestsLimit: config.globalGeminiDailyRequests,
+          dailyRequestsUtilizationPct: dailyReqPct,
+          monthlyRequestsUsed: globalGeminiUsage.monthlyRequests,
+          monthlyRequestsLimit: config.globalGeminiMonthlyRequests,
+          monthlyRequestsUtilizationPct: monthlyReqPct,
+          dailyTokensUsed: globalGeminiUsage.dailyTokens,
+          dailyTokensLimit: config.globalGeminiDailyTokens,
+          dailyTokensUtilizationPct: dailyTokPct,
+          monthlyTokensUsed: globalGeminiUsage.monthlyTokens,
+          monthlyTokensLimit: config.globalGeminiMonthlyTokens,
+          monthlyTokensUtilizationPct: monthlyTokPct,
+          maxConcurrentGemini: config.maxConcurrentGemini,
+          configuredModels: {
+            generate: config.geminiModelGenerate,
+            generateFallbacks: config.geminiFallbackModelsGenerate,
+            review: config.geminiModelReview,
+            reviewFallbacks: config.geminiFallbackModelsReview,
+            evaluate: config.geminiModelEvaluate,
+            evaluateFallbacks: config.geminiFallbackModelsEvaluate,
+            tutor: config.geminiModelTutor,
+            tutorFallbacks: config.geminiFallbackModelsTutor,
+          },
+        },
       });
     })
   );
@@ -876,6 +941,7 @@ export async function createApp(deps: AppDependencies = {}) {
         store.getTutorUsageQuota(actor.subjectKey),
       ]);
 
+      const resetWindows = getQuotaResetWindows();
       res.json({
         authenticated: Boolean(actor.uid),
         tier: effective.tier,
@@ -886,12 +952,16 @@ export async function createApp(deps: AppDependencies = {}) {
         dailyLimit: effective.dailyLimit,
         monthlyUsed: quota.monthlyCount,
         monthlyLimit: effective.monthlyLimit,
+        dailyResetAt: resetWindows.dailyResetAt,
+        monthlyResetAt: resetWindows.monthlyResetAt,
         tutorQuota: {
           unlimited: effective.unlimitedQuota,
           dailyUsed: tutorUsage.dailyCount,
           dailyLimit: effective.tutorDailyLimit,
           monthlyUsed: tutorUsage.monthlyCount,
           monthlyLimit: effective.tutorMonthlyLimit,
+          dailyResetAt: resetWindows.dailyResetAt,
+          monthlyResetAt: resetWindows.monthlyResetAt,
         },
         allowedDifficulties: effective.allowedDifficulties,
         currentPeriodEnd: effective.currentPeriodEnd,
@@ -1832,7 +1902,12 @@ export async function createApp(deps: AppDependencies = {}) {
       }
     };
 
-    let quota: { dailyUsed: number; dailyLimit: number } | null = null;
+    let quota: {
+      dailyUsed: number;
+      dailyLimit: number;
+      monthlyUsed: number;
+      monthlyLimit: number;
+    } | null = null;
     let quotaReservationId: string | null = null;
     let quotaCommitted = false;
     let countQuotaReleaseAsFailure = false;
@@ -1923,16 +1998,32 @@ export async function createApp(deps: AppDependencies = {}) {
           }
         );
         if (!quotaResult.allowed) {
+          const resetWindows = getQuotaResetWindows();
+          const scope = quotaResult.quotaScope ?? 'daily';
+          const baseReason =
+            scope === 'monthly'
+              ? `Monthly challenge limit reached (${quotaResult.monthlyLimit}/month).`
+              : scope === 'failed_cap'
+                ? quotaResult.reason ?? 'Too many failed challenge generations today. Please try again tomorrow.'
+                : `Daily challenge limit reached (${quotaResult.dailyLimit}/day).`;
           res.status(429).json({
             error: actor.uid
-              ? quotaResult.reason
-              : `${quotaResult.reason} Sign in for a higher daily and monthly quota.`,
+              ? baseReason
+              : `${baseReason} Sign in for a higher daily and monthly quota.`,
             errorCode: 'app_quota',
+            quotaScope: scope,
+            dailyResetAt: resetWindows.dailyResetAt,
+            monthlyResetAt: resetWindows.monthlyResetAt,
             retryable: false,
           });
           return;
         }
-        quota = { dailyUsed: quotaResult.dailyUsed, dailyLimit: quotaResult.dailyLimit };
+        quota = {
+          dailyUsed: quotaResult.dailyUsed,
+          dailyLimit: quotaResult.dailyLimit,
+          monthlyUsed: quotaResult.monthlyUsed,
+          monthlyLimit: quotaResult.monthlyLimit,
+        };
         quotaReservationId = quotaResult.reservationId ?? null;
       }
 
@@ -2148,13 +2239,23 @@ export async function createApp(deps: AppDependencies = {}) {
 
         // Commit user quota reservation ONLY after createDynamicSession succeeded
         if (quotaReservationId && !quotaCommitted) {
-          const committed = await store.commitGenerationQuota(
-            actor.subjectKey,
-            quotaReservationId
-          );
-          quotaCommitted = true;
-          if (quota) {
-            quota = { dailyUsed: committed.dailyUsed, dailyLimit: quota.dailyLimit };
+          try {
+            const committed = await store.commitGenerationQuota(
+              actor.subjectKey,
+              quotaReservationId
+            );
+            quotaCommitted = true;
+            if (quota) {
+              quota = {
+                dailyUsed: committed.dailyUsed,
+                dailyLimit: quota.dailyLimit,
+                monthlyUsed: committed.monthlyUsed,
+                monthlyLimit: quota.monthlyLimit,
+              };
+            }
+          } catch (commitErr) {
+            metrics.recordQuotaReconciliationFailure('personal');
+            throw commitErr;
           }
         }
 
@@ -2189,6 +2290,10 @@ export async function createApp(deps: AppDependencies = {}) {
               entitlement.unlimitedQuota || !quota
                 ? null
                 : Math.max(0, quota.dailyLimit - quota.dailyUsed),
+            quotaRemainingMonthly:
+              entitlement.unlimitedQuota || !quota
+                ? null
+                : Math.max(0, quota.monthlyLimit - quota.monthlyUsed),
             unlimitedQuota: entitlement.unlimitedQuota,
             savedToLibrary,
             libraryFull,
@@ -2727,8 +2832,10 @@ export async function createApp(deps: AppDependencies = {}) {
           logger.error('dynamic_generate_route_error', generateErrorLogPayload);
         }
 
-        const responseError =
-          err instanceof GlobalBudgetExceededError ? err.message : classified.publicMessage;
+        const isGlobalBudgetError = err instanceof GlobalBudgetExceededError;
+        const responseError = isGlobalBudgetError
+          ? "Breachroom's shared AI capacity has temporarily reached its limit. Campaign Mode, Training Academy, and your saved challenges remain fully playable — please try again later."
+          : classified.publicMessage;
 
         sendJsonOrSseError(classified.status, {
           error: responseError,
@@ -2736,6 +2843,7 @@ export async function createApp(deps: AppDependencies = {}) {
             err instanceof ScenarioQualityGateError
               ? 'quality_gate_rejected'
               : classified.category,
+          ...(isGlobalBudgetError ? { quotaScope: 'global_budget' } : {}),
           retryable: classified.retryable,
           fallbackAvailable: fallbackStillAvailable,
         });
@@ -2765,17 +2873,23 @@ export async function createApp(deps: AppDependencies = {}) {
       clearSseHeartbeat();
       releaseClaimedPoolScenarios();
       if (quotaReservationId && !quotaCommitted) {
-        await store
-          .releaseGenerationQuota(actor.subjectKey, quotaReservationId, {
+        let released = false;
+        try {
+          released = await store.releaseGenerationQuota(actor.subjectKey, quotaReservationId, {
             countAsFailure: countQuotaReleaseAsFailure,
-          })
-          .catch(async () => {
-            await store
-              .releaseGenerationQuota(actor.subjectKey, quotaReservationId!, {
-                countAsFailure: countQuotaReleaseAsFailure,
-              })
-              .catch(() => {});
           });
+        } catch {
+          try {
+            released = await store.releaseGenerationQuota(actor.subjectKey, quotaReservationId, {
+              countAsFailure: countQuotaReleaseAsFailure,
+            });
+          } catch {
+            metrics.recordQuotaReconciliationFailure('personal');
+          }
+        }
+        if (released) {
+          metrics.recordQuotaRefund('generation');
+        }
       }
       if (options.stream) {
         res.off('close', onResponseClose);
@@ -4450,14 +4564,13 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const question = sanitizeText(body.question, 2000);
+      const question = sanitizeText(body.question, 1200);
       if (question.length < 1) {
         res.status(400).json({ error: 'Question cannot be empty.' });
         return;
       }
 
       const wantsStream = body.stream !== false;
-      // Legacy playMode field is ignored in unified untimed mode for backward compatibility
 
       const rawHistory = Array.isArray(body.history) ? body.history : [];
       const history: TutorHistoryTurn[] = [];
@@ -4832,6 +4945,59 @@ export async function createApp(deps: AppDependencies = {}) {
         threadKey = `campaign:room-${roomId}`;
       }
 
+      const tutorIdemScope = `tutor:${actor.subjectKey}:${threadKey}`;
+      let tutorIdemCompositeKey: string | null = null;
+      let tutorIdemCommitted = false;
+      if (!wantsStream) {
+        const idem = await beginJsonIdempotency(tutorIdemScope, req, res);
+        if (idem.handled) return;
+        tutorIdemCompositeKey = idem.compositeKey;
+      } else {
+        const rawTutorKey = extractIdempotencyKey(req);
+        if (rawTutorKey) {
+          const begun = idempotency.begin(tutorIdemScope, rawTutorKey);
+          if (begun.status === 'completed') {
+            const cached = begun.response.body as Record<string, unknown>;
+            res.setHeader('X-Idempotent-Replay', 'true');
+            res.status(200);
+            res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+            res.setHeader('Cache-Control', 'no-cache, no-transform');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+            res.flushHeaders?.();
+            res.write(`event: meta\ndata: ${JSON.stringify({
+              mode: cached.mode,
+              challengeTitle: cached.challengeTitle,
+              challengeType: cached.challengeType,
+              threadKey: cached.threadKey,
+              quota: cached.quota,
+            })}\n\n`);
+            if (typeof cached.reply === 'string' && cached.reply.length > 0) {
+              res.write(`event: delta\ndata: ${JSON.stringify({ text: cached.reply })}\n\n`);
+            }
+            res.write(`event: done\ndata: ${JSON.stringify(cached)}\n\n`);
+            res.end();
+            return;
+          }
+          if (begun.status === 'in_flight') {
+            res.status(409).json({
+              error: 'Your previous Ask Gemini question is still being answered. Please wait a moment.',
+              errorCode: 'idempotent_in_flight',
+              retryable: true,
+            });
+            return;
+          }
+          tutorIdemCompositeKey = begun.compositeKey;
+        }
+      }
+
+      const releaseTutorIdempotency = () => {
+        if (tutorIdemCompositeKey && !tutorIdemCommitted) {
+          idempotency.release(tutorIdemCompositeKey);
+          tutorIdemCompositeKey = null;
+        }
+      };
+
       const mode: TutorConversationMode = isCompleted ? 'post_completion' : 'active_learning';
 
       const rl = await store.consumeRateLimit(
@@ -4840,6 +5006,7 @@ export async function createApp(deps: AppDependencies = {}) {
         60_000
       );
       if (!rl.allowed) {
+        releaseTutorIdempotency();
         metrics.rateLimitBlocked += 1;
         res.setHeader('Retry-After', String(rl.retryAfterSeconds));
         res.status(429).json({
@@ -4857,45 +5024,97 @@ export async function createApp(deps: AppDependencies = {}) {
         req.authUser ?? null
       );
 
+      const resetWindows = getQuotaResetWindows();
       let quotaDailyUsed = 0;
       let quotaMonthlyUsed = 0;
       const tutorDailyLimit = effective.tutorDailyLimit;
       const tutorMonthlyLimit = effective.tutorMonthlyLimit;
-      let consumedUserQuota = false;
+      let tutorReservationId: string | null = null;
+      let tutorQuotaCommitted = false;
 
       if (!effective.unlimitedQuota) {
-        const qRes = await store.checkAndConsumeTutorQuota(
+        const qRes = await store.reserveTutorQuota(
           actor.subjectKey,
           tutorDailyLimit ?? config.quotaTutorFreeDaily,
-          tutorMonthlyLimit ?? config.quotaTutorFreeMonthly
+          tutorMonthlyLimit ?? config.quotaTutorFreeMonthly,
+          { leaseTtlMs: 90_000 }
         );
         quotaDailyUsed = qRes.dailyUsed;
         quotaMonthlyUsed = qRes.monthlyUsed;
         if (!qRes.allowed) {
+          releaseTutorIdempotency();
+          const scope = qRes.quotaScope ?? 'daily';
+          const baseMessage =
+            scope === 'monthly'
+              ? `Monthly Ask Gemini limit (${qRes.monthlyLimit}/month) reached.`
+              : `Daily Ask Gemini limit (${qRes.dailyLimit}/day) reached.`;
           res.status(429).json({
-            error: qRes.reason || 'Ask Gemini quota limit reached.',
+            error: actor.uid
+              ? baseMessage
+              : `${baseMessage} Sign in for a higher daily and monthly allowance.`,
             errorCode: 'tutor_quota_exceeded',
+            quotaScope: scope,
+            dailyResetAt: resetWindows.dailyResetAt,
+            monthlyResetAt: resetWindows.monthlyResetAt,
             tutorQuota: {
               unlimited: false,
               dailyUsed: quotaDailyUsed,
               dailyLimit: tutorDailyLimit,
               monthlyUsed: quotaMonthlyUsed,
               monthlyLimit: tutorMonthlyLimit,
+              dailyResetAt: resetWindows.dailyResetAt,
+              monthlyResetAt: resetWindows.monthlyResetAt,
             },
           });
           return;
         }
-        consumedUserQuota = true;
+        tutorReservationId = qRes.reservationId ?? null;
       } else {
         const usage = await store.getTutorUsageQuota(actor.subjectKey);
         quotaDailyUsed = usage.dailyCount;
         quotaMonthlyUsed = usage.monthlyCount;
       }
 
-      if (!gemini.askTutorStream) {
-        if (consumedUserQuota) {
-          await store.refundTutorQuota(actor.subjectKey).catch(() => {});
+      let commitTutorPromise: Promise<void> | null = null;
+      const commitTutorReservationOnce = (): Promise<void> => {
+        if (!tutorReservationId || tutorQuotaCommitted) {
+          return commitTutorPromise ?? Promise.resolve();
         }
+        if (commitTutorPromise) return commitTutorPromise;
+        const activeResId = tutorReservationId;
+        commitTutorPromise = (async () => {
+          try {
+            const committed = await store.commitTutorQuota(actor.subjectKey, activeResId);
+            quotaDailyUsed = committed.dailyUsed;
+            quotaMonthlyUsed = committed.monthlyUsed;
+            tutorQuotaCommitted = true;
+          } catch {
+            metrics.recordQuotaReconciliationFailure('personal');
+          }
+        })();
+        return commitTutorPromise;
+      };
+
+      const releaseTutorReservationIfUncommitted = async (): Promise<void> => {
+        if (commitTutorPromise) {
+          await commitTutorPromise;
+        }
+        if (!tutorReservationId || tutorQuotaCommitted) return;
+        const activeResId = tutorReservationId;
+        tutorReservationId = null;
+        try {
+          const released = await store.releaseTutorQuota(actor.subjectKey, activeResId);
+          if (released) {
+            metrics.recordQuotaRefund('tutor');
+          }
+        } catch {
+          metrics.recordQuotaReconciliationFailure('personal');
+        }
+      };
+
+      if (!gemini.askTutorStream) {
+        releaseTutorIdempotency();
+        await releaseTutorReservationIfUncommitted();
         res.status(503).json({
           error: 'Ask Gemini tutor service is not available on this server.',
           errorCode: 'service_unavailable',
@@ -4906,14 +5125,19 @@ export async function createApp(deps: AppDependencies = {}) {
       let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
         null;
       if (!usingBuiltinGemini) {
-        const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensTutor);
+        const globalQuota = await budgetGuard.reserveAttempt(
+          config.geminiReserveTokensTutor,
+          'tutor'
+        );
         if (!globalQuota.allowed) {
-          if (consumedUserQuota) {
-            await store.refundTutorQuota(actor.subjectKey).catch(() => {});
-          }
+          releaseTutorIdempotency();
+          metrics.appBudgetRejections += 1;
+          await releaseTutorReservationIfUncommitted();
           res.status(429).json({
-            error: globalQuota.reason || 'Application-wide AI usage ceiling reached.',
+            error:
+              "Breachroom's shared AI capacity has temporarily reached its limit. Campaign Mode, Training Academy, and your saved challenges remain fully playable — please try again later.",
             errorCode: 'app_quota',
+            quotaScope: 'global_budget',
           });
           return;
         }
@@ -4923,13 +5147,15 @@ export async function createApp(deps: AppDependencies = {}) {
         };
       }
 
-      const quotaPayload = {
+      const buildQuotaPayload = () => ({
         unlimited: effective.unlimitedQuota,
         dailyUsed: quotaDailyUsed,
         dailyLimit: tutorDailyLimit,
         monthlyUsed: quotaMonthlyUsed,
         monthlyLimit: tutorMonthlyLimit,
-      };
+        dailyResetAt: resetWindows.dailyResetAt,
+        monthlyResetAt: resetWindows.monthlyResetAt,
+      });
 
       const abortController = new AbortController();
       res.on('close', () => {
@@ -4938,6 +5164,8 @@ export async function createApp(deps: AppDependencies = {}) {
         }
       });
 
+      const MIN_USABLE_STREAM_CHARS = 40;
+      let deliveredUsableChars = 0;
       let streamHeadersSent = false;
       const sendSseEvent = (eventName: string, data: unknown) => {
         if (res.writableEnded || res.destroyed) return;
@@ -4989,13 +5217,19 @@ export async function createApp(deps: AppDependencies = {}) {
                     challengeTitle,
                     challengeType,
                     threadKey,
-                    quota: quotaPayload,
+                    quota: buildQuotaPayload(),
                   });
                 }
                 sendSseEvent('delta', { text: delta });
+                deliveredUsableChars += delta.replace(/\s+/g, '').length;
+                if (deliveredUsableChars >= MIN_USABLE_STREAM_CHARS) {
+                  void commitTutorReservationOnce();
+                }
               }
             : undefined
         );
+
+        await commitTutorReservationOnce();
 
         if (manualReservation) {
           await budgetGuard
@@ -5003,10 +5237,31 @@ export async function createApp(deps: AppDependencies = {}) {
               ...manualReservation,
               chargedTokens: Math.max(config.geminiFailureTokenFloor, result.tokensUsed),
             })
-            .catch(() => {});
+            .catch(() => {
+              metrics.recordQuotaReconciliationFailure('global');
+            });
         }
         if (result.tokensUsed > 0) {
           await store.recordTutorTokenUsage(actor.subjectKey, result.tokensUsed).catch(() => {});
+        }
+
+        const finalQuotaPayload = buildQuotaPayload();
+        const responsePayload = {
+          mode,
+          challengeTitle,
+          challengeType,
+          threadKey,
+          reply: result.reply,
+          answer: result.reply,
+          model: result.model,
+          tokensUsed: result.tokensUsed,
+          quota: finalQuotaPayload,
+          tutorQuota: finalQuotaPayload,
+        };
+
+        if (tutorIdemCompositeKey && !tutorIdemCommitted) {
+          idempotency.commit(tutorIdemCompositeKey, 200, responsePayload);
+          tutorIdemCommitted = true;
         }
 
         if (wantsStream) {
@@ -5023,38 +5278,18 @@ export async function createApp(deps: AppDependencies = {}) {
               challengeTitle,
               challengeType,
               threadKey,
-              quota: quotaPayload,
+              quota: finalQuotaPayload,
             });
             sendSseEvent('delta', { text: result.reply });
           }
-          sendSseEvent('done', {
-            mode,
-            challengeTitle,
-            challengeType,
-            threadKey,
-            reply: result.reply,
-            answer: result.reply,
-            model: result.model,
-            tokensUsed: result.tokensUsed,
-            quota: quotaPayload,
-            tutorQuota: quotaPayload,
-          });
+          sendSseEvent('done', responsePayload);
           res.end();
         } else {
-          res.json({
-            mode,
-            challengeTitle,
-            challengeType,
-            threadKey,
-            reply: result.reply,
-            answer: result.reply,
-            model: result.model,
-            tokensUsed: result.tokensUsed,
-            quota: quotaPayload,
-            tutorQuota: quotaPayload,
-          });
+          res.json(responsePayload);
         }
       } catch (err) {
+        releaseTutorIdempotency();
+
         if (manualReservation) {
           metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
           await budgetGuard
@@ -5062,12 +5297,17 @@ export async function createApp(deps: AppDependencies = {}) {
               ...manualReservation,
               chargedTokens: config.geminiFailureTokenFloor,
             })
-            .catch(() => {});
+            .catch(() => {
+              metrics.recordQuotaReconciliationFailure('global');
+            });
         }
 
         if (err instanceof TutorAbortedError) {
-          if (!streamHeadersSent && consumedUserQuota) {
-            await store.refundTutorQuota(actor.subjectKey).catch(() => {});
+          // Commit quota if substantive usable output was already streamed; refund otherwise.
+          if (deliveredUsableChars >= MIN_USABLE_STREAM_CHARS) {
+            await commitTutorReservationOnce();
+          } else {
+            await releaseTutorReservationIfUncommitted();
           }
           if (!res.writableEnded) {
             res.end();
@@ -5075,8 +5315,10 @@ export async function createApp(deps: AppDependencies = {}) {
           return;
         }
 
-        if (!streamHeadersSent && consumedUserQuota) {
-          await store.refundTutorQuota(actor.subjectKey).catch(() => {});
+        if (deliveredUsableChars >= MIN_USABLE_STREAM_CHARS) {
+          await commitTutorReservationOnce();
+        } else {
+          await releaseTutorReservationIfUncommitted();
         }
 
         const upstream = classifyGeminiError(err, [
@@ -5097,6 +5339,7 @@ export async function createApp(deps: AppDependencies = {}) {
           threadKey,
           actorType: actor.ownerType,
           streamHeadersSent,
+          deliveredUsableChars,
         };
         if (isTutorQuotaOrOutage) {
           logger.warn('tutor_chat_route_error', tutorRouteLogPayload);
@@ -5116,8 +5359,10 @@ export async function createApp(deps: AppDependencies = {}) {
         };
 
         const resetWindow = formatQuotaWindow(upstream.retryAfterSeconds);
-        const publicError =
-          upstream.category === 'app_quota'
+        const isGlobalBudgetError = err instanceof GlobalBudgetExceededError;
+        const publicError = isGlobalBudgetError
+          ? "Breachroom's shared AI capacity has temporarily reached its limit. Campaign Mode, Training Academy, and your saved challenges remain fully playable — please try again later."
+          : upstream.category === 'app_quota'
             ? upstream.message
             : upstream.isTimeout
               ? upstream.message
@@ -5125,25 +5370,26 @@ export async function createApp(deps: AppDependencies = {}) {
                 ? challengeType === 'academy'
                   ? `Ask Gemini has reached its daily AI model limit${
                       resetWindow ? ` (estimated reset in ${resetWindow})` : ''
-                    }. Your question draft was preserved and no tutor quota was deducted—progressive hints, deterministic grading, and the official solution walkthrough remain available.`
+                    }. Your question draft was preserved and no tutor quota was deducted — progressive hints, deterministic grading, and the official solution remain available.`
                   : challengeType === 'campaign'
                     ? `Ask Gemini has reached its daily AI model limit${
                         resetWindow ? ` (estimated reset in ${resetWindow})` : ''
-                      }. Your question draft was preserved and no tutor quota was deducted—you can continue solving and submitting this Campaign room normally.`
+                      }. Your question draft was preserved and no tutor quota was deducted — you can continue solving and submitting this Campaign room normally.`
                     : `Ask Gemini has reached its daily AI model limit${
                         resetWindow ? ` (estimated reset in ${resetWindow})` : ''
                       }. Your question draft was preserved and no tutor quota was deducted.`
                 : upstream.category === 'provider_rpm_limit' ||
                     upstream.category === 'provider_token_limit'
-                  ? `Ask Gemini hit a temporary per-minute rate limit${
-                      resetWindow ? ` (retry in ${resetWindow})` : ''
-                    }. Your question draft was preserved—please wait a moment and try again.`
-                  : 'Ask Gemini is temporarily unavailable. Please try again shortly.';
+                  ? `Ask Gemini is temporarily busy${
+                      resetWindow ? ` (try again in ${resetWindow})` : ''
+                    }. Your question draft was preserved — please wait a moment and try again.`
+                  : 'Ask Gemini is temporarily unavailable. Your question draft was preserved — please try again shortly.';
 
         if (wantsStream && streamHeadersSent) {
           sendSseEvent('error', {
             error: publicError,
             errorCode: upstream.category,
+            ...(isGlobalBudgetError ? { quotaScope: 'global_budget' } : {}),
             retryable: upstream.retryable,
             ...(upstream.retryAfterSeconds ? { retryAfterSeconds: upstream.retryAfterSeconds } : {}),
           });
@@ -5159,6 +5405,7 @@ export async function createApp(deps: AppDependencies = {}) {
         res.status(upstream.status).json({
           error: publicError,
           errorCode: upstream.category,
+          ...(isGlobalBudgetError ? { quotaScope: 'global_budget' } : {}),
           retryable: upstream.retryable,
           ...(upstream.retryAfterSeconds ? { retryAfterSeconds: upstream.retryAfterSeconds } : {}),
         });

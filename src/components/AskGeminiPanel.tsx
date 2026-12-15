@@ -32,12 +32,39 @@ import {
   loadTutorThreadFromFirestore,
   saveTutorTurnToFirestore,
 } from '../utils/firestoreSync';
+import { generateIdempotencyKey } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
 import { streamTutorQuestion, TutorClientError } from '../utils/tutorClient';
 import { loadLocalTutorThread, saveLocalTutorThread } from '../utils/tutorStorage';
 import { TutorMarkdown } from './TutorMarkdown';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function formatTutorResetTime(iso?: string, mode: 'daily' | 'monthly' = 'daily'): string | null {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  try {
+    if (mode === 'monthly') {
+      return (
+        dt.toLocaleDateString(undefined, {
+          month: 'short',
+          day: 'numeric',
+          timeZone: 'UTC',
+        }) + ' at 00:00 UTC'
+      );
+    }
+    return dt.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    });
+  } catch {
+    return iso;
+  }
+}
 
 export interface AskGeminiPanelProps {
   challengeType: TutorChallengeType;
@@ -374,9 +401,23 @@ export function AskGeminiPanel({
     ];
   }, [isCompleted, isCompetitiveActiveCampaign, domain, challengeTitle]);
 
+  const tutorDailyRemaining =
+    localQuota && !localQuota.unlimited && localQuota.dailyLimit !== null
+      ? Math.max(0, localQuota.dailyLimit - localQuota.dailyUsed)
+      : null;
+  const tutorMonthlyRemaining =
+    localQuota && !localQuota.unlimited && localQuota.monthlyLimit !== null
+      ? Math.max(0, localQuota.monthlyLimit - localQuota.monthlyUsed)
+      : null;
+  const tutorDailyDepleted = tutorDailyRemaining !== null && tutorDailyRemaining <= 0;
+  const tutorMonthlyDepleted = tutorMonthlyRemaining !== null && tutorMonthlyRemaining <= 0;
+  const tutorQuotaExhausted = Boolean(
+    localQuota && !localQuota.unlimited && (tutorDailyDepleted || tutorMonthlyDepleted)
+  );
+
   const submitQuestion = async (rawQuestion: string) => {
     const trimmed = rawQuestion.trim();
-    if (!trimmed || streamingRef.current || streaming) return;
+    if (!trimmed || streamingRef.current || streaming || tutorQuotaExhausted) return;
 
     const opId = ++tutorOpIdRef.current;
     streamingRef.current = true;
@@ -448,6 +489,7 @@ export function AskGeminiPanel({
         },
         {
           idToken: token,
+          idempotencyKey: generateIdempotencyKey('tutor'),
           signal: controller.signal,
           callbacks: {
             onMeta: (meta) => {
@@ -599,6 +641,10 @@ export function AskGeminiPanel({
           setErrorCode(err.errorCode ?? null);
           setRetryable(Boolean(err.retryable ?? err.status >= 500));
           setErrorStatus(err.status);
+          if (err.quota) {
+            setLocalQuota(err.quota);
+            onQuotaUpdate?.(err.quota);
+          }
         } else {
           setError(
             err instanceof Error
@@ -691,15 +737,26 @@ export function AskGeminiPanel({
   const quotaRemainingText = (() => {
     if (!localQuota) return null;
     if (localQuota.unlimited) return 'Unlimited tutor';
+    const parts: string[] = [];
     if (localQuota.dailyLimit !== null) {
       const remaining = Math.max(0, localQuota.dailyLimit - localQuota.dailyUsed);
-      return `${remaining}/${localQuota.dailyLimit} left today`;
+      parts.push(`${remaining}/${localQuota.dailyLimit} left today`);
     }
     if (localQuota.monthlyLimit !== null) {
       const remaining = Math.max(0, localQuota.monthlyLimit - localQuota.monthlyUsed);
-      return `${remaining}/${localQuota.monthlyLimit} left this month`;
+      parts.push(`${remaining}/${localQuota.monthlyLimit} this month`);
     }
-    return null;
+    return parts.length > 0 ? parts.join(' · ') : null;
+  })();
+
+  const tutorResetNotice = (() => {
+    if (!tutorQuotaExhausted || !localQuota) return null;
+    if (tutorMonthlyDepleted) {
+      const label = formatTutorResetTime(localQuota.monthlyResetAt, 'monthly');
+      return `Monthly Ask Gemini limit reached (${localQuota.monthlyUsed}/${localQuota.monthlyLimit ?? 0} used). Resets ${label ?? '1st of next month (00:00 UTC)'}. Your conversation history remains readable and gameplay continues normally.`;
+    }
+    const label = formatTutorResetTime(localQuota.dailyResetAt, 'daily');
+    return `Daily Ask Gemini limit reached (${localQuota.dailyUsed}/${localQuota.dailyLimit ?? 0} used today). Resets ${label ?? '00:00 UTC'}. Your conversation history remains readable and gameplay continues normally.`;
   })();
 
   if (isDrawer && !shouldRender) {
@@ -755,7 +812,14 @@ export function AskGeminiPanel({
             {quotaRemainingText && (
               <>
                 <span aria-hidden="true">·</span>
-                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                <span
+                  data-testid="tutor-quota-indicator"
+                  className={`font-mono tabular-nums ${
+                    tutorQuotaExhausted
+                      ? 'text-amber-700 dark:text-amber-300 font-semibold'
+                      : 'text-slate-700 dark:text-slate-300'
+                  }`}
+                >
                   {quotaRemainingText}
                 </span>
               </>
@@ -786,6 +850,11 @@ export function AskGeminiPanel({
               </>
             )}
           </p>
+          {localQuota && !localQuota.unlimited && (
+            <p className="text-[10px] text-slate-500 dark:text-slate-400">
+              Shared Ask Gemini allowance across Academy &amp; Dynamic Mode
+            </p>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
@@ -914,8 +983,9 @@ export function AskGeminiPanel({
                   <button
                     key={prompt}
                     type="button"
+                    disabled={tutorQuotaExhausted}
                     onClick={() => void submitQuestion(prompt)}
-                    className="w-full text-left px-3 py-2 min-h-[38px] rounded-lg bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-500/40 text-xs text-slate-800 dark:text-slate-200 transition-colors"
+                    className="w-full text-left px-3 py-2 min-h-[38px] rounded-lg bg-white dark:bg-slate-900 hover:bg-sky-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 hover:border-sky-400 dark:hover:border-sky-500/40 text-xs text-slate-800 dark:text-slate-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {prompt}
                   </button>
@@ -1109,6 +1179,29 @@ export function AskGeminiPanel({
         </div>
       )}
 
+      {/* Persistent Exhausted Quota Banner (keeps history readable, disables new asks) */}
+      {tutorQuotaExhausted && tutorResetNotice && (
+        <div
+          role="status"
+          data-testid="tutor-quota-exhausted-banner"
+          className="px-4 py-2.5 border-t bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+        >
+          <div className="flex items-start gap-2 min-w-0 flex-1">
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+            <span className="leading-relaxed">{tutorResetNotice}</span>
+          </div>
+          {!user && onRequestSignIn && (
+            <button
+              type="button"
+              onClick={onRequestSignIn}
+              className="px-2.5 py-1 min-h-[32px] rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold shrink-0"
+            >
+              Sign In Free
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Composer */}
       <form
         onSubmit={(e) => {
@@ -1133,13 +1226,15 @@ export function AskGeminiPanel({
                 void submitQuestion(input);
               }
             }}
-            disabled={streaming}
+            disabled={streaming || tutorQuotaExhausted}
             placeholder={
-              isCompleted
-                ? 'Ask about root cause, hardening, or debrief takeaways...'
-                : isCompetitiveActiveCampaign
-                ? 'Ask a general cybersecurity concept question...'
-                : 'Ask about logs, configs, protocols, or your theory...'
+              tutorQuotaExhausted
+                ? 'Ask Gemini limit reached — conversation history above remains readable.'
+                : isCompleted
+                  ? 'Ask about root cause, hardening, or debrief takeaways...'
+                  : isCompetitiveActiveCampaign
+                    ? 'Ask a general cybersecurity concept question...'
+                    : 'Ask about logs, configs, protocols, or your theory...'
             }
             className="flex-1 min-w-0 px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700/80 rounded-lg text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:border-sky-500 resize-none disabled:opacity-60"
           />
@@ -1155,7 +1250,7 @@ export function AskGeminiPanel({
           ) : (
             <button
               type="submit"
-              disabled={!input.trim()}
+              disabled={!input.trim() || tutorQuotaExhausted}
               aria-label="Send question to Ask Gemini"
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[44px] bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded-lg transition-colors shrink-0"
             >

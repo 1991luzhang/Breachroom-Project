@@ -333,7 +333,7 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
           JSON.stringify({
             directDeliveryEnabled: false,
             dailyLimitReached: false,
-            contactEmail: '1991luzhang@gmail.com',
+            contactEmail: 'breachroom2026@gmail.com',
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         );
