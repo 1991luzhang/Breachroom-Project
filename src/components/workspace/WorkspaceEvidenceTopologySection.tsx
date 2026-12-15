@@ -1,4 +1,4 @@
-import type { RefObject } from 'react';
+import { lazy, Suspense, useEffect, useState, type RefObject } from 'react';
 import { FileText, Network } from 'lucide-react';
 import type {
   DynamicEvidenceItem,
@@ -7,7 +7,13 @@ import type {
 } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 import { EvidenceExplorer } from '../EvidenceExplorer';
-import { NetworkTopologyViewer } from '../NetworkTopologyViewer';
+import { LoadingStateCard } from './StatusFeedback';
+
+const NetworkTopologyViewer = lazy(() =>
+  import('../NetworkTopologyViewer').then((m) => ({
+    default: m.NetworkTopologyViewer,
+  }))
+);
 
 export type EvidenceTopologyView = 'evidence' | 'topology';
 
@@ -66,6 +72,15 @@ export function WorkspaceEvidenceTopologySection({
   const showTopology = hasMeaningfulTopology(topology);
   const resolvedView: EvidenceTopologyView =
     activeView === 'topology' && showTopology ? 'topology' : 'evidence';
+  const [hasOpenedTopology, setHasOpenedTopology] = useState(
+    resolvedView === 'topology'
+  );
+
+  useEffect(() => {
+    if (resolvedView === 'topology') {
+      setHasOpenedTopology(true);
+    }
+  }, [resolvedView]);
 
   return (
     <section
@@ -136,13 +151,15 @@ export function WorkspaceEvidenceTopologySection({
         />
       </div>
 
-      {showTopology && topology && (
+      {showTopology && topology && (hasOpenedTopology || resolvedView === 'topology') && (
         <div className={resolvedView === 'topology' ? 'block' : 'hidden'}>
-          <NetworkTopologyViewer
-            topology={topology}
-            evidence={evidence}
-            onInspectEvidence={onInspectEvidenceFromTopology}
-          />
+          <Suspense fallback={<LoadingStateCard compact title="Loading network topology..." />}>
+            <NetworkTopologyViewer
+              topology={topology}
+              evidence={evidence}
+              onInspectEvidence={onInspectEvidenceFromTopology}
+            />
+          </Suspense>
         </div>
       )}
     </section>

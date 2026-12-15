@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   CheckCircle2,
   EyeOff,
   LogIn,
@@ -19,6 +18,7 @@ import {
   publishCallsignToLeaderboard,
   withdrawFromLeaderboard,
 } from '../utils/storage';
+import { EmptyStateCard, LoadingStateCard, StatusBanner } from './workspace';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
 
@@ -347,48 +347,38 @@ export function LeaderboardView({
       </form>
 
       {user && isWithdrawn && (
-        <div
+        <StatusBanner
+          tone="warning"
           role="region"
-          aria-label="Leaderboard privacy status"
-          className="flex items-start gap-3 p-4 rounded-xl border bg-amber-50/70 dark:bg-slate-900/70 border-amber-200 dark:border-slate-700/80 text-slate-800 dark:text-slate-200 text-sm"
+          ariaLabel="Leaderboard privacy status"
+          icon={<EyeOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" aria-hidden="true" />}
+          title="Your score is currently removed from the global leaderboard"
         >
-          <EyeOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-semibold text-slate-900 dark:text-slate-100">
-              Your score is currently removed from the global leaderboard
-            </p>
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Your campaign progress, completed rooms, and earned scores remain saved privately and will not be automatically republished. Select <span className="text-slate-900 dark:text-slate-200 font-medium">Publish My Score</span> whenever you want to rejoin the leaderboard.
-            </p>
-          </div>
-        </div>
+          Your campaign progress, completed rooms, and earned scores remain saved privately and will not be automatically republished. Select{' '}
+          <span className="text-slate-900 dark:text-slate-200 font-medium">Publish My Score</span> whenever you want to rejoin the leaderboard.
+        </StatusBanner>
       )}
 
-      {error && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span>{error}</span>
-        </div>
-      )}
+      {error && <StatusBanner tone="error">{error}</StatusBanner>}
 
       {statusMessage && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/70 text-emerald-800 dark:text-emerald-200 text-sm">
-          <Trophy className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>{statusMessage}</span>
-        </div>
+        <StatusBanner
+          tone="success"
+          icon={<Trophy className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />}
+        >
+          {statusMessage}
+        </StatusBanner>
       )}
 
       <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-xs dark:shadow-none">
         {loading ? (
-          <div className="p-10 text-center text-sm text-slate-600 dark:text-slate-400">Loading global rankings...</div>
+          <LoadingStateCard compact title="Loading global rankings..." />
         ) : entries.length === 0 ? (
-          <div className="p-10 text-center space-y-2">
-            <Trophy className="w-8 h-8 text-slate-400 dark:text-slate-600 mx-auto" />
-            <p className="text-sm font-medium text-slate-800 dark:text-slate-200">No verified runs published yet</p>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Sign in, complete Campaign rooms, and publish your analyst score above to claim Rank #1 on the official Campaign Leaderboard.
-            </p>
-          </div>
+          <EmptyStateCard
+            icon={<Trophy className="w-8 h-8 text-slate-400 dark:text-slate-600" />}
+            title="No verified runs published yet"
+            description="Sign in, complete Campaign rooms, and publish your analyst score above to claim Rank #1 on the official Campaign Leaderboard."
+          />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">

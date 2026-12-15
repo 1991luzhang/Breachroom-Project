@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -489,24 +490,41 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return nextProviderName;
   }, [accountProfile, isEpochCurrent, user]);
 
+  const contextValue = useMemo<AuthContextValue>(
+    () => ({
+      authReady,
+      user,
+      idToken,
+      accountDisplayName: scopedProfile?.displayName ?? null,
+      displayNameSource: scopedProfile?.source ?? 'provider',
+      providerDisplayName: scopedProfile?.providerDisplayName ?? null,
+      signInWithGoogle,
+      signInWithEmail,
+      registerWithEmail,
+      signOutUser,
+      getFreshToken,
+      updateAccountDisplayName,
+      resetAccountDisplayNameToProvider,
+    }),
+    [
+      authReady,
+      user,
+      idToken,
+      scopedProfile?.displayName,
+      scopedProfile?.source,
+      scopedProfile?.providerDisplayName,
+      signInWithGoogle,
+      signInWithEmail,
+      registerWithEmail,
+      signOutUser,
+      getFreshToken,
+      updateAccountDisplayName,
+      resetAccountDisplayNameToProvider,
+    ]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        authReady,
-        user,
-        idToken,
-        accountDisplayName: scopedProfile?.displayName ?? null,
-        displayNameSource: scopedProfile?.source ?? 'provider',
-        providerDisplayName: scopedProfile?.providerDisplayName ?? null,
-        signInWithGoogle,
-        signInWithEmail,
-        registerWithEmail,
-        signOutUser,
-        getFreshToken,
-        updateAccountDisplayName,
-        resetAccountDisplayNameToProvider,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

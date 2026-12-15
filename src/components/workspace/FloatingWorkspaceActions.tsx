@@ -205,7 +205,7 @@ export const FloatingWorkspaceActions: React.FC<FloatingWorkspaceActionsProps> =
             aria-expanded={isHintOpen}
             aria-controls={isHintOpen ? hintPanelId : undefined}
             title={`Toggle hints panel (${hint.hintsRevealed}/${hint.hintsTotal})`}
-            className={`inline-flex items-center justify-center gap-2 min-h-[44px] rounded-full border px-4 py-2.5 text-sm font-semibold shadow-lg transition-all hover:scale-[1.02] active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 dark:focus:ring-offset-slate-950 whitespace-nowrap shrink-0 cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-2 min-h-[44px] rounded-full border px-4 py-2.5 text-sm font-semibold shadow-lg transition-colors focus:outline-none focus:ring-2 focus:ring-amber-500 focus:ring-offset-2 dark:focus:ring-offset-slate-950 whitespace-nowrap shrink-0 cursor-pointer ${
               isHintOpen
                 ? 'border-amber-500 dark:border-amber-400 bg-amber-50 dark:bg-slate-800 text-amber-800 dark:text-amber-200 ring-2 ring-amber-400/50 dark:ring-amber-400/40 shadow-amber-900/15 dark:shadow-black/50'
                 : 'border-amber-400/70 dark:border-amber-500/40 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 text-amber-700 dark:text-amber-300 shadow-slate-900/15 dark:shadow-black/50'
@@ -230,7 +230,7 @@ export const FloatingWorkspaceActions: React.FC<FloatingWorkspaceActionsProps> =
             aria-label={askGemini.open ? 'Close Ask Gemini tutor' : 'Open Ask Gemini tutor'}
             aria-expanded={askGemini.open}
             aria-controls={askGemini.controlsId ?? 'ask-gemini-drawer'}
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] rounded-full border border-sky-500/40 dark:border-sky-400/40 bg-sky-600 hover:bg-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm px-4 py-2.5 shadow-lg shadow-sky-900/20 dark:shadow-black/50 transition-all hover:scale-[1.02] active:scale-[0.98] focus:outline-none focus:ring-2 focus:ring-sky-500 focus:ring-offset-2 dark:focus:ring-offset-slate-950 whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] rounded-full border border-sky-500/40 dark:border-sky-400/40 bg-sky-600 hover:bg-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm px-4 py-2.5 shadow-lg shadow-sky-900/20 dark:shadow-black/50 transition-colors focus:outline-none focus:ring-2 focus:ring-sky-500 focus:ring-offset-2 dark:focus:ring-offset-slate-950 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
             <span>{askGemini.label ?? 'Ask Gemini'}</span>

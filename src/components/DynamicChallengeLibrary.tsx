@@ -1,13 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   BookOpen,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   Clock,
-  Cloud,
-  CloudOff,
   FolderArchive,
   Loader2,
   LogIn,
@@ -29,6 +26,12 @@ import type {
   SavedChallengeLibraryResponse,
   SavedChallengeSummary,
 } from '../types/game';
+import {
+  CloudSyncIndicator,
+  EmptyStateCard,
+  LoadingStateCard,
+  StatusBanner,
+} from './workspace';
 
 interface Props {
   authenticated: boolean;
@@ -153,22 +156,25 @@ export function DynamicChallengeLibrary({
     <section aria-label="Saved Challenges Library" className="space-y-4">
       {/* Compact Guest Storage Notice */}
       {!authenticated && (
-        <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/50 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-          <p className="text-xs text-amber-900 dark:text-amber-100/90 leading-relaxed">
-            <span className="font-semibold text-amber-950 dark:text-amber-200">
-              Temporary Browser Storage (Guest Mode):
-            </span>{' '}
-            Saved locally in this browser only. Sign in for durable cross-device storage and replay history.
-          </p>
-          <button
-            type="button"
-            onClick={onRequestSignIn}
-            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
-          >
-            <LogIn className="w-3.5 h-3.5" />
-            Sign In for Durable Library
-          </button>
-        </div>
+        <StatusBanner
+          tone="warning"
+          icon={null}
+          actions={
+            <button
+              type="button"
+              onClick={onRequestSignIn}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <LogIn className="w-3.5 h-3.5" />
+              Sign In for Durable Library
+            </button>
+          }
+        >
+          <span className="font-semibold text-amber-950 dark:text-amber-200">
+            Temporary Browser Storage (Guest Mode):
+          </span>{' '}
+          Saved locally in this browser only. Sign in for durable cross-device storage and replay history.
+        </StatusBanner>
       )}
 
       {/* Compact Toolbar: Search + Filters Drawer Toggle + Summary */}
@@ -239,39 +245,17 @@ export function DynamicChallengeLibrary({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            {authenticated && cloudSyncStatus !== 'idle' && (
-              <span
-                role="status"
+            {authenticated && (
+              <CloudSyncIndicator
+                variant="compact"
+                status={cloudSyncStatus}
+                error={cloudSyncError}
                 title={
                   firebaseIdentity
                     ? `Firebase project ${firebaseIdentity.projectId} (${firebaseIdentity.firestoreDatabaseId})`
                     : undefined
                 }
-                className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${
-                  cloudSyncStatus === 'error'
-                    ? 'text-rose-700 dark:text-rose-300'
-                    : cloudSyncStatus === 'syncing'
-                      ? 'text-sky-700 dark:text-sky-300'
-                      : 'text-emerald-700 dark:text-emerald-300/90'
-                }`}
-              >
-                {cloudSyncStatus === 'syncing' ? (
-                  <>
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    <span>Cloud syncing...</span>
-                  </>
-                ) : cloudSyncStatus === 'error' ? (
-                  <>
-                    <CloudOff className="w-3 h-3" />
-                    <span>Cloud sync failed</span>
-                  </>
-                ) : (
-                  <>
-                    <Cloud className="w-3 h-3" />
-                    <span>Cloud synced</span>
-                  </>
-                )}
-              </span>
+              />
             )}
             {hasActiveFilters && (
               <button
@@ -421,50 +405,45 @@ export function DynamicChallengeLibrary({
 
       {/* Error State & Cloud Sync Retry Banner */}
       {(error || (authenticated && cloudSyncStatus === 'error' && cloudSyncError)) && (
-        <div
-          role="alert"
-          className="bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/70 rounded-xl p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        <StatusBanner
+          tone="error"
+          actions={
+            <button
+              type="button"
+              onClick={onRetrySync ?? onRefresh}
+              disabled={loading}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 disabled:opacity-50 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              {cloudSyncStatus === 'error' && onRetrySync ? 'Retry Sync' : 'Retry'}
+            </button>
+          }
         >
-          <div className="flex items-start gap-2 text-xs text-rose-800 dark:text-rose-200">
-            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-            <span>{error || cloudSyncError}</span>
-          </div>
-          <button
-            type="button"
-            onClick={onRetrySync ?? onRefresh}
-            disabled={loading}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 disabled:opacity-50 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors self-start sm:self-center shrink-0"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            {cloudSyncStatus === 'error' && onRetrySync ? 'Retry Sync' : 'Retry'}
-          </button>
-        </div>
+          {error || cloudSyncError}
+        </StatusBanner>
       )}
 
       {/* Loading State */}
       {loading && items.length === 0 && (
-        <div className="bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl p-10 text-center space-y-2 shadow-xs dark:shadow-none">
-          <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin mx-auto" />
-          <p className="text-xs text-slate-600 dark:text-slate-400">Loading saved challenges...</p>
-        </div>
+        <LoadingStateCard compact title="Loading saved challenges..." />
       )}
 
       {/* Empty States */}
       {!loading && items.length === 0 && !error && (
-        <div className="bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3 shadow-xs dark:shadow-none">
-          <FolderArchive className="w-7 h-7 text-slate-400 dark:text-slate-500 mx-auto" />
-          <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-            {summary.total === 0
+        <EmptyStateCard
+          icon={<FolderArchive className="w-7 h-7 text-slate-400 dark:text-slate-500" />}
+          title={
+            summary.total === 0
               ? 'No Saved Challenges Yet'
-              : 'No Challenges Match Your Filters'}
-          </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-400 max-w-md mx-auto leading-relaxed">
-            {summary.total === 0
+              : 'No Challenges Match Your Filters'
+          }
+          description={
+            summary.total === 0
               ? 'Validated Dynamic Challenges are saved here automatically so you can resume or review anytime without using extra quota.'
-              : 'Try broadening your search terms or resetting active filters.'}
-          </p>
-          <div className="pt-1">
-            {summary.total === 0 ? (
+              : 'Try broadening your search terms or resetting active filters.'
+          }
+          action={
+            summary.total === 0 ? (
               <button
                 type="button"
                 onClick={onGoToGenerator}
@@ -481,9 +460,9 @@ export function DynamicChallengeLibrary({
               >
                 Reset All Filters
               </button>
-            )}
-          </div>
-        </div>
+            )
+          }
+        />
       )}
 
       {/* Compact List Rows */}

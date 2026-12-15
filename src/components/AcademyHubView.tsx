@@ -1,15 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BookOpen,
   CheckCircle2,
-  Cloud,
-  CloudOff,
   Filter,
-  Loader2,
-  RefreshCw,
   Search,
   Sparkles,
   Star,
@@ -37,6 +32,12 @@ import {
 } from '../utils/academySync';
 import { soundFX } from '../utils/sound';
 import { AcademyChallengeWorkspace } from './AcademyChallengeWorkspace';
+import {
+  CloudSyncIndicator,
+  EmptyStateCard,
+  LoadingStateCard,
+  StatusBanner,
+} from './workspace';
 
 interface AcademyHubViewProps {
   muted?: boolean;
@@ -425,74 +426,37 @@ export function AcademyHubView({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          {user && user.emailVerified && cloudSyncStatus !== 'idle' && (
-            <div className="flex items-center gap-1.5">
-              <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border ${
-                  cloudSyncStatus === 'error'
-                    ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-700/60 text-rose-800 dark:text-rose-200'
-                    : cloudSyncStatus === 'syncing'
-                      ? 'bg-sky-50 dark:bg-slate-900 border-sky-200 dark:border-sky-500/40 text-sky-700 dark:text-sky-300'
-                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-emerald-700 dark:text-emerald-300/90'
-                }`}
-              >
-                {cloudSyncStatus === 'syncing' ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Cloud Syncing…</span>
-                  </>
-                ) : cloudSyncStatus === 'error' ? (
-                  <>
-                    <CloudOff className="w-3.5 h-3.5" />
-                    <span>Sync Failed</span>
-                  </>
-                ) : (
-                  <>
-                    <Cloud className="w-3.5 h-3.5" />
-                    <span>Cloud Synced</span>
-                  </>
-                )}
-              </span>
-              {cloudSyncStatus === 'error' && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    void syncFromFirestore({ forceRefreshToken: true, pushLocalUnsynced: true })
-                  }
-                  title={cloudSyncError ?? 'Retry Sync'}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  Retry
-                </button>
-              )}
-            </div>
+          {user && user.emailVerified && (
+            <CloudSyncIndicator
+              variant="badge"
+              status={cloudSyncStatus}
+              error={cloudSyncError}
+              onRetry={() =>
+                void syncFromFirestore({ forceRefreshToken: true, pushLocalUnsynced: true })
+              }
+            />
           )}
         </div>
       </header>
 
       {catalogLoading ? (
-        <div className="max-w-lg mx-auto my-12 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3 shadow-xs dark:shadow-none">
-          <Loader2 className="w-6 h-6 text-sky-600 dark:text-sky-400 animate-spin mx-auto" />
-          <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">Loading Training Academy Curriculum...</p>
-        </div>
+        <LoadingStateCard title="Loading Training Academy Curriculum..." />
       ) : catalogError || !catalog ? (
-        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 rounded-xl p-5 flex items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-            <div className="space-y-1">
-              <p className="text-sm font-semibold text-rose-900 dark:text-rose-100">Unable to load Academy catalog</p>
-              <p className="text-xs text-rose-800 dark:text-rose-200/80">{catalogError}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadCatalog()}
-            className="px-3.5 py-2 min-h-[38px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg"
-          >
-            Retry
-          </button>
-        </div>
+        <StatusBanner
+          tone="error"
+          title="Unable to load Academy catalog"
+          actions={
+            <button
+              type="button"
+              onClick={() => void loadCatalog()}
+              className="px-3.5 py-2 min-h-[38px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors"
+            >
+              Retry
+            </button>
+          }
+        >
+          {catalogError}
+        </StatusBanner>
       ) : (
         <>
           {/* Mastery Overview + Recommended Next Challenge */}
@@ -778,17 +742,15 @@ export function AcademyHubView({
           {/* Filtered Challenge List */}
           <section aria-label="Academy challenges list" className="space-y-2.5">
             {filteredChallenges.length === 0 ? (
-              <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-2 shadow-xs dark:shadow-none">
-                <Sparkles className="w-5 h-5 text-slate-400 dark:text-slate-500 mx-auto" />
-                <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
-                  No challenges match your active filters
-                </p>
-                <p className="text-xs text-slate-600 dark:text-slate-400">
-                  {catalog.totalChallenges === 0
+              <EmptyStateCard
+                icon={<Sparkles className="w-5 h-5 text-slate-400 dark:text-slate-500" />}
+                title="No challenges match your active filters"
+                description={
+                  catalog.totalChallenges === 0
                     ? 'Curriculum challenges are currently being populated.'
-                    : 'Try clearing a difficulty, status, or search filter.'}
-                </p>
-              </div>
+                    : 'Try clearing a difficulty, status, or search filter.'
+                }
+              />
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {filteredChallenges.map((ch) => {

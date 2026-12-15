@@ -306,7 +306,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     ]);
   });
 
-  it('preserves sequential room unlocking, achievement unlocking, and mode switching in App', () => {
+  it('preserves sequential room unlocking, achievement unlocking, and mode switching in App', async () => {
     render(
       <AuthProvider>
         <App />
@@ -320,8 +320,8 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
 
     // Enter Campaign Mode, solve Room 01 inside App and verify Room 02 unlocks
     fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Enter Room' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
     fireEvent.click(screen.getByText('Q4 Direct Deposit Statement Available'));
     fireEvent.click(screen.getByRole('button', { name: 'Mark Safe' }));
@@ -342,7 +342,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
-    expect(screen.getByText('Dynamic Challenge Mode · Train Your Skills')).toBeInTheDocument();
+    expect(await screen.findByText('Dynamic Challenge Mode · Train Your Skills')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: /Switch to Campaign Mode/i })
@@ -420,7 +420,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.getByRole('button', { name: 'Train Your Skills' })).toBeInTheDocument();
   });
 
-  it('updates Campaign Mode scorecard rooms completed dynamically after solving Room 01', () => {
+  it('updates Campaign Mode scorecard rooms completed dynamically after solving Room 01', async () => {
     render(
       <AuthProvider>
         <App />
@@ -428,10 +428,10 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     );
 
     fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
-    expect(screen.getByText('0 / 10')).toBeInTheDocument();
+    expect(await screen.findByText('0 / 10')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
     fireEvent.click(screen.getByText('Q4 Direct Deposit Statement Available'));
     fireEvent.click(screen.getByRole('button', { name: 'Mark Safe' }));

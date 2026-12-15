@@ -1,10 +1,4 @@
-import escapeVaultHeroImg from '../assets/images/escape_vault_hero_1796853429179.jpg';
-import intelCryptoVaultImg from '../assets/images/intel_crypto_vault_1796853430479.jpg';
-import intelFirewallGateImg from '../assets/images/intel_firewall_gate_1796853429828.jpg';
-import intelPhishingLureImg from '../assets/images/intel_phishing_lure_1796853428836.jpg';
 import type { AchievementDefinition, RoomDefinition } from '../types/game';
-
-export const HERO_VAULT_IMAGE = escapeVaultHeroImg;
 
 export const ACHIEVEMENTS: AchievementDefinition[] = [
   {
@@ -103,7 +97,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'Phishing & Email Auth',
     basePoints: 1000,
     parSeconds: 120,
-    image: intelPhishingLureImg,
     briefing:
       'Fictional training scenario: SOC alerts indicate four executive inbox messages landed just before an anomalous OAuth consent spike. Inspect SPF, DKIM, DMARC alignment, sender infrastructure, and lookalike domains to separate benign payroll mail from active credential harvesters.',
     objective:
@@ -187,7 +180,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'Password Hashing',
     basePoints: 1100,
     parSeconds: 130,
-    image: intelCryptoVaultImg,
     briefing:
       'Fictional training scenario: An attacker dumped a legacy user table containing raw unsalted MD5 digests. Two staff accounts share an identical digest, proving password reuse and missing per-user salts.',
     objective:
@@ -267,7 +259,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'Firewall ACLs',
     basePoints: 1200,
     parSeconds: 150,
-    image: intelFirewallGateImg,
     briefing:
       'Fictional training scenario: A misordered top-of-table legacy rule is shadowing the perimeter firewall ACL, exposing TCP 22, 23, and 3389 from 0.0.0.0/0 while public HTTPS (TCP/443 to Web-DMZ) and Admin VPN SSH (10.8.0.0/24 to Bastion TCP/22) must remain reachable.',
     objective:
@@ -344,7 +335,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'Network Forensics',
     basePoints: 1350,
     parSeconds: 165,
-    image: intelFirewallGateImg,
     briefing:
       'Fictional training scenario: A SPAN-port capture from VLAN-Finance (10.10.1.0/24) shows routine DNS, ARP, TLSv1.3, HTTP, and ICMP frames. Raw packets contain no IDS alert labels—correlate MAC-to-IP bindings across frames to pinpoint what changed on the wire.',
     objective:
@@ -427,7 +417,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'SQL Injection',
     basePoints: 1450,
     parSeconds: 170,
-    image: intelFirewallGateImg,
     briefing:
       'Fictional training scenario: An isolated staging login microservice constructs SQL via raw string interpolation. Demonstrate why untrusted input can alter SQL query syntax, then deploy a primary parameterized-query fix.',
     objective:
@@ -504,7 +493,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'DNS & TLS Trust',
     basePoints: 1600,
     parSeconds: 185,
-    image: intelCryptoVaultImg,
     briefing:
       'Fictional training scenario: Three gateway telemetry captures show conflicting DNS responses and TLS certificates for internal-only endpoint vault.corp.internal. Remember that unsigned DNS or external IPs alone do not prove compromise—correlate split-horizon policy, resolver logs, SANs, issuer trust chains, and validity.',
     objective:
@@ -590,7 +578,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'Identity & JWT',
     basePoints: 1750,
     parSeconds: 200,
-    image: intelPhishingLureImg,
     briefing:
       'Fictional training scenario: Active SSO sessions across a distributed microservice architecture show an unsigned "alg: none" admin token and a residential-proxy hijack following 14 denied push notifications.',
     objective:
@@ -675,7 +662,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'Ransomware Defense',
     basePoints: 1900,
     parSeconds: 210,
-    image: intelFirewallGateImg,
     briefing:
       'Fictional training scenario: An enterprise EDR console shows recent process and network events across 6 hosts with no pre-colored severity verdicts. Inspect every host’s process tree and peer IPs to separate active lateral movement from noisy-but-benign infrastructure.',
     objective:
@@ -763,7 +749,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'Cloud & SSRF',
     basePoints: 2050,
     parSeconds: 220,
-    image: intelCryptoVaultImg,
     briefing:
       'Fictional training scenario: A URL preview microservice fetched http://169.254.169.254/latest/meta-data/ and leaked active temporary IAM credentials (ASIA...LEAKED) carrying wildcard S3 privileges.',
     objective:
@@ -850,7 +835,6 @@ export const ROOMS: RoomDefinition[] = [
     domain: 'Supply Chain APT',
     basePoints: 2500,
     parSeconds: 260,
-    image: escapeVaultHeroImg,
     briefing:
       'Fictional training scenario: CI/CD provenance alerts and egress DNS telemetry indicate a tampered package entered the build pipeline and deployed to production workloads. Correlate SBOM SHA-256 hashes, build-runner provenance logs, and runtime DNS beacons to execute full containment.',
     objective:

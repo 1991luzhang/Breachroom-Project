@@ -1119,35 +1119,19 @@ export function RoomWorkspace({
                   </div>
 
                   {(isReplaySession || hasPriorCompletion) && !finalizedSummary && (
-                    <>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          soundFX.click();
-                          setShowSolutionDuringReplay((v) => !v);
-                          setShowOverflowMenu(false);
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
-                      >
-                        <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-                        {showSolutionDuringReplay ? 'Return to Replay' : 'Solution & Analysis'}
-                      </button>
-
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          soundFX.click();
-                          setResetSeed((s) => s + 1);
-                          setShowOverflowMenu(false);
-                        }}
-                        className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-                        Reset Replay Workspace
-                      </button>
-                    </>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        soundFX.click();
+                        setResetSeed((s) => s + 1);
+                        setShowOverflowMenu(false);
+                      }}
+                      className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+                      Reset Replay Workspace
+                    </button>
                   )}
                 </div>
               )}
@@ -1198,16 +1182,6 @@ export function RoomWorkspace({
             </span>
             ) is permanently locked and will not change.
           </span>
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              setShowSolutionDuringReplay((v) => !v);
-            }}
-            className="text-sky-700 dark:text-sky-400 hover:text-sky-800 dark:hover:text-sky-300 font-semibold whitespace-nowrap shrink-0"
-          >
-            {showSolutionDuringReplay ? 'Return to Replay' : 'Solution & Analysis'}
-          </button>
         </div>
       )}
 

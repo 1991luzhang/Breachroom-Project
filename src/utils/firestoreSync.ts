@@ -392,10 +392,13 @@ export async function syncUserProfileToFirestore(
         updatedAt: serverTimestamp(),
       });
     } else if (callsign && CALLSIGN_REGEX.test(callsign.trim())) {
-      await updateDoc(publicRef, {
-        callsign: safeCallsign,
-        updatedAt: serverTimestamp(),
-      });
+      const existingCallsign = snap.data()?.callsign;
+      if (existingCallsign !== safeCallsign) {
+        await updateDoc(publicRef, {
+          callsign: safeCallsign,
+          updatedAt: serverTimestamp(),
+        });
+      }
     }
   } catch (err) {
     if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
@@ -618,12 +621,26 @@ export async function syncCampaignSummaryToFirestore(
           updatedAt: serverTimestamp(),
         });
       } else {
-        tx.update(ref, {
-          readIntelIds: merged.readIntelIds,
-          unlockedAchievements: merged.unlockedAchievements,
-          muted: merged.muted,
-          updatedAt: serverTimestamp(),
-        });
+        const existingIntel = Array.isArray(existingData?.readIntelIds)
+          ? existingData.readIntelIds.filter((s): s is string => typeof s === 'string')
+          : [];
+        const existingAch = Array.isArray(existingData?.unlockedAchievements)
+          ? existingData.unlockedAchievements.filter((s): s is string => typeof s === 'string')
+          : [];
+        const arraysEqual = (a: string[], b: string[]) =>
+          a.length === b.length && a.every((v, idx) => v === b[idx]);
+        const unchanged =
+          arraysEqual(existingIntel, merged.readIntelIds) &&
+          arraysEqual(existingAch, merged.unlockedAchievements) &&
+          Boolean(existingData?.muted) === merged.muted;
+        if (!unchanged) {
+          tx.update(ref, {
+            readIntelIds: merged.readIntelIds,
+            unlockedAchievements: merged.unlockedAchievements,
+            muted: merged.muted,
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
     });
   } catch (err) {

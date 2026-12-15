@@ -237,8 +237,8 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(within(evidenceSection).getByRole('table')).toBeInTheDocument();
 
     // 3. NetworkTopologyViewer: neutral display & clicking Inspect switches active artifact in EvidenceExplorer
-    fireEvent.click(screen.getAllByRole('button', { name: /Topology/i })[0]);
-    const topologySection = screen.getByRole('region', { name: 'Network Topology' });
+    fireEvent.click(screen.getByRole('tab', { name: /Topology/i }));
+    const topologySection = await screen.findByRole('region', { name: 'Network Topology' });
     expect(topologySection).toBeInTheDocument();
     fireEvent.click(within(topologySection).getByRole('button', { name: 'core-sw-01' }));
     fireEvent.click(
@@ -327,10 +327,12 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
 
     // Campaign Mode runs in unified untimed mode -> no mode toggles and no visible room elapsed timer
     fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
+    expect(await screen.findByText('Campaign Mode · Prove Your Skills')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Learning Mode' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Timed Mode' })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
+    expect(await screen.findByRole('button', { name: 'Flag Phishing' })).toBeInTheDocument();
     expect(screen.queryByLabelText('Room elapsed timer')).not.toBeInTheDocument();
     expect(screen.queryByText(/Learning Mode/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Timed Mode/i)).not.toBeInTheDocument();
@@ -343,6 +345,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
+    expect(await screen.findByRole('button', { name: 'Generate New Challenge' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: /Switch to Campaign Mode/i })
@@ -363,12 +366,12 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Back to Home' }));
     fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
-    expect(screen.getByText('Campaign Mode · Prove Your Skills')).toBeInTheDocument();
+    expect(await screen.findByText('Campaign Mode · Prove Your Skills')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
     expect(
-      (screen.getByLabelText('Root Cause') as HTMLTextAreaElement).value
+      ((await screen.findByLabelText('Root Cause')) as HTMLTextAreaElement).value
     ).toBe('Preserved investigation draft');
     fireEvent.click(screen.getByRole('button', { name: 'Filters and display settings' }));
     expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();

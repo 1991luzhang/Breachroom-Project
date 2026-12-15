@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -13,7 +14,11 @@ import type { Difficulty, PlayerProgress } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from '../utils/achievements';
 import { soundFX } from '../utils/sound';
 import { computeSummaryStats } from '../utils/storage';
-import { LeaderboardView } from './LeaderboardView';
+import { LoadingStateCard } from './workspace';
+
+const LeaderboardView = lazy(() =>
+  import('./LeaderboardView').then((m) => ({ default: m.LeaderboardView }))
+);
 
 export type CampaignSubView = 'rooms' | 'leaderboard';
 
@@ -185,12 +190,14 @@ export function CampaignModeView({
       </div>
 
       {subView === 'leaderboard' ? (
-        <LeaderboardView
-          progress={progress}
-          onUpdateCallsign={onUpdateCallsign}
-          onLeaderboardPrivacyChange={onLeaderboardPrivacyChange}
-          onRequestSignIn={onRequestSignIn}
-        />
+        <Suspense fallback={<LoadingStateCard compact title="Loading Campaign Leaderboard..." />}>
+          <LeaderboardView
+            progress={progress}
+            onUpdateCallsign={onUpdateCallsign}
+            onLeaderboardPrivacyChange={onLeaderboardPrivacyChange}
+            onRequestSignIn={onRequestSignIn}
+          />
+        </Suspense>
       ) : (
         <section className="space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

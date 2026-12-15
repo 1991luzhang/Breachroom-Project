@@ -1,26 +1,16 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
-  ArrowRight,
   BookOpen,
-  Cloud,
-  CloudOff,
   FolderArchive,
-  Loader2,
-  Lock,
-  LogIn,
   MoreHorizontal,
   Plus,
   RefreshCw,
   RotateCcw,
-  Shuffle,
   Sparkles,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
-  ALL_DYNAMIC_DOMAINS,
-  DIFFICULTY_METADATA,
   DYNAMIC_DOMAIN_CATEGORIES,
   getCategoryForDomain,
   pickRandomDynamicDomain,
@@ -38,7 +28,6 @@ import type {
   ReplayChallengeResponse,
   ResumeChallengeResponse,
   ReviewChallengeResponse,
-  RubricCategoryAssessment,
   SavedChallengeLibraryQuery,
   SavedChallengeLibraryResponse,
   SavedChallengeSummary,
@@ -109,8 +98,13 @@ import {
 } from '../utils/guestChallengeLibrary';
 import { soundFX } from '../utils/sound';
 import { buildDynamicTutorThreadKey, clearLocalTutorThread } from '../utils/tutorStorage';
-import { AskGeminiPanel } from './AskGeminiPanel';
-import { DynamicChallengeLibrary } from './DynamicChallengeLibrary';
+import { DynamicChallengeSetup } from './dynamic/DynamicChallengeSetup';
+import {
+  getResultMeta,
+  getRubricAssessmentStyles,
+  INITIAL_DYNAMIC_DRAFT,
+  INITIAL_LIBRARY_QUERY,
+} from './dynamic/dynamicWorkspaceHelpers';
 import {
   composeStructuredReport,
   DynamicInvestigationTaskInputs,
@@ -124,49 +118,31 @@ import {
 import {
   ChallengeBriefingAndObjective,
   ChallengeWorkspaceHeader,
+  CloudSyncIndicator,
   EvaluationFeedbackSection,
   FloatingWorkspaceActions,
   hasMeaningfulTopology,
   InvestigationNotebookSection,
   InvestigationTasksSection,
+  LoadingStateCard,
   SubmissionControlsSection,
   WorkspaceEvidenceTopologySection,
   type ChallengeHeaderMetaItem,
   type EvidenceTopologyView,
 } from './workspace';
 
-const DIFFICULTIES: Difficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
+const AskGeminiPanel = lazy(() =>
+  import('./AskGeminiPanel').then((m) => ({ default: m.AskGeminiPanel }))
+);
+const DynamicChallengeLibrary = lazy(() =>
+  import('./DynamicChallengeLibrary').then((m) => ({
+    default: m.DynamicChallengeLibrary,
+  }))
+);
+
+export { INITIAL_DYNAMIC_DRAFT };
 
 type DynamicSectionTab = 'generate' | 'library';
-
-const INITIAL_LIBRARY_QUERY: SavedChallengeLibraryQuery = {
-  q: '',
-  domain: 'all',
-  difficulty: 'all',
-  status: 'all',
-  favoriteOnly: false,
-  dateRange: 'all',
-  sortBy: 'lastPlayedAt',
-  sortOrder: 'desc',
-  page: 1,
-  pageSize: 12,
-};
-
-export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
-  difficulty: 'Easy',
-  selectedDomain: 'Any Domain',
-  challenge: null,
-  answer: '',
-  answerFormat: 'structured',
-  structuredReport: { ...EMPTY_STRUCTURED_REPORT },
-  notes: '',
-  bookmarkedEvidenceIds: [],
-  markedLines: {},
-  evaluation: null,
-  isReviewMode: false,
-  reviewEntry: null,
-  attemptHistory: [],
-};
 
 interface Props {
   muted?: boolean;
@@ -178,81 +154,6 @@ interface Props {
   onDraftChange?: React.Dispatch<React.SetStateAction<DynamicSessionDraft>>;
   stats?: DynamicChallengeStats;
   onStatsChange?: (stats: DynamicChallengeStats) => void;
-}
-
-function getResultMeta(
-  status: EvaluationResultStatus,
-  solutionViewed: boolean
-): {
-  label: string;
-  headline: string;
-  borderClass: string;
-  badgeClass: string;
-  iconBoxClass: string;
-  textClass: string;
-} {
-  if (status === 'correct') {
-    return {
-      label: 'Correct',
-      headline: 'Investigation Verified',
-      borderClass: 'border-emerald-300 dark:border-emerald-700/70',
-      badgeClass: 'bg-emerald-500/15 dark:bg-emerald-500/20 border-emerald-500/40 dark:border-emerald-500/50 text-emerald-700 dark:text-emerald-300',
-      iconBoxClass: 'bg-emerald-500/15 dark:bg-emerald-500/20 border-emerald-500/40 dark:border-emerald-500/50 text-emerald-600 dark:text-emerald-400',
-      textClass: 'text-emerald-600 dark:text-emerald-400',
-    };
-  }
-  if (status === 'partially_correct') {
-    return {
-      label: 'Partially Correct',
-      headline: solutionViewed
-        ? 'Partial Credit — Solution Guide Reviewed'
-        : 'Partial Assessment — Revision Available',
-      borderClass: 'border-amber-300 dark:border-amber-700/70',
-      badgeClass: 'bg-amber-500/15 dark:bg-amber-500/20 border-amber-500/40 dark:border-amber-500/50 text-amber-800 dark:text-amber-300',
-      iconBoxClass: 'bg-amber-500/15 dark:bg-amber-500/20 border-amber-500/40 dark:border-amber-500/50 text-amber-600 dark:text-amber-400',
-      textClass: 'text-amber-700 dark:text-amber-400',
-    };
-  }
-  return {
-    label: 'Incorrect',
-    headline: solutionViewed
-      ? 'Solution Guide Reviewed'
-      : 'Needs Further Investigation — Review & Retry',
-    borderClass: 'border-rose-300 dark:border-rose-700/70',
-    badgeClass: 'bg-rose-500/15 dark:bg-rose-500/20 border-rose-500/40 dark:border-rose-500/50 text-rose-700 dark:text-rose-300',
-    iconBoxClass: 'bg-rose-500/15 dark:bg-rose-500/20 border-rose-500/40 dark:border-rose-500/50 text-rose-600 dark:text-rose-400',
-    textClass: 'text-rose-600 dark:text-rose-400',
-  };
-}
-
-function getRubricAssessmentStyles(assessment: RubricCategoryAssessment['assessment']) {
-  switch (assessment) {
-    case 'strong':
-      return {
-        label: 'Strong',
-        textClass: 'text-emerald-700 dark:text-emerald-400',
-        barClass: 'bg-emerald-500',
-      };
-    case 'partial':
-      return {
-        label: 'Partial',
-        textClass: 'text-amber-700 dark:text-amber-400',
-        barClass: 'bg-amber-500',
-      };
-    case 'incorrect':
-      return {
-        label: 'Incorrect',
-        textClass: 'text-rose-700 dark:text-rose-400',
-        barClass: 'bg-rose-500',
-      };
-    case 'missing':
-    default:
-      return {
-        label: 'Missing',
-        textClass: 'text-slate-500 dark:text-slate-400',
-        barClass: 'bg-slate-400 dark:bg-slate-600',
-      };
-  }
 }
 
 export function DynamicChallengeWorkspace({
@@ -358,6 +259,7 @@ export function DynamicChallengeWorkspace({
   );
 
   const [showTutor, setShowTutor] = useState(false);
+  const [hasOpenedTutor, setHasOpenedTutor] = useState(false);
   const [tutorSelectedEvidence, setTutorSelectedEvidence] =
     useState<TutorSelectedEvidence | null>(null);
   const [evidenceFocusTarget, setEvidenceFocusTarget] = useState<{
@@ -410,6 +312,16 @@ export function DynamicChallengeWorkspace({
   const evidenceSectionRef = useRef<HTMLDivElement | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const savedScrollYRef = useRef<number>(0);
+  const lastSavedDraftRef = useRef<{ sessionId: string | null; sig: string | null }>({
+    sessionId: null,
+    sig: null,
+  });
+
+  useEffect(() => {
+    if (showTutor) {
+      setHasOpenedTutor(true);
+    }
+  }, [showTutor]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1056,9 +968,11 @@ export function DynamicChallengeWorkspace({
       if (scopeAtStart && !token) {
         return;
       }
-      const [entResult, statsResult] = await Promise.allSettled([
+      const [ent, stats] = await Promise.all([
         fetchAccountEntitlements(token, controller.signal),
-        fetchDynamicStats(token, controller.signal),
+        token && onStatsChange
+          ? fetchDynamicStats(token, controller.signal).catch(() => null)
+          : Promise.resolve(null),
       ]);
       if (
         controller.signal.aborted ||
@@ -1067,20 +981,14 @@ export function DynamicChallengeWorkspace({
       ) {
         return;
       }
-      if (entResult.status === 'fulfilled') {
-        setEntitlement(entResult.value);
-      }
-      if (statsResult.status === 'fulfilled') {
-        setDynamicStats(statsResult.value);
-      } else {
-        setDynamicStats(
-          scopeAtStart ? loadLocalDynamicStats(scopeAtStart) : loadLocalDynamicStats(null)
-        );
+      setEntitlement(ent);
+      if (stats && onStatsChange) {
+        onStatsChange(stats);
       }
     } catch {
-      // Non-blocking quota & stats fetch
+      // Non-blocking quota fetch
     }
-  }, [authReady, getFreshToken, setDynamicStats]);
+  }, [authReady, getFreshToken, onStatsChange]);
 
   useEffect(() => {
     void refreshDynamicMetadata();
@@ -1128,12 +1036,23 @@ export function DynamicChallengeWorkspace({
 
   useEffect(() => {
     if (!authReady || !challenge || !draftSignature || isReviewMode || challenge.isReplay || isCompleted) {
+      if (!challenge?.sessionId) {
+        lastSavedDraftRef.current = { sessionId: null, sig: null };
+      }
+      return;
+    }
+    if (lastSavedDraftRef.current.sessionId !== challenge.sessionId) {
+      lastSavedDraftRef.current = { sessionId: challenge.sessionId, sig: draftSignature };
+      return;
+    }
+    if (lastSavedDraftRef.current.sig === draftSignature) {
       return;
     }
     const scopeAtEffect = uidScope;
     const epochAtEffect = authEpochRef.current;
     const sessionIdAtEffect = challenge.sessionId;
     const challengeIdAtEffect = challenge.challengeId ?? null;
+    const signatureAtEffect = draftSignature;
     const timer = window.setTimeout(() => {
       if (
         !isMountedRef.current ||
@@ -1143,6 +1062,7 @@ export function DynamicChallengeWorkspace({
       ) {
         return;
       }
+      lastSavedDraftRef.current = { sessionId: sessionIdAtEffect, sig: signatureAtEffect };
       const payload = {
         answer,
         answerFormat,
@@ -1277,49 +1197,6 @@ export function DynamicChallengeWorkspace({
       message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
       errorCode: null,
     };
-  };
-
-  const getSimpleLoadingStatus = (
-    event: GenerationProgressEvent | null,
-    selectedDifficulty: Difficulty
-  ): { title: string; detail: string } => {
-    switch (event?.stage) {
-      case 'checking_pool':
-        return {
-          title: 'Finding a matching challenge...',
-          detail: 'Checking for an unseen challenge that fits your selection.',
-        };
-      case 'designing_incident':
-      case 'redesigning_incident':
-        return {
-          title: 'Generating a new challenge...',
-          detail: 'Creating a tailored incident scenario.',
-        };
-      case 'generating_evidence':
-        return {
-          title: 'Preparing investigation evidence...',
-          detail: 'Building realistic logs and system artifacts.',
-        };
-      case 'validating_deterministically':
-      case 'solving_independently':
-      case 'reviewing_accuracy':
-      case 'correcting_inconsistencies':
-      case 'revalidating_corrections':
-        return {
-          title: 'Validating challenge...',
-          detail: 'Verifying technical accuracy before launch.',
-        };
-      case 'saving_challenge':
-        return {
-          title: 'Launching challenge...',
-          detail: 'Almost ready.',
-        };
-      default:
-        return {
-          title: `Preparing your ${selectedDifficulty} challenge...`,
-          detail: 'Finding or creating a validated scenario for your selection.',
-        };
-    }
   };
 
   const handleCancelGeneration = () => {
@@ -3444,46 +3321,14 @@ export function DynamicChallengeWorkspace({
               </h1>
             </div>
 
-            {user && user.emailVerified && cloudSyncStatus !== 'idle' && (
-              <div className="flex items-center gap-1.5">
-                <span
-                  title={`Firebase project ${firebaseIdentity.projectId} (${firebaseIdentity.firestoreDatabaseId})`}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border ${
-                    cloudSyncStatus === 'error'
-                      ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-300 dark:border-rose-700/60 text-rose-700 dark:text-rose-200'
-                      : cloudSyncStatus === 'syncing'
-                        ? 'bg-sky-50 dark:bg-slate-900 border-sky-300 dark:border-sky-500/40 text-sky-700 dark:text-sky-300'
-                        : 'bg-emerald-50/70 dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-emerald-700 dark:text-emerald-300/90'
-                  }`}
-                >
-                  {cloudSyncStatus === 'syncing' ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      <span>Cloud Syncing…</span>
-                    </>
-                  ) : cloudSyncStatus === 'error' ? (
-                    <>
-                      <CloudOff className="w-3.5 h-3.5" />
-                      <span>Sync Failed</span>
-                    </>
-                  ) : (
-                    <>
-                      <Cloud className="w-3.5 h-3.5" />
-                      <span>Cloud Synced</span>
-                    </>
-                  )}
-                </span>
-                {cloudSyncStatus === 'error' && (
-                  <button
-                    type="button"
-                    onClick={() => void handleRetryCloudSync()}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-xs font-semibold bg-rose-500/15 dark:bg-rose-500/20 hover:bg-rose-500/25 dark:hover:bg-rose-500/30 border border-rose-500/40 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                    Retry
-                  </button>
-                )}
-              </div>
+            {user && user.emailVerified && (
+              <CloudSyncIndicator
+                variant="badge"
+                status={cloudSyncStatus}
+                error={cloudSyncError}
+                title={`Firebase project ${firebaseIdentity.projectId} (${firebaseIdentity.firestoreDatabaseId})`}
+                onRetry={() => void handleRetryCloudSync()}
+              />
             )}
           </div>
 
@@ -3541,326 +3386,67 @@ export function DynamicChallengeWorkspace({
 
       {/* SECTION 1: CHALLENGE LIBRARY */}
       {activeSection === 'library' ? (
-        <DynamicChallengeLibrary
-          authenticated={Boolean(user)}
-          libraryData={libraryData}
-          loading={libraryLoading}
-          error={libraryError}
-          cloudSyncStatus={cloudSyncStatus}
-          cloudSyncError={cloudSyncError}
-          onRetrySync={() => void handleRetryCloudSync()}
-          firebaseIdentity={firebaseIdentity}
-          query={libraryQuery}
-          onQueryChange={(patch) => setLibraryQuery((prev) => ({ ...prev, ...patch }))}
-          onResetFilters={() => setLibraryQuery(INITIAL_LIBRARY_QUERY)}
-          onRefresh={() => void refreshLibrary()}
-          onResume={(id) => void handleResumeFromLibrary(id)}
-          onReplay={(id) => void handleReplayFromLibrary(id)}
-          onReview={(id) => void handleReviewFromLibrary(id)}
-          onToggleFavorite={(id, fav) => void handleToggleLibraryFavorite(id, fav)}
-          onDelete={(id) => void handleDeleteFromLibrary(id)}
-          onGoToGenerator={() => {
-            soundFX.click();
-            setShowSetupView(true);
-            setActiveSection('generate');
-          }}
-          onRequestSignIn={onRequestSignIn}
-          busyChallengeId={busyChallengeId}
-          busyAction={busyAction}
-        />
+        <Suspense fallback={<LoadingStateCard compact title="Loading Challenge Library..." />}>
+          <DynamicChallengeLibrary
+            authenticated={Boolean(user)}
+            libraryData={libraryData}
+            loading={libraryLoading}
+            error={libraryError}
+            cloudSyncStatus={cloudSyncStatus}
+            cloudSyncError={cloudSyncError}
+            onRetrySync={() => void handleRetryCloudSync()}
+            firebaseIdentity={firebaseIdentity}
+            query={libraryQuery}
+            onQueryChange={(patch) => setLibraryQuery((prev) => ({ ...prev, ...patch }))}
+            onResetFilters={() => setLibraryQuery(INITIAL_LIBRARY_QUERY)}
+            onRefresh={() => void refreshLibrary()}
+            onResume={(id) => void handleResumeFromLibrary(id)}
+            onReplay={(id) => void handleReplayFromLibrary(id)}
+            onReview={(id) => void handleReviewFromLibrary(id)}
+            onToggleFavorite={(id, fav) => void handleToggleLibraryFavorite(id, fav)}
+            onDelete={(id) => void handleDeleteFromLibrary(id)}
+            onGoToGenerator={() => {
+              soundFX.click();
+              setShowSetupView(true);
+              setActiveSection('generate');
+            }}
+            onRequestSignIn={onRequestSignIn}
+            busyChallengeId={busyChallengeId}
+            busyAction={busyAction}
+          />
+        </Suspense>
       ) : !isShowingActiveChallenge ? (
         /* SECTION 2: STREAMLINED DYNAMIC CHALLENGE SETUP */
-        <div className="max-w-3xl space-y-5">
-          {/* Prominent Quota / Access Warning ONLY when relevant */}
-          {showQuotaWarning && (
-            <div
-              role="alert"
-              className="bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-700/60 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs text-amber-950 dark:text-amber-100"
-            >
-              <span>
-                {!isDifficultyAllowed
-                  ? `${difficulty} difficulty requires a signed-in account. Switch to Easy/Medium or sign in free.`
-                  : monthlyQuotaDepleted
-                    ? `Monthly generation quota reached (${entitlement?.monthlyUsed ?? 0}/${entitlement?.monthlyLimit ?? 0} used this month). Resume or replay saved scenarios in your Challenge Library.`
-                    : dailyQuotaDepleted
-                      ? 'Daily generation quota reached. Resume or replay saved scenarios in your Challenge Library, or try again tomorrow.'
-                      : `Monthly generation limit approaching (${monthlyRemaining ?? 0} of ${entitlement?.monthlyLimit ?? 0} remaining this month).`}
-              </span>
-              {!user && (
-                <button
-                  type="button"
-                  onClick={onRequestSignIn}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start sm:self-center"
-                >
-                  <LogIn className="w-3.5 h-3.5" />
-                  Sign In Free
-                </button>
-              )}
-            </div>
-          )}
-
-          {/* Focused Challenge Configuration Card */}
-          <section
-            aria-label="Challenge configuration"
-            className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 rounded-xl p-5 sm:p-6 space-y-5"
-          >
-            {/* Difficulty Selector */}
-            <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">Difficulty</span>
-                <span className="text-xs text-slate-600 dark:text-slate-400">
-                  {DIFFICULTY_METADATA[difficulty].artifactsRange} · {DIFFICULTY_METADATA[difficulty].summary}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-                {DIFFICULTIES.map((level) => {
-                  const locked =
-                    entitlement && !entitlement.allowedDifficulties.includes(level);
-                  return (
-                    <button
-                      key={level}
-                      type="button"
-                      disabled={generating}
-                      onClick={() => {
-                        soundFX.click();
-                        setActiveDraft((prev) => ({ ...prev, difficulty: level }));
-                      }}
-                      className={`inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[42px] sm:min-h-[38px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                        difficulty === level
-                          ? 'bg-sky-500 text-slate-950 font-semibold'
-                          : locked
-                            ? 'text-slate-400 dark:text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      {locked && <Lock className="w-3 h-3" />}
-                      {level}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Security Domain Picker */}
-            <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800/80">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label htmlFor="dynamic-domain-select" className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Security Domain
-                </label>
-                <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  {ALL_DYNAMIC_DOMAINS.length} specializations
-                </span>
-              </div>
-
-              {/* Compact Category Filter Strip */}
-              <div className="flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  disabled={generating}
-                  onClick={() => handleSelectCategory('all')}
-                  className={`px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                    selectedCategoryId === 'all'
-                      ? 'bg-sky-500/15 border-sky-500/60 text-sky-700 dark:text-sky-300'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  All Categories
-                </button>
-                {DYNAMIC_DOMAIN_CATEGORIES.map((category) => (
-                  <button
-                    key={category.id}
-                    type="button"
-                    disabled={generating}
-                    onClick={() => handleSelectCategory(category.id)}
-                    className={`px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
-                      selectedCategoryId === category.id
-                        ? 'bg-sky-500/15 border-sky-500/60 text-sky-700 dark:text-sky-300'
-                        : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    {category.shortLabel}
-                  </button>
-                ))}
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
-                <div className="flex-1 min-w-0">
-                  <select
-                    id="dynamic-domain-select"
-                    aria-label="Cybersecurity Domain"
-                    value={effectiveSelectedDomain}
-                    disabled={generating}
-                    onChange={(e) => {
-                      const nextDomain = e.target.value;
-                      setActiveDraft((prev) => ({ ...prev, selectedDomain: nextDomain }));
-                    }}
-                    className="w-full px-3 py-2.5 min-h-[44px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 rounded-lg text-xs sm:text-sm text-slate-900 dark:text-slate-100 focus:border-sky-500"
-                  >
-                    <option value="Any Domain">
-                      {selectedCategoryId === 'all'
-                        ? 'Any Domain — Auto-select across All Categories'
-                        : `Any Domain — Auto-select in ${
-                            DYNAMIC_DOMAIN_CATEGORIES.find((c) => c.id === selectedCategoryId)
-                              ?.shortLabel ?? 'Category'
-                          }`}
-                    </option>
-                    {visibleDomainCategories.map((category) => (
-                      <optgroup key={category.id} label={category.label}>
-                        {category.domains.map((dom) => (
-                          <option key={dom} value={dom}>
-                            {dom}
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={generating}
-                  onClick={() => {
-                    soundFX.click();
-                    const picked = pickRandomDynamicDomain(
-                      selectedCategoryId === 'all' ? undefined : selectedCategoryId
-                    );
-                    setActiveDraft((prev) => ({ ...prev, selectedDomain: picked }));
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 min-h-[44px] text-xs font-medium bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Shuffle className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                  Random Domain
-                </button>
-              </div>
-            </div>
-
-            {/* Primary Generate Action — single unified button below configuration with compact daily quota directly underneath */}
-            <div className="pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-col sm:items-end gap-2">
-              <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2.5">
-                {!user && !isDifficultyAllowed && (
-                  <button
-                    type="button"
-                    onClick={onRequestSignIn}
-                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-sky-50 dark:bg-slate-800 hover:bg-sky-100 dark:hover:bg-slate-700 border border-sky-300 dark:border-sky-500/40 text-sky-700 dark:text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <LogIn className="w-3.5 h-3.5" />
-                    Sign In for {difficulty}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleGenerate()}
-                  disabled={generating || !isDifficultyAllowed}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  {generating ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Generating Challenge...
-                    </>
-                  ) : (
-                    <>
-                      <RefreshCw className="w-4 h-4" />
-                      Generate New Challenge
-                    </>
-                  )}
-                </button>
-              </div>
-
-              {entitlement && (
-                <p
-                  data-testid="dynamic-daily-quota-indicator"
-                  className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 text-center sm:text-right"
-                >
-                  {isUnlimitedQuota ? (
-                    <>
-                      {entitlement.tier.toUpperCase()} Quota:{' '}
-                      <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
-                        Unlimited
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      {entitlement.tier.toUpperCase()} Quota:{' '}
-                      {dailyRemaining ?? 0} / {entitlement.dailyLimit ?? 0} available today
-                    </>
-                  )}
-                </p>
-              )}
-            </div>
-          </section>
-
-          {/* Simple, Informative Generation Loading Card */}
-          {generating && (() => {
-            const loadingCopy = getSimpleLoadingStatus(genProgressCurrent, difficulty);
-            return (
-              <div
-                className="bg-white dark:bg-slate-900/75 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex items-start justify-between gap-3"
-                aria-live="polite"
-              >
-                <div className="flex items-start gap-3">
-                  <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin shrink-0 mt-0.5" />
-                  <div className="space-y-1">
-                    <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">{loadingCopy.title}</p>
-                    <p className="text-xs text-slate-600 dark:text-slate-400">{loadingCopy.detail}</p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2.5 shrink-0">
-                  <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                    {genElapsedSec}s
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleCancelGeneration}
-                    className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Cancel
-                  </button>
-                </div>
-              </div>
-            );
-          })()}
-
-          {/* Generation Error Card */}
-          {genError && (
-            <div
-              role="alert"
-              className="bg-rose-50 dark:bg-rose-950/35 border border-rose-200 dark:border-rose-800/80 rounded-xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
-            >
-              <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="text-sm font-semibold text-rose-900 dark:text-rose-200">
-                    {genErrorCode === 'generation_deadline_exceeded'
-                      ? 'Challenge Generation Timed Out'
-                      : 'Unable to Load Challenge'}
-                  </p>
-                  <p className="text-xs text-rose-800 dark:text-rose-200/90 leading-relaxed">{genError}</p>
-                </div>
-              </div>
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
-                {!user && (
-                  <button
-                    type="button"
-                    onClick={onRequestSignIn}
-                    className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Sign In
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void handleGenerate()}
-                  disabled={generating || !isDifficultyAllowed}
-                  className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/15 dark:bg-rose-500/20 hover:bg-rose-500/25 dark:hover:bg-rose-500/30 border border-rose-500/40 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors whitespace-nowrap"
-                >
-                  Try Again
-                </button>
-              </div>
-            </div>
-          )}
-
-        </div>
+        <DynamicChallengeSetup
+          authenticated={Boolean(user)}
+          difficulty={difficulty}
+          selectedDomain={effectiveSelectedDomain}
+          selectedCategoryId={selectedCategoryId}
+          visibleDomainCategories={visibleDomainCategories}
+          entitlement={entitlement}
+          isDifficultyAllowed={isDifficultyAllowed}
+          showQuotaWarning={showQuotaWarning}
+          monthlyQuotaDepleted={monthlyQuotaDepleted}
+          dailyQuotaDepleted={dailyQuotaDepleted}
+          monthlyRemaining={monthlyRemaining}
+          dailyRemaining={dailyRemaining}
+          isUnlimitedQuota={isUnlimitedQuota}
+          generating={generating}
+          genProgressCurrent={genProgressCurrent}
+          genElapsedSec={genElapsedSec}
+          genError={genError}
+          genErrorCode={genErrorCode}
+          onSelectDifficulty={(level) =>
+            setActiveDraft((prev) => ({ ...prev, difficulty: level }))
+          }
+          onSelectCategory={handleSelectCategory}
+          onSelectDomain={(nextDomain) =>
+            setActiveDraft((prev) => ({ ...prev, selectedDomain: nextDomain }))
+          }
+          onGenerate={() => void handleGenerate()}
+          onCancelGeneration={handleCancelGeneration}
+          onRequestSignIn={onRequestSignIn}
+        />
       ) : (
         /* SECTION 3: STANDARDIZED ACTIVE INVESTIGATION WORKSPACE */
         challenge && (
@@ -4096,54 +3682,58 @@ export function DynamicChallengeWorkspace({
             />
 
             {/* Single Ask Gemini Slide-Over Drawer (Desktop) / Fullscreen Chat (Mobile) */}
-            <AskGeminiPanel
-              key={`dynamic-tutor:${challenge.challengeId || challenge.sessionId}:${uidScope ?? 'guest'}`}
-              open={showTutor}
-              presentation="drawer"
-              challengeType="dynamic"
-              threadKey={buildDynamicTutorThreadKey(
-                challenge.challengeId || challenge.sessionId
-              )}
-              challengeTitle={challenge.title}
-              domain={challenge.domain}
-              difficulty={challenge.difficulty}
-              sessionId={challenge.sessionId}
-              challengeId={challenge.challengeId ?? undefined}
-              isCompleted={isCompleted}
-              sealedScenario={
-                challenge.sealedScenario ??
-                (challenge.challengeId
-                  ? hydrationCacheRef.current.get(challenge.challengeId)?.sealedScenario ?? null
-                  : null)
-              }
-              completionProof={
-                evaluation?.completionProof ??
-                (challenge.challengeId
-                  ? hydrationCacheRef.current.get(challenge.challengeId)?.completionProof ?? null
-                  : null)
-              }
-              clientSnapshot={
-                challenge.challengeId
-                  ? hydrationCacheRef.current.get(challenge.challengeId)?.clientSnapshot
-                  : undefined
-              }
-              revealedHintsCount={challenge.hintsRevealed ?? 0}
-              attemptsUsed={attemptsUsed}
-              notes={notes}
-              answerDraft={getEffectiveSubmissionAnswer()}
-              knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
-              selectedEvidence={tutorSelectedEvidence}
-              onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
-              onCiteEvidence={handleCiteEvidenceFromTutor}
-              quota={entitlement?.tutorQuota}
-              onQuotaUpdate={(nextQuota) =>
-                setEntitlement((prev) =>
-                  prev ? { ...prev, tutorQuota: nextQuota } : prev
-                )
-              }
-              onRequestSignIn={onRequestSignIn}
-              onClose={closeTutorDrawer}
-            />
+            {(hasOpenedTutor || showTutor) && (
+              <Suspense fallback={null}>
+                <AskGeminiPanel
+                  key={`dynamic-tutor:${challenge.challengeId || challenge.sessionId}:${uidScope ?? 'guest'}`}
+                  open={showTutor}
+                  presentation="drawer"
+                  challengeType="dynamic"
+                  threadKey={buildDynamicTutorThreadKey(
+                    challenge.challengeId || challenge.sessionId
+                  )}
+                  challengeTitle={challenge.title}
+                  domain={challenge.domain}
+                  difficulty={challenge.difficulty}
+                  sessionId={challenge.sessionId}
+                  challengeId={challenge.challengeId ?? undefined}
+                  isCompleted={isCompleted}
+                  sealedScenario={
+                    challenge.sealedScenario ??
+                    (challenge.challengeId
+                      ? hydrationCacheRef.current.get(challenge.challengeId)?.sealedScenario ?? null
+                      : null)
+                  }
+                  completionProof={
+                    evaluation?.completionProof ??
+                    (challenge.challengeId
+                      ? hydrationCacheRef.current.get(challenge.challengeId)?.completionProof ?? null
+                      : null)
+                  }
+                  clientSnapshot={
+                    challenge.challengeId
+                      ? hydrationCacheRef.current.get(challenge.challengeId)?.clientSnapshot
+                      : undefined
+                  }
+                  revealedHintsCount={challenge.hintsRevealed ?? 0}
+                  attemptsUsed={attemptsUsed}
+                  notes={notes}
+                  answerDraft={getEffectiveSubmissionAnswer()}
+                  knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
+                  selectedEvidence={tutorSelectedEvidence}
+                  onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
+                  onCiteEvidence={handleCiteEvidenceFromTutor}
+                  quota={entitlement?.tutorQuota}
+                  onQuotaUpdate={(nextQuota) =>
+                    setEntitlement((prev) =>
+                      prev ? { ...prev, tutorQuota: nextQuota } : prev
+                    )
+                  }
+                  onRequestSignIn={onRequestSignIn}
+                  onClose={closeTutorDrawer}
+                />
+              </Suspense>
+            )}
           </div>
         )
       )}

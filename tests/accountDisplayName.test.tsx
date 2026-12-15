@@ -407,7 +407,7 @@ describe('Account Display Name Synchronization, Editing & UID Isolation', () => 
 
     // 2. Open Account Profile modal: verify Campaign callsign is shown separately & edit Account Display Name
     fireEvent.click(screen.getByRole('button', { name: 'Account profile: Alice Chen' }));
-    const dialog = screen.getByRole('dialog', { name: 'Account Profile' });
+    const dialog = await screen.findByRole('dialog', { name: 'Account Profile' });
     await waitFor(() => {
       expect(within(dialog).getByText('ShadowPacket')).toBeInTheDocument();
     });

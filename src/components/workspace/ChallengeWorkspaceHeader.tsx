@@ -1,12 +1,7 @@
 import type { ReactNode } from 'react';
-import {
-  ArrowLeft,
-  Cloud,
-  CloudOff,
-  Loader2,
-  RefreshCw,
-} from 'lucide-react';
+import { ArrowLeft } from 'lucide-react';
 import type { CloudSyncStatus } from '../../types/game';
+import { CloudSyncIndicator } from './CloudSyncIndicator';
 import {
   FavoriteControl,
   type FavoriteControlProps,
@@ -110,45 +105,14 @@ export function ChallengeWorkspaceHeader({
 
         {/* Cloud Sync / Local Save Status */}
         <div className="flex items-center gap-2 text-xs shrink-0">
-          {cloudSyncStatus === 'error' ? (
-            <div className="inline-flex items-center gap-1.5">
-              <span
-                title={cloudSyncError ?? 'Cloud sync failed'}
-                className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300 font-medium"
-              >
-                <CloudOff className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>Sync Failed</span>
-              </span>
-              {onRetryCloudSync && (
-                <button
-                  type="button"
-                  onClick={onRetryCloudSync}
-                  title={cloudSyncError ?? 'Retry Cloud Sync'}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 min-h-[30px] text-xs font-semibold bg-rose-50 dark:bg-rose-500/20 hover:bg-rose-100 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-md transition-colors whitespace-nowrap"
-                >
-                  <RefreshCw className="w-3 h-3" aria-hidden="true" />
-                  Retry
-                </button>
-              )}
-            </div>
-          ) : cloudSyncStatus === 'syncing' ? (
-            <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 font-medium">
-              <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
-              <span>Syncing…</span>
-            </span>
-          ) : localSaveStatusLabel ? (
-            <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
-              {localSaveStatusLabel}
-            </span>
-          ) : cloudSyncStatus === 'synced' ? (
-            <span
-              title={cloudSyncTitle}
-              className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300/90 font-medium"
-            >
-              <Cloud className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>Cloud Synced</span>
-            </span>
-          ) : null}
+          <CloudSyncIndicator
+            status={cloudSyncStatus}
+            error={cloudSyncError}
+            title={cloudSyncTitle}
+            onRetry={onRetryCloudSync}
+            localStatusLabel={localSaveStatusLabel}
+            variant="inline"
+          />
         </div>
       </div>
 

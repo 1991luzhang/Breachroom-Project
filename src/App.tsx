@@ -1,10 +1,8 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowRight,
   BookOpen,
   CheckCircle2,
-  Loader2,
   LogIn,
   LogOut,
   Moon,
@@ -18,27 +16,17 @@ import {
 } from 'lucide-react';
 import type { AcademyChallengeSummary } from '../shared/academy';
 import type { FeedbackKind } from '../shared/feedback';
-import { AcademyHubView } from './components/AcademyHubView';
-import { AccountProfileModal } from './components/AccountProfileModal';
-import { AuthModal } from './components/AuthModal';
-import { CampaignModeView, type CampaignSubView } from './components/CampaignModeView';
-import {
-  DynamicChallengeWorkspace,
-  INITIAL_DYNAMIC_DRAFT,
-} from './components/DynamicChallengeWorkspace';
-import { FeedbackModal } from './components/FeedbackModal';
+import type { CampaignSubView } from './components/CampaignModeView';
+import { INITIAL_DYNAMIC_DRAFT } from './components/dynamic/dynamicWorkspaceHelpers';
 import { GlobalFooter } from './components/GlobalFooter';
-import {
-  type RoomCompletionCallbackPayload,
-  RoomWorkspace,
-} from './components/RoomWorkspace';
+import type { RoomCompletionCallbackPayload } from './components/RoomWorkspace';
+import { LoadingStateCard, StatusBanner } from './components/workspace';
 import { useAuth } from './contexts/AuthContext';
 import { useUiSettings } from './contexts/UiSettingsContext';
 import type { FeedbackContextInfo } from './utils/feedback';
 import { ROOMS } from './data/levels';
 import type {
   Difficulty,
-  DynamicChallengeStats,
   DynamicSessionDraft,
   PlayerProgress,
   RoomCompletionRecord,
@@ -48,11 +36,6 @@ import {
   reconcilePlayerAchievements,
 } from './utils/achievements';
 import { resolveAccountNavDisplayName } from './utils/accountProfile';
-import {
-  EMPTY_DYNAMIC_STATS,
-  fetchDynamicStats,
-  loadLocalDynamicStats,
-} from './utils/dynamicChallenges';
 import {
   syncCampaignSummaryToFirestore,
   syncRoomCompletionToFirestore,
@@ -76,6 +59,34 @@ import {
 } from './utils/storage';
 
 type AppView = 'home' | 'academy' | 'campaign' | 'dynamic';
+
+const AcademyHubView = lazy(() =>
+  import('./components/AcademyHubView').then((m) => ({ default: m.AcademyHubView }))
+);
+const AccountProfileModal = lazy(() =>
+  import('./components/AccountProfileModal').then((m) => ({
+    default: m.AccountProfileModal,
+  }))
+);
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const CampaignModeView = lazy(() =>
+  import('./components/CampaignModeView').then((m) => ({
+    default: m.CampaignModeView,
+  }))
+);
+const DynamicChallengeWorkspace = lazy(() =>
+  import('./components/DynamicChallengeWorkspace').then((m) => ({
+    default: m.DynamicChallengeWorkspace,
+  }))
+);
+const FeedbackModal = lazy(() =>
+  import('./components/FeedbackModal').then((m) => ({ default: m.FeedbackModal }))
+);
+const RoomWorkspace = lazy(() =>
+  import('./components/RoomWorkspace').then((m) => ({ default: m.RoomWorkspace }))
+);
 
 interface ScopedProgressState {
   scope: string;
@@ -125,9 +136,6 @@ export default function App() {
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
   const [dynamicDraft, setDynamicDraft] = useState<DynamicSessionDraft>(INITIAL_DYNAMIC_DRAFT);
-  const [dynamicStats, setDynamicStats] = useState<DynamicChallengeStats>(() =>
-    loadLocalDynamicStats(null)
-  );
   const [activeAcademyChallenge, setActiveAcademyChallenge] =
     useState<AcademyChallengeSummary | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
@@ -284,20 +292,7 @@ export default function App() {
           scope: 'guest',
           data: reconcilePlayerAchievements(loadProgress(null)).updated,
         });
-        setDynamicStats(loadLocalDynamicStats(null));
       }
-
-      void fetchDynamicStats(null, controller.signal)
-        .then((guestServerStats) => {
-          if (!controller.signal.aborted && authEpochRef.current === epoch) {
-            setDynamicStats(guestServerStats);
-          }
-        })
-        .catch(() => {
-          if (!controller.signal.aborted && authEpochRef.current === epoch && scopeChanged) {
-            setDynamicStats(loadLocalDynamicStats(null));
-          }
-        });
 
       return () => {
         controller.abort();
@@ -313,7 +308,6 @@ export default function App() {
         muted: cachedOwn.muted,
       },
     });
-    setDynamicStats(EMPTY_DYNAMIC_STATS);
 
     const syncAccount = async () => {
       try {
@@ -323,23 +317,9 @@ export default function App() {
           throw new Error('Authentication session unavailable.');
         }
 
-        const [accountResult, dynStatsResult] = await Promise.allSettled([
-          fetchAccountProgress(token, controller.signal),
-          fetchDynamicStats(token, controller.signal),
-        ]);
+        const accountSnapshot = await fetchAccountProgress(token, controller.signal);
         if (controller.signal.aborted || authEpochRef.current !== epoch) return;
 
-        if (dynStatsResult.status === 'fulfilled') {
-          setDynamicStats(dynStatsResult.value);
-        } else {
-          setDynamicStats(loadLocalDynamicStats(targetUid));
-        }
-
-        if (accountResult.status !== 'fulfilled') {
-          throw accountResult.reason;
-        }
-
-        const accountSnapshot = accountResult.value;
         const { progress: serverProgress } = accountSnapshot;
         if (serverProgress.uid !== targetUid) {
           throw new Error('Account identity mismatch.');
@@ -957,181 +937,176 @@ export default function App() {
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
         {migrationError && (
-          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-800/70 text-amber-900 dark:text-amber-200 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span className="min-w-0">{migrationError}</span>
-            </div>
-            <div className="flex items-center gap-3 shrink-0">
-              {user && (
+          <StatusBanner
+            tone="warning"
+            className="mb-4"
+            actions={
+              <>
+                {user && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundFX.click();
+                      setMigrationError(null);
+                      setAccountSyncNonce((n) => n + 1);
+                    }}
+                    className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold shrink-0"
+                  >
+                    Retry
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setMigrationError(null);
-                    setAccountSyncNonce((n) => n + 1);
-                  }}
-                  className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold shrink-0"
+                  onClick={() => setMigrationError(null)}
+                  className="text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 font-semibold shrink-0"
                 >
-                  Retry
+                  Dismiss
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setMigrationError(null)}
-                className="text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 font-semibold shrink-0"
-              >
-                Dismiss
-              </button>
-            </div>
-          </div>
+              </>
+            }
+          >
+            {migrationError}
+          </StatusBanner>
         )}
 
         {migrationNotice && (
-          <div className="mb-4 flex items-center justify-between gap-3 px-3.5 py-2.5 rounded-lg border bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800/70 text-emerald-900 dark:text-emerald-200 text-xs">
-            <div className="flex items-center gap-2 min-w-0">
-              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              <span className="min-w-0">{migrationNotice}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => setMigrationNotice(null)}
-              className="text-emerald-800 dark:text-emerald-300 hover:text-emerald-950 dark:hover:text-emerald-100 font-semibold shrink-0"
-            >
-              Dismiss
-            </button>
-          </div>
+          <StatusBanner
+            tone="success"
+            className="mb-4"
+            actions={
+              <button
+                type="button"
+                onClick={() => setMigrationNotice(null)}
+                className="text-emerald-800 dark:text-emerald-300 hover:text-emerald-950 dark:hover:text-emerald-100 font-semibold shrink-0"
+              >
+                Dismiss
+              </button>
+            }
+          >
+            {migrationNotice}
+          </StatusBanner>
         )}
 
         {user && !initializingAccount && pendingGuestMigration && (
-          <div
+          <StatusBanner
+            tone="info"
             role="region"
-            aria-label="Guest Progress Import Option"
-            className="mb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 px-4 py-3 rounded-xl border bg-sky-50 dark:bg-sky-950/35 border-sky-200 dark:border-sky-700/60 text-slate-800 dark:text-slate-200 text-xs"
+            ariaLabel="Guest Progress Import Option"
+            className="mb-4"
+            icon={<Upload className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />}
+            title={`Unclaimed guest browser progress detected (${
+              pendingGuestMigration.roomCount > 0
+                ? `${pendingGuestMigration.roomCount} room${
+                    pendingGuestMigration.roomCount > 1 ? 's' : ''
+                  }`
+                : `${pendingGuestMigration.intelCount} intel brief${
+                    pendingGuestMigration.intelCount > 1 ? 's' : ''
+                  }`
+            })`}
+            actions={
+              <>
+                <button
+                  type="button"
+                  disabled={migratingGuest}
+                  onClick={() => void handleApproveGuestMigration()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {migratingGuest ? 'Importing...' : 'Import Guest Progress'}
+                </button>
+                <button
+                  type="button"
+                  disabled={migratingGuest}
+                  onClick={handleDismissGuestMigration}
+                  className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Start Fresh
+                </button>
+              </>
+            }
           >
-            <div className="flex items-start gap-2.5 min-w-0">
-              <Upload className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-              <div className="space-y-0.5 min-w-0">
-                <p className="font-semibold text-slate-900 dark:text-slate-100">
-                  Unclaimed guest browser progress detected (
-                  {pendingGuestMigration.roomCount > 0
-                    ? `${pendingGuestMigration.roomCount} room${
-                        pendingGuestMigration.roomCount > 1 ? 's' : ''
-                      }`
-                    : `${pendingGuestMigration.intelCount} intel brief${
-                        pendingGuestMigration.intelCount > 1 ? 's' : ''
-                      }`}
-                  )
-                </p>
-                <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
-                  Import this guest practice history into your account as unranked records (official leaderboard standing still requires verified rooms completed while signed in), or start fresh with zero progress.
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                disabled={migratingGuest}
-                onClick={() => void handleApproveGuestMigration()}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-              >
-                {migratingGuest ? 'Importing...' : 'Import Guest Progress'}
-              </button>
-              <button
-                type="button"
-                disabled={migratingGuest}
-                onClick={handleDismissGuestMigration}
-                className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 rounded-lg transition-colors whitespace-nowrap"
-              >
-                Start Fresh
-              </button>
-            </div>
-          </div>
+            Import this guest practice history into your account as unranked records (official leaderboard standing still requires verified rooms completed while signed in), or start fresh with zero progress.
+          </StatusBanner>
         )}
 
         {user && initializingAccount ? (
-          <div
-            role="status"
-            aria-live="polite"
-            className="max-w-lg mx-auto my-12 bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3 shadow-sm dark:shadow-none"
-          >
-            <Loader2 className="w-6 h-6 text-sky-600 dark:text-sky-400 animate-spin mx-auto" />
-            <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Initializing account workspace...
-            </p>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Loading isolated campaign records and practice statistics for{' '}
-              {user.email || 'your account'}.
-            </p>
-          </div>
+          <LoadingStateCard
+            title="Initializing account workspace..."
+            description={`Loading isolated campaign records and practice statistics for ${user.email || 'your account'}.`}
+          />
         ) : activeRoom ? (
-          <RoomWorkspace
-            key={`room-${activeRoom.id}:${user?.uid ?? 'guest'}`}
-            room={activeRoom}
-            callsign={progress.callsign}
-            muted={muted}
-            onBack={() => setActiveRoomId(null)}
-            onBackHome={() => {
-              setActiveRoomId(null);
-              setActiveView('home');
-            }}
-            onReadIntel={handleMarkIntelRead}
-            onCompleteRoom={handleCompleteRoom}
-            onGoNextRoom={(nextId) => handleLaunchRoom(nextId)}
-            onOpenLeaderboard={() => {
-              setActiveRoomId(null);
-              setCampaignSubView('leaderboard');
-            }}
-            existingCompletion={progress.completedRooms[activeRoom.id] ?? null}
-            isRoomCompletedPreviously={Boolean(progress.completedRooms[activeRoom.id])}
-            onRequestSignIn={openAuthModal}
-          />
+          <Suspense fallback={<LoadingStateCard title={`Loading Room ${String(activeRoom.id).padStart(2, '0')}...`} />}>
+            <RoomWorkspace
+              key={`room-${activeRoom.id}:${user?.uid ?? 'guest'}`}
+              room={activeRoom}
+              callsign={progress.callsign}
+              muted={muted}
+              onBack={() => setActiveRoomId(null)}
+              onBackHome={() => {
+                setActiveRoomId(null);
+                setActiveView('home');
+              }}
+              onReadIntel={handleMarkIntelRead}
+              onCompleteRoom={handleCompleteRoom}
+              onGoNextRoom={(nextId) => handleLaunchRoom(nextId)}
+              onOpenLeaderboard={() => {
+                setActiveRoomId(null);
+                setCampaignSubView('leaderboard');
+              }}
+              existingCompletion={progress.completedRooms[activeRoom.id] ?? null}
+              isRoomCompletedPreviously={Boolean(progress.completedRooms[activeRoom.id])}
+              onRequestSignIn={openAuthModal}
+            />
+          </Suspense>
         ) : activeView === 'campaign' ? (
-          <CampaignModeView
-            key={`campaign:${user?.uid ?? 'guest'}`}
-            progress={progress}
-            subView={campaignSubView}
-            onChangeSubView={setCampaignSubView}
-            difficultyFilter={difficultyFilter}
-            onChangeDifficultyFilter={setDifficultyFilter}
-            highestUnlockedRoom={highestUnlockedRoom}
-            onLaunchRoom={handleLaunchRoom}
-            onUpdateCallsign={(callsign) =>
-              updateScopedProgress(activeScope, (prev) => ({ ...prev, callsign }))
-            }
-            onLeaderboardPrivacyChange={(leaderboardHidden, callsign) =>
-              updateScopedProgress(activeScope, (prev) => ({
-                ...prev,
-                leaderboardHidden,
-                ...(callsign !== undefined ? { callsign } : {}),
-              }))
-            }
-            onBackHome={() => setActiveView('home')}
-            onRequestSignIn={openAuthModal}
-          />
+          <Suspense fallback={<LoadingStateCard title="Loading Campaign Mode..." />}>
+            <CampaignModeView
+              key={`campaign:${user?.uid ?? 'guest'}`}
+              progress={progress}
+              subView={campaignSubView}
+              onChangeSubView={setCampaignSubView}
+              difficultyFilter={difficultyFilter}
+              onChangeDifficultyFilter={setDifficultyFilter}
+              highestUnlockedRoom={highestUnlockedRoom}
+              onLaunchRoom={handleLaunchRoom}
+              onUpdateCallsign={(callsign) =>
+                updateScopedProgress(activeScope, (prev) => ({ ...prev, callsign }))
+              }
+              onLeaderboardPrivacyChange={(leaderboardHidden, callsign) =>
+                updateScopedProgress(activeScope, (prev) => ({
+                  ...prev,
+                  leaderboardHidden,
+                  ...(callsign !== undefined ? { callsign } : {}),
+                }))
+              }
+              onBackHome={() => setActiveView('home')}
+              onRequestSignIn={openAuthModal}
+            />
+          </Suspense>
         ) : activeView === 'academy' ? (
-          <AcademyHubView
-            key={`academy:${user?.uid ?? 'guest'}`}
-            muted={muted}
-            onBackHome={() => {
-              setActiveAcademyChallenge(null);
-              setActiveView('home');
-            }}
-            onRequestSignIn={openAuthModal}
-            onActiveChallengeChange={setActiveAcademyChallenge}
-            resetHubNonce={academyResetNonce}
-          />
+          <Suspense fallback={<LoadingStateCard title="Loading Training Academy..." />}>
+            <AcademyHubView
+              key={`academy:${user?.uid ?? 'guest'}`}
+              muted={muted}
+              onBackHome={() => {
+                setActiveAcademyChallenge(null);
+                setActiveView('home');
+              }}
+              onRequestSignIn={openAuthModal}
+              onActiveChallengeChange={setActiveAcademyChallenge}
+              resetHubNonce={academyResetNonce}
+            />
+          </Suspense>
         ) : activeView === 'dynamic' ? (
-          <DynamicChallengeWorkspace
-            key={`dynamic:${user?.uid ?? 'guest'}`}
-            muted={muted}
-            onBackHome={() => setActiveView('home')}
-            onRequestSignIn={openAuthModal}
-            draft={dynamicDraft}
-            onDraftChange={setDynamicDraft}
-            stats={dynamicStats}
-            onStatsChange={setDynamicStats}
-          />
+          <Suspense fallback={<LoadingStateCard title="Loading Dynamic Challenge Mode..." />}>
+            <DynamicChallengeWorkspace
+              key={`dynamic:${user?.uid ?? 'guest'}`}
+              muted={muted}
+              onBackHome={() => setActiveView('home')}
+              onRequestSignIn={openAuthModal}
+              draft={dynamicDraft}
+              onDraftChange={setDynamicDraft}
+            />
+          </Suspense>
         ) : (
           <div className="max-w-6xl mx-auto py-4 sm:py-10 space-y-8 sm:space-y-10">
             <section className="space-y-3 max-w-3xl">
@@ -1311,29 +1286,45 @@ export default function App() {
           soundFX.click();
           openFeedbackModal('feature');
         }}
-        hasMobileBottomBar={Boolean(activeRoom || (activeView === 'dynamic' && dynamicDraft.challenge))}
+        hasMobileBottomBar={Boolean(
+          activeRoom ||
+            activeAcademyChallenge ||
+            (activeView === 'dynamic' && dynamicDraft.challenge)
+        )}
       />
 
-      <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
-      <AccountProfileModal
-        key={user?.uid ?? 'guest'}
-        open={accountModalOpen}
-        onClose={() => setAccountModalUid(null)}
-        user={user}
-        resolvedDisplayName={navDisplayName}
-        displayNameSource={displayNameSource ?? 'provider'}
-        providerDisplayName={providerDisplayName ?? null}
-        campaignCallsign={progress.callsign}
-        onSaveDisplayName={updateAccountDisplayName}
-        onResetToProvider={resetAccountDisplayNameToProvider}
-        onSignOut={signOutUser}
-      />
-      <FeedbackModal
-        open={feedbackModalKind !== null}
-        kind={feedbackModalKind ?? 'bug'}
-        context={feedbackContext}
-        onClose={() => setFeedbackModalKind(null)}
-      />
+      {authModalOpen && (
+        <Suspense fallback={null}>
+          <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+        </Suspense>
+      )}
+      {accountModalOpen && (
+        <Suspense fallback={null}>
+          <AccountProfileModal
+            key={user?.uid ?? 'guest'}
+            open={accountModalOpen}
+            onClose={() => setAccountModalUid(null)}
+            user={user}
+            resolvedDisplayName={navDisplayName}
+            displayNameSource={displayNameSource ?? 'provider'}
+            providerDisplayName={providerDisplayName ?? null}
+            campaignCallsign={progress.callsign}
+            onSaveDisplayName={updateAccountDisplayName}
+            onResetToProvider={resetAccountDisplayNameToProvider}
+            onSignOut={signOutUser}
+          />
+        </Suspense>
+      )}
+      {feedbackModalKind !== null && (
+        <Suspense fallback={null}>
+          <FeedbackModal
+            open={feedbackModalKind !== null}
+            kind={feedbackModalKind ?? 'bug'}
+            context={feedbackContext}
+            onClose={() => setFeedbackModalKind(null)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

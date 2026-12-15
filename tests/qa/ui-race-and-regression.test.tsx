@@ -344,7 +344,7 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
 
     // Open Sign In modal
     fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
-    expect(screen.getByRole('dialog', { name: /Sign In to Sync/i })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: /Sign In to Sync/i })).toBeInTheDocument();
 
     // Escape closes AuthModal
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -354,7 +354,7 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
 
     // Re-open AuthModal, then trigger Report a Bug -> AuthModal closes cleanly instead of stacking
     fireEvent.click(screen.getByRole('button', { name: /^Sign In$/i }));
-    expect(screen.getByRole('dialog', { name: /Sign In to Sync/i })).toBeInTheDocument();
+    expect(await screen.findByRole('dialog', { name: /Sign In to Sync/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Report a Bug/i }));
     await waitFor(() => {

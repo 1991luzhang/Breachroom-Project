@@ -1,9 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  Loader2,
   RotateCcw,
 } from 'lucide-react';
 import {
@@ -36,7 +34,6 @@ import {
 import { generateIdempotencyKey } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
 import { buildAcademyTutorThreadKey } from '../utils/tutorStorage';
-import { AskGeminiPanel } from './AskGeminiPanel';
 import {
   buildAcademySolutionAnalysis,
   SolutionAndAnalysisSection,
@@ -49,11 +46,17 @@ import {
   InvestigationNotebookSection,
   InvestigationTaskField,
   InvestigationTasksSection,
+  LoadingStateCard,
+  StatusBanner,
   SubmissionControlsSection,
   WorkspaceEvidenceTopologySection,
   type ChallengeHeaderMetaItem,
   type EvidenceTopologyView,
 } from './workspace';
+
+const AskGeminiPanel = lazy(() =>
+  import('./AskGeminiPanel').then((m) => ({ default: m.AskGeminiPanel }))
+);
 
 interface AcademyChallengeWorkspaceProps {
   challengeSummary: AcademyChallengeSummary;
@@ -127,6 +130,7 @@ export function AcademyChallengeWorkspace({
   const [practiceMode, setPracticeMode] = useState(false);
 
   const [showTutor, setShowTutor] = useState(false);
+  const [hasOpenedTutor, setHasOpenedTutor] = useState(false);
   const [tutorSelectedEvidence, setTutorSelectedEvidence] =
     useState<TutorSelectedEvidence | null>(null);
   const [evidenceFocusTarget, setEvidenceFocusTarget] = useState<{
@@ -152,6 +156,12 @@ export function AcademyChallengeWorkspace({
   const hintOpIdRef = useRef(0);
   const solutionOpIdRef = useRef(0);
   const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    if (showTutor) {
+      setHasOpenedTutor(true);
+    }
+  }, [showTutor]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -693,41 +703,32 @@ export function AcademyChallengeWorkspace({
 
   if (loading) {
     return (
-      <div className="max-w-xl mx-auto my-14 bg-white dark:bg-slate-900/75 border border-slate-200 dark:border-slate-800 rounded-xl p-8 text-center space-y-3 shadow-xs dark:shadow-none">
-        <Loader2 className="w-6 h-6 text-sky-600 dark:text-sky-400 animate-spin mx-auto" />
-        <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-          Loading {challengeSummary.title}...
-        </p>
-        <p className="text-xs text-slate-600 dark:text-slate-400">
-          Preparing {challengeSummary.artifactCount} forensic investigation artifacts and topology.
-        </p>
-      </div>
+      <LoadingStateCard
+        title={`Loading ${challengeSummary.title}...`}
+        description={`Preparing ${challengeSummary.artifactCount} forensic investigation artifacts and topology.`}
+      />
     );
   }
 
   if (loadError || !challenge) {
     return (
-      <div className="max-w-xl mx-auto my-10 bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800/70 rounded-xl p-6 space-y-4">
-        <div className="flex items-start gap-3">
-          <AlertTriangle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <h2 className="text-sm font-semibold text-rose-900 dark:text-rose-100">
-              Unable to Load Academy Challenge
-            </h2>
-            <p className="text-xs text-rose-800 dark:text-rose-200/90">
-              {loadError || 'Challenge not found.'}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onBackToHub}
-          className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg transition-colors"
-        >
-          <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Training Academy
-        </button>
-      </div>
+      <StatusBanner
+        tone="error"
+        title="Unable to Load Academy Challenge"
+        className="max-w-xl mx-auto my-10"
+        actions={
+          <button
+            type="button"
+            onClick={onBackToHub}
+            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Training Academy
+          </button>
+        }
+      >
+        {loadError || 'Challenge not found.'}
+      </StatusBanner>
     );
   }
 
@@ -1035,29 +1036,33 @@ export function AcademyChallengeWorkspace({
         }}
       />
 
-      <AskGeminiPanel
-        key={`academy-tutor:${challenge.challengeId}:${scopeUid ?? 'guest'}`}
-        open={showTutor}
-        presentation="drawer"
-        challengeType="academy"
-        threadKey={buildAcademyTutorThreadKey(challenge.challengeId)}
-        challengeTitle={challenge.title}
-        domain={challenge.topicTitle}
-        difficulty={challenge.difficulty}
-        challengeId={challenge.challengeId}
-        isCompleted={isSolutionUnlocked}
-        solvedProof={{ academyCompleted: isSolutionUnlocked }}
-        revealedHintsCount={hintsRevealedCount}
-        attemptsUsed={currentProgress.attemptsCount}
-        notes={notes}
-        answerDraft={effectiveAnswerDraftSummary}
-        knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
-        selectedEvidence={tutorSelectedEvidence}
-        onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
-        onCiteEvidence={handleJumpToArtifact}
-        onRequestSignIn={onRequestSignIn}
-        onClose={() => setShowTutor(false)}
-      />
+      {(hasOpenedTutor || showTutor) && (
+        <Suspense fallback={null}>
+          <AskGeminiPanel
+            key={`academy-tutor:${challenge.challengeId}:${scopeUid ?? 'guest'}`}
+            open={showTutor}
+            presentation="drawer"
+            challengeType="academy"
+            threadKey={buildAcademyTutorThreadKey(challenge.challengeId)}
+            challengeTitle={challenge.title}
+            domain={challenge.topicTitle}
+            difficulty={challenge.difficulty}
+            challengeId={challenge.challengeId}
+            isCompleted={isSolutionUnlocked}
+            solvedProof={{ academyCompleted: isSolutionUnlocked }}
+            revealedHintsCount={hintsRevealedCount}
+            attemptsUsed={currentProgress.attemptsCount}
+            notes={notes}
+            answerDraft={effectiveAnswerDraftSummary}
+            knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
+            selectedEvidence={tutorSelectedEvidence}
+            onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
+            onCiteEvidence={handleJumpToArtifact}
+            onRequestSignIn={onRequestSignIn}
+            onClose={() => setShowTutor(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

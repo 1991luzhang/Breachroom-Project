@@ -226,7 +226,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     expect(screen.queryByText('AliceSec')).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
-    const scorecardAlice = screen.getByRole('region', { name: 'Campaign Mode Scorecard' });
+    const scorecardAlice = await screen.findByRole('region', { name: 'Campaign Mode Scorecard' });
     expect(within(scorecardAlice).getByText('4 / 10')).toBeInTheDocument();
     expect(within(scorecardAlice).getByText('4,650')).toBeInTheDocument();
 
