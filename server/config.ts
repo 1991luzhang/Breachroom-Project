@@ -8,6 +8,7 @@ const ROOT_DIR = path.resolve(__dirname, '..');
 export const APPROVED_GEMINI_MODELS = [
   'gemini-4-hydrogen',
   'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
   'gemini-4-neon',
   'gemini-4-carbon',
   'gemini-4-argon',
@@ -33,12 +34,17 @@ export function isApprovedGeminiModel(model: string): boolean {
 export function getDefaultFallbackModelsForPrimary(primaryModel: string): string[] {
   const normalized = primaryModel.trim().toLowerCase();
   if (normalized === 'gemini-4-hydrogen') {
-    return ['gemini-3.5-flash-lite'];
+    return ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
   }
   if (normalized === 'gemini-3.5-flash-lite') {
-    return ['gemini-4-hydrogen'];
+    return ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'];
   }
-  return ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'].filter((m) => m !== normalized);
+  if (normalized === 'gemini-3.1-flash-lite') {
+    return ['gemini-3.5-flash-lite', 'gemini-4-hydrogen'];
+  }
+  return ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-4-hydrogen'].filter(
+    (m) => m !== normalized
+  );
 }
 
 export function resolveFallbackModelList(
@@ -232,7 +238,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     allowedOrigins.push(process.env.APP_URL.trim());
   }
 
-  const geminiTimeoutMs = parsePositiveInt(process.env.GEMINI_TIMEOUT_MS, 30_000, 50, 120_000);
+  const geminiTimeoutMs = parsePositiveInt(process.env.GEMINI_TIMEOUT_MS, 22_000, 50, 120_000);
   const generationDeadlineMs = parsePositiveInt(
     process.env.GENERATION_DEADLINE_MS,
     40_000,

@@ -1,13 +1,9 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowRight,
-  BookOpen,
-  CheckCircle2,
   LogIn,
   LogOut,
   Moon,
   Shield,
-  Sparkles,
   Sun,
   Upload,
   UserCheck,
@@ -19,6 +15,7 @@ import type { FeedbackKind } from '../shared/feedback';
 import type { CampaignSubView } from './components/CampaignModeView';
 import { INITIAL_DYNAMIC_DRAFT } from './components/dynamic/dynamicWorkspaceHelpers';
 import { GlobalFooter } from './components/GlobalFooter';
+import { LandingPage } from './components/LandingPage';
 import type { RoomCompletionCallbackPayload } from './components/RoomWorkspace';
 import { LoadingStateCard, StatusBanner } from './components/workspace';
 import { useAuth } from './contexts/AuthContext';
@@ -1108,168 +1105,26 @@ export default function App() {
             />
           </Suspense>
         ) : (
-          <div className="max-w-6xl mx-auto py-4 sm:py-10 space-y-8 sm:space-y-10">
-            <section className="space-y-3 max-w-3xl">
-              <p className="text-xs font-semibold text-sky-700 dark:text-sky-400">
-                Cybersecurity Incident Response &amp; Escape Labs
-              </p>
-              <h1 className="text-3xl sm:text-5xl font-bold tracking-tight text-slate-900 dark:text-slate-100 leading-[1.12] [text-wrap:balance]">
-                Train in open labs. Prove it in the campaign.
-              </h1>
-              <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed">
-                Master core defensive domains across 100 structured Training Academy labs, explore fresh AI-generated incidents in Dynamic Challenge Mode, and test your skills across 10 ranked Campaign rooms.
-              </p>
-            </section>
-
-            <section
-              aria-label="Game Modes"
-              className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-6 items-stretch"
-            >
-              {/* Training Academy: Learn & Master */}
-              <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 hover:border-amber-500/60 dark:hover:border-amber-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-sm dark:shadow-none transition-colors">
-                <div className="space-y-3.5">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/25 flex items-center justify-center shrink-0">
-                      <BookOpen className="w-5 h-5 text-amber-600 dark:text-amber-400" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold text-amber-700 dark:text-amber-400">Structured curriculum</p>
-                      <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">Training Academy</h2>
-                    </div>
-                  </div>
-                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Build foundational mastery through 100 validated, multi-artifact investigation challenges across 10 cybersecurity domains.
-                  </p>
-                  <ul className="space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                      <span>10 topics × 10 challenges (Easy through Expert), 100% playable offline from AI quotas.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                      <span>Deterministic server grading, unlimited retries, and penalty-free hints.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                      <span>Clear progress tracking, best-score history, and full technical walkthroughs.</span>
-                    </li>
-                  </ul>
-                </div>
-
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800/70">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setActiveRoomId(null);
-                      setActiveView('academy');
-                    }}
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-amber-400 hover:bg-amber-300 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Learn &amp; Master
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Dynamic Challenge Mode: Explore & Challenge Yourself */}
-              <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 hover:border-emerald-500/60 dark:hover:border-emerald-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-sm dark:shadow-none transition-colors">
-                <div className="space-y-3.5">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-emerald-50 dark:bg-emerald-500/10 border border-emerald-200 dark:border-emerald-500/25 flex items-center justify-center shrink-0">
-                      <Sparkles className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">Train your skills</p>
-                      <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">Dynamic Challenge Mode</h2>
-                    </div>
-                  </div>
-                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Explore fresh, AI-generated incident investigations tailored by domain and difficulty on demand.
-                  </p>
-                  <ul className="space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                      <span>Live AI-generated scenarios validated through an independent solve pipeline.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                      <span>Untimed practice, guided Gemini tutor, hints, and rubric feedback.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
-                      <span>Personal learning statistics, saved challenge library, and unlimited replays.</span>
-                    </li>
-                  </ul>
-                </div>
-
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800/70">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setActiveRoomId(null);
-                      setActiveAcademyChallenge(null);
-                      setActiveView('dynamic');
-                    }}
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-emerald-500 hover:bg-emerald-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Train Your Skills
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Campaign Mode: Compete & Achieve */}
-              <div className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 hover:border-sky-500/60 dark:hover:border-sky-500/50 rounded-xl p-5 sm:p-6 flex flex-col justify-between gap-5 shadow-sm dark:shadow-none transition-colors">
-                <div className="space-y-3.5">
-                  <div className="flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-lg bg-sky-50 dark:bg-sky-500/10 border border-sky-200 dark:border-sky-500/25 flex items-center justify-center shrink-0">
-                      <Shield className="w-5 h-5 text-sky-600 dark:text-sky-400" />
-                    </div>
-                    <div>
-                      <p className="text-xs font-semibold text-sky-700 dark:text-sky-400">Prove your skills</p>
-                      <h2 className="text-xl font-bold text-slate-900 dark:text-slate-100">Campaign Mode</h2>
-                    </div>
-                  </div>
-                  <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    Demonstrate expertise across 10 sequential standardized incident containment rooms and compete for a verified global ranking.
-                  </p>
-                  <ul className="space-y-1.5 text-sm text-slate-700 dark:text-slate-300">
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-                      <span>10 sequential rooms from Easy to Expert with no room skipping.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-                      <span>Untimed evaluation with up to 3 attempts and 3 optional hints per room.</span>
-                    </li>
-                    <li className="flex items-start gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
-                      <span>Server-verified leaderboard rankings and detailed campaign scoring.</span>
-                    </li>
-                  </ul>
-                </div>
-
-                <div className="pt-4 border-t border-slate-200 dark:border-slate-800/70">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setActiveRoomId(null);
-                      setActiveAcademyChallenge(null);
-                      setCampaignSubView('rooms');
-                      setActiveView('campaign');
-                    }}
-                    className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Prove Your Skills
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                </div>
-              </div>
-            </section>
-          </div>
+          <LandingPage
+            onEnterCampaign={() => {
+              soundFX.click();
+              setActiveRoomId(null);
+              setActiveAcademyChallenge(null);
+              setCampaignSubView('rooms');
+              setActiveView('campaign');
+            }}
+            onExploreAcademy={() => {
+              soundFX.click();
+              setActiveRoomId(null);
+              setActiveView('academy');
+            }}
+            onExploreDynamic={() => {
+              soundFX.click();
+              setActiveRoomId(null);
+              setActiveAcademyChallenge(null);
+              setActiveView('dynamic');
+            }}
+          />
         )}
       </main>
 

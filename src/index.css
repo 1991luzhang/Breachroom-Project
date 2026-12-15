@@ -63,6 +63,21 @@
   font-variant-numeric: tabular-nums;
 }
 
+.br-landing-grid {
+  background-image:
+    linear-gradient(to right, rgba(15, 23, 42, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(15, 23, 42, 0.045) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse 80% 75% at 85% 15%, #000 10%, transparent 80%);
+  -webkit-mask-image: radial-gradient(ellipse 80% 75% at 85% 15%, #000 10%, transparent 80%);
+}
+
+.dark .br-landing-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

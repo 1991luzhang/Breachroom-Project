@@ -3,7 +3,10 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
-import { CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE } from '../src/utils/dynamicChallenges';
+import {
+  CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+  CUSTOMER_PROVIDER_LIMITATION_MESSAGE,
+} from '../src/utils/dynamicChallenges';
 
 const stableGetFreshToken = async () => 'mock-id-token';
 const defaultMockUser = {
@@ -275,8 +278,9 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
 
     fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
 
-    // Customer-safe message shown instead of raw technical error, with Try Again (no redundant fallback button)
-    await screen.findByText(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
+    // Customer-safe classified provider limitation message shown instead of raw technical error, with Try Again (no redundant fallback button)
+    expect(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE).toBeTruthy();
+    await screen.findByText(CUSTOMER_PROVIDER_LIMITATION_MESSAGE);
     expect(screen.queryByText(/Gemini API rate limit/i)).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Play Available Challenge' })).not.toBeInTheDocument();
 

@@ -35,7 +35,8 @@ import type {
   TutorSelectedEvidence,
 } from '../types/game';
 import {
-  CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+  type ClassifiedDynamicGenerationUiError,
+  classifyDynamicGenerationError,
   deleteSavedChallengeFromServer,
   DynamicChallengeApiError,
   EMPTY_DYNAMIC_STATS,
@@ -280,6 +281,8 @@ export function DynamicChallengeWorkspace({
   const [genElapsedSec, setGenElapsedSec] = useState(0);
   const [genError, setGenError] = useState<string | null>(null);
   const [genErrorCode, setGenErrorCode] = useState<string | null>(null);
+  const [genErrorDetails, setGenErrorDetails] =
+    useState<ClassifiedDynamicGenerationUiError | null>(null);
   const [revealingHint, setRevealingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -472,6 +475,7 @@ export function DynamicChallengeWorkspace({
     setGenProgressCurrent(null);
     setGenError(null);
     setGenErrorCode(null);
+    setGenErrorDetails(null);
     setHintError(null);
     setSubmitError(null);
     setConfirmViewSolution(false);
@@ -1185,42 +1189,6 @@ export function DynamicChallengeWorkspace({
     }
   };
 
-  const formatCustomerGenerationError = (
-    err: unknown
-  ): { message: string; errorCode: string | null } => {
-    if (err instanceof GenerateChallengeError) {
-      if (err.status === 403) {
-        return { message: err.message, errorCode: err.errorCode ?? null };
-      }
-      if (
-        err.status === 429 &&
-        /daily challenge limit|monthly challenge limit|rate limit exceeded|failed challenge generation/i.test(
-          err.message
-        )
-      ) {
-        return { message: err.message, errorCode: err.errorCode ?? null };
-      }
-      if (
-        (err.errorCode === 'quality_gate_rejected' ||
-          err.errorCode === 'generation_deadline_exceeded') &&
-        err.fallbackAvailable
-      ) {
-        return {
-          message: err.message,
-          errorCode: err.errorCode,
-        };
-      }
-      return {
-        message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
-        errorCode: err.errorCode ?? null,
-      };
-    }
-    return {
-      message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
-      errorCode: null,
-    };
-  };
-
   const handleCancelGeneration = () => {
     soundFX.click();
     genOpIdRef.current += 1;
@@ -1232,6 +1200,7 @@ export function DynamicChallengeWorkspace({
     setGenProgressCurrent(null);
     setGenError(null);
     setGenErrorCode(null);
+    setGenErrorDetails(null);
   };
 
   const handleGenerate = async () => {
@@ -1258,6 +1227,7 @@ export function DynamicChallengeWorkspace({
     setGenProgressCurrent(null);
     setGenError(null);
     setGenErrorCode(null);
+    setGenErrorDetails(null);
     setHintError(null);
     setSubmitError(null);
     setConfirmViewSolution(false);
@@ -1354,25 +1324,55 @@ export function DynamicChallengeWorkspace({
         })
         .slice(0, 90);
 
-      const next = await generateDynamicChallengeStream(
-        {
-          difficulty,
-          domain: domainToRequest,
-          preferValidatedPool: true,
-          ...(prioritizedEncounterSignatures.length > 0
-            ? { encounteredSignatures: prioritizedEncounterSignatures }
-            : {}),
-        },
-        token,
-        {
-          signal: controller.signal,
-          idempotencyKey,
-          onProgress: (ev) => {
-            if (!isCurrentGenOp()) return;
-            setGenProgressCurrent(ev);
+      const runStreamAttempt = () =>
+        generateDynamicChallengeStream(
+          {
+            difficulty,
+            domain: domainToRequest,
+            preferValidatedPool: true,
+            ...(prioritizedEncounterSignatures.length > 0
+              ? { encounteredSignatures: prioritizedEncounterSignatures }
+              : {}),
           },
+          token,
+          {
+            signal: controller.signal,
+            idempotencyKey,
+            onProgress: (ev) => {
+              if (!isCurrentGenOp()) return;
+              setGenProgressCurrent(ev);
+            },
+          }
+        );
+
+      let next;
+      try {
+        next = await runStreamAttempt();
+      } catch (streamErr) {
+        const isTransientTransportDrop =
+          !(streamErr instanceof GenerateChallengeError) &&
+          !isAbortError(streamErr) &&
+          !isTimeoutError(streamErr);
+        if (!isTransientTransportDrop || !isCurrentGenOp()) {
+          throw streamErr;
         }
-      );
+        // Bounded automatic recovery (at most 1 retry with the same idempotencyKey -> 0 extra quota charge)
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 800);
+          controller.signal.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true }
+          );
+        });
+        if (!isCurrentGenOp()) {
+          return;
+        }
+        next = await runStreamAttempt();
+      }
       if (!isCurrentGenOp()) {
         return;
       }
@@ -1475,24 +1475,14 @@ export function DynamicChallengeWorkspace({
       if (!isCurrentGenOp() || isAbortError(err)) {
         return;
       }
-      // Keep the idempotency key only on uncertain timeout/504 so retrying replays a server-committed challenge without charging quota twice
-      const keepIdempotencyKey =
-        isTimeoutError(err) ||
-        (err instanceof GenerateChallengeError && (err.status === 504 || err.status === 408));
-      if (!keepIdempotencyKey) {
+      const classified = classifyDynamicGenerationError(err);
+      if (!classified.keepIdempotencyKey) {
         pendingGenKeyRef.current = null;
       }
       soundFX.error();
-      if (err instanceof GenerateChallengeError && err.status === 409) {
-        setGenError(
-          err.message || 'A challenge is already being prepared. Please wait a moment and try again.'
-        );
-        setGenErrorCode(err.errorCode ?? 'generation_in_progress');
-        return;
-      }
-      const formatted = formatCustomerGenerationError(err);
-      setGenError(formatted.message);
-      setGenErrorCode(formatted.errorCode);
+      setGenError(classified.message);
+      setGenErrorCode(classified.errorCode);
+      setGenErrorDetails(classified);
     } finally {
       if (genAbortRef.current === controller) {
         genAbortRef.current = null;
@@ -3667,13 +3657,14 @@ export function DynamicChallengeWorkspace({
             <StatusBanner
               tone="error"
               title={
-                genErrorCode === 'generation_deadline_exceeded'
+                genErrorDetails?.title ??
+                (genErrorCode === 'generation_deadline_exceeded'
                   ? 'Challenge Generation Timed Out'
-                  : 'Unable to Load Challenge'
+                  : 'Unable to Load Challenge')
               }
               actions={
                 <>
-                  {!user && (
+                  {!user && (genErrorDetails?.suggestSignIn ?? true) && (
                     <button
                       type="button"
                       onClick={onRequestSignIn}
@@ -3682,14 +3673,28 @@ export function DynamicChallengeWorkspace({
                       Sign In
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => void handleGenerate()}
-                    disabled={generating || !isDifficultyAllowed}
-                    className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/15 dark:bg-rose-500/20 hover:bg-rose-500/25 dark:hover:bg-rose-500/30 border border-rose-500/40 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    Try Again
-                  </button>
+                  {genErrorDetails?.suggestChangeSelection && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundFX.click();
+                        setActiveView('generate');
+                      }}
+                      className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Change Selection
+                    </button>
+                  )}
+                  {(genErrorDetails?.canRetry ?? true) && (
+                    <button
+                      type="button"
+                      onClick={() => void handleGenerate()}
+                      disabled={generating || !isDifficultyAllowed}
+                      className="px-3.5 py-2 min-h-[40px] text-xs font-semibold bg-rose-500/15 dark:bg-rose-500/20 hover:bg-rose-500/25 dark:hover:bg-rose-500/30 border border-rose-500/40 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      Try Again
+                    </button>
+                  )}
                 </>
               }
             >
@@ -3747,16 +3752,19 @@ export function DynamicChallengeWorkspace({
           onSelectDifficulty={(level) => {
             setGenError(null);
             setGenErrorCode(null);
+            setGenErrorDetails(null);
             setActiveDraft((prev) => ({ ...prev, difficulty: level }));
           }}
           onSelectCategory={(categoryId) => {
             setGenError(null);
             setGenErrorCode(null);
+            setGenErrorDetails(null);
             handleSelectCategory(categoryId);
           }}
           onSelectDomain={(nextDomain) => {
             setGenError(null);
             setGenErrorCode(null);
+            setGenErrorDetails(null);
             setActiveDraft((prev) => ({ ...prev, selectedDomain: nextDomain }));
           }}
           onGenerate={() => void handleGenerate()}

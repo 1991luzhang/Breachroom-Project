@@ -326,7 +326,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(within(modesSection).getAllByRole('button')).toHaveLength(3);
 
     // Campaign Mode runs in unified untimed mode -> no mode toggles and no visible room elapsed timer
-    fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     expect(await screen.findByText('Campaign Mode · Prove Your Skills')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Learning Mode' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Timed Mode' })).not.toBeInTheDocument();
@@ -344,7 +344,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
       screen.queryByRole('button', { name: /Train in Dynamic Challenge Mode/i })
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Explore Dynamic Mode' }));
     expect(await screen.findByRole('button', { name: 'Generate New Challenge' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
     expect(
@@ -365,11 +365,11 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
       screen.queryByRole('menuitem', { name: 'Switch to Campaign Mode' })
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('menuitem', { name: 'Back to Home' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     expect(await screen.findByText('Campaign Mode · Prove Your Skills')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Explore Dynamic Mode' }));
     expect(
       ((await screen.findByLabelText('Root Cause')) as HTMLTextAreaElement).value
     ).toBe('Preserved investigation draft');

@@ -225,7 +225,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     });
     expect(screen.queryByText('AliceSec')).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     const scorecardAlice = await screen.findByRole('region', { name: 'Campaign Mode Scorecard' });
     expect(within(scorecardAlice).getByText('4 / 10')).toBeInTheDocument();
     expect(within(scorecardAlice).getByText('4,650')).toBeInTheDocument();
@@ -512,7 +512,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     rerender(<App />);
 
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Prove Your Skills' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Enter Campaign' })).toBeInTheDocument();
     });
     expect(screen.queryByRole('region', { name: 'Guest Progress Import Option' })).not.toBeInTheDocument();
     expect(migrateBodies).toHaveLength(1);

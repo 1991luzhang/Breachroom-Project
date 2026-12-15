@@ -118,7 +118,7 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
       {
         name: '404 unsupported model',
         err: makeErrorWithStatus('404 NOT_FOUND model gemini-nonexistent is not found', 404),
-        expectedCategory: 'unknown_error',
+        expectedCategory: 'configuration_error',
       },
       {
         name: 'network disconnect / ECONNRESET',

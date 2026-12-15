@@ -69,7 +69,10 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       nodeEnv: 'test',
     });
     expect(config.geminiModelReview).toBe('gemini-3.5-flash-lite');
-    expect(config.geminiFallbackModelsReview).toEqual(['gemini-4-hydrogen']);
+    expect(config.geminiFallbackModelsReview).toEqual([
+      'gemini-3.1-flash-lite',
+      'gemini-4-hydrogen',
+    ]);
     expect(config.generationDeadlineMs).toBe(40_000);
     expect(config.poolAutoReplenishEnabled).toBe(false);
     expect(config.validatedPoolInstantServe).toBe(true);

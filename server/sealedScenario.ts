@@ -407,6 +407,13 @@ function sanitizeRehydrationDraft(
       verification: clampReportField(rawReport.verification),
     };
   }
+  const playMode =
+    obj.playMode === 'timed' || obj.playMode === 'learning' ? obj.playMode : undefined;
+  const rawElapsed = obj.elapsedSeconds !== undefined ? Number(obj.elapsedSeconds) : undefined;
+  const elapsedSeconds =
+    rawElapsed !== undefined && Number.isFinite(rawElapsed)
+      ? Math.min(86_400, Math.max(0, Math.round(rawElapsed)))
+      : undefined;
   return {
     answer,
     answerFormat,
@@ -414,6 +421,8 @@ function sanitizeRehydrationDraft(
     notes,
     bookmarkedEvidenceIds,
     markedLines,
+    ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}),
+    ...(playMode !== undefined ? { playMode } : {}),
     updatedAt: sanitizeIsoTimestamp(obj.updatedAt, new Date().toISOString()),
   };
 }

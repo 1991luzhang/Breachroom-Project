@@ -32,7 +32,7 @@ const DYNAMIC_MUTATION_TIMEOUT_MS = 45_000;
 const DYNAMIC_HINT_TIMEOUT_MS = 20_000;
 const DYNAMIC_GENERATE_TIMEOUT_MS = 75_000;
 const DYNAMIC_STREAM_HEADER_TIMEOUT_MS = 25_000;
-const DYNAMIC_STREAM_INACTIVITY_TIMEOUT_MS = 35_000;
+const DYNAMIC_STREAM_INACTIVITY_TIMEOUT_MS = 45_000;
 const DYNAMIC_STREAM_OVERALL_TIMEOUT_MS = 85_000;
 
 function buildHeaders(idToken?: string | null, idempotencyKey?: string): Record<string, string> {
@@ -398,6 +398,45 @@ export async function fetchAccountEntitlements(
 export const CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE =
   'No new challenges are currently available for this selection. Please try again later or choose another topic.';
 
+export const CUSTOMER_PROVIDER_LIMITATION_MESSAGE =
+  'Live challenge generation is temporarily limited while AI service capacity recovers, and no unseen cached challenge matched this selection. Your quota was not deducted — try again shortly or choose another topic.';
+
+export const CUSTOMER_GENERATION_TIMEOUT_MESSAGE =
+  'Generating and verifying a new challenge took longer than the time limit, so no unverified draft was released and your quota was not deducted. Please try again or choose another topic.';
+
+export const CUSTOMER_QUALITY_REJECTED_MESSAGE =
+  'The generated scenario draft did not pass technical accuracy verification, so it was discarded and your quota was not deducted. Try again to generate a fresh verified challenge.';
+
+export const CUSTOMER_STORAGE_FAILURE_MESSAGE =
+  'We could not save or initialize your challenge session. Your quota was not deducted — please try again.';
+
+export const CUSTOMER_CONFIGURATION_FAILURE_MESSAGE =
+  'Live challenge generation is currently unavailable due to a service configuration issue. Your quota was not deducted — please choose an available challenge from your Library or check back later.';
+
+export const CUSTOMER_AUTH_REQUIRED_MESSAGE =
+  'Your sign-in session expired or is required for this selection. Please sign in and try again.';
+
+export type DynamicGenerationErrorCategory =
+  | 'user_quota_exhausted'
+  | 'provider_limitation'
+  | 'generation_timeout'
+  | 'quality_validation_rejection'
+  | 'no_unseen_challenge'
+  | 'storage_or_session_failure'
+  | 'authentication_failure'
+  | 'configuration_failure';
+
+export interface ClassifiedDynamicGenerationUiError {
+  category: DynamicGenerationErrorCategory;
+  errorCode: string | null;
+  title: string;
+  message: string;
+  canRetry: boolean;
+  suggestChangeSelection: boolean;
+  suggestSignIn: boolean;
+  keepIdempotencyKey: boolean;
+}
+
 export class GenerateChallengeError extends Error {
   public readonly status: number;
   public readonly errorCode?: string;
@@ -420,6 +459,212 @@ export class GenerateChallengeError extends Error {
     this.retryable = Boolean(options.retryable);
     this.fallbackAvailable = Boolean(options.fallbackAvailable);
   }
+}
+
+function isSafeUserFacingQuotaOrAuthCopy(text: string): boolean {
+  if (!text || text.trim().length < 8) return false;
+  return !/gemini-|quotaid|quotametric|api_key|aiza|stack|trace|503\s+unavailable|resource_exhausted/i.test(
+    text
+  );
+}
+
+export function classifyDynamicGenerationError(
+  err: unknown
+): ClassifiedDynamicGenerationUiError {
+  if (isTimeoutError(err)) {
+    return {
+      category: 'generation_timeout',
+      errorCode: 'generation_timeout',
+      title: 'Challenge Generation Timed Out',
+      message: CUSTOMER_GENERATION_TIMEOUT_MESSAGE,
+      canRetry: true,
+      suggestChangeSelection: true,
+      suggestSignIn: false,
+      keepIdempotencyKey: true,
+    };
+  }
+
+  if (err instanceof GenerateChallengeError) {
+    const code = err.errorCode ?? null;
+    const status = err.status;
+    const rawMsg = (err.message || '').trim();
+
+    // 7. Authentication failure (HTTP 401/403 user sign-in or tier entitlement)
+    if (status === 401 || status === 403 || (code === 'auth_error' && status < 500)) {
+      const safeMsg =
+        status === 403 && isSafeUserFacingQuotaOrAuthCopy(rawMsg)
+          ? rawMsg
+          : CUSTOMER_AUTH_REQUIRED_MESSAGE;
+      return {
+        category: 'authentication_failure',
+        errorCode: code ?? 'auth_error',
+        title: status === 403 ? 'Account Tier Required' : 'Sign-In Required',
+        message: safeMsg,
+        canRetry: false,
+        suggestChangeSelection: status === 403,
+        suggestSignIn: true,
+        keepIdempotencyKey: false,
+      };
+    }
+
+    // 8. Permanent configuration failure (unsupported model, missing/invalid server Gemini credentials)
+    if (code === 'configuration_error' || (code === 'auth_error' && status >= 500)) {
+      return {
+        category: 'configuration_failure',
+        errorCode: 'configuration_error',
+        title: 'Challenge Generator Unavailable',
+        message: CUSTOMER_CONFIGURATION_FAILURE_MESSAGE,
+        canRetry: false,
+        suggestChangeSelection: true,
+        suggestSignIn: false,
+        keepIdempotencyKey: false,
+      };
+    }
+
+    // 3. Generation timeout (504 / 408 / deadline exceeded)
+    if (
+      status === 504 ||
+      status === 408 ||
+      code === 'generation_deadline_exceeded' ||
+      code === 'generation_timeout'
+    ) {
+      return {
+        category: 'generation_timeout',
+        errorCode: code ?? 'generation_deadline_exceeded',
+        title: 'Challenge Generation Timed Out',
+        message:
+          err.fallbackAvailable && isSafeUserFacingQuotaOrAuthCopy(rawMsg)
+            ? rawMsg
+            : CUSTOMER_GENERATION_TIMEOUT_MESSAGE,
+        canRetry: true,
+        suggestChangeSelection: true,
+        suggestSignIn: false,
+        keepIdempotencyKey: true,
+      };
+    }
+
+    // 1. User quota exhausted (429 app_quota for user daily/monthly/rate limit)
+    if (
+      status === 429 &&
+      code !== 'provider_daily_quota' &&
+      code !== 'provider_rpm_limit' &&
+      code !== 'provider_token_limit' &&
+      !/application (daily|monthly) ai/i.test(rawMsg) &&
+      (code === 'app_quota' ||
+        /daily challenge limit|monthly challenge limit|rate limit exceeded|failed challenge generation/i.test(
+          rawMsg
+        ))
+    ) {
+      const isRateLimitOnly = /rate limit exceeded/i.test(rawMsg) || err.retryable;
+      const safeQuotaMsg = isSafeUserFacingQuotaOrAuthCopy(rawMsg)
+        ? rawMsg
+        : 'You have reached your challenge generation limit for this period. Resume or replay saved challenges in your Library.';
+      return {
+        category: 'user_quota_exhausted',
+        errorCode: code ?? 'app_quota',
+        title: isRateLimitOnly ? 'Rate Limit Reached' : 'Generation Quota Reached',
+        message: safeQuotaMsg,
+        canRetry: isRateLimitOnly,
+        suggestChangeSelection: false,
+        suggestSignIn: true,
+        keepIdempotencyKey: false,
+      };
+    }
+
+    // 4. Quality validation rejection
+    if (
+      code === 'quality_gate_rejected' ||
+      code === 'validation_error' ||
+      code === 'malformed_json'
+    ) {
+      return {
+        category: 'quality_validation_rejection',
+        errorCode: code,
+        title: 'Challenge Verification Rejected Draft',
+        message:
+          err.fallbackAvailable && isSafeUserFacingQuotaOrAuthCopy(rawMsg)
+            ? rawMsg
+            : CUSTOMER_QUALITY_REJECTED_MESSAGE,
+        canRetry: true,
+        suggestChangeSelection: false,
+        suggestSignIn: false,
+        keepIdempotencyKey: false,
+      };
+    }
+
+    // 5. No unseen challenge available
+    if (code === 'no_new_challenges_available' || code === 'duplicate_scenario') {
+      return {
+        category: 'no_unseen_challenge',
+        errorCode: code,
+        title: 'No Unseen Challenges Available',
+        message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+        canRetry: true,
+        suggestChangeSelection: true,
+        suggestSignIn: false,
+        keepIdempotencyKey: false,
+      };
+    }
+
+    // 6. Storage or session recovery failure
+    if (
+      code === 'storage_error' ||
+      code === 'session_not_found' ||
+      code === 'session_expired' ||
+      status === 500
+    ) {
+      return {
+        category: 'storage_or_session_failure',
+        errorCode: code ?? 'storage_error',
+        title: 'Challenge Session Storage Error',
+        message: CUSTOMER_STORAGE_FAILURE_MESSAGE,
+        canRetry: true,
+        suggestChangeSelection: false,
+        suggestSignIn: false,
+        keepIdempotencyKey: false,
+      };
+    }
+
+    // 409 in-progress lock
+    if (status === 409 || code === 'generation_in_progress' || code === 'idempotent_in_flight') {
+      const safeConflictMsg = isSafeUserFacingQuotaOrAuthCopy(rawMsg)
+        ? rawMsg
+        : 'A challenge is already being prepared. Please wait a moment and try again.';
+      return {
+        category: 'provider_limitation',
+        errorCode: code ?? 'generation_in_progress',
+        title: 'Challenge Generation Already in Progress',
+        message: safeConflictMsg,
+        canRetry: true,
+        suggestChangeSelection: false,
+        suggestSignIn: false,
+        keepIdempotencyKey: true,
+      };
+    }
+
+    // 2. Temporary provider limitation (provider_daily_quota, provider_rpm_limit, provider_token_limit, service_outage, app-wide AI cap)
+    return {
+      category: 'provider_limitation',
+      errorCode: code ?? 'service_outage',
+      title: 'AI Service Temporarily Busy',
+      message: CUSTOMER_PROVIDER_LIMITATION_MESSAGE,
+      canRetry: true,
+      suggestChangeSelection: true,
+      suggestSignIn: false,
+      keepIdempotencyKey: false,
+    };
+  }
+
+  return {
+    category: 'provider_limitation',
+    errorCode: null,
+    title: 'AI Service Temporarily Busy',
+    message: CUSTOMER_PROVIDER_LIMITATION_MESSAGE,
+    canRetry: true,
+    suggestChangeSelection: true,
+    suggestSignIn: false,
+    keepIdempotencyKey: false,
+  };
 }
 
 const DYNAMIC_SESSION_UUID_REGEX =

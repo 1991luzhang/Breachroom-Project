@@ -380,6 +380,7 @@ export async function createApp(deps: AppDependencies = {}) {
   const optionalAuth = asyncHandler(authMw.optionalAuth);
   const requireAuth = asyncHandler(authMw.requireAuth);
   const inFlightGenerations = new Map<string, { requestId: string; aborted: boolean }>();
+  const inFlightPoolClaimsByActor = new Map<string, Set<string>>();
   const idempotency = new IdempotencyStore({ ttlMs: 15 * 60_000, maxEntries: 2000 });
 
   const beginJsonIdempotency = async (
@@ -415,7 +416,13 @@ export async function createApp(deps: AppDependencies = {}) {
     }
     return { handled: false, compositeKey: begun.compositeKey };
   };
-  const poolManager = new ValidatedPoolManager({ config, store, gemini, logger });
+  const poolManager = new ValidatedPoolManager({
+    config,
+    store,
+    gemini,
+    logger,
+    budgetGuard: usingBuiltinGemini ? undefined : budgetGuard,
+  });
   if (config.poolAutoReplenishEnabled) {
     poolManager.startBackgroundTimer();
   }
@@ -726,6 +733,20 @@ export async function createApp(deps: AppDependencies = {}) {
           resetsAtUtc: globalFeedbackUsage.resetAtUtc,
         },
         globalGeminiUsage,
+      });
+    })
+  );
+
+  // Admin-only validated pool inventory inspection (92 difficulty × domain buckets)
+  app.get(
+    '/api/admin/pool/inventory',
+    asyncHandler(async (req, res) => {
+      if (!(await authorizeOperator(req, res))) return;
+      const inventory = await poolManager.getInventorySummary();
+      res.json({
+        ok: true,
+        inventory,
+        status: poolManager.getStatus(),
       });
     })
   );
@@ -1730,9 +1751,18 @@ export async function createApp(deps: AppDependencies = {}) {
     inFlightGenerations.set(actor.subjectKey, genLockEntry);
 
     let sseOpened = false;
+    let sseHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
+    const clearSseHeartbeat = () => {
+      if (sseHeartbeatTimer) {
+        clearInterval(sseHeartbeatTimer);
+        sseHeartbeatTimer = null;
+      }
+    };
+
     const clientAbort = new AbortController();
     const onResponseClose = () => {
       if (!res.writableEnded) {
+        clearSseHeartbeat();
         genLockEntry.aborted = true;
         if (inFlightGenerations.get(actor.subjectKey)?.requestId === genLockEntry.requestId) {
           inFlightGenerations.delete(actor.subjectKey);
@@ -1753,6 +1783,18 @@ export async function createApp(deps: AppDependencies = {}) {
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('X-Accel-Buffering', 'no');
       res.flushHeaders?.();
+      sseHeartbeatTimer = setInterval(() => {
+        if (!sseOpened || res.writableEnded || clientAbort.signal.aborted) {
+          clearSseHeartbeat();
+          return;
+        }
+        try {
+          res.write(': keepalive\n\n');
+        } catch {
+          clearSseHeartbeat();
+        }
+      }, 10_000);
+      sseHeartbeatTimer.unref?.();
     };
 
     const sendSseEvent = (event: string, payload: unknown) => {
@@ -1762,11 +1804,12 @@ export async function createApp(deps: AppDependencies = {}) {
     };
 
     const emitProgress = (event: GenerationProgressEvent) => {
-      if (!options.stream) return;
+      if (!options.stream || clientAbort.signal.aborted) return;
       sendSseEvent('progress', event);
     };
 
     const sendJsonOrSseComplete = (payload: unknown) => {
+      clearSseHeartbeat();
       if (genIdemCompositeKey && !genIdemCommitted) {
         idempotency.commit(genIdemCompositeKey, 200, payload);
         genIdemCommitted = true;
@@ -1780,12 +1823,55 @@ export async function createApp(deps: AppDependencies = {}) {
     };
 
     const sendJsonOrSseError = (status: number, payload: Record<string, unknown>) => {
+      clearSseHeartbeat();
       if (options.stream && sseOpened) {
         sendSseEvent('error', { status, ...payload });
         if (!res.writableEnded) res.end();
       } else if (!res.writableEnded) {
         res.status(status).json(payload);
       }
+    };
+
+    let quota: { dailyUsed: number; dailyLimit: number } | null = null;
+    let quotaReservationId: string | null = null;
+    let quotaCommitted = false;
+    let countQuotaReleaseAsFailure = false;
+    let currentLifecycleStage = 'preflight';
+
+    const claimedPoolKeys = new Set<string>();
+    const claimPoolScenarioForActor = (scenario: {
+      id: string;
+      difficulty: ChallengeDifficulty;
+      title: string;
+    }) => {
+      let actorClaims = inFlightPoolClaimsByActor.get(actor.subjectKey);
+      if (!actorClaims) {
+        actorClaims = new Set<string>();
+        inFlightPoolClaimsByActor.set(actor.subjectKey, actorClaims);
+      }
+      const idKey = scenario.id.trim().toLowerCase();
+      const titleKey = normalizeScenarioKey(scenario.difficulty, scenario.title);
+      if (idKey) {
+        actorClaims.add(idKey);
+        claimedPoolKeys.add(idKey);
+      }
+      if (titleKey) {
+        actorClaims.add(titleKey);
+        claimedPoolKeys.add(titleKey);
+      }
+    };
+    const releaseClaimedPoolScenarios = () => {
+      if (claimedPoolKeys.size === 0) return;
+      const actorClaims = inFlightPoolClaimsByActor.get(actor.subjectKey);
+      if (actorClaims) {
+        for (const key of claimedPoolKeys) {
+          actorClaims.delete(key);
+        }
+        if (actorClaims.size === 0) {
+          inFlightPoolClaimsByActor.delete(actor.subjectKey);
+        }
+      }
+      claimedPoolKeys.clear();
     };
 
     try {
@@ -1806,7 +1892,8 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      // Check tier entitlement & daily/monthly usage quota before invoking Gemini
+      // Check tier entitlement & reserve daily/monthly usage quota before invoking Gemini.
+      // Quota is ONLY committed once a validated, playable challenge session is persisted.
       const entRecord = actor.uid ? await store.getEntitlement(actor.uid) : null;
       const entitlement = resolveEffectiveEntitlement(
         actor.uid,
@@ -1818,20 +1905,22 @@ export async function createApp(deps: AppDependencies = {}) {
         res.status(403).json({
           error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
           errorCode: 'auth_error',
+          retryable: false,
         });
         return;
       }
 
-      let quota: { dailyUsed: number; dailyLimit: number } | null = null;
-      let consumedUserQuota = false;
       if (!entitlement.unlimitedQuota) {
         const dailyLimit = entitlement.dailyLimit ?? config.quotaFreeDaily;
         const monthlyLimit = entitlement.monthlyLimit ?? config.quotaFreeMonthly;
-        const quotaResult = await store.checkAndConsumeGenerationQuota(
+        const quotaResult = await store.reserveGenerationQuota(
           actor.subjectKey,
           dailyLimit,
           monthlyLimit,
-          config.maxDailyFailedGenerations
+          {
+            maxDailyFailed: config.maxDailyFailedGenerations,
+            leaseTtlMs: Math.max(90_000, config.generationDeadlineMs + 45_000),
+          }
         );
         if (!quotaResult.allowed) {
           res.status(429).json({
@@ -1839,11 +1928,12 @@ export async function createApp(deps: AppDependencies = {}) {
               ? quotaResult.reason
               : `${quotaResult.reason} Sign in for a higher daily and monthly quota.`,
             errorCode: 'app_quota',
+            retryable: false,
           });
           return;
         }
         quota = { dailyUsed: quotaResult.dailyUsed, dailyLimit: quotaResult.dailyLimit };
-        consumedUserQuota = true;
+        quotaReservationId = quotaResult.reservationId ?? null;
       }
 
       if (options.stream) {
@@ -1854,6 +1944,7 @@ export async function createApp(deps: AppDependencies = {}) {
         scenarioData: GeneratedScenarioData,
         opts: { servedFromFallbackPool: boolean; servedFromValidatedPool: boolean }
       ) => {
+        currentLifecycleStage = 'saving_challenge';
         emitProgress({
           stage: 'saving_challenge',
           label: 'Saving validated challenge',
@@ -2055,15 +2146,40 @@ export async function createApp(deps: AppDependencies = {}) {
           saveLibraryTask(),
         ]);
 
+        // Commit user quota reservation ONLY after createDynamicSession succeeded
+        if (quotaReservationId && !quotaCommitted) {
+          const committed = await store.commitGenerationQuota(
+            actor.subjectKey,
+            quotaReservationId
+          );
+          quotaCommitted = true;
+          if (quota) {
+            quota = { dailyUsed: committed.dailyUsed, dailyLimit: quota.dailyLimit };
+          }
+        }
+
         const storagePersistMs = Math.max(0, Date.now() - storageStartMs);
         logger.info('dynamic_generate_storage_persisted', {
           requestId: req.requestId,
+          sessionId,
+          challengeId: challengeId ?? null,
           difficulty: typedDifficulty,
           domain: scenarioData.domain,
           storagePersistMs,
           totalRouteMs: Math.max(0, Date.now() - routeStartMs),
           servedFromFallbackPool: opts.servedFromFallbackPool,
           servedFromValidatedPool: opts.servedFromValidatedPool,
+          quotaStatus: quotaReservationId ? 'committed' : 'unlimited',
+          savedToLibrary,
+          libraryFull,
+          librarySaveStatus: savedToLibrary
+            ? 'saved'
+            : libraryFull
+              ? 'library_full'
+              : saveError
+                ? 'degraded'
+                : 'skipped',
+          sealedTokenIssued: Boolean(sealedScenarioToken),
         });
 
         // NEVER return expectedAnswer, evaluationCriteria, rubric, explanation, solution breakdowns, or unrevealed hints.
@@ -2086,6 +2202,7 @@ export async function createApp(deps: AppDependencies = {}) {
 
       // Sync client-persisted encounter signatures (cross-device / cross-deployment UID history or guest ledger)
       // before evaluating pool eligibility and AI uniqueness.
+      currentLifecycleStage = 'loading_pool_and_history';
       if (clientEncounteredSignatures.length > 0) {
         await store
           .recordEncounterScenarioSignatures(actor.subjectKey, clientEncounteredSignatures)
@@ -2169,6 +2286,7 @@ export async function createApp(deps: AppDependencies = {}) {
           encounteredKeys,
           encounteredSignatures,
           excludeTitles: avoidTitles,
+          excludeScenarioIds: inFlightPoolClaimsByActor.get(actor.subjectKey),
           requireExactDomain: Boolean(validatedDomain),
           requireUnseen: true,
         });
@@ -2192,6 +2310,7 @@ export async function createApp(deps: AppDependencies = {}) {
         if (!fallbackScenario) {
           return false;
         }
+        claimPoolScenarioForActor(fallbackScenario);
         logger.warn('dynamic_generate_fallback_served', {
           requestId: req.requestId,
           actorType: actor.ownerType,
@@ -2219,21 +2338,25 @@ export async function createApp(deps: AppDependencies = {}) {
 
       // Explicit fallback challenge pool request (legacy API compatibility)
       if (requestedFallbackPool) {
+        currentLifecycleStage = 'checking_pool';
         const fallbackScenario = selectFallbackFromLoaded();
         if (!fallbackScenario) {
-          if (consumedUserQuota) {
-            await store
-              .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
-              .catch(() => {});
-          }
+          logger.warn('dynamic_generate_pool_exhausted', {
+            requestId: req.requestId,
+            actorType: actor.ownerType,
+            difficulty: typedDifficulty,
+            requestedDomain: validatedDomain ?? 'Any Domain',
+            quotaStatus: quotaReservationId ? 'released' : 'unlimited',
+          });
           sendJsonOrSseError(503, {
             error: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
-            errorCode: 'service_outage',
+            errorCode: 'no_new_challenges_available',
             retryable: true,
             fallbackAvailable: false,
           });
           return;
         }
+        claimPoolScenarioForActor(fallbackScenario);
         logger.info('dynamic_generate_fallback_served', {
           requestId: req.requestId,
           actorType: actor.ownerType,
@@ -2255,6 +2378,7 @@ export async function createApp(deps: AppDependencies = {}) {
       // - When preferValidatedPool === true (unified UI default), search all validated Dynamic Mode pool sources.
       // - When preferValidatedPool is omitted (legacy API callers), only check pregenerated pool scenarios.
       if (!forceFresh && config.validatedPoolInstantServe && poolScenarios.length > 0) {
+        currentLifecycleStage = 'checking_pool';
         emitProgress({
           stage: 'checking_pool',
           label: 'Finding a matching challenge',
@@ -2269,6 +2393,7 @@ export async function createApp(deps: AppDependencies = {}) {
           encounteredKeys,
           encounteredSignatures,
           excludeTitles: avoidTitles,
+          excludeScenarioIds: inFlightPoolClaimsByActor.get(actor.subjectKey),
           requireExactDomain: Boolean(validatedDomain),
           requireUnseen: true,
           allowedSources: preferValidatedPool
@@ -2277,6 +2402,7 @@ export async function createApp(deps: AppDependencies = {}) {
         });
 
         if (instantMatch) {
+          claimPoolScenarioForActor(instantMatch);
           const poolLatencyMs = Math.max(0, Date.now() - routeStartMs);
           metrics.recordGenerationProfile({
             difficulty: typedDifficulty,
@@ -2322,11 +2448,6 @@ export async function createApp(deps: AppDependencies = {}) {
           ) {
             return;
           }
-          if (consumedUserQuota) {
-            await store
-              .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
-              .catch(() => {});
-          }
           logger.warn('dynamic_generate_route_error', {
             requestId: req.requestId,
             status: 429,
@@ -2334,6 +2455,7 @@ export async function createApp(deps: AppDependencies = {}) {
             actorType: actor.ownerType,
             difficulty: typedDifficulty,
             requestedDomain: validatedDomain ?? 'Any Domain',
+            quotaStatus: quotaReservationId ? 'released' : 'unlimited',
             reason: globalQuota.reason ?? 'Application AI budget exceeded',
           });
           sendJsonOrSseError(429, {
@@ -2351,6 +2473,7 @@ export async function createApp(deps: AppDependencies = {}) {
       }
 
       // Step 3: Generate and validate a new scenario using Gemini
+      currentLifecycleStage = 'live_generation';
       const hasFallbackCandidate =
         !forceFresh &&
         config.fallbackChallengePoolEnabled &&
@@ -2365,7 +2488,10 @@ export async function createApp(deps: AppDependencies = {}) {
           fallbackRecoveryAvailable: hasFallbackCandidate,
           fallbackRecoveryOnValidationOrTimeout: hasFallbackCandidate && preferValidatedPool,
           deadlineMs: config.generationDeadlineMs,
-          onProgress: options.stream ? emitProgress : undefined,
+          onProgress: (event) => {
+            currentLifecycleStage = event.stage;
+            if (options.stream) emitProgress(event);
+          },
           abortSignal: options.stream ? clientAbort.signal : undefined,
         });
 
@@ -2384,20 +2510,59 @@ export async function createApp(deps: AppDependencies = {}) {
             )
             .catch(() => {}),
         ]);
+        manualReservation = null;
 
         await buildAndSendSession(generated, {
           servedFromFallbackPool: false,
           servedFromValidatedPool: false,
         });
       } catch (err) {
+        const classified = classifyGeminiError(err, [config.geminiApiKey]);
+        const isClientAbort =
+          clientAbort.signal.aborted ||
+          err instanceof TutorAbortedError ||
+          classified.category === 'client_aborted';
+
         if (manualReservation) {
-          metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
+          const chargedFloor = isClientAbort ? 0 : config.geminiFailureTokenFloor;
+          if (chargedFloor > 0) {
+            metrics.geminiConservativeTokensCharged += chargedFloor;
+          }
           await budgetGuard
             .reconcileAttempt({
               ...manualReservation,
-              chargedTokens: config.geminiFailureTokenFloor,
+              chargedTokens: chargedFloor,
             })
             .catch(() => {});
+          manualReservation = null;
+        }
+
+        if (isClientAbort) {
+          clearSseHeartbeat();
+          logger.info('dynamic_generate_client_aborted', {
+            requestId: req.requestId,
+            actorType: actor.ownerType,
+            difficulty: typedDifficulty,
+            requestedDomain: validatedDomain ?? 'Any Domain',
+            stage: currentLifecycleStage,
+            elapsedMs: Math.max(0, Date.now() - routeStartMs),
+            quotaStatus: quotaReservationId && !quotaCommitted ? 'released' : 'none',
+          });
+          if (!res.writableEnded) {
+            res.end();
+          }
+          return;
+        }
+
+        // If buildAndSendSession failed during storage persistence after Gemini succeeded,
+        // rethrow to the outer catch so it is reported accurately as storage_error.
+        if (
+          currentLifecycleStage === 'saving_challenge' &&
+          !(err instanceof GenerationDeadlineExceededError) &&
+          !(err instanceof ScenarioQualityGateError) &&
+          !(err instanceof DuplicateScenarioGeneratedError)
+        ) {
+          throw err;
         }
 
         // Step 4: Live generation failed — attempt validated fallback matching exact selected difficulty & topic.
@@ -2412,11 +2577,6 @@ export async function createApp(deps: AppDependencies = {}) {
           ) {
             return;
           }
-          if (consumedUserQuota) {
-            await store
-              .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
-              .catch(() => {});
-          }
           const matchingPoolOffer = selectFallbackFromLoaded();
           const hasPoolOffer = Boolean(matchingPoolOffer);
 
@@ -2429,6 +2589,7 @@ export async function createApp(deps: AppDependencies = {}) {
             elapsedMs: err.elapsedMs,
             stage: err.lastStage,
             fallbackAvailable: hasPoolOffer,
+            quotaStatus: quotaReservationId ? 'released' : 'unlimited',
           });
 
           if (!sseOpened) {
@@ -2457,11 +2618,6 @@ export async function createApp(deps: AppDependencies = {}) {
           ) {
             return;
           }
-          if (consumedUserQuota) {
-            await store
-              .refundGenerationQuota(actor.subjectKey, { countAsFailure: false })
-              .catch(() => {});
-          }
           logger.warn('dynamic_generate_duplicate_exhausted', {
             requestId: req.requestId,
             actorType: actor.ownerType,
@@ -2469,6 +2625,7 @@ export async function createApp(deps: AppDependencies = {}) {
             requestedDomain: validatedDomain ?? 'Any Domain',
             matchedSummary: err.matchedSummary,
             duplicateReason: err.duplicateReason,
+            quotaStatus: quotaReservationId ? 'released' : 'unlimited',
           });
           if (!sseOpened) {
             res.setHeader('Retry-After', '5');
@@ -2494,7 +2651,6 @@ export async function createApp(deps: AppDependencies = {}) {
           }
         }
 
-        const classified = classifyGeminiError(err, [config.geminiApiKey]);
         const shouldAutoFallback =
           !forceFresh &&
           config.fallbackChallengePoolEnabled &&
@@ -2522,19 +2678,9 @@ export async function createApp(deps: AppDependencies = {}) {
           }
         }
 
-        // Step 5: No suitable challenge is available — refund quota and return clear retryable error.
-        // Never penalize user quota when no new challenge is delivered.
-        if (consumedUserQuota) {
-          const countAsFailure =
-            !(err instanceof ScenarioQualityGateError) &&
-            !(err instanceof DuplicateScenarioGeneratedError) &&
-            (classified.category === 'validation_error' ||
-              classified.category === 'unknown_error');
-          await store
-            .refundGenerationQuota(actor.subjectKey, { countAsFailure })
-            .catch(() => {});
-        }
-
+        // Step 5: No suitable challenge is available — quota reservation is released in finally.
+        // Never penalize user quota or mark provider/timeout/quality/duplicate/storage failures as user abuse.
+        countQuotaReleaseAsFailure = classified.category === 'unknown_error';
         if (classified.retryable && !sseOpened) {
           const retryAfter =
             classified.retryAfterSeconds && classified.retryAfterSeconds > 0
@@ -2549,10 +2695,12 @@ export async function createApp(deps: AppDependencies = {}) {
           classified.category === 'provider_token_limit' ||
           classified.category === 'app_quota' ||
           classified.category === 'service_outage';
+        const fallbackStillAvailable = Boolean(selectFallbackFromLoaded());
         const generateErrorLogPayload = {
           requestId: req.requestId,
           status: classified.status,
           category: classified.category,
+          stage: currentLifecycleStage,
           qualityGateRejected: err instanceof ScenarioQualityGateError,
           qualityGateBlockingIssues:
             err instanceof ScenarioQualityGateError
@@ -2566,6 +2714,8 @@ export async function createApp(deps: AppDependencies = {}) {
           quotaLimit: classified.quotaLimit,
           retryAfterSeconds: classified.retryAfterSeconds,
           retryable: classified.retryable,
+          fallbackAvailable: fallbackStillAvailable,
+          quotaStatus: quotaReservationId ? 'released' : 'unlimited',
           actorType: actor.ownerType,
           difficulty: typedDifficulty,
           requestedDomain: validatedDomain ?? 'Any Domain',
@@ -2587,10 +2737,46 @@ export async function createApp(deps: AppDependencies = {}) {
               ? 'quality_gate_rejected'
               : classified.category,
           retryable: classified.retryable,
-          fallbackAvailable: Boolean(selectFallbackFromLoaded()),
+          fallbackAvailable: fallbackStillAvailable,
         });
       }
+    } catch (unexpectedErr) {
+      logger.error('dynamic_generate_unhandled_error', {
+        requestId: req.requestId,
+        stage: currentLifecycleStage,
+        actorType: actor.ownerType,
+        difficulty: typedDifficulty,
+        requestedDomain: validatedDomain ?? 'Any Domain',
+        quotaStatus: quotaReservationId && !quotaCommitted ? 'released' : 'none',
+        errorName: unexpectedErr instanceof Error ? unexpectedErr.name : 'UnknownError',
+        reason:
+          unexpectedErr instanceof Error
+            ? unexpectedErr.message
+            : 'Unexpected challenge generation storage or initialization error',
+      });
+      sendJsonOrSseError(500, {
+        error:
+          'We could not save or initialize your challenge session. Your quota was not deducted — please try again.',
+        errorCode: 'storage_error',
+        retryable: true,
+        fallbackAvailable: false,
+      });
     } finally {
+      clearSseHeartbeat();
+      releaseClaimedPoolScenarios();
+      if (quotaReservationId && !quotaCommitted) {
+        await store
+          .releaseGenerationQuota(actor.subjectKey, quotaReservationId, {
+            countAsFailure: countQuotaReleaseAsFailure,
+          })
+          .catch(async () => {
+            await store
+              .releaseGenerationQuota(actor.subjectKey, quotaReservationId!, {
+                countAsFailure: countQuotaReleaseAsFailure,
+              })
+              .catch(() => {});
+          });
+      }
       if (options.stream) {
         res.off('close', onResponseClose);
       }

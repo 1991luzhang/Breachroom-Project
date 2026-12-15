@@ -381,7 +381,7 @@ describe('Phase 4 Stabilization — Authoritative Rubric Scoring & Strict Diffic
     const store = new LocalAtomicStore(config);
     let evalCall = 0;
 
-    const sdkMock = vi.fn(async (params: { config?: { responseSchema?: { required?: string[] } } }) => {
+    const sdkMock = vi.fn(async (params: { contents?: unknown; config?: { responseSchema?: { required?: string[] } } }) => {
       const req = params.config?.responseSchema?.required ?? [];
       if (req.includes('evidence')) {
         return {
@@ -421,8 +421,8 @@ describe('Phase 4 Stabilization — Authoritative Rubric Scoring & Strict Diffic
           usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 100 },
         };
       }
-      if (evalCall >= 2 && evalCall <= 5) {
-        // Attempt 2 (internal retries across primary + fallback): Evaluator omits a rubric category -> must fail cleanly with 502 and unlock session!
+      if (JSON.stringify(params.contents ?? '').includes('Second try.')) {
+        // Attempt 2 (internal retries across primary + fallbacks): Evaluator omits a rubric category -> must fail cleanly with 502 and unlock session!
         return {
           text: JSON.stringify({
             resultStatus: 'correct',
@@ -811,7 +811,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     expect(() => validateRequestedDomain('Nonexistent Injection Domain')).toThrow(GeminiValidationError);
   });
 
-  it('automatically fails over to gemini-4-hydrogen when gemini-3.5-flash-lite returns transient 503 high-demand errors', async () => {
+  it('automatically fails over to gemini-3.1-flash-lite and gemini-4-hydrogen when gemini-3.5-flash-lite returns transient 503 high-demand errors', async () => {
     const dataDir = createTempDir();
     tempDirs.push(dataDir);
     const config = loadServerConfig({
@@ -827,7 +827,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
         model: params.model,
         hasThinkingConfig: Boolean(params.config?.thinkingConfig),
       });
-      if (attemptedModels.length === 1) {
+      if (attemptedModels.length <= 2) {
         const err = new Error(
           '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
         ) as Error & { status: number };
@@ -851,11 +851,12 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     expect(generated.title).toBe(refScenario.title);
     expect(attemptedModels).toEqual([
       { model: 'gemini-3.5-flash-lite', hasThinkingConfig: false },
+      { model: 'gemini-3.1-flash-lite', hasThinkingConfig: false },
       { model: 'gemini-4-hydrogen', hasThinkingConfig: true },
     ]);
   });
 
-  it('recovers from multi-attempt transient 503 spikes by failing over from gemini-4-hydrogen to gemini-3.5-flash-lite without re-hitting the cooled-down primary', async () => {
+  it('recovers from transient 503 spikes by failing over from gemini-4-hydrogen through gemini-3.5-flash-lite to gemini-3.1-flash-lite without re-hitting cooled-down models', async () => {
     const dataDir = createTempDir();
     tempDirs.push(dataDir);
     const config = loadServerConfig({
@@ -869,7 +870,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     const refScenario = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
     const sdkMock = vi.fn(async (params: { model: string }) => {
       attemptedModels.push(params.model);
-      if (attemptedModels.length <= 3) {
+      if (attemptedModels.length <= 2) {
         const err = new Error(
           '{"error":{"code":503,"message":"This model is currently experiencing high demand.","status":"UNAVAILABLE"}}'
         ) as Error & { status: number };
@@ -894,8 +895,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     expect(attemptedModels).toEqual([
       'gemini-4-hydrogen',
       'gemini-3.5-flash-lite',
-      'gemini-3.5-flash-lite',
-      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
     ]);
   });
 });

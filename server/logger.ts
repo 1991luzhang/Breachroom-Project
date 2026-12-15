@@ -27,10 +27,21 @@ const SENSITIVE_KEYS = new Set([
   'set-cookie',
   'uid',
   'ownerid',
+  'rubric',
+  'canonicalscenario',
+  'rootcause',
+  'acceptablealternativeanswers',
+  'sealedscenario',
+  'stack',
 ]);
 
 const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g;
+const EMBEDDED_GOOGLE_KEY_PATTERN = /\bAIza[A-Za-z0-9_-]{12,}\b/g;
+const EMBEDDED_SK_PATTERN = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
+const EMBEDDED_BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const EMBEDDED_KEY_PARAM_PATTERN = /\b(api[_-]?key|secret|token|password)=([^\s&"',;)]+)/gi;
+const EMBEDDED_SEALED_TOKEN_PATTERN = /\bbrs1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g;
 
 function redactString(value: string): string {
   if (value.startsWith('Bearer ') || value.startsWith('AIza') || value.startsWith('sk-')) {
@@ -38,7 +49,12 @@ function redactString(value: string): string {
   }
   const scrubbed = value
     .replace(EMAIL_PATTERN, '[REDACTED_EMAIL]')
-    .replace(JWT_PATTERN, '[REDACTED_TOKEN]');
+    .replace(JWT_PATTERN, '[REDACTED_TOKEN]')
+    .replace(EMBEDDED_GOOGLE_KEY_PATTERN, '[REDACTED_KEY]')
+    .replace(EMBEDDED_SK_PATTERN, '[REDACTED_KEY]')
+    .replace(EMBEDDED_BEARER_PATTERN, 'Bearer [REDACTED_TOKEN]')
+    .replace(EMBEDDED_KEY_PARAM_PATTERN, '$1=[REDACTED]')
+    .replace(EMBEDDED_SEALED_TOKEN_PATTERN, '[REDACTED_SEALED_SCENARIO]');
   return scrubbed.length > 500 ? `${scrubbed.slice(0, 500)}...` : scrubbed;
 }
 
@@ -109,8 +125,10 @@ export type ModelFailureCategoryKey =
   | 'provider_token_limit'
   | 'service_outage'
   | 'auth_error'
+  | 'configuration_error'
   | 'validation_error'
   | 'app_quota'
+  | 'client_aborted'
   | 'unknown_error';
 
 export interface PerModelMetrics {
@@ -143,8 +161,10 @@ function createEmptyPerModelMetrics(): PerModelMetrics {
       provider_token_limit: 0,
       service_outage: 0,
       auth_error: 0,
+      configuration_error: 0,
       validation_error: 0,
       app_quota: 0,
+      client_aborted: 0,
       unknown_error: 0,
     },
     cooldownUntil: null,

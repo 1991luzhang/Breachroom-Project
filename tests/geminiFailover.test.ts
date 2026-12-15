@@ -182,6 +182,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
   it('validates approved fallback model lists, rejects deprecated/invented IDs, and requires zero mandatory env vars', () => {
     expect(APPROVED_GEMINI_MODELS).toContain('gemini-4-hydrogen');
     expect(APPROVED_GEMINI_MODELS).toContain('gemini-3.5-flash-lite');
+    expect(APPROVED_GEMINI_MODELS).toContain('gemini-3.1-flash-lite');
 
     // Deprecated and invented models are strictly rejected
     expect(isApprovedGeminiModel('gemini-1.5-flash')).toBe(false);
@@ -189,14 +190,24 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     expect(isApprovedGeminiModel('gemini-pro')).toBe(false);
     expect(isApprovedGeminiModel('gemini-9-invented')).toBe(false);
     expect(isApprovedGeminiModel('gemini-3.5-flash-lite')).toBe(true);
+    expect(isApprovedGeminiModel('gemini-3.1-flash-lite')).toBe(true);
 
     // Default fallback chain works with zero env vars
     const defaultCfg = loadServerConfig();
     expect(defaultCfg.geminiModel).toBe('gemini-4-hydrogen');
     expect(defaultCfg.geminiModelReview).toBe('gemini-3.5-flash-lite');
-    expect(defaultCfg.geminiFallbackModelsGenerate).toEqual(['gemini-3.5-flash-lite']);
-    expect(defaultCfg.geminiFallbackModelsReview).toEqual(['gemini-4-hydrogen']);
-    expect(defaultCfg.geminiFallbackModelsEvaluate).toEqual(['gemini-3.5-flash-lite']);
+    expect(defaultCfg.geminiFallbackModelsGenerate).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+    ]);
+    expect(defaultCfg.geminiFallbackModelsReview).toEqual([
+      'gemini-3.1-flash-lite',
+      'gemini-4-hydrogen',
+    ]);
+    expect(defaultCfg.geminiFallbackModelsEvaluate).toEqual([
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+    ]);
 
     // Filters out unsupported/deprecated/duplicate/primary models cleanly
     const resolved = resolveFallbackModelList(
@@ -785,7 +796,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     expect(classified.attemptedModels).toEqual(['gemini-4-hydrogen', 'gemini-3.5-flash-lite']);
   });
 
-  it('escalates consecutive service_outage cooldowns in ModelHealthTracker and resets after markHealthy', () => {
+  it('applies steady predictable service_outage cooldowns honoring Retry-After and resets after markHealthy', () => {
     let nowMs = 8_000_000;
     const tracker = new ModelHealthTracker({
       outageCooldownMs: 15_000,
@@ -798,16 +809,16 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     expect(tracker.isAvailable('gemini-4-hydrogen')).toBe(true);
 
     const second = tracker.markUnavailable('gemini-4-hydrogen', 'service_outage');
-    expect(second.durationMs).toBe(45_000);
-    nowMs += 45_000;
+    expect(second.durationMs).toBe(15_000);
+    nowMs += 15_000;
     expect(tracker.isAvailable('gemini-4-hydrogen')).toBe(true);
 
-    const third = tracker.markUnavailable('gemini-4-hydrogen', 'service_outage');
-    expect(third.durationMs).toBe(90_000);
-    nowMs += 90_000;
-    expect(tracker.isAvailable('gemini-4-hydrogen')).toBe(true);
+    // Explicit provider Retry-After is respected (capped at 60s for service_outage)
+    const retryAfter = tracker.markUnavailable('gemini-4-hydrogen', 'service_outage', 45);
+    expect(retryAfter.durationMs).toBe(45_000);
 
     tracker.markHealthy('gemini-4-hydrogen');
+    expect(tracker.isAvailable('gemini-4-hydrogen')).toBe(true);
     const afterRecovery = tracker.markUnavailable('gemini-4-hydrogen', 'service_outage');
     expect(afterRecovery.durationMs).toBe(15_000);
   });
@@ -863,11 +874,9 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.servedFromFallbackPool).toBe(true);
-    // Primary fails over once, final fallback attempts 4 bounded retries before cooling down
+    // Primary fails over immediately on 503 when fallback is healthy; fallback performs at most 1 bounded same-model retry
     expect(sdkCalls).toEqual([
       'gemini-4-hydrogen',
-      'gemini-3.5-flash-lite',
-      'gemini-3.5-flash-lite',
       'gemini-3.5-flash-lite',
       'gemini-3.5-flash-lite',
     ]);
@@ -1128,7 +1137,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     expect(supplyChainMatch?.difficulty).toBe('Easy');
   });
 
-  it('recovers answer evaluation via expanded transient 503 retries and half-open service_outage probes after 5s', async () => {
+  it('uses at most 1 bounded same-model retry on evaluation, strictly respects cooldowns, and never ping-pongs back to failed models', async () => {
     let nowMs = 1_700_000_000_000;
     const dataDir = createTempDir();
     tempDirs.push(dataDir);
@@ -1159,7 +1168,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       playerAnswer: 'Replace aaa fallback none with local and restrict VTY access.',
     };
 
-    // Case 1: Evaluation rides through a 4-failure transient 503 wave on fallback and succeeds on attempt 5
+    // Case 1: Primary hits 503 -> switches to healthy fallback -> fallback recovers on its 1 bounded retry
     let fallbackAttempts = 0;
     const burstGateway = createGeminiGateway(
       config,
@@ -1170,7 +1179,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
           throw makeServiceUnavailableError(params.model);
         }
         fallbackAttempts += 1;
-        if (fallbackAttempts <= 4) {
+        if (fallbackAttempts === 1) {
           throw makeServiceUnavailableError(params.model);
         }
         return {
@@ -1184,18 +1193,18 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
 
     const burstRes = await burstGateway.evaluateSubmission(evalInput);
     expect(burstRes.correct).toBe(true);
-    expect(fallbackAttempts).toBe(5);
+    expect(fallbackAttempts).toBe(2);
 
-    // Case 2: All models enter 15s service_outage cooldown -> retry at +1s skips without probing,
-    // retry at +6s triggers 1 half-open probe on fallback, recovers immediately, and marks it healthy.
+    // Case 2: Both models enter 15s service_outage cooldown -> cooldown is strictly respected (0 upstream calls)
+    // until expiry, then automatically resumes cleanly.
     let upstreamRecovered = false;
-    const probeCalls: string[] = [];
-    const probeGateway = createGeminiGateway(
+    const cooldownCalls: string[] = [];
+    const cooldownGateway = createGeminiGateway(
       config,
       new StructuredLogger(true),
       new MetricsRegistry(),
       vi.fn(async (params: { model: string }) => {
-        probeCalls.push(params.model);
+        cooldownCalls.push(params.model);
         if (!upstreamRecovered || params.model === 'gemini-4-hydrogen') {
           throw makeServiceUnavailableError(params.model);
         }
@@ -1208,30 +1217,35 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       { nowFn: () => nowMs }
     );
 
-    await expect(probeGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
+    await expect(cooldownGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
       AllModelsUnavailableError
     );
-    const callsAfterOutage = probeCalls.length;
-    expect(probeGateway.getModelHealthSnapshot?.()['gemini-4-hydrogen']?.available).toBe(false);
-    expect(probeGateway.getModelHealthSnapshot?.()['gemini-3.5-flash-lite']?.available).toBe(false);
+    const callsAfterOutage = cooldownCalls.length;
+    expect(callsAfterOutage).toBe(3); // 1 primary + 2 fallback (initial + 1 retry)
+    expect(cooldownGateway.getModelHealthSnapshot?.()['gemini-4-hydrogen']?.available).toBe(false);
+    expect(cooldownGateway.getModelHealthSnapshot?.()['gemini-3.5-flash-lite']?.available).toBe(false);
 
-    // 1 second later (< 5s): half-open probe does NOT fire yet
+    // +1s and +6s: still inside 15s cooldown -> strictly 0 upstream calls
     nowMs += 1_000;
     upstreamRecovered = true;
-    await expect(probeGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
+    await expect(cooldownGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
       AllModelsUnavailableError
     );
-    expect(probeCalls.length).toBe(callsAfterOutage);
-
-    // 5 seconds later (total +6s, still well inside 15s cooldown): half-open probe fires & recovers!
     nowMs += 5_000;
-    const recoveredEval = await probeGateway.evaluateSubmission(evalInput);
-    expect(recoveredEval.correct).toBe(true);
-    expect(probeCalls[probeCalls.length - 1]).toBe('gemini-3.5-flash-lite');
-    expect(probeGateway.getModelHealthSnapshot?.()['gemini-3.5-flash-lite']).toBeUndefined();
+    await expect(cooldownGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
+      AllModelsUnavailableError
+    );
+    expect(cooldownCalls.length).toBe(callsAfterOutage);
 
-    // Case 3: Primary hits single transient 503 -> fails over to fallback which hits 429 daily quota
-    // -> re-enters bounded retries on primary instead of failing after 1 transient 503!
+    // +10s more (total +16s > 15s cooldown): cooldown expired -> cleanly calls and recovers via fallback
+    nowMs += 10_000;
+    const recoveredEval = await cooldownGateway.evaluateSubmission(evalInput);
+    expect(recoveredEval.correct).toBe(true);
+    expect(cooldownCalls[cooldownCalls.length - 1]).toBe('gemini-3.5-flash-lite');
+    expect(cooldownGateway.getModelHealthSnapshot?.()['gemini-3.5-flash-lite']).toBeUndefined();
+
+    // Case 3: Single forward pass only — when primary fails with 503 and fallback fails with 429 daily quota,
+    // fail fast without ping-ponging back to the failed primary model.
     const recoveryConfig = loadServerConfig({
       dataDir,
       geminiApiKey: 'test-key',
@@ -1239,36 +1253,28 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       geminiFallbackModelsEvaluate: ['gemini-4-hydrogen'],
       geminiTimeoutMs: 500,
     });
-    const reentryCalls: string[] = [];
-    let flashLiteCalls = 0;
-    const reentryGateway = createGeminiGateway(
+    const forwardOnlyCalls: string[] = [];
+    const forwardOnlyGateway = createGeminiGateway(
       recoveryConfig,
       new StructuredLogger(true),
       new MetricsRegistry(),
       vi.fn(async (params: { model: string }) => {
-        reentryCalls.push(params.model);
+        forwardOnlyCalls.push(params.model);
         if (params.model === 'gemini-4-hydrogen') {
           throw makeDailyQuotaError(params.model, '600s');
         }
-        flashLiteCalls += 1;
-        if (flashLiteCalls === 1) {
-          throw makeServiceUnavailableError(params.model);
-        }
-        return {
-          text: JSON.stringify(makeValidEvaluationResponse()),
-          usageMetadata: { promptTokenCount: 110, candidatesTokenCount: 90 },
-        };
+        throw makeServiceUnavailableError(params.model);
       }) as unknown as Parameters<typeof createGeminiGateway>[3],
       undefined,
       { nowFn: () => nowMs }
     );
 
-    const reentryRes = await reentryGateway.evaluateSubmission(evalInput);
-    expect(reentryRes.correct).toBe(true);
-    expect(reentryCalls).toEqual([
+    await expect(forwardOnlyGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
+      AllModelsUnavailableError
+    );
+    expect(forwardOnlyCalls).toEqual([
       'gemini-3.5-flash-lite',
       'gemini-4-hydrogen',
-      'gemini-3.5-flash-lite',
     ]);
   });
 });

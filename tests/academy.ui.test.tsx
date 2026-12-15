@@ -129,11 +129,11 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     expect(screen.getByText('Training Academy')).toBeInTheDocument();
     expect(screen.getByText('Dynamic Challenge Mode')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Learn & Master' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Train Your Skills' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Prove Your Skills' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Explore Academy' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Explore Dynamic Mode' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enter Campaign' })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Learn & Master' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Explore Academy' }));
     expect(await screen.findByText('Training Academy · Learn & Master')).toBeInTheDocument();
     expect(await screen.findByText('Curriculum Topics (10)')).toBeInTheDocument();
   });

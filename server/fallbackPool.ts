@@ -7,9 +7,11 @@ import {
   GlobalBudgetExceededError,
   type GeminiGateway,
   type GeneratedScenarioData,
+  type GlobalBudgetGuard,
 } from './gemini';
 import type { StructuredLogger } from './logger';
 import {
+  ALL_DYNAMIC_DOMAINS,
   DETERMINISTIC_REFERENCE_SCENARIOS,
   DIFFICULTY_STANDARDS,
   type NetworkTopologyData,
@@ -1320,6 +1322,7 @@ export interface FallbackSelectionParams {
   encounteredKeys?: Iterable<string>;
   encounteredSignatures?: Iterable<EncounterScenarioSignature>;
   excludeTitles?: Iterable<string>;
+  excludeScenarioIds?: Iterable<string>;
   requireExactDomain?: boolean;
   requireUnseen?: boolean;
   allowedSources?: Array<ValidatedPoolScenario['source']>;
@@ -1359,10 +1362,20 @@ export function selectBestFallbackScenario(
       ? new Set(params.allowedSources)
       : null;
   const requestedDomain = params.domain?.trim().toLowerCase() || '';
+  const excludedScenarioIdSet = new Set(
+    Array.from(params.excludeScenarioIds ?? [], (id) => id.trim().toLowerCase()).filter(Boolean)
+  );
 
   const candidates = params.pool.filter((item) => {
     if (item.difficulty !== params.difficulty) return false;
     if (allowedSourceSet && !allowedSourceSet.has(item.source)) return false;
+    if (
+      excludedScenarioIdSet.size > 0 &&
+      (excludedScenarioIdSet.has(item.id.trim().toLowerCase()) ||
+        excludedScenarioIdSet.has(normalizeScenarioKey(item.difficulty, item.title)))
+    ) {
+      return false;
+    }
     if (params.requireExactDomain && requestedDomain) {
       return item.domain.trim().toLowerCase() === requestedDomain;
     }
@@ -1515,6 +1528,31 @@ export interface PoolReplenishResult {
   bucketsFailed: string[];
 }
 
+export interface PoolBucketInventoryEntry {
+  key: string;
+  difficulty: ChallengeDifficulty;
+  domain: string;
+  total: number;
+  seedCount: number;
+  liveValidatedCount: number;
+  pregeneratedCount: number;
+  nonSeedCount: number;
+}
+
+export interface PoolInventorySummary {
+  totalScenarios: number;
+  totalBuckets: number;
+  bySource: {
+    seed: number;
+    live_validated: number;
+    pregenerated: number;
+  };
+  emptyBuckets: string[];
+  singleScenarioBuckets: string[];
+  belowTargetBuckets: string[];
+  buckets: PoolBucketInventoryEntry[];
+}
+
 export class ValidatedPoolManager {
   private readonly inFlightBuckets = new Set<string>();
   private activeGenerations = 0;
@@ -1527,6 +1565,7 @@ export class ValidatedPoolManager {
       store: PersistenceStore;
       gemini: GeminiGateway;
       logger: StructuredLogger;
+      budgetGuard?: GlobalBudgetGuard;
     }
   ) {}
 
@@ -1539,6 +1578,84 @@ export class ValidatedPoolManager {
       targetPerBucket: this.deps.config.poolTargetPerBucket,
       maxPerRun: this.deps.config.poolReplenishMaxPerRun,
       maxConcurrent: this.deps.config.poolReplenishMaxConcurrent,
+    };
+  }
+
+  async getInventorySummary(): Promise<PoolInventorySummary> {
+    const pool = await this.deps.store.getValidatedPoolScenarios();
+    const bySource = {
+      seed: 0,
+      live_validated: 0,
+      pregenerated: 0,
+    };
+    const bucketMap = new Map<string, PoolBucketInventoryEntry>();
+    for (const difficulty of ALL_DIFFICULTIES) {
+      for (const domain of ALL_DYNAMIC_DOMAINS) {
+        const key = `${difficulty}::${domain}`;
+        bucketMap.set(key, {
+          key,
+          difficulty,
+          domain,
+          total: 0,
+          seedCount: 0,
+          liveValidatedCount: 0,
+          pregeneratedCount: 0,
+          nonSeedCount: 0,
+        });
+      }
+    }
+
+    for (const item of pool) {
+      if (item.source === 'seed') bySource.seed += 1;
+      else if (item.source === 'live_validated') bySource.live_validated += 1;
+      else if (item.source === 'pregenerated') bySource.pregenerated += 1;
+
+      const canonicalDomain =
+        ALL_DYNAMIC_DOMAINS.find(
+          (d) => d.toLowerCase() === item.domain.trim().toLowerCase()
+        ) ?? item.domain.trim();
+      const key = `${item.difficulty}::${canonicalDomain}`;
+      let entry = bucketMap.get(key);
+      if (!entry) {
+        entry = {
+          key,
+          difficulty: item.difficulty,
+          domain: canonicalDomain,
+          total: 0,
+          seedCount: 0,
+          liveValidatedCount: 0,
+          pregeneratedCount: 0,
+          nonSeedCount: 0,
+        };
+        bucketMap.set(key, entry);
+      }
+      entry.total += 1;
+      if (item.source === 'seed') {
+        entry.seedCount += 1;
+      } else if (item.source === 'live_validated') {
+        entry.liveValidatedCount += 1;
+        entry.nonSeedCount += 1;
+      } else {
+        entry.pregeneratedCount += 1;
+        entry.nonSeedCount += 1;
+      }
+    }
+
+    const buckets = Array.from(bucketMap.values());
+    const emptyBuckets = buckets.filter((b) => b.total === 0).map((b) => b.key);
+    const singleScenarioBuckets = buckets.filter((b) => b.total === 1).map((b) => b.key);
+    const belowTargetBuckets = buckets
+      .filter((b) => b.nonSeedCount < this.deps.config.poolTargetPerBucket)
+      .map((b) => b.key);
+
+    return {
+      totalScenarios: pool.length,
+      totalBuckets: ALL_DIFFICULTIES.length * ALL_DYNAMIC_DOMAINS.length,
+      bySource,
+      emptyBuckets,
+      singleScenarioBuckets,
+      belowTargetBuckets,
+      buckets,
     };
   }
 
@@ -1573,7 +1690,7 @@ export class ValidatedPoolManager {
     maxToGenerate?: number;
     trigger?: 'manual' | 'background';
   }): Promise<PoolReplenishResult> {
-    const { config, store, gemini, logger } = this.deps;
+    const { config, store, gemini, logger, budgetGuard } = this.deps;
     const trigger = options?.trigger ?? 'manual';
 
     if (this.stopped) {
@@ -1650,29 +1767,48 @@ export class ValidatedPoolManager {
       ? [options.difficulty]
       : ALL_DIFFICULTIES;
     const requestedDomain = options?.domain?.trim() || undefined;
+    const targetDomains: readonly string[] = requestedDomain
+      ? [requestedDomain]
+      : ALL_DYNAMIC_DOMAINS;
 
-    const neededBuckets: Array<{ difficulty: ChallengeDifficulty; domain?: string; key: string }> =
-      [];
+    const neededBuckets: Array<{
+      difficulty: ChallengeDifficulty;
+      domain: string;
+      key: string;
+      totalCount: number;
+      nonSeedCount: number;
+    }> = [];
 
     for (const diff of targetDifficulties) {
-      const matching = pool.filter((item) => {
-        if (item.difficulty !== diff) return false;
-        if (item.source === 'seed') return false;
-        if (requestedDomain) {
-          return item.domain.trim().toLowerCase() === requestedDomain.toLowerCase();
-        }
-        return true;
-      });
-      const bucketKey = `${diff}::${requestedDomain ?? '*'}`;
-      if (
-        (trigger === 'manual' && options?.difficulty) ||
-        matching.length < config.poolTargetPerBucket
-      ) {
-        if (!this.inFlightBuckets.has(bucketKey)) {
-          neededBuckets.push({ difficulty: diff, domain: requestedDomain, key: bucketKey });
+      for (const dom of targetDomains) {
+        const domLower = dom.trim().toLowerCase();
+        const matchingAll = pool.filter(
+          (item) => item.difficulty === diff && item.domain.trim().toLowerCase() === domLower
+        );
+        const nonSeedCount = matchingAll.filter((item) => item.source !== 'seed').length;
+        const bucketKey = `${diff}::${dom}`;
+        const explicitSingleBucketForce =
+          trigger === 'manual' && Boolean(options?.difficulty) && Boolean(requestedDomain);
+        if (explicitSingleBucketForce || nonSeedCount < config.poolTargetPerBucket) {
+          if (!this.inFlightBuckets.has(bucketKey)) {
+            neededBuckets.push({
+              difficulty: diff,
+              domain: dom,
+              key: bucketKey,
+              totalCount: matchingAll.length,
+              nonSeedCount,
+            });
+          }
         }
       }
     }
+
+    // Prioritize empty/shallowest buckets first so all 92 (difficulty, domain) buckets stay balanced
+    neededBuckets.sort((a, b) => {
+      if (a.totalCount !== b.totalCount) return a.totalCount - b.totalCount;
+      if (a.nonSeedCount !== b.nonSeedCount) return a.nonSeedCount - b.nonSeedCount;
+      return a.key.localeCompare(b.key);
+    });
 
     if (neededBuckets.length === 0) {
       return {
@@ -1697,13 +1833,39 @@ export class ValidatedPoolManager {
       if (this.stopped || this.activeGenerations >= config.poolReplenishMaxConcurrent) break;
       if (this.inFlightBuckets.has(bucket.key)) continue;
 
+      let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
+        null;
+      if (budgetGuard) {
+        const reservation = await budgetGuard.reserveAttempt(config.geminiReserveTokensGenerate);
+        if (!reservation.allowed) {
+          if (bucketsAttempted.length === 0) {
+            return {
+              generated: 0,
+              skippedReason: 'budget_headroom_low',
+              bucketsAttempted: [],
+              bucketsSucceeded: [],
+              bucketsFailed: [],
+            };
+          }
+          break;
+        }
+        manualReservation = {
+          reservedDailyTokens: reservation.reservedDailyTokens,
+          reservedMonthlyTokens: reservation.reservedMonthlyTokens,
+        };
+      }
+
       this.inFlightBuckets.add(bucket.key);
       this.activeGenerations += 1;
       bucketsAttempted.push(bucket.key);
 
       try {
         const existingTitles = pool
-          .filter((item) => item.difficulty === bucket.difficulty)
+          .filter(
+            (item) =>
+              item.difficulty === bucket.difficulty &&
+              item.domain.trim().toLowerCase() === bucket.domain.trim().toLowerCase()
+          )
           .map((item) => item.title)
           .slice(0, 20);
         const generated = await gemini.generateScenario({
@@ -1714,6 +1876,15 @@ export class ValidatedPoolManager {
           fallbackRecoveryOnValidationOrTimeout: true,
           deadlineMs: config.generationDeadlineMs,
         });
+        if (manualReservation && budgetGuard) {
+          await budgetGuard
+            .reconcileAttempt({
+              ...manualReservation,
+              chargedTokens: generated.tokensUsed,
+            })
+            .catch(() => {});
+          manualReservation = null;
+        }
         const poolItem = buildPoolScenarioFromGenerated(
           bucket.difficulty,
           generated,
@@ -1729,6 +1900,15 @@ export class ValidatedPoolManager {
           tokensUsed: generated.tokensUsed,
         });
       } catch (err) {
+        if (manualReservation && budgetGuard) {
+          await budgetGuard
+            .reconcileAttempt({
+              ...manualReservation,
+              chargedTokens: config.geminiFailureTokenFloor,
+            })
+            .catch(() => {});
+          manualReservation = null;
+        }
         bucketsFailed.push(bucket.key);
         const details = classifyGeminiError(err, [config.geminiApiKey]);
         logger.warn('validated_pool_replenish_failed', {
@@ -1739,7 +1919,9 @@ export class ValidatedPoolManager {
         if (
           err instanceof AllModelsUnavailableError ||
           err instanceof GlobalBudgetExceededError ||
-          details.category === 'provider_daily_quota'
+          details.category === 'provider_daily_quota' ||
+          details.category === 'auth_error' ||
+          details.category === 'configuration_error'
         ) {
           break;
         }

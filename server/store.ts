@@ -411,6 +411,12 @@ export interface ActiveCampaignRoomState {
   startedAt: number;
 }
 
+export interface PendingQuotaReservation {
+  dailyDate: string;
+  monthlyDate: string;
+  expiresAtMs: number;
+}
+
 export interface UsageQuotaRecord {
   subjectKey: string;
   dailyDate: string;
@@ -422,6 +428,8 @@ export interface UsageQuotaRecord {
   monthlyCount: number;
   monthlyTokens?: number;
   reservedMonthlyTokens?: number;
+  pendingReservations?: Record<string, PendingQuotaReservation>;
+  committedReservationIds?: string[];
   totalTokens: number;
   expiresAt?: number;
   updatedAt: string;
@@ -546,6 +554,56 @@ export interface QuotaCheckResult {
   monthlyLimit: number;
 }
 
+export interface QuotaReservationResult extends QuotaCheckResult {
+  reservationId?: string;
+}
+
+export interface QuotaCommitResult {
+  committed: boolean;
+  alreadyCommitted: boolean;
+  dailyUsed: number;
+  monthlyUsed: number;
+}
+
+const DEFAULT_QUOTA_RESERVATION_LEASE_TTL_MS = 90_000;
+
+function sanitizePendingQuotaReservations(
+  raw: Record<string, PendingQuotaReservation> | undefined,
+  nowMs: number,
+  dailyDate: string,
+  monthlyDate: string
+): {
+  active: Record<string, PendingQuotaReservation>;
+  activeDailyCount: number;
+  activeMonthlyCount: number;
+} {
+  const active: Record<string, PendingQuotaReservation> = {};
+  let activeDailyCount = 0;
+  let activeMonthlyCount = 0;
+  if (!raw || typeof raw !== 'object') {
+    return { active, activeDailyCount, activeMonthlyCount };
+  }
+  for (const [id, entry] of Object.entries(raw)) {
+    if (
+      !id ||
+      !entry ||
+      typeof entry.expiresAtMs !== 'number' ||
+      !Number.isFinite(entry.expiresAtMs) ||
+      entry.expiresAtMs <= nowMs
+    ) {
+      continue;
+    }
+    active[id] = {
+      dailyDate: entry.dailyDate,
+      monthlyDate: entry.monthlyDate,
+      expiresAtMs: entry.expiresAtMs,
+    };
+    if (entry.dailyDate === dailyDate) activeDailyCount += 1;
+    if (entry.monthlyDate === monthlyDate) activeMonthlyCount += 1;
+  }
+  return { active, activeDailyCount, activeMonthlyCount };
+}
+
 export interface GlobalQuotaLimits {
   dailyRequestLimit: number;
   monthlyRequestLimit: number;
@@ -668,6 +726,27 @@ export interface PersistenceStore {
   healthCheck(): Promise<{ ok: boolean; mode: string }>;
   consumeRateLimit(bucketKey: string, limit: number, windowMs: number): Promise<RateLimitResult>;
   getUsageQuota(subjectKey: string): Promise<UsageQuotaRecord>;
+  reserveGenerationQuota(
+    subjectKey: string,
+    dailyLimit: number,
+    monthlyLimit: number,
+    options?: {
+      maxDailyFailed?: number;
+      leaseTtlMs?: number;
+      nowMs?: number;
+      reservationId?: string;
+    }
+  ): Promise<QuotaReservationResult>;
+  commitGenerationQuota(
+    subjectKey: string,
+    reservationId: string,
+    nowMs?: number
+  ): Promise<QuotaCommitResult>;
+  releaseGenerationQuota(
+    subjectKey: string,
+    reservationId: string,
+    options?: { countAsFailure?: boolean; nowMs?: number }
+  ): Promise<boolean>;
   checkAndConsumeGenerationQuota(
     subjectKey: string,
     dailyLimit: number,
@@ -2239,6 +2318,239 @@ export class LocalAtomicStore implements PersistenceStore {
     });
   }
 
+  async reserveGenerationQuota(
+    subjectKey: string,
+    dailyLimit: number,
+    monthlyLimit: number,
+    options?: {
+      maxDailyFailed?: number;
+      leaseTtlMs?: number;
+      nowMs?: number;
+      reservationId?: string;
+    }
+  ): Promise<QuotaReservationResult> {
+    const maxDailyFailed = options?.maxDailyFailed ?? this.config.maxDailyFailedGenerations;
+    const leaseTtlMs = Math.max(
+      1_000,
+      Math.min(600_000, options?.leaseTtlMs ?? DEFAULT_QUOTA_RESERVATION_LEASE_TTL_MS)
+    );
+    return this.runWithLock(`quota:${subjectKey}`, () => {
+      const now = options?.nowMs ?? Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+      const prev = this.quotas.get(subjectKey);
+      const dailyUsed = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
+      const dailyFailed = prev && prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
+      const monthlyUsed = prev && prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0;
+      const { active, activeDailyCount, activeMonthlyCount } = sanitizePendingQuotaReservations(
+        prev?.pendingReservations,
+        now,
+        dailyDate,
+        monthlyDate
+      );
+
+      // Persist pruned expired leases so crashed/interrupted requests self-heal cleanly
+      if (
+        prev?.pendingReservations &&
+        Object.keys(prev.pendingReservations).length !== Object.keys(active).length
+      ) {
+        this.quotas.set(subjectKey, {
+          ...prev,
+          pendingReservations: active,
+          updatedAt: new Date(now).toISOString(),
+        });
+        this.persistQuotas();
+      }
+
+      if (dailyFailed >= maxDailyFailed) {
+        return {
+          allowed: false,
+          reason: `Too many failed challenge generation attempts today (${maxDailyFailed}/day). Please try again later.`,
+          dailyUsed,
+          dailyLimit,
+          monthlyUsed,
+          monthlyLimit,
+        };
+      }
+
+      if (dailyUsed + activeDailyCount >= dailyLimit) {
+        return {
+          allowed: false,
+          reason: `Daily challenge limit reached (${dailyLimit}/day).`,
+          dailyUsed: dailyUsed + activeDailyCount,
+          dailyLimit,
+          monthlyUsed: monthlyUsed + activeMonthlyCount,
+          monthlyLimit,
+        };
+      }
+
+      if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
+        return {
+          allowed: false,
+          reason: `Monthly challenge limit reached (${monthlyLimit}/month).`,
+          dailyUsed: dailyUsed + activeDailyCount,
+          dailyLimit,
+          monthlyUsed: monthlyUsed + activeMonthlyCount,
+          monthlyLimit,
+        };
+      }
+
+      const reservationId = options?.reservationId?.trim() || crypto.randomUUID();
+      if (!active[reservationId]) {
+        active[reservationId] = {
+          dailyDate,
+          monthlyDate,
+          expiresAtMs: now + leaseTtlMs,
+        };
+      }
+
+      const next: UsageQuotaRecord = {
+        subjectKey,
+        dailyDate,
+        dailyCount: dailyUsed,
+        dailyFailedCount: dailyFailed,
+        dailyTokens: prev && prev.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0,
+        reservedDailyTokens:
+          prev && prev.dailyDate === dailyDate ? prev.reservedDailyTokens ?? 0 : 0,
+        monthlyDate,
+        monthlyCount: monthlyUsed,
+        monthlyTokens: prev && prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
+        reservedMonthlyTokens:
+          prev && prev.monthlyDate === monthlyDate ? prev.reservedMonthlyTokens ?? 0 : 0,
+        pendingReservations: active,
+        committedReservationIds: (prev?.committedReservationIds ?? []).slice(-32),
+        totalTokens: prev?.totalTokens ?? 0,
+        expiresAt:
+          subjectKey === GLOBAL_GEMINI_KEY
+            ? undefined
+            : computeQuotaExpiryMs(now, this.config.quotaRetentionDays),
+        updatedAt: new Date(now).toISOString(),
+      };
+      this.quotas.set(subjectKey, next);
+      this.persistQuotas();
+
+      return {
+        allowed: true,
+        reservationId,
+        dailyUsed: dailyUsed + activeDailyCount + 1,
+        dailyLimit,
+        monthlyUsed: monthlyUsed + activeMonthlyCount + 1,
+        monthlyLimit,
+      };
+    });
+  }
+
+  async commitGenerationQuota(
+    subjectKey: string,
+    reservationId: string,
+    nowMs?: number
+  ): Promise<QuotaCommitResult> {
+    return this.runWithLock(`quota:${subjectKey}`, () => {
+      const now = nowMs ?? Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+      const prev = this.quotas.get(subjectKey);
+      const dailyUsed = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
+      const dailyFailed = prev && prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
+      const monthlyUsed = prev && prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0;
+      const committedIds = [...(prev?.committedReservationIds ?? [])];
+
+      if (committedIds.includes(reservationId)) {
+        return {
+          committed: true,
+          alreadyCommitted: true,
+          dailyUsed,
+          monthlyUsed,
+        };
+      }
+
+      const { active } = sanitizePendingQuotaReservations(
+        prev?.pendingReservations,
+        now,
+        dailyDate,
+        monthlyDate
+      );
+      delete active[reservationId];
+      // Also delete from raw pendingReservations even if lease expired right as session creation finished
+      committedIds.push(reservationId);
+
+      const nextDaily = dailyUsed + 1;
+      const nextMonthly = monthlyUsed + 1;
+      const next: UsageQuotaRecord = {
+        subjectKey,
+        dailyDate,
+        dailyCount: nextDaily,
+        dailyFailedCount: dailyFailed,
+        dailyTokens: prev && prev.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0,
+        reservedDailyTokens:
+          prev && prev.dailyDate === dailyDate ? prev.reservedDailyTokens ?? 0 : 0,
+        monthlyDate,
+        monthlyCount: nextMonthly,
+        monthlyTokens: prev && prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
+        reservedMonthlyTokens:
+          prev && prev.monthlyDate === monthlyDate ? prev.reservedMonthlyTokens ?? 0 : 0,
+        pendingReservations: active,
+        committedReservationIds: committedIds.slice(-32),
+        totalTokens: prev?.totalTokens ?? 0,
+        expiresAt:
+          subjectKey === GLOBAL_GEMINI_KEY
+            ? undefined
+            : computeQuotaExpiryMs(now, this.config.quotaRetentionDays),
+        updatedAt: new Date(now).toISOString(),
+      };
+      this.quotas.set(subjectKey, next);
+      this.persistQuotas();
+
+      return {
+        committed: true,
+        alreadyCommitted: false,
+        dailyUsed: nextDaily,
+        monthlyUsed: nextMonthly,
+      };
+    });
+  }
+
+  async releaseGenerationQuota(
+    subjectKey: string,
+    reservationId: string,
+    options: { countAsFailure?: boolean; nowMs?: number } = {}
+  ): Promise<boolean> {
+    const countAsFailure = options.countAsFailure === true;
+    return this.runWithLock(`quota:${subjectKey}`, () => {
+      const now = options.nowMs ?? Date.now();
+      const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+      const prev = this.quotas.get(subjectKey);
+      if (!prev) return false;
+      if ((prev.committedReservationIds ?? []).includes(reservationId)) {
+        return false;
+      }
+      const hadReservation = Boolean(prev.pendingReservations?.[reservationId]);
+      const { active } = sanitizePendingQuotaReservations(
+        prev.pendingReservations,
+        now,
+        dailyDate,
+        monthlyDate
+      );
+      delete active[reservationId];
+      const prevFailed = prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
+      const next: UsageQuotaRecord = {
+        ...prev,
+        dailyDate,
+        dailyCount: prev.dailyDate === dailyDate ? prev.dailyCount : 0,
+        dailyFailedCount: hadReservation && countAsFailure ? prevFailed + 1 : prevFailed,
+        monthlyDate,
+        monthlyCount: prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0,
+        pendingReservations: active,
+        expiresAt:
+          subjectKey === GLOBAL_GEMINI_KEY
+            ? undefined
+            : computeQuotaExpiryMs(now, this.config.quotaRetentionDays),
+        updatedAt: new Date(now).toISOString(),
+      };
+      this.quotas.set(subjectKey, next);
+      this.persistQuotas();
+      return hadReservation;
+    });
+  }
+
   async checkAndConsumeGenerationQuota(
     subjectKey: string,
     dailyLimit: number,
@@ -2252,6 +2564,12 @@ export class LocalAtomicStore implements PersistenceStore {
       const dailyUsed = prev && prev.dailyDate === dailyDate ? prev.dailyCount : 0;
       const dailyFailed = prev && prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
       const monthlyUsed = prev && prev.monthlyDate === monthlyDate ? prev.monthlyCount : 0;
+      const { active, activeDailyCount, activeMonthlyCount } = sanitizePendingQuotaReservations(
+        prev?.pendingReservations,
+        now,
+        dailyDate,
+        monthlyDate
+      );
 
       if (dailyFailed >= maxDailyFailed) {
         return {
@@ -2264,24 +2582,24 @@ export class LocalAtomicStore implements PersistenceStore {
         };
       }
 
-      if (dailyUsed >= dailyLimit) {
+      if (dailyUsed + activeDailyCount >= dailyLimit) {
         return {
           allowed: false,
           reason: `Daily challenge limit reached (${dailyLimit}/day).`,
-          dailyUsed,
+          dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
-          monthlyUsed,
+          monthlyUsed: monthlyUsed + activeMonthlyCount,
           monthlyLimit,
         };
       }
 
-      if (monthlyUsed >= monthlyLimit) {
+      if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
         return {
           allowed: false,
           reason: `Monthly challenge limit reached (${monthlyLimit}/month).`,
-          dailyUsed,
+          dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
-          monthlyUsed,
+          monthlyUsed: monthlyUsed + activeMonthlyCount,
           monthlyLimit,
         };
       }
@@ -2295,6 +2613,8 @@ export class LocalAtomicStore implements PersistenceStore {
         monthlyDate,
         monthlyCount: monthlyUsed + 1,
         monthlyTokens: prev && prev.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
+        pendingReservations: active,
+        committedReservationIds: prev?.committedReservationIds,
         totalTokens: prev?.totalTokens ?? 0,
         expiresAt:
           subjectKey === GLOBAL_GEMINI_KEY
@@ -2812,10 +3132,14 @@ export class LocalAtomicStore implements PersistenceStore {
         return;
       }
       this.validatedPool.set(key, scenario);
-      if (this.validatedPool.size > 60) {
+      const maxPersistedPoolEntries = Math.max(
+        250,
+        92 * Math.max(2, this.config.poolTargetPerBucket)
+      );
+      if (this.validatedPool.size > maxPersistedPoolEntries) {
         const sortedKeys = Array.from(this.validatedPool.entries())
           .sort((a, b) => b[1].validatedAt.localeCompare(a[1].validatedAt))
-          .slice(60)
+          .slice(maxPersistedPoolEntries)
           .map(([k]) => k);
         for (const oldKey of sortedKeys) {
           this.validatedPool.delete(oldKey);
@@ -4926,6 +5250,200 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         updatedAt: data?.updatedAt ?? new Date().toISOString(),
       };
     },
+    async reserveGenerationQuota(subjectKey, dailyLimit, monthlyLimit, options) {
+      const maxDailyFailed = options?.maxDailyFailed ?? config.maxDailyFailedGenerations;
+      const leaseTtlMs = Math.max(
+        1_000,
+        Math.min(600_000, options?.leaseTtlMs ?? DEFAULT_QUOTA_RESERVATION_LEASE_TTL_MS)
+      );
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const ref = db.collection('usageQuotas').doc(docId);
+      return db.runTransaction(async (tx) => {
+        const now = options?.nowMs ?? Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+        const snap = await tx.get(ref);
+        const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
+        const dailyUsed = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
+        const dailyFailed = prev?.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
+        const monthlyUsed = prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0;
+        const { active, activeDailyCount, activeMonthlyCount } = sanitizePendingQuotaReservations(
+          prev?.pendingReservations,
+          now,
+          dailyDate,
+          monthlyDate
+        );
+
+        if (dailyFailed >= maxDailyFailed) {
+          return {
+            allowed: false,
+            reason: `Too many failed challenge generation attempts today (${maxDailyFailed}/day). Please try again later.`,
+            dailyUsed,
+            dailyLimit,
+            monthlyUsed,
+            monthlyLimit,
+          };
+        }
+        if (dailyUsed + activeDailyCount >= dailyLimit) {
+          return {
+            allowed: false,
+            reason: `Daily challenge limit reached (${dailyLimit}/day).`,
+            dailyUsed: dailyUsed + activeDailyCount,
+            dailyLimit,
+            monthlyUsed: monthlyUsed + activeMonthlyCount,
+            monthlyLimit,
+          };
+        }
+        if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
+          return {
+            allowed: false,
+            reason: `Monthly challenge limit reached (${monthlyLimit}/month).`,
+            dailyUsed: dailyUsed + activeDailyCount,
+            dailyLimit,
+            monthlyUsed: monthlyUsed + activeMonthlyCount,
+            monthlyLimit,
+          };
+        }
+
+        const reservationId = options?.reservationId?.trim() || crypto.randomUUID();
+        if (!active[reservationId]) {
+          active[reservationId] = {
+            dailyDate,
+            monthlyDate,
+            expiresAtMs: now + leaseTtlMs,
+          };
+        }
+        const expiresAtMs = computeQuotaExpiryMs(now, config.quotaRetentionDays);
+        tx.set(
+          ref,
+          {
+            subjectKey,
+            dailyDate,
+            dailyCount: dailyUsed,
+            dailyFailedCount: dailyFailed,
+            dailyTokens: prev?.dailyDate === dailyDate ? prev.dailyTokens ?? 0 : 0,
+            monthlyDate,
+            monthlyCount: monthlyUsed,
+            monthlyTokens: prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
+            pendingReservations: active,
+            committedReservationIds: (prev?.committedReservationIds ?? []).slice(-32),
+            totalTokens: prev?.totalTokens ?? 0,
+            ...(subjectKey === GLOBAL_GEMINI_KEY
+              ? {}
+              : { expiresAt: expiresAtMs, expiresAtTimestamp: new Date(expiresAtMs) }),
+            updatedAt: new Date(now).toISOString(),
+          },
+          { merge: true }
+        );
+        return {
+          allowed: true,
+          reservationId,
+          dailyUsed: dailyUsed + activeDailyCount + 1,
+          dailyLimit,
+          monthlyUsed: monthlyUsed + activeMonthlyCount + 1,
+          monthlyLimit,
+        };
+      });
+    },
+    async commitGenerationQuota(subjectKey, reservationId, nowMs) {
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const ref = db.collection('usageQuotas').doc(docId);
+      return db.runTransaction(async (tx) => {
+        const now = nowMs ?? Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+        const snap = await tx.get(ref);
+        const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
+        const dailyUsed = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
+        const dailyFailed = prev?.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
+        const monthlyUsed = prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0;
+        const committedIds = [...(prev?.committedReservationIds ?? [])];
+        if (committedIds.includes(reservationId)) {
+          return {
+            committed: true,
+            alreadyCommitted: true,
+            dailyUsed,
+            monthlyUsed,
+          };
+        }
+        const { active } = sanitizePendingQuotaReservations(
+          prev?.pendingReservations,
+          now,
+          dailyDate,
+          monthlyDate
+        );
+        delete active[reservationId];
+        committedIds.push(reservationId);
+        const nextDaily = dailyUsed + 1;
+        const nextMonthly = monthlyUsed + 1;
+        const expiresAtMs = computeQuotaExpiryMs(now, config.quotaRetentionDays);
+        tx.set(
+          ref,
+          {
+            subjectKey,
+            dailyDate,
+            dailyCount: nextDaily,
+            dailyFailedCount: dailyFailed,
+            monthlyDate,
+            monthlyCount: nextMonthly,
+            pendingReservations: active,
+            committedReservationIds: committedIds.slice(-32),
+            totalTokens: prev?.totalTokens ?? 0,
+            ...(subjectKey === GLOBAL_GEMINI_KEY
+              ? {}
+              : { expiresAt: expiresAtMs, expiresAtTimestamp: new Date(expiresAtMs) }),
+            updatedAt: new Date(now).toISOString(),
+          },
+          { merge: true }
+        );
+        return {
+          committed: true,
+          alreadyCommitted: false,
+          dailyUsed: nextDaily,
+          monthlyUsed: nextMonthly,
+        };
+      });
+    },
+    async releaseGenerationQuota(subjectKey, reservationId, options = {}) {
+      const countAsFailure = options.countAsFailure === true;
+      const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const ref = db.collection('usageQuotas').doc(docId);
+      return db.runTransaction(async (tx) => {
+        const now = options.nowMs ?? Date.now();
+        const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
+        const snap = await tx.get(ref);
+        if (!snap.exists) return false;
+        const prev = snap.data() as Partial<UsageQuotaRecord>;
+        if ((prev.committedReservationIds ?? []).includes(reservationId)) {
+          return false;
+        }
+        const hadReservation = Boolean(prev.pendingReservations?.[reservationId]);
+        const { active } = sanitizePendingQuotaReservations(
+          prev.pendingReservations,
+          now,
+          dailyDate,
+          monthlyDate
+        );
+        delete active[reservationId];
+        const prevFailed = prev.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
+        const expiresAtMs = computeQuotaExpiryMs(now, config.quotaRetentionDays);
+        tx.set(
+          ref,
+          {
+            dailyDate,
+            dailyCount: prev.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0,
+            dailyFailedCount: hadReservation && countAsFailure ? prevFailed + 1 : prevFailed,
+            monthlyDate,
+            monthlyCount: prev.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0,
+            pendingReservations: active,
+            ...(subjectKey === GLOBAL_GEMINI_KEY
+              ? {}
+              : { expiresAt: expiresAtMs, expiresAtTimestamp: new Date(expiresAtMs) }),
+            updatedAt: new Date(now).toISOString(),
+          },
+          { merge: true }
+        );
+        return hadReservation;
+      });
+    },
     async checkAndConsumeGenerationQuota(
       subjectKey,
       dailyLimit,
@@ -4942,6 +5460,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         const dailyUsed = prev?.dailyDate === dailyDate ? prev.dailyCount ?? 0 : 0;
         const dailyFailed = prev?.dailyDate === dailyDate ? prev.dailyFailedCount ?? 0 : 0;
         const monthlyUsed = prev?.monthlyDate === monthlyDate ? prev.monthlyCount ?? 0 : 0;
+        const { active, activeDailyCount, activeMonthlyCount } = sanitizePendingQuotaReservations(
+          prev?.pendingReservations,
+          now,
+          dailyDate,
+          monthlyDate
+        );
         if (dailyFailed >= maxDailyFailed) {
           return {
             allowed: false,
@@ -4952,23 +5476,23 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             monthlyLimit,
           };
         }
-        if (dailyUsed >= dailyLimit) {
+        if (dailyUsed + activeDailyCount >= dailyLimit) {
           return {
             allowed: false,
             reason: `Daily challenge limit reached (${dailyLimit}/day).`,
-            dailyUsed,
+            dailyUsed: dailyUsed + activeDailyCount,
             dailyLimit,
-            monthlyUsed,
+            monthlyUsed: monthlyUsed + activeMonthlyCount,
             monthlyLimit,
           };
         }
-        if (monthlyUsed >= monthlyLimit) {
+        if (monthlyUsed + activeMonthlyCount >= monthlyLimit) {
           return {
             allowed: false,
             reason: `Monthly challenge limit reached (${monthlyLimit}/month).`,
-            dailyUsed,
+            dailyUsed: dailyUsed + activeDailyCount,
             dailyLimit,
-            monthlyUsed,
+            monthlyUsed: monthlyUsed + activeMonthlyCount,
             monthlyLimit,
           };
         }
@@ -4982,6 +5506,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           monthlyDate,
           monthlyCount: monthlyUsed + 1,
           monthlyTokens: prev?.monthlyDate === monthlyDate ? prev.monthlyTokens ?? 0 : 0,
+          pendingReservations: active,
+          committedReservationIds: prev?.committedReservationIds ?? [],
           totalTokens: prev?.totalTokens ?? 0,
           ...(subjectKey === GLOBAL_GEMINI_KEY
             ? {}
@@ -5451,7 +5977,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         const snap = await db
           .collection('validatedFallbackPool')
           .where('difficulty', '==', scenario.difficulty)
-          .limit(40)
+          .limit(120)
           .get();
         const remoteSigs = snap.docs
           .filter((d) => d.id !== docId)
@@ -5481,7 +6007,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (difficulty) {
           query = query.where('difficulty', '==', difficulty);
         }
-        const snap = await query.limit(40).get();
+        const snap = await query.limit(120).get();
         for (const doc of snap.docs) {
           const item = doc.data() as Partial<ValidatedPoolScenario>;
           if (item && typeof item.title === 'string' && typeof item.difficulty === 'string') {

@@ -371,10 +371,10 @@ describe('Leaderboard Privacy Controls UI', () => {
 
     render(<App />);
 
-    expect(await screen.findByText(/Train in open labs\. Prove it in the campaign\./i)).toBeInTheDocument();
+    expect(await screen.findByText(/Think Like a Defender\./i)).toBeInTheDocument();
     expect(screen.queryByText(/Performance Profile/i)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Prove Your Skills/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Enter Campaign/i }));
 
     expect(await screen.findByRole('region', { name: 'Campaign Mode Scorecard' })).toBeInTheDocument();
     expect(screen.getByText('2 / 10')).toBeInTheDocument();

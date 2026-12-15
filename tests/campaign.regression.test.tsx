@@ -335,13 +335,13 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    expect(screen.getByText('Train in open labs. Prove it in the campaign.')).toBeInTheDocument();
+    expect(screen.getByText('Think Like a Defender.')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
     expect(screen.getAllByText('Dynamic Challenge Mode').length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByRole('button', { name: 'Prove Your Skills' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enter Campaign' })).toBeInTheDocument();
 
     // Enter Campaign Mode, solve Room 01 inside App and verify Room 02 unlocks
-    fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Enter Room' }));
     fireEvent.click(await screen.findByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
@@ -363,7 +363,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       screen.queryByRole('button', { name: /Train in Dynamic Challenge Mode/i })
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
-    fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Explore Dynamic Mode' }));
     expect(await screen.findByText('Dynamic Challenge Mode · Train Your Skills')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
     expect(
@@ -428,18 +428,20 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.getByText(/Max 1,000 pts/)).toBeInTheDocument();
   });
 
-  it('renders the redesigned Landing Page with only Campaign Mode and Dynamic Challenge Mode options', () => {
+  it('renders the redesigned Landing Page with Campaign, Training Academy, and Dynamic Challenge Mode options', () => {
     render(
       <AuthProvider>
         <App />
       </AuthProvider>
     );
 
-    expect(screen.getByText('Train in open labs. Prove it in the campaign.')).toBeInTheDocument();
+    expect(screen.getByText('Think Like a Defender.')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
+    expect(screen.getByText('Training Academy')).toBeInTheDocument();
     expect(screen.getByText('Dynamic Challenge Mode')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Prove Your Skills' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Train Your Skills' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Enter Campaign' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Explore Academy' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Explore Dynamic Mode' })).toBeInTheDocument();
   });
 
   it('updates Campaign Mode scorecard rooms completed dynamically after solving Room 01', async () => {
@@ -449,7 +451,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     expect(await screen.findByText('0 / 10')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));
