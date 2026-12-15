@@ -15,10 +15,12 @@ import {
   isSolvedRoomRecord,
 } from './campaignSpecs';
 import type { ChallengeDifficulty, SubscriptionEntitlementRecord } from './entitlements';
-import type {
-  NetworkTopologyData,
-  RubricCategoryAssessment,
-  ScenarioRubricCategory,
+import {
+  ALL_DYNAMIC_DOMAINS,
+  DIFFICULTY_STANDARDS,
+  type NetworkTopologyData,
+  type RubricCategoryAssessment,
+  type ScenarioRubricCategory,
 } from './scenarioQuality';
 import {
   isRemediationDisguisedAsRootCause,
@@ -2111,11 +2113,14 @@ export class LocalAtomicStore implements PersistenceStore {
     );
   }
 
+  private getMaxPersistedPoolEntries(): number {
+    const canonicalBucketCount =
+      ALL_DYNAMIC_DOMAINS.length * Object.keys(DIFFICULTY_STANDARDS).length;
+    return Math.max(250, canonicalBucketCount * Math.max(2, this.config.poolTargetPerBucket));
+  }
+
   private persistValidatedPool(): void {
-    const maxPersistedPoolEntries = Math.max(
-      250,
-      92 * Math.max(2, this.config.poolTargetPerBucket)
-    );
+    const maxPersistedPoolEntries = this.getMaxPersistedPoolEntries();
     const items = Array.from(this.validatedPool.values())
       .sort((a, b) => b.validatedAt.localeCompare(a.validatedAt))
       .slice(0, maxPersistedPoolEntries);
@@ -3259,10 +3264,7 @@ export class LocalAtomicStore implements PersistenceStore {
         return;
       }
       this.validatedPool.set(key, scenario);
-      const maxPersistedPoolEntries = Math.max(
-        250,
-        92 * Math.max(2, this.config.poolTargetPerBucket)
-      );
+      const maxPersistedPoolEntries = this.getMaxPersistedPoolEntries();
       if (this.validatedPool.size > maxPersistedPoolEntries) {
         const sortedKeys = Array.from(this.validatedPool.entries())
           .sort((a, b) => b[1].validatedAt.localeCompare(a[1].validatedAt))

@@ -610,8 +610,56 @@ describe('Phase 1 Production-Readiness Audit: Full Domain×Difficulty Matrix & 1
     // Reload fresh store from same dataDir: all 92 validated scenarios MUST survive disk reload (no 60-item truncation!)
     const reloadedStore = new LocalAtomicStore(config);
     const reloadedPool = await reloadedStore.getValidatedPoolScenarios();
-    const liveValidatedCount = reloadedPool.filter((s) => s.source === 'live_validated').length;
-    expect(liveValidatedCount).toBe(92);
+    const liveValidated = reloadedPool.filter((s) => s.source === 'live_validated');
+    expect(liveValidated.length).toBe(92);
+    expect(
+      liveValidated.every(
+        (item) =>
+          Array.isArray(item.evidence) &&
+          item.evidence.length >= 2 &&
+          typeof item.expectedAnswer === 'string' &&
+          item.expectedAnswer.trim().length > 0 &&
+          Array.isArray(item.rubric) &&
+          item.rubric.length >= 3
+      )
+    ).toBe(true);
+
+    // Verify a restarted app serves usable validated-pool inventory even without Gemini SDK calls
+    const restartConfig = loadServerConfig({
+      ...config,
+      validatedPoolInstantServe: true,
+      fallbackChallengePoolEnabled: true,
+    });
+    const noOpSdk = vi.fn(async () => {
+      throw new Error('Should serve from restarted validated pool without calling Gemini');
+    });
+    const restartedGemini = createGeminiGateway(
+      restartConfig,
+      new StructuredLogger(true),
+      new MetricsRegistry(),
+      noOpSdk as unknown as Parameters<typeof createGeminiGateway>[3]
+    );
+    const { app: restartedApp } = await createApp({
+      config: restartConfig,
+      store: reloadedStore,
+      gemini: restartedGemini,
+      logger: new StructuredLogger(true),
+      metrics: new MetricsRegistry(),
+      tokenVerifier: mockTokenVerifier,
+      enableFrontendMiddleware: false,
+    });
+    const poolServeRes = await request(restartedApp)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer token-bob')
+      .send({
+        difficulty: 'Medium',
+        domain: 'DNS and TLS Security',
+        preferValidatedPool: true,
+      });
+    expect(poolServeRes.status).toBe(200);
+    expect(poolServeRes.body.servedFromValidatedPool).toBe(true);
+    expect(poolServeRes.body.domain).toBe('DNS and TLS Security');
+    expect(noOpSdk).not.toHaveBeenCalled();
   }, 30_000);
 
   it('reproduces all 10 explicit failure paths and verifies graceful termination, resource/lock release, and personal quota non-deduction', async () => {
@@ -1137,7 +1185,89 @@ describe('Phase 1 Production-Readiness Audit: Full Domain×Difficulty Matrix & 1
         .set('X-Idempotency-Key', 'idem-concurrent-C')
         .send({ difficulty: 'Easy', domain: 'Identity & JWT', forceFresh: true });
       expect(reqC.status).toBe(200);
-      expect((await store.getUsageQuota('user:uid-alice-p1')).dailyCount).toBe(2);
+      const qAfterC = await store.getUsageQuota('user:uid-alice-p1');
+      expect(qAfterC.dailyCount).toBe(2);
+      expect(qAfterC.monthlyCount).toBe(2);
+      expect(Object.keys(qAfterC.pendingReservations ?? {}).length).toBe(0);
+    }
+
+    // 11. Tight daily=1 / monthly=1 quota: failure refunds both daily & monthly reservations,
+    // releases lock, allows immediate retry to succeed (1/1), and blocks the second request (429)
+    {
+      const { config, store, logger, metrics } = await makeHarness({
+        generationPipelineMode: 'single_pass',
+        geminiFallbackModels: [],
+        quotaFreeDaily: 1,
+        quotaFreeMonthly: 1,
+      });
+      const fixtureRetry = buildCanonicalAndGeneratedFixtures({
+        difficulty: 'Medium',
+        domain: 'SQL Injection & AppSec',
+        index: 103,
+      });
+      const fullPayloadRetry = {
+        ...fixtureRetry.stage2Payload,
+        explanation: 'Parameterized query omitted for JSON filter.',
+        keyEvidenceSupportingSolution: ['ev-1', 'ev-2'],
+        cybersecurityConcepts: ['SQL Injection & AppSec'],
+        defensiveRecommendations: ['Bind all user-supplied SQL values'],
+      };
+      const sdkHealthy = vi.fn(async () => ({
+        text: JSON.stringify(fullPayloadRetry),
+        candidates: [{ finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 160, candidatesTokenCount: 240 },
+      }));
+      const gemini = createGeminiGateway(
+        config,
+        logger,
+        metrics,
+        sdkHealthy as unknown as Parameters<typeof createGeminiGateway>[3]
+      );
+      const { app } = await createApp({
+        config,
+        store,
+        gemini,
+        logger,
+        metrics,
+        tokenVerifier: mockTokenVerifier,
+        enableFrontendMiddleware: false,
+      });
+
+      vi.spyOn(store, 'createDynamicSession').mockRejectedValueOnce(
+        new Error('Transient write failure')
+      );
+      const failedFirst = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('Authorization', 'Bearer token-alice')
+        .set('X-Idempotency-Key', 'idem-tight-quota-1')
+        .send({ difficulty: 'Medium', domain: 'SQL Injection & AppSec', forceFresh: true });
+      expect(failedFirst.status).toBe(500);
+
+      const qAfterFailure = await store.getUsageQuota('user:uid-alice-p1');
+      expect(qAfterFailure.dailyCount).toBe(0);
+      expect(qAfterFailure.monthlyCount).toBe(0);
+      expect(Object.keys(qAfterFailure.pendingReservations ?? {}).length).toBe(0);
+
+      const retrySuccess = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('Authorization', 'Bearer token-alice')
+        .set('X-Idempotency-Key', 'idem-tight-quota-2')
+        .send({ difficulty: 'Medium', domain: 'SQL Injection & AppSec', forceFresh: true });
+      expect(retrySuccess.status).toBe(200);
+      expect(retrySuccess.body.quotaRemainingDaily).toBe(0);
+      expect(retrySuccess.body.quotaRemainingMonthly).toBe(0);
+
+      const qAfterSuccess = await store.getUsageQuota('user:uid-alice-p1');
+      expect(qAfterSuccess.dailyCount).toBe(1);
+      expect(qAfterSuccess.monthlyCount).toBe(1);
+      expect(Object.keys(qAfterSuccess.pendingReservations ?? {}).length).toBe(0);
+
+      const blockedSecond = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('Authorization', 'Bearer token-alice')
+        .set('X-Idempotency-Key', 'idem-tight-quota-3')
+        .send({ difficulty: 'Medium', domain: 'SQL Injection & AppSec', forceFresh: true });
+      expect(blockedSecond.status).toBe(429);
     }
   });
 });
