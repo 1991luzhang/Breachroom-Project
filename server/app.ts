@@ -2228,9 +2228,10 @@ export async function createApp(deps: AppDependencies = {}) {
           }
         };
 
-        // Parallelize independent persistence writes (session + encountered history + saved library)
+        // Persist the playable session BEFORE recording encountered history or saving to library,
+        // so a storage failure during session creation cannot poison retry attempts or leave orphan records.
+        await store.createDynamicSession(session);
         await Promise.all([
-          store.createDynamicSession(session),
           store
             .markScenarioEncountered(actor.subjectKey, typedDifficulty, scenarioData.title)
             .catch(() => {}),

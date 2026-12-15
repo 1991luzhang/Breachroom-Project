@@ -2112,9 +2112,13 @@ export class LocalAtomicStore implements PersistenceStore {
   }
 
   private persistValidatedPool(): void {
+    const maxPersistedPoolEntries = Math.max(
+      250,
+      92 * Math.max(2, this.config.poolTargetPerBucket)
+    );
     const items = Array.from(this.validatedPool.values())
       .sort((a, b) => b.validatedAt.localeCompare(a.validatedAt))
-      .slice(0, 60);
+      .slice(0, maxPersistedPoolEntries);
     this.writeJsonAtomic(this.files.validatedPool, items);
   }
 
@@ -5261,6 +5265,7 @@ export class LocalAtomicStore implements PersistenceStore {
     this.persistClaimedGuestSnapshots();
     this.persistValidatedPool();
     this.persistCompletedScenarios();
+    this.persistEncounterSignatures();
     this.persistSavedScenarios();
     this.persistUserSavedChallenges();
     this.persistChallengeAttempts();
