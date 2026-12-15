@@ -421,8 +421,8 @@ describe('Phase 4 Stabilization — Authoritative Rubric Scoring & Strict Diffic
           usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 100 },
         };
       }
-      if (evalCall === 2 || evalCall === 3) {
-        // Attempt 2 (both internal retries): Evaluator omits a rubric category -> must fail cleanly with 502 and unlock session!
+      if (evalCall >= 2 && evalCall <= 5) {
+        // Attempt 2 (internal retries across primary + fallback): Evaluator omits a rubric category -> must fail cleanly with 502 and unlock session!
         return {
           text: JSON.stringify({
             resultStatus: 'correct',
