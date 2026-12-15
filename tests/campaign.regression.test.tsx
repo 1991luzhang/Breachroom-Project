@@ -222,7 +222,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     const onCompleteRoom = vi.fn().mockReturnValue(['First Breach']);
     const onReadIntel = vi.fn();
 
-    render(
+    const { container } = render(
       <AuthProvider>
         <RoomWorkspace
           room={ROOMS[0]}
@@ -237,12 +237,30 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    // Standalone Threat Brief button is removed; objective & briefing stay accessible; Solution & Analysis is locked
+    // Standalone Threat Brief and Ask Gemini buttons are removed; room starts with Incident Briefing then Investigation Objective; Solution & Analysis is locked
     expect(screen.queryByRole('button', { name: /Threat Brief/i })).not.toBeInTheDocument();
-    expect(screen.getByText('Investigation Objective')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Incident Briefing/i })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Ask Gemini/i })).not.toBeInTheDocument();
+    expect(
+      Array.from(container.querySelectorAll('[data-workspace-section]')).map((el) =>
+        el.getAttribute('data-workspace-section')
+      )
+    ).toEqual(['header', 'briefing', 'objective']);
+    expect(screen.getByRole('heading', { name: 'Incident Briefing' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Investigation Objective' })).toBeInTheDocument();
+    expect(screen.getByText(ROOMS[0].briefing)).toBeInTheDocument();
+    expect(screen.getByText(ROOMS[0].objective)).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Solution & Analysis' })).not.toBeInTheDocument();
     expect(onReadIntel).not.toHaveBeenCalled();
+
+    const headerEl = container.querySelector('[data-workspace-section="header"]') as HTMLElement;
+    expect(headerEl.querySelector('button')?.textContent).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Reveal Hint (0/3)' })).toBeInTheDocument();
+    expect(headerEl).toContainElement(screen.getByRole('button', { name: 'Reveal Hint (0/3)' }));
+    const verifyUnlockBtn = screen.getByRole('button', { name: 'Verify & Unlock Door' });
+    const viewSolutionBtn = screen.getByTestId('campaign-view-solution-btn');
+    expect(viewSolutionBtn).toHaveTextContent(/^View Solution$/i);
+    expect(headerEl).not.toContainElement(viewSolutionBtn);
+    expect(verifyUnlockBtn.parentElement).toContainElement(viewSolutionBtn);
 
     fireEvent.click(screen.getByRole('button', { name: 'Reveal Hint (0/3)' }));
     expect(screen.getByText(/Optional Hints \(1 of 3 unlocked\)/)).toBeInTheDocument();
@@ -303,11 +321,19 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.getByText(/Room 01 Solved/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Next Room/ })).toBeInTheDocument();
 
-    // Switch cleanly to Dynamic Mode without affecting Campaign progress
+    // Navigate back from Campaign room -> Campaign hub -> Home -> Dynamic Challenge Mode
     fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
     expect(screen.getByText('1 / 10')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }));
+    expect(
+      screen.queryByRole('button', { name: /Train in Dynamic Challenge Mode/i })
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
     expect(screen.getByText('Dynamic Challenge Mode · Train Your Skills')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Switch to Campaign Mode/i })
+    ).not.toBeInTheDocument();
   });
 
   it('renders DynamicChallengeWorkspace safely even if optional numeric or array fields are missing from API responses', async () => {
@@ -594,7 +620,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     expect(await screen.findByText('IAM Metadata Leak')).toBeInTheDocument();
 
-    const textarea = screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText('Root Cause') as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: 'SSRF reached 169.254.169.254' } });
     fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
 
@@ -648,7 +674,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.getByText('Explanation')).toBeInTheDocument();
     expect(screen.getByText('Recommended Next Steps')).toBeInTheDocument();
     expect(screen.queryByRole('region', { name: 'Solution & Analysis' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Revise & Resubmit' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Re-submit Answer' })).toBeEnabled();
 
     // 3. Click View Solution -> verify confirmation box appears, then click Confirm & View Solution
     fireEvent.click(screen.getByRole('button', { name: /^View Solution$/ }));

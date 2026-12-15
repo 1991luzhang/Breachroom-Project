@@ -246,13 +246,14 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     );
     expect(within(evidenceSection).getByText('aaa new-model')).toBeInTheDocument();
 
-    // 4. Structured Report mode + Private Notebook (notebook must NOT be submitted)
+    // 4. Structured Investigation Tasks (Free-Form toggle removed) + Private Notebook (notebook must NOT be submitted)
     const notebookInput = screen.getAllByLabelText(/Investigation Notebook/i)[0] as HTMLTextAreaElement;
     fireEvent.change(notebookInput, {
       target: { value: 'PRIVATE_NOTE_DO_NOT_SUBMIT' },
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Structured Report' }));
+    expect(screen.queryByRole('button', { name: /Free-Form/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Structured Report/i })).not.toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('Root Cause'), {
       target: { value: 'if-authenticated fallback bypassed TACACS+ authorization' },
     });
@@ -334,25 +335,40 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(screen.queryByText(/Learning Mode/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Timed Mode/i)).not.toBeInTheDocument();
 
-    // Switch to Dynamic Challenge Mode, generate a challenge, mark a line + type draft answer, switch to Campaign & back -> state preserved!
+    // Navigate Back to Home -> Dynamic Challenge Mode, generate a challenge, mark a line + type draft answer, go Home -> Campaign -> Home -> Dynamic -> state preserved!
+    expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }));
+    expect(
+      screen.queryByRole('button', { name: /Train in Dynamic Challenge Mode/i })
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
+    expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Switch to Campaign Mode/i })
+    ).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     expect(
       await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
     ).toBeInTheDocument();
 
-    const answerInput = screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement;
+    const answerInput = screen.getByLabelText('Root Cause') as HTMLTextAreaElement;
     fireEvent.change(answerInput, { target: { value: 'Preserved investigation draft' } });
     fireEvent.click(screen.getByRole('button', { name: 'Mark line 2 suspicious' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Challenge details and actions' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Switch to Campaign Mode' }));
+    expect(
+      screen.queryByRole('menuitem', { name: 'Switch to Campaign Mode' })
+    ).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Back to Home' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Prove Your Skills' }));
     expect(screen.getByText('Campaign Mode · Prove Your Skills')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }));
+    fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Train Your Skills' }));
     expect(
-      (screen.getByLabelText(/Your Investigation Answer/i) as HTMLTextAreaElement).value
+      (screen.getByLabelText('Root Cause') as HTMLTextAreaElement).value
     ).toBe('Preserved investigation draft');
     fireEvent.click(screen.getByRole('button', { name: 'Filters and display settings' }));
     expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();

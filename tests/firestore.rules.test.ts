@@ -64,10 +64,19 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toMatch(/match \/entitlements\/\{userId\}[\s\S]*allow create, update, delete: if false;/);
     expect(rulesContent).toMatch(/match \/rooms\/\{roomId\}[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/);
     expect(rulesContent).toMatch(/match \/tutorThreads\/\{threadId\}[\s\S]*match \/messages\/\{messageId\}[\s\S]*allow update: if false;/);
-    expect(rulesContent).toMatch(/match \/savedChallenges\/\{challengeId\}[\s\S]*isValidSavedChallenge\(incoming\(\), userId, challengeId\)[\s\S]*existing\(\)\.status == 'unfinished'/);
+    expect(rulesContent).toMatch(/match \/savedChallenges\/\{challengeId\}[\s\S]*isValidSavedChallenge\(incoming\(\), userId, challengeId\)[\s\S]*isValidSavedChallengeStaticFields\(incoming\(\)\)[\s\S]*existing\(\)\.status == 'unfinished'/);
+    expect(rulesContent).toContain("'favorite', 'replayCount', 'lastPlayedAt', 'sealedScenario', 'completionProof', 'updatedAt'");
+    expect(rulesContent).toContain("(!('sealedScenario' in existing()) || existing().sealedScenario == null || existing().sealedScenario == '' || ('sealedScenario' in incoming() && incoming().sealedScenario == existing().sealedScenario))");
+    expect(rulesContent).toContain("(!('completionProof' in existing()) || existing().completionProof == null || existing().completionProof == '' || ('completionProof' in incoming() && incoming().completionProof == existing().completionProof))");
+    // Guard against Firestore's hard 1,000-expression CEL limit on savedChallenges updates
+    const savedFn = rulesContent.match(/function isValidSavedChallenge\([\s\S]*?\n    \}/)?.[0] ?? '';
+    expect(savedFn.length).toBeGreaterThan(0);
+    const savedFnOps = (savedFn.replace(/\/\/[^\n]*/g, '').match(/&&|\|\||==|!=|>=|<=|\bin\b|\bis\b|!/g) ?? []).length;
+    expect(savedFnOps).toBeLessThan(200);
     expect(rulesContent).toMatch(/match \/academyProgress\/\{challengeId\}[\s\S]*isValidAcademyProgress\(incoming\(\), userId, challengeId\)[\s\S]*incoming\(\)\.attemptsCount >= existing\(\)\.attemptsCount[\s\S]*incoming\(\)\.bestScorePercent >= existing\(\)\.bestScorePercent/);
     expect(rulesContent).toContain("(!existing().completed || (incoming().completed == true && incoming().status == 'completed'))");
-    expect(rulesContent).toContain("(!('firstCompletedAt' in existing()) || existing().firstCompletedAt == null || incoming().firstCompletedAt == existing().firstCompletedAt)");
+    expect(rulesContent).toContain('existing().firstAttempt.scorePercent == incoming().firstAttempt.scorePercent');
+    expect(rulesContent).toContain('!(existing().firstCompletedAt is string) ||');
   });
 
   it('requires email_verified, strict keys, request.time timestamps, and owner UID immutability', () => {

@@ -706,7 +706,7 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
 
     const inputA = await screen.findByLabelText(/Root Cause/i);
     fireEvent.change(inputA, { target: { value: 'Answer A' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit Investigation/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
     await waitFor(() => expect(rejectSubmitA).not.toBeNull());
 
     // Switch to Challenge B while Challenge A submit is still pending
@@ -730,7 +730,7 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
     await screen.findByText(/Briefing for Challenge Two/i);
     const inputB = await screen.findByLabelText(/Root Cause/i);
     fireEvent.change(inputB, { target: { value: 'Answer B' } });
-    fireEvent.click(screen.getByRole('button', { name: /Submit Investigation/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
     await waitFor(() => expect(resolveSubmitB).not.toBeNull());
 
     // Late rejection from Challenge A must NOT clear Challenge B's submitting state!
@@ -739,7 +739,7 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
       await Promise.resolve();
     });
 
-    expect(screen.getByRole('button', { name: /Validating Findings/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /Evaluating Answer/i })).toBeDisabled();
 
     // Resolve Challenge B cleanly
     await act(async () => {

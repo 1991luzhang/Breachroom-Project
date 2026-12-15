@@ -83,7 +83,13 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
+export function Room07JwtMfa({
+  onSolve,
+  onMistake,
+  onCaptureSolution,
+  onVerifySolution,
+  viewSolutionControl,
+}: Props) {
   const [activeId, setActiveId] = useState<string>(SESSIONS[1].id);
   const [decodedIds, setDecodedIds] = useState<string[]>([]);
   const [revokedIds, setRevokedIds] = useState<string[]>([]);
@@ -469,7 +475,8 @@ export function Room07JwtMfa({ onSolve, onMistake, onCaptureSolution, onVerifySo
           </div>
         </div>
 
-        <div className="flex justify-end pt-2">
+        <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+          {viewSolutionControl}
           <button
             type="button"
             onClick={handleLockdown}

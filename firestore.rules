@@ -27,6 +27,12 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
+    function isVerifiedOwner(userId) {
+      return request.auth != null
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -136,7 +142,7 @@ service cloud.firestore {
         && data.challengeTitle.size() >= 1
         && data.challengeTitle.size() <= 160
         && data.domain is string
-        && data.domain.size() <= 80
+        && data.domain.size() <= 120
         && data.messageCount is int
         && data.messageCount >= 0
         && data.messageCount <= 500
@@ -165,15 +171,12 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    // Core + mutable fields validated on both create and update (kept well under Firestore's 1,000-expression CEL limit)
     function isValidSavedChallenge(data, userId, challengeId) {
-      return isValidId(challengeId)
-        && challengeId.size() <= 64
+      return challengeId.size() <= 64
         && data.keys().hasAll([
-          'uid', 'challengeId', 'incidentId', 'title', 'domain', 'difficulty', 'severity',
-          'environment', 'maxScore', 'source', 'status', 'solved', 'gaveUp', 'solutionUnlocked',
-          'bestScore', 'bestScorePercent', 'attemptsCount', 'maxAttempts', 'replayCount',
-          'hintsRevealed', 'favorite', 'hasDraft', 'generatedAt', 'lastPlayedAt', 'briefing',
-          'objective', 'createdAt', 'updatedAt'
+          'uid', 'challengeId', 'title', 'domain', 'difficulty', 'status', 'solved',
+          'bestScore', 'attemptsCount', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'uid', 'challengeId', 'incidentId', 'title', 'domain', 'difficulty', 'severity',
@@ -183,85 +186,73 @@ service cloud.firestore {
           'briefing', 'objective', 'lastSubmittedAnswer', 'evidence', 'topology',
           'recommendedReportSections', 'revealedHints', 'draftState', 'latestEvaluation',
           'solutionBreakdown', 'attemptHistory', 'sealedScenario', 'completionProof',
-          'createdAt', 'updatedAt'
+          'version', 'createdAt', 'updatedAt'
         ])
         && data.uid is string
-        && data.uid.size() >= 4
-        && data.uid.size() <= 128
         && data.uid == userId
         && data.uid == request.auth.uid
         && data.challengeId is string
-        && data.challengeId.size() >= 1
-        && data.challengeId.size() <= 64
         && data.challengeId == challengeId
-        && data.incidentId is string
-        && data.incidentId.size() >= 1
-        && data.incidentId.size() <= 64
+        && data.status in ['unfinished', 'completed']
+        && data.solved is bool
+        && (!('gaveUp' in data) || data.gaveUp is bool)
+        && (!('solutionUnlocked' in data) || data.solutionUnlocked is bool)
+        && data.bestScore is int
+        && data.bestScore >= 0
+        && data.bestScore <= 5000
+        && (!('bestScorePercent' in data) || (data.bestScorePercent is int && data.bestScorePercent >= 0 && data.bestScorePercent <= 100))
+        && data.attemptsCount is int
+        && data.attemptsCount >= 0
+        && data.attemptsCount <= 20
+        && (!('replayCount' in data) || (data.replayCount is int && data.replayCount >= 0 && data.replayCount <= 500))
+        && (!('hintsRevealed' in data) || (data.hintsRevealed is int && data.hintsRevealed >= 0 && data.hintsRevealed <= 3))
+        && (!('favorite' in data) || data.favorite is bool)
+        && (!('hasDraft' in data) || data.hasDraft is bool)
+        && (!('lastPlayedAt' in data) || (data.lastPlayedAt is string && data.lastPlayedAt.size() <= 64))
+        && (!('completedAt' in data) || data.completedAt == null || (data.completedAt is string && data.completedAt.size() <= 64))
+        && (!('lastSubmittedAnswer' in data) || data.lastSubmittedAnswer == null || (data.lastSubmittedAnswer is string && data.lastSubmittedAnswer.size() <= 12000))
+        && (!('revealedHints' in data) || data.revealedHints == null || (data.revealedHints is list && data.revealedHints.size() <= 3 && (data.revealedHints.size() == 0 || (data.revealedHints[0] is string && data.revealedHints[0].size() <= 1000))))
+        && (!('draftState' in data) || data.draftState == null || data.draftState is map)
+        && (!('latestEvaluation' in data) || data.latestEvaluation == null || data.latestEvaluation is map)
+        && (!('solutionBreakdown' in data) || data.solutionBreakdown == null || (data.status == 'completed' && 'solutionUnlocked' in data && data.solutionUnlocked == true && data.solutionBreakdown is map))
+        && (!('attemptHistory' in data) || data.attemptHistory == null || (data.attemptHistory is list && data.attemptHistory.size() <= 20 && (data.attemptHistory.size() == 0 || data.attemptHistory[0] is map)))
+        && (!('sealedScenario' in data) || data.sealedScenario == null || (data.sealedScenario is string && data.sealedScenario.size() <= 65536))
+        && (!('completionProof' in data) || data.completionProof == null || (data.completionProof is string && data.completionProof.size() <= 160))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Immutable creation-only scenario fields (locked on update via affectedKeys().hasOnly)
+    function isValidSavedChallengeStaticFields(data) {
+      return data.incidentId is string
+        && data.incidentId.size() <= 80
         && data.title is string
         && data.title.size() >= 1
-        && data.title.size() <= 200
+        && data.title.size() <= 240
         && data.domain is string
         && data.domain.size() >= 1
         && data.domain.size() <= 120
         && data.difficulty in ['Easy', 'Medium', 'Hard', 'Expert']
         && data.severity in ['Low', 'Medium', 'High', 'Critical']
         && data.environment is string
-        && data.environment.size() >= 1
-        && data.environment.size() <= 300
+        && data.environment.size() <= 360
         && data.maxScore is int
         && data.maxScore >= 250
         && data.maxScore <= 5000
         && data.source in ['live_generated', 'offline_practice']
-        && data.status in ['unfinished', 'completed']
-        && data.solved is bool
-        && data.gaveUp is bool
-        && data.solutionUnlocked is bool
-        && data.bestScore is int
-        && data.bestScore >= 0
-        && data.bestScore <= 5000
-        && data.bestScorePercent is int
-        && data.bestScorePercent >= 0
-        && data.bestScorePercent <= 100
-        && data.attemptsCount is int
-        && data.attemptsCount >= 0
-        && data.attemptsCount <= 20
         && data.maxAttempts is int
         && data.maxAttempts >= 1
         && data.maxAttempts <= 10
-        && data.replayCount is int
-        && data.replayCount >= 0
-        && data.replayCount <= 500
-        && data.hintsRevealed is int
-        && data.hintsRevealed >= 0
-        && data.hintsRevealed <= 3
-        && data.favorite is bool
-        && data.hasDraft is bool
         && data.generatedAt is string
-        && data.generatedAt.size() >= 1
         && data.generatedAt.size() <= 64
-        && data.lastPlayedAt is string
-        && data.lastPlayedAt.size() >= 1
-        && data.lastPlayedAt.size() <= 64
-        && (!('completedAt' in data) || data.completedAt == null || (data.completedAt is string && data.completedAt.size() <= 64))
         && data.briefing is string
-        && data.briefing.size() >= 1
-        && data.briefing.size() <= 8000
+        && data.briefing.size() <= 16000
         && data.objective is string
-        && data.objective.size() >= 1
-        && data.objective.size() <= 2000
-        && (!('lastSubmittedAnswer' in data) || data.lastSubmittedAnswer == null || (data.lastSubmittedAnswer is string && data.lastSubmittedAnswer.size() <= 12000))
-        && (!('evidence' in data) || (data.evidence is list && data.evidence.size() <= 12 && (data.evidence.size() == 0 || data.evidence[0] is map)))
+        && data.objective.size() <= 4000
+        && (!('evidence' in data) || data.evidence == null || (data.evidence is list && data.evidence.size() <= 12 && (data.evidence.size() == 0 || data.evidence[0] is map)))
         && (!('topology' in data) || data.topology == null || data.topology is map)
-        && (!('recommendedReportSections' in data) || (data.recommendedReportSections is list && data.recommendedReportSections.size() <= 10 && (data.recommendedReportSections.size() == 0 || (data.recommendedReportSections[0] is string && data.recommendedReportSections[0].size() <= 120))))
-        && (!('revealedHints' in data) || (data.revealedHints is list && data.revealedHints.size() <= 3 && (data.revealedHints.size() == 0 || (data.revealedHints[0] is string && data.revealedHints[0].size() <= 1000))))
-        && (!('draftState' in data) || data.draftState == null || data.draftState is map)
-        && (!('latestEvaluation' in data) || data.latestEvaluation == null || data.latestEvaluation is map)
-        && (!('solutionBreakdown' in data) || data.solutionBreakdown == null || (data.status == 'completed' && data.solutionUnlocked == true && data.solutionBreakdown is map))
-        && (!('attemptHistory' in data) || (data.attemptHistory is list && data.attemptHistory.size() <= 20 && (data.attemptHistory.size() == 0 || data.attemptHistory[0] is map)))
-        && (!('sealedScenario' in data) || data.sealedScenario == null || (data.sealedScenario is string && data.sealedScenario.size() <= 65536))
-        && (!('completionProof' in data) || data.completionProof == null || (data.completionProof is string && data.completionProof.size() <= 160))
-        && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
+        && (!('recommendedReportSections' in data) || data.recommendedReportSections == null || (data.recommendedReportSections is list && data.recommendedReportSections.size() <= 10 && (data.recommendedReportSections.size() == 0 || (data.recommendedReportSections[0] is string && data.recommendedReportSections[0].size() <= 120))))
+        && (!('version' in data) || data.version == null || (data.version is int && data.version >= 1 && data.version <= 10));
     }
 
     function isValidDeletedChallenges(data, userId) {
@@ -293,10 +284,10 @@ service cloud.firestore {
         && entry.id.matches('^[a-zA-Z0-9_\\-]+$')
         && entry.titleKey is string
         && entry.titleKey.size() >= 1
-        && entry.titleKey.size() <= 140
+        && entry.titleKey.size() <= 160
         && entry.domain is string
         && entry.domain.size() >= 1
-        && entry.domain.size() <= 80
+        && entry.domain.size() <= 120
         && entry.difficulty in ['Easy', 'Medium', 'Hard', 'Expert']
         && entry.publicHash is string
         && entry.publicHash.size() <= 32
@@ -310,10 +301,10 @@ service cloud.firestore {
         && entry.solSig.size() <= 240
         && entry.summary is string
         && entry.summary.size() >= 1
-        && entry.summary.size() <= 220
+        && entry.summary.size() <= 260
         && entry.seenAt is string
-        && entry.seenAt.size() >= 10
-        && entry.seenAt.size() <= 40;
+        && entry.seenAt.size() >= 1
+        && entry.seenAt.size() <= 64;
     }
 
     function isValidEncounterHistory(data, userId) {
@@ -543,19 +534,24 @@ service cloud.firestore {
       }
 
       match /savedChallenges/{challengeId} {
-        allow get: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
-        allow list: if isValidId(userId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.uid == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(challengeId)
-          && isOwner(userId)
-          && isVerifiedUser()
+          && isVerifiedOwner(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
+          && incoming().keys().hasAll([
+            'incidentId', 'severity', 'environment', 'maxScore', 'source', 'gaveUp',
+            'solutionUnlocked', 'bestScorePercent', 'maxAttempts', 'replayCount',
+            'hintsRevealed', 'favorite', 'hasDraft', 'generatedAt', 'lastPlayedAt',
+            'briefing', 'objective'
+          ])
+          && isValidSavedChallengeStaticFields(incoming())
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId)
           && isValidId(challengeId)
-          && isOwner(userId)
-          && isVerifiedUser()
+          && isVerifiedOwner(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
           && incoming().challengeId == existing().challengeId
@@ -570,18 +566,16 @@ service cloud.firestore {
               'draftState', 'latestEvaluation', 'solutionBreakdown', 'attemptHistory',
               'sealedScenario', 'completionProof', 'updatedAt'
             ])) ||
-            // Action: Toggle favorite or record replay/lastPlayedAt on a completed challenge (Terminal State Locked)
-            incoming().diff(existing()).affectedKeys().hasOnly([
-              'favorite', 'replayCount', 'lastPlayedAt', 'updatedAt'
-            ]) ||
-            // Action: One-time backfill of sealedScenario/completionProof on existing saved challenges
+            // Action: Terminal-state-locked metadata updates & strict one-time backfill of sealedScenario/completionProof
             (
-              incoming().diff(existing()).affectedKeys().hasOnly(['sealedScenario', 'completionProof', 'updatedAt'])
-              && (!('sealedScenario' in incoming().diff(existing()).affectedKeys()) || !('sealedScenario' in existing()) || existing().sealedScenario == null)
-              && (!('completionProof' in incoming().diff(existing()).affectedKeys()) || !('completionProof' in existing()) || existing().completionProof == null)
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'favorite', 'replayCount', 'lastPlayedAt', 'sealedScenario', 'completionProof', 'updatedAt'
+              ])
+              && (!('sealedScenario' in existing()) || existing().sealedScenario == null || existing().sealedScenario == '' || ('sealedScenario' in incoming() && incoming().sealedScenario == existing().sealedScenario))
+              && (!('completionProof' in existing()) || existing().completionProof == null || existing().completionProof == '' || ('completionProof' in incoming() && incoming().completionProof == existing().completionProof))
             )
           );
-        allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
+        allow delete: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
       }
 
       match /academyProgress/{challengeId} {
@@ -604,8 +598,25 @@ service cloud.firestore {
           && incoming().topicSlug == existing().topicSlug
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && (!('firstAttempt' in existing()) || existing().firstAttempt == null || incoming().firstAttempt == existing().firstAttempt)
-          && (!('firstCompletedAt' in existing()) || existing().firstCompletedAt == null || incoming().firstCompletedAt == existing().firstCompletedAt)
+          && (
+            !('firstAttempt' in existing()) ||
+            existing().firstAttempt == null ||
+            incoming().firstAttempt == existing().firstAttempt ||
+            (
+              existing().firstAttempt is map &&
+              incoming().firstAttempt is map &&
+              existing().firstAttempt.attemptNumber == incoming().firstAttempt.attemptNumber &&
+              existing().firstAttempt.scorePercent == incoming().firstAttempt.scorePercent &&
+              existing().firstAttempt.passed == incoming().firstAttempt.passed &&
+              existing().firstAttempt.submittedAt == incoming().firstAttempt.submittedAt
+            )
+          )
+          && (
+            !('firstCompletedAt' in existing()) ||
+            existing().firstCompletedAt == null ||
+            !(existing().firstCompletedAt is string) ||
+            incoming().firstCompletedAt == existing().firstCompletedAt
+          )
           && (!existing().completed || (incoming().completed == true && incoming().status == 'completed'))
           && incoming().attemptsCount >= existing().attemptsCount
           && incoming().bestScorePercent >= existing().bestScorePercent

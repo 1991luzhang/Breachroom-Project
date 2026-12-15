@@ -73,7 +73,13 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room06DnsTls({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
+export function Room06DnsTls({
+  onSolve,
+  onMistake,
+  onCaptureSolution,
+  onVerifySolution,
+  viewSolutionControl,
+}: Props) {
   const [actions, setActions] = useState<Record<'A' | 'B' | 'C', TunnelAction>>({
     A: null,
     B: null,
@@ -293,15 +299,18 @@ export function Room06DnsTls({ onSolve, onMistake, onCaptureSolution, onVerifySo
             className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
           />
         </div>
-        <button
-          type="button"
-          onClick={handleVerify}
-          disabled={submitting}
-          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          <ShieldCheck className="w-4 h-4" />
-          {submitting ? 'Verifying...' : 'Establish Trusted Tunnel'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {viewSolutionControl}
+          <button
+            type="button"
+            onClick={handleVerify}
+            disabled={submitting}
+            className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <ShieldCheck className="w-4 h-4" />
+            {submitting ? 'Verifying...' : 'Establish Trusted Tunnel'}
+          </button>
+        </div>
       </div>
 
       {errorMsg ? (

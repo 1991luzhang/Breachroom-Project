@@ -264,24 +264,36 @@ export function AskGeminiPanel({
     const queued = pendingCloudRetryRef.current.splice(0, pendingCloudRetryRef.current.length);
     setCloudSyncStatus('syncing');
     setCloudSyncError(null);
-    try {
-      if (queued.length === 0) {
-        await loadCloudThread(user, threadKey, scopeUid, scopeAtStart);
+    await getFreshTokenRef.current?.(true).catch(() => null);
+    if (activeScopeKeyRef.current !== scopeAtStart) return;
+
+    if (queued.length === 0) {
+      await loadCloudThread(user, threadKey, scopeUid, scopeAtStart);
+      return;
+    }
+
+    for (let i = 0; i < queued.length; i += 1) {
+      const op = queued[i];
+      try {
+        await op();
+      } catch (err) {
+        for (let j = i; j < queued.length; j += 1) {
+          if (pendingCloudRetryRef.current.length < 20) {
+            pendingCloudRetryRef.current.push(queued[j]);
+          }
+        }
+        if (activeScopeKeyRef.current === scopeAtStart) {
+          setCloudSyncStatus('error');
+          setCloudSyncError(
+            err instanceof Error ? err.message : 'Unable to sync Ask Gemini conversation.'
+          );
+        }
         return;
       }
-      for (const op of queued) {
-        await op();
-      }
-      if (activeScopeKeyRef.current === scopeAtStart) {
-        setCloudSyncStatus('synced');
-      }
-    } catch (err) {
-      if (activeScopeKeyRef.current === scopeAtStart) {
-        setCloudSyncStatus('error');
-        setCloudSyncError(
-          err instanceof Error ? err.message : 'Unable to sync Ask Gemini conversation.'
-        );
-      }
+    }
+
+    if (activeScopeKeyRef.current === scopeAtStart) {
+      setCloudSyncStatus('synced');
     }
   };
 

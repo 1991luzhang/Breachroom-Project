@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   Lock,
   Shield,
-  Sparkles,
   Trophy,
   XCircle,
 } from 'lucide-react';
@@ -29,7 +28,7 @@ interface Props {
   onUpdateCallsign: (callsign: string) => void;
   onLeaderboardPrivacyChange?: (leaderboardHidden: boolean, callsign?: string) => void;
   onBackHome: () => void;
-  onSwitchToDynamic: () => void;
+  onSwitchToDynamic?: () => void;
   onRequestSignIn: () => void;
 }
 
@@ -44,7 +43,6 @@ export function CampaignModeView({
   onUpdateCallsign,
   onLeaderboardPrivacyChange,
   onBackHome,
-  onSwitchToDynamic,
   onRequestSignIn,
 }: Props) {
   const { user } = useAuth();
@@ -92,20 +90,6 @@ export function CampaignModeView({
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Home
-            </button>
-
-            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.click();
-                onSwitchToDynamic();
-              }}
-              className="inline-flex items-center gap-1 font-medium text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 transition-colors whitespace-nowrap shrink-0"
-            >
-              Train in Dynamic Challenge Mode
-              <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
 
@@ -165,25 +149,6 @@ export function CampaignModeView({
           </p>
         </div>
       </section>
-
-      <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50 text-xs text-slate-700 dark:text-slate-300 shadow-xs dark:shadow-none">
-        <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-          <span>
-            Developing fundamentals or warming up before official rooms? Practice untimed AI-generated scenarios in Dynamic Challenge Mode first.
-          </span>
-        </div>
-        <button
-          type="button"
-          onClick={() => {
-            soundFX.click();
-            onSwitchToDynamic();
-          }}
-          className="text-emerald-700 dark:text-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-300 font-semibold whitespace-nowrap shrink-0"
-        >
-          Train Your Skills →
-        </button>
-      </div>
 
       <div className="flex items-center gap-1 border-b border-slate-200 dark:border-slate-800/80 overflow-x-auto">
         <button

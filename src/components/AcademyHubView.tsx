@@ -42,7 +42,7 @@ interface AcademyHubViewProps {
   muted?: boolean;
   onToggleMute?: () => void;
   onBackHome: () => void;
-  onSwitchToDynamic: () => void;
+  onSwitchToDynamic?: () => void;
   onRequestSignIn: () => void;
   onActiveChallengeChange?: (challenge: AcademyChallengeSummary | null) => void;
   resetHubNonce?: number;
@@ -66,12 +66,11 @@ const DIFFICULTY_RANK: Record<Difficulty, number> = {
 export function AcademyHubView({
   muted = false,
   onBackHome,
-  onSwitchToDynamic,
   onRequestSignIn,
   onActiveChallengeChange,
   resetHubNonce = 0,
 }: AcademyHubViewProps) {
-  const { authReady, user } = useAuth();
+  const { authReady, user, getFreshToken } = useAuth();
   const scopeUid = user?.uid ?? null;
   const scopeUidRef = useRef<string | null>(scopeUid);
   scopeUidRef.current = scopeUid;
@@ -123,50 +122,94 @@ export function AcademyHubView({
   }, [loadCatalog]);
 
   // Synchronize UID-scoped progress cleanly (guest localStorage vs authenticated Firestore)
-  const syncFromFirestore = useCallback(async () => {
-    if (!authReady) return;
-    const targetUid = user?.uid ?? null;
-    const epoch = ++syncEpochRef.current;
+  const syncFromFirestore = useCallback(
+    async (options?: { forceRefreshToken?: boolean; pushLocalUnsynced?: boolean }) => {
+      if (!authReady) return;
+      const targetUid = user?.uid ?? null;
+      const epoch = ++syncEpochRef.current;
 
-    if (!targetUid || !user || !user.emailVerified) {
-      remoteProgressRef.current = {};
-      setCloudSyncStatus('idle');
-      setCloudSyncError(null);
-      setProgressMap(loadLocalAcademyProgressMap(targetUid));
-      return;
-    }
-
-    const localSnapshot = loadLocalAcademyProgressMap(targetUid);
-    setProgressMap(localSnapshot);
-    setCloudSyncStatus('syncing');
-    setCloudSyncError(null);
-
-    try {
-      const remoteMap = await loadAllAcademyProgressFromFirestore(user);
-      if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
-      if (!remoteMap) {
+      if (!targetUid || !user || !user.emailVerified) {
+        remoteProgressRef.current = {};
         setCloudSyncStatus('idle');
+        setCloudSyncError(null);
+        setProgressMap(loadLocalAcademyProgressMap(targetUid));
         return;
       }
-      remoteProgressRef.current = remoteMap;
-      const merged: Record<string, AcademyChallengeProgress> = {};
-      const allIds = new Set([...Object.keys(localSnapshot), ...Object.keys(remoteMap)]);
-      for (const id of allIds) {
-        const l = localSnapshot[id];
-        const r = remoteMap[id];
-        merged[id] = l && r ? mergeAcademyProgress(l, r) : (r ?? l)!;
+
+      const localSnapshot = loadLocalAcademyProgressMap(targetUid);
+      setProgressMap(localSnapshot);
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+
+      try {
+        if (options?.forceRefreshToken) {
+          await getFreshToken(true).catch(() => null);
+          if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
+        }
+        const remoteMap = await loadAllAcademyProgressFromFirestore(user);
+        if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
+        if (!remoteMap) {
+          setCloudSyncStatus('idle');
+          return;
+        }
+        remoteProgressRef.current = remoteMap;
+        const merged: Record<string, AcademyChallengeProgress> = {};
+        const unsyncedToPush: AcademyChallengeProgress[] = [];
+        const allIds = new Set([...Object.keys(localSnapshot), ...Object.keys(remoteMap)]);
+        for (const id of allIds) {
+          const l = localSnapshot[id];
+          const r = remoteMap[id];
+          const combined = l && r ? mergeAcademyProgress(l, r) : (r ?? l)!;
+          merged[id] = combined;
+
+          if (l) {
+            const localIsAhead =
+              (!r && (l.status !== 'not_started' || l.favorite || l.attemptsCount > 0)) ||
+              (r &&
+                ((l.completed && !r.completed) ||
+                  l.attemptsCount > r.attemptsCount ||
+                  l.bestScorePercent > r.bestScorePercent ||
+                  l.solutionViewed !== r.solutionViewed ||
+                  l.favorite !== r.favorite ||
+                  (options?.pushLocalUnsynced && l.updatedAt > r.updatedAt)));
+            if (localIsAhead) {
+              unsyncedToPush.push({ ...combined, uid: targetUid });
+            }
+          }
+        }
+        setProgressMap(merged);
+        saveLocalAcademyProgressMap(merged, targetUid);
+
+        // Reconcile any locally progressed or unsynced Academy records back to Cloud Firestore
+        if (unsyncedToPush.length > 0) {
+          for (const rec of unsyncedToPush.slice(0, 25)) {
+            if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
+            const saved = await saveAcademyProgressToFirestore(
+              user,
+              rec,
+              remoteProgressRef.current[rec.challengeId] ?? null
+            );
+            if (saved) {
+              remoteProgressRef.current[saved.challengeId] = saved;
+              merged[saved.challengeId] = mergeAcademyProgress(merged[saved.challengeId] ?? saved, saved);
+            }
+          }
+          if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
+          setProgressMap({ ...merged });
+          saveLocalAcademyProgressMap(merged, targetUid);
+        }
+
+        setCloudSyncStatus('synced');
+      } catch (err) {
+        if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
+        setCloudSyncStatus('error');
+        setCloudSyncError(
+          err instanceof Error ? err.message : 'Cloud Firestore sync failed.'
+        );
       }
-      setProgressMap(merged);
-      saveLocalAcademyProgressMap(merged, targetUid);
-      setCloudSyncStatus('synced');
-    } catch (err) {
-      if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
-      setCloudSyncStatus('error');
-      setCloudSyncError(
-        err instanceof Error ? err.message : 'Cloud Firestore sync failed.'
-      );
-    }
-  }, [authReady, user]);
+    },
+    [authReady, user, getFreshToken]
+  );
 
   useEffect(() => {
     setActiveChallengeId(null);
@@ -343,9 +386,12 @@ export function AcademyHubView({
         muted={muted}
         cloudSyncStatus={cloudSyncStatus}
         cloudSyncError={cloudSyncError}
-        onRetryCloudSync={() => void syncFromFirestore()}
+        onRetryCloudSync={() =>
+          void syncFromFirestore({ forceRefreshToken: true, pushLocalUnsynced: true })
+        }
         onUpdateProgress={handleUpdateProgress}
         onBackToHub={() => setActiveChallengeId(null)}
+        onBackHome={onBackHome}
         onOpenChallenge={(id) => setActiveChallengeId(id)}
         onRequestSignIn={onRequestSignIn}
       />
@@ -368,18 +414,6 @@ export function AcademyHubView({
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Home
-            </button>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.click();
-                onSwitchToDynamic();
-              }}
-              className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400 hover:text-emerald-600 dark:hover:text-emerald-300 transition-colors"
-            >
-              Try Live AI Dynamic Challenges
-              <ArrowRight className="w-3.5 h-3.5" />
             </button>
           </div>
           <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
@@ -422,7 +456,9 @@ export function AcademyHubView({
               {cloudSyncStatus === 'error' && (
                 <button
                   type="button"
-                  onClick={() => void syncFromFirestore()}
+                  onClick={() =>
+                    void syncFromFirestore({ forceRefreshToken: true, pushLocalUnsynced: true })
+                  }
                   title={cloudSyncError ?? 'Retry Sync'}
                   className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors"
                 >

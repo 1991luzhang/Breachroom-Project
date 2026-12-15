@@ -5,15 +5,20 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
 import { CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE } from '../src/utils/dynamicChallenges';
 
+const stableGetFreshToken = async () => 'mock-id-token';
+const defaultMockUser = {
+  uid: 'uid-ux-test',
+  email: 'analyst@example.com',
+  displayName: 'Analyst',
+  emailVerified: true,
+};
+let mockCurrentUser: typeof defaultMockUser | null = defaultMockUser;
+
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => ({
-    user: {
-      uid: 'uid-ux-test',
-      email: 'analyst@example.com',
-      displayName: 'Analyst',
-      emailVerified: true,
-    },
-    getFreshToken: async () => 'mock-id-token',
+    authReady: true,
+    user: mockCurrentUser,
+    getFreshToken: stableGetFreshToken,
   }),
 }));
 
@@ -61,6 +66,7 @@ function makeMockChallenge(overrides: Record<string, unknown> = {}) {
 
 describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click guard, and customer-safe errors', () => {
   beforeEach(() => {
+    mockCurrentUser = defaultMockUser;
     window.localStorage.clear();
   });
 
@@ -377,9 +383,7 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     await screen.findByText('Unauthorized TACACS+ Fallback to Local Weak Admin');
 
     // Enter notes and answer
-    const answerBox = screen.getByPlaceholderText(
-      /Explain the root cause, cite specific indicators/i
-    ) as HTMLTextAreaElement;
+    const answerBox = screen.getByLabelText('Root Cause') as HTMLTextAreaElement;
     const typedAnswer = 'Replace tacacs+ none fallback with group tacacs+ local and restrict VTY access.';
     fireEvent.change(answerBox, { target: { value: typedAnswer } });
 
@@ -511,6 +515,237 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
       expect(screen.getByRole('button', { name: 'Generate New Challenge' })).toBeEnabled();
     });
     expect(generateCalls).toBe(1);
+  });
+
+  it('removes Statistics, Quota & How It Works and dashboard stats while placing compact daily remaining quota directly below Generate New Challenge', async () => {
+    const onStatsChange = vi.fn();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            tier: 'free',
+            status: 'active',
+            dailyUsed: 2,
+            dailyLimit: 5,
+            monthlyUsed: 8,
+            monthlyLimit: 30,
+            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+            currentPeriodEnd: null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/dynamic-challenges/stats')) {
+        return new Response(
+          JSON.stringify({
+            challengesAttempted: 14,
+            challengesSolved: 11,
+            totalPoints: 9450,
+            averageScorePercent: 86,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          items: [],
+          totalFiltered: 0,
+          page: 1,
+          pageSize: 12,
+          summary: { total: 3, inProgress: 1, completed: 2, favorites: 0 },
+        }),
+        { status: 200 }
+      );
+    });
+
+    render(
+      <DynamicChallengeWorkspace
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={vi.fn()}
+        stats={{
+          challengesAttempted: 14,
+          challengesSolved: 11,
+          totalPoints: 9450,
+          averageScorePercent: 86,
+        }}
+        onStatsChange={onStatsChange}
+      />
+    );
+
+    const quotaIndicator = await screen.findByTestId('dynamic-daily-quota-indicator');
+    const generateBtn = screen.getByRole('button', { name: 'Generate New Challenge' });
+
+    expect(quotaIndicator).toHaveTextContent(/FREE Quota:\s*3 \/ 5 available today/i);
+    // Only one daily quota indicator is rendered, and it sits directly below Generate New Challenge
+    expect(screen.getAllByText(/available today/i)).toHaveLength(1);
+    expect(
+      Boolean(
+        generateBtn.compareDocumentPosition(quotaIndicator) & Node.DOCUMENT_POSITION_FOLLOWING
+      )
+    ).toBe(true);
+
+    // Removed section, dashboard stats, and redundant explanations are absent
+    expect(screen.queryByText(/Statistics, Quota & How It Works/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('region', { name: 'Dynamic Challenge Mode Scorecard' })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText('Attempted')).not.toBeInTheDocument();
+    expect(screen.queryByText('Solved')).not.toBeInTheDocument();
+    expect(screen.queryByText('Total Points')).not.toBeInTheDocument();
+    expect(screen.queryByText('Avg. Score')).not.toBeInTheDocument();
+    expect(screen.queryByText('9,450')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Personal learning statistics/i)).not.toBeInTheDocument();
+    expect(
+      screen.queryByText(/automatically saved to your Challenge Library/i)
+    ).not.toBeInTheDocument();
+
+    // Challenge Library, difficulty, and domain controls remain accessible
+    expect(screen.getByRole('button', { name: /Challenge Library/i })).toBeInTheDocument();
+    for (const diff of ['Easy', 'Medium', 'Hard', 'Expert']) {
+      expect(screen.getByRole('button', { name: diff })).toBeInTheDocument();
+    }
+    expect(screen.getByLabelText('Cybersecurity Domain')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Random Domain' })).toBeInTheDocument();
+
+    // Backend stats synchronization remains intact
+    await waitFor(() => {
+      expect(onStatsChange).toHaveBeenCalledWith({
+        challengesAttempted: 14,
+        challengesSolved: 11,
+        totalPoints: 9450,
+        averageScorePercent: 86,
+      });
+    });
+  });
+
+  it('displays relevant monthly quota warnings when monthly limit is reached or approaching', async () => {
+    let monthlyUsedValue = 29;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            tier: 'free',
+            status: 'active',
+            dailyUsed: 1,
+            dailyLimit: 5,
+            monthlyUsed: monthlyUsedValue,
+            monthlyLimit: 30,
+            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+            currentPeriodEnd: null,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          challengesAttempted: 0,
+          challengesSolved: 0,
+          totalPoints: 0,
+          averageScorePercent: 0,
+        }),
+        { status: 200 }
+      );
+    });
+
+    const { unmount } = render(
+      <DynamicChallengeWorkspace
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    // Approaching monthly cap (1 remaining this month vs 4 daily remaining)
+    const approachingAlert = await screen.findByRole('alert');
+    expect(approachingAlert).toHaveTextContent(
+      /Monthly generation limit approaching \(1 of 30 remaining this month\)/i
+    );
+
+    unmount();
+    monthlyUsedValue = 30;
+
+    render(
+      <DynamicChallengeWorkspace
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    // Depleted monthly cap even though dailyUsed < dailyLimit
+    const depletedAlert = await screen.findByRole('alert');
+    expect(depletedAlert).toHaveTextContent(
+      /Monthly generation quota reached \(30\/30 used this month\)/i
+    );
+  });
+
+  it('shows guest restrictions and sign-in prompts only when relevant', async () => {
+    mockCurrentUser = null;
+    const onRequestSignIn = vi.fn();
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: false,
+            tier: 'guest',
+            status: 'active',
+            dailyUsed: 1,
+            dailyLimit: 2,
+            monthlyUsed: 1,
+            monthlyLimit: 10,
+            allowedDifficulties: ['Easy', 'Medium'],
+            currentPeriodEnd: null,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          challengesAttempted: 0,
+          challengesSolved: 0,
+          totalPoints: 0,
+          averageScorePercent: 0,
+        }),
+        { status: 200 }
+      );
+    });
+
+    render(
+      <DynamicChallengeWorkspace
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={onRequestSignIn}
+      />
+    );
+
+    const quotaIndicator = await screen.findByTestId('dynamic-daily-quota-indicator');
+    expect(quotaIndicator).toHaveTextContent(/GUEST Quota:\s*1 \/ 2 available today/i);
+
+    // By default on Easy with remaining quota, zero guest warnings or sign-in prompts clutter the dashboard
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Sign In/i })).not.toBeInTheDocument();
+
+    // Selecting locked Hard difficulty surfaces relevant guest restriction and sign-in prompts
+    fireEvent.click(screen.getByRole('button', { name: 'Hard' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /Hard difficulty requires a signed-in account/i
+    );
+    const signInForHard = screen.getByRole('button', { name: 'Sign In for Hard' });
+    expect(signInForHard).toBeInTheDocument();
+    fireEvent.click(signInForHard);
+    expect(onRequestSignIn).toHaveBeenCalledTimes(1);
+
+    // Switching back to Medium clears the guest restriction prompt immediately
+    fireEvent.click(screen.getByRole('button', { name: 'Medium' }));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Sign In/i })).not.toBeInTheDocument();
   });
 });
 

@@ -2340,11 +2340,11 @@ export function createGeminiGateway(
             typeof opts.stageBudgetRatio === 'number'
           ) {
             // Even when only one model is healthy, cap the first attempt when plenty of budget remains
-            // so a hung upstream socket retries cleanly with ~16s+ left instead of consuming the 40s deadline.
+            // so a hung upstream socket retries cleanly with ~13s+ left instead of consuming the 40s deadline.
             attemptTimeoutMs =
               typeof opts.maxAttemptTimeoutMs === 'number' && opts.maxAttemptTimeoutMs > 0
                 ? Math.min(remainingMs, Math.max(12_000, opts.maxAttemptTimeoutMs))
-                : Math.min(18_500, Math.floor(remainingMs * 0.54));
+                : Math.min(19_500, Math.floor(remainingMs * 0.58));
           }
         }
         telemetry.model = activeModel;
@@ -3505,6 +3505,7 @@ export function createGeminiGateway(
       const generateCandidateFromPrompt = async (params: {
         prompt: string;
         incidentId: string;
+        canonical?: CanonicalScenario | null;
         execOpts?: StageExecutionOptions;
       }): Promise<GeneratedScenarioData> => {
         const promptEstimateTokens = Math.max(
@@ -3515,6 +3516,12 @@ export function createGeminiGateway(
           generateModel,
           config.geminiFallbackModelsGenerate
         );
+        const canonicalTopologyAvailable = Boolean(
+          params.canonical?.networkTopology &&
+            Array.isArray(params.canonical.networkTopology.nodes) &&
+            params.canonical.networkTopology.nodes.length >= 2
+        );
+        const hasCanonical = Boolean(params.canonical);
         return runWithRetry({
           stage: 'generate',
           candidateModels: generateModels,
@@ -3523,16 +3530,14 @@ export function createGeminiGateway(
           deadlineAt: params.execOpts?.deadlineAt,
           deadlineSignal: params.execOpts?.deadlineSignal,
           deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
-          stageBudgetRatio: 0.58,
+          stageBudgetRatio: 0.64,
           externalSignal: params.execOpts?.externalSignal,
           demotedModels: params.execOpts?.demotedModels,
           onTelemetry: params.execOpts?.onTelemetry,
           fn: async (abortSignal, reportObservedTokens, activeModel, attemptIndex = 0) => {
             const activeUseLowThinking = supportsLowThinking(activeModel);
             const isGemini4 = /^gemini-4\b/i.test(activeModel.trim());
-            const stage2ResponseSchema = {
-              type: Type.OBJECT,
-              properties: {
+            const stage2Properties: Record<string, unknown> = {
                 incidentId: { type: Type.STRING },
                 environment: { type: Type.STRING },
                 severity: { type: Type.STRING, enum: ['Low', 'Medium', 'High', 'Critical'] },
@@ -3556,41 +3561,45 @@ export function createGeminiGateway(
                     required: ['id', 'label', 'category', 'content'],
                   },
                 },
-                topology: {
-                  type: Type.OBJECT,
-                  properties: {
-                    summary: { type: Type.STRING },
-                    nodes: {
-                      type: Type.ARRAY,
-                      items: {
+                ...(!canonicalTopologyAvailable
+                  ? {
+                      topology: {
                         type: Type.OBJECT,
                         properties: {
-                          id: { type: Type.STRING },
-                          label: { type: Type.STRING },
-                          type: { type: Type.STRING },
-                          ipOrCidr: { type: Type.STRING },
-                          zone: { type: Type.STRING },
-                          role: { type: Type.STRING },
-                          evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+                          summary: { type: Type.STRING },
+                          nodes: {
+                            type: Type.ARRAY,
+                            items: {
+                              type: Type.OBJECT,
+                              properties: {
+                                id: { type: Type.STRING },
+                                label: { type: Type.STRING },
+                                type: { type: Type.STRING },
+                                ipOrCidr: { type: Type.STRING },
+                                zone: { type: Type.STRING },
+                                role: { type: Type.STRING },
+                                evidenceIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+                              },
+                              required: ['id', 'label', 'type'],
+                            },
+                          },
+                          links: {
+                            type: Type.ARRAY,
+                            items: {
+                              type: Type.OBJECT,
+                              properties: {
+                                from: { type: Type.STRING },
+                                to: { type: Type.STRING },
+                                label: { type: Type.STRING },
+                                protocol: { type: Type.STRING },
+                              },
+                              required: ['from', 'to'],
+                            },
+                          },
                         },
-                        required: ['id', 'label', 'type'],
                       },
-                    },
-                    links: {
-                      type: Type.ARRAY,
-                      items: {
-                        type: Type.OBJECT,
-                        properties: {
-                          from: { type: Type.STRING },
-                          to: { type: Type.STRING },
-                          label: { type: Type.STRING },
-                          protocol: { type: Type.STRING },
-                        },
-                        required: ['from', 'to'],
-                      },
-                    },
-                  },
-                },
+                    }
+                  : {}),
                 hints: {
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
@@ -3621,7 +3630,6 @@ export function createGeminiGateway(
                     required: ['category', 'weight', 'criteria', 'evidenceRefs'],
                   },
                 },
-                explanation: { type: Type.STRING },
                 incidentSummary: { type: Type.STRING },
                 rootCause: { type: Type.STRING },
                 supportingEvidence: {
@@ -3661,45 +3669,73 @@ export function createGeminiGateway(
                   type: Type.ARRAY,
                   items: { type: Type.STRING },
                 },
-                keyEvidenceSupportingSolution: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                cybersecurityConcepts: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-                defensiveRecommendations: {
-                  type: Type.ARRAY,
-                  items: { type: Type.STRING },
-                },
-              },
-              required: [
-                'title',
-                'domain',
-                'briefing',
-                'objective',
-                'evidence',
-                'hints',
-                'expectedAnswer',
-                'evaluationCriteria',
-                'rubric',
-                'explanation',
-                'incidentSummary',
-                'rootCause',
-                'supportingEvidence',
-                'stepByStepExplanation',
-                'containmentSteps',
-                'remediationSteps',
-                'verificationSteps',
-                'keyTakeaways',
-                'keyEvidenceSupportingSolution',
-                'cybersecurityConcepts',
-                'defensiveRecommendations',
-              ],
+                ...(!hasCanonical
+                  ? {
+                      explanation: { type: Type.STRING },
+                      keyEvidenceSupportingSolution: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      cybersecurityConcepts: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                      defensiveRecommendations: {
+                        type: Type.ARRAY,
+                        items: { type: Type.STRING },
+                      },
+                    }
+                  : {}),
+              };
+            const stage2ResponseSchema = {
+              type: Type.OBJECT,
+              properties: stage2Properties,
+              required: hasCanonical
+                ? [
+                    'title',
+                    'domain',
+                    'briefing',
+                    'objective',
+                    'evidence',
+                    'hints',
+                    'expectedAnswer',
+                    'evaluationCriteria',
+                    'rubric',
+                    'incidentSummary',
+                    'rootCause',
+                    'supportingEvidence',
+                    'stepByStepExplanation',
+                    'containmentSteps',
+                    'remediationSteps',
+                    'verificationSteps',
+                    'keyTakeaways',
+                  ]
+                : [
+                    'title',
+                    'domain',
+                    'briefing',
+                    'objective',
+                    'evidence',
+                    'hints',
+                    'expectedAnswer',
+                    'evaluationCriteria',
+                    'rubric',
+                    'explanation',
+                    'incidentSummary',
+                    'rootCause',
+                    'supportingEvidence',
+                    'stepByStepExplanation',
+                    'containmentSteps',
+                    'remediationSteps',
+                    'verificationSteps',
+                    'keyTakeaways',
+                    'keyEvidenceSupportingSolution',
+                    'cybersecurityConcepts',
+                    'defensiveRecommendations',
+                  ],
             };
             const stage2SystemInstruction =
-              'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Keep each evidence artifact realistic and concise (5-12 lines per artifact, under 1400 characters each; keep any JWT/PEM/certificate/hash blobs compact or truncated with ... instead of multi-KB keys) with zero filler. Emit compact strictly valid JSON matching the requested schema with no excess whitespace or indentation. Properly escape all backslashes (\\\\), double quotes (\\"), and newlines (\\n) inside JSON string values.';
+              'You are a principal network security engineer and SOC curriculum architect designing technically accurate, fictional cybersecurity incident investigations. Keep each evidence artifact realistic and concise (5-12 lines per artifact, under 1400 characters each; keep any JWT/PEM/certificate/hash blobs compact or truncated with ... instead of multi-KB keys) and keep every solution list crisp (2-4 concise items, 1-2 sentences each) with zero filler. Emit compact strictly valid JSON matching the requested schema with no excess whitespace or indentation. Properly escape all backslashes (\\\\), double quotes (\\"), and newlines (\\n) inside JSON string values.';
 
             let promptTokens = 0;
             let candidateTokens = 0;
@@ -3744,22 +3780,32 @@ export function createGeminiGateway(
               let stalledReason: 'first_token' | 'inter_chunk' | null = null;
               let firstTokenTimer: ReturnType<typeof setTimeout> | undefined;
               let interChunkTimer: ReturnType<typeof setTimeout> | undefined;
+              // Thinking models (e.g. gemini-4-hydrogen with ThinkingLevel.LOW + large JSON schema)
+              // routinely spend 8-14s reasoning before emitting their first JSON token.
+              // Keep stall detection realistic so healthy streams are never aborted prematurely.
+              const isThinkingStreamModel = isGemini4 || activeUseLowThinking;
+              const firstTokenTimeoutMs = isThinkingStreamModel ? 16_000 : 12_000;
+              const minBudgetForFirstTokenTimerMs = isThinkingStreamModel ? 24_000 : 20_000;
+              const interChunkTimeoutMs = 12_000;
               const resetInterChunkTimer = () => {
                 if (interChunkTimer) clearTimeout(interChunkTimer);
-                if (remainingBudgetMs === undefined || remainingBudgetMs >= 14_000) {
+                if (remainingBudgetMs === undefined || remainingBudgetMs >= 18_000) {
                   interChunkTimer = setTimeout(() => {
                     stalledReason = 'inter_chunk';
                     streamController.abort();
-                  }, 8_000);
+                  }, interChunkTimeoutMs);
                 }
               };
-              if (remainingBudgetMs === undefined || remainingBudgetMs >= 18_000) {
+              if (
+                remainingBudgetMs === undefined ||
+                remainingBudgetMs >= minBudgetForFirstTokenTimerMs
+              ) {
                 firstTokenTimer = setTimeout(() => {
                   if (!receivedFirstChunk) {
                     stalledReason = 'first_token';
                     streamController.abort();
                   }
-                }, 8_000);
+                }, firstTokenTimeoutMs);
               }
 
               const maxStreamChars = Math.min(config.maxGeminiOutputChars, 36_000);
@@ -3859,8 +3905,23 @@ export function createGeminiGateway(
             const severity = normalizeSeverity(parsed.severity, difficulty);
             const briefing = sanitizeText(parsed.briefing, 2400);
             const objective = sanitizeText(parsed.objective, 1200);
-            const expectedAnswer = sanitizeText(parsed.expectedAnswer, 2600);
-            const explanation = sanitizeText(parsed.explanation, 2600);
+            const incidentSummary = sanitizeText(parsed.incidentSummary, 1600) || undefined;
+            const rootCause =
+              sanitizeText(parsed.rootCause, 1800) ||
+              (params.canonical
+                ? sanitizeText(
+                    `${params.canonical.rootCause.summary} ${params.canonical.rootCause.mechanism}`.trim(),
+                    1800
+                  )
+                : '') ||
+              undefined;
+            const expectedAnswer =
+              sanitizeText(parsed.expectedAnswer, 2600) ||
+              sanitizeText(params.canonical?.expectedAnswers.primaryAnswer, 2600);
+            const explanation =
+              sanitizeText(parsed.explanation, 2600) ||
+              sanitizeText([incidentSummary, rootCause].filter(Boolean).join(' '), 2600) ||
+              expectedAnswer;
 
             const rawEvidence = Array.isArray(parsed.evidence) ? parsed.evidence : [];
             const evidence: DynamicEvidenceItem[] = rawEvidence
@@ -3906,7 +3967,47 @@ export function createGeminiGateway(
             }
 
             const rubric = parseRubricCategories(parsed.rubric, evidence);
-            const rawTopology = parseRawTopology(parsed.topology);
+            const buildCanonicalTopologyFallback = (): NetworkTopologyData | null => {
+              const topo = params.canonical?.networkTopology;
+              if (!topo || !Array.isArray(topo.nodes) || topo.nodes.length < 2) return null;
+              const validEvIds = new Set(evidence.map((e) => e.id));
+              const relByDevice = new Map<string, string[]>();
+              for (const rel of params.canonical?.evidenceRelationships ?? []) {
+                if (!validEvIds.has(rel.evidenceId)) continue;
+                const devKey = rel.sourceDevice.trim().toLowerCase();
+                if (!devKey) continue;
+                const list = relByDevice.get(devKey) ?? [];
+                if (!list.includes(rel.evidenceId)) list.push(rel.evidenceId);
+                relByDevice.set(devKey, list);
+              }
+              return {
+                ...(topo.summary ? { summary: topo.summary } : {}),
+                nodes: topo.nodes.map((node) => {
+                  const existingIds = (node.evidenceIds ?? []).filter((id) => validEvIds.has(id));
+                  if (existingIds.length > 0) {
+                    return { ...node, evidenceIds: existingIds };
+                  }
+                  const labelLow = node.label.trim().toLowerCase();
+                  const ipToken = node.ipOrCidr?.split('/')[0]?.trim().toLowerCase() ?? '';
+                  const linked = new Set<string>(relByDevice.get(labelLow) ?? []);
+                  for (const ev of evidence) {
+                    const srcLow = (ev.sourceDevice ?? '').trim().toLowerCase();
+                    if (
+                      (srcLow && (srcLow === labelLow || srcLow.includes(labelLow) || labelLow.includes(srcLow))) ||
+                      (ipToken.length >= 7 && ev.content.toLowerCase().includes(ipToken))
+                    ) {
+                      linked.add(ev.id);
+                    }
+                  }
+                  return {
+                    ...node,
+                    ...(linked.size > 0 ? { evidenceIds: Array.from(linked) } : {}),
+                  };
+                }),
+                links: topo.links.map((l) => ({ ...l })),
+              };
+            };
+            const rawTopology = parseRawTopology(parsed.topology) ?? buildCanonicalTopologyFallback();
             const stripLeadNum = (s: string) =>
               s.replace(/^(?:\d+[.)]\s*|step\s+\d+\s*[:.\-–—]\s*)+/i, '').trim();
             const stepByStepExplanation = (
@@ -3914,19 +4015,6 @@ export function createGeminiGateway(
             )
               .map(stripLeadNum)
               .filter(Boolean);
-            const keyEvidenceSupportingSolution =
-              sanitizeStringArray(parsed.keyEvidenceSupportingSolution, 1, 6, 550) ??
-              evidence.slice(0, 3).map((ev) => `${ev.label} (${ev.category})`);
-            const cybersecurityConcepts =
-              sanitizeStringArray(parsed.cybersecurityConcepts, 1, 6, 200) ?? [resolvedDomain];
-            const defensiveRecommendations = (
-              sanitizeStringArray(parsed.defensiveRecommendations, 1, 6, 450) ?? evaluationCriteria
-            )
-              .map(stripLeadNum)
-              .filter(Boolean);
-
-            const incidentSummary = sanitizeText(parsed.incidentSummary, 1600) || undefined;
-            const rootCause = sanitizeText(parsed.rootCause, 1800) || undefined;
             const evById = new Map(evidence.map((e) => [e.id, e]));
             const evByLabelLower = new Map(evidence.map((e) => [e.label.trim().toLowerCase(), e]));
             const rawSupporting = Array.isArray(parsed.supportingEvidence)
@@ -3967,19 +4055,47 @@ export function createGeminiGateway(
             const containmentSteps = sanitizeStringArray(parsed.containmentSteps, 1, 6, 450)
               ?.map(stripLeadNum)
               .filter(Boolean);
-            const remediationSteps = sanitizeStringArray(parsed.remediationSteps, 1, 6, 450)
-              ?.map(stripLeadNum)
-              .filter(Boolean);
+            const remediationSteps =
+              sanitizeStringArray(parsed.remediationSteps, 1, 6, 450)
+                ?.map(stripLeadNum)
+                .filter(Boolean) ??
+              params.canonical?.remediationSteps
+                .slice(0, 6)
+                .map((s) =>
+                  s.vendorCommandsOrControls.length > 0
+                    ? `${s.action} (${s.vendorCommandsOrControls[0]})`
+                    : s.action
+                )
+                .filter(Boolean);
             const recoverySteps = Array.isArray(parsed.recoverySteps)
               ? (sanitizeStringArray(parsed.recoverySteps, 0, 6, 450) ?? [])
                   .map(stripLeadNum)
                   .filter(Boolean)
               : undefined;
-            const verificationSteps = sanitizeStringArray(parsed.verificationSteps, 1, 6, 450)
-              ?.map(stripLeadNum)
-              .filter(Boolean);
+            const verificationSteps =
+              sanitizeStringArray(parsed.verificationSteps, 1, 6, 450)
+                ?.map(stripLeadNum)
+                .filter(Boolean) ??
+              params.canonical?.expectedPostRemediationBehavior.slice(0, 6).filter(Boolean);
             const keyTakeaways = sanitizeStringArray(parsed.keyTakeaways, 1, 6, 450)
               ?.map(stripLeadNum)
+              .filter(Boolean);
+            const keyEvidenceSupportingSolution =
+              sanitizeStringArray(parsed.keyEvidenceSupportingSolution, 1, 6, 550) ??
+              (supportingEvidence.length > 0
+                ? supportingEvidence
+                    .slice(0, 6)
+                    .map((s) => `${s.artifactLabel}: ${s.finding}`)
+                : evidence.slice(0, 3).map((ev) => `${ev.label} (${ev.category})`));
+            const cybersecurityConcepts =
+              sanitizeStringArray(parsed.cybersecurityConcepts, 1, 6, 200) ?? [resolvedDomain];
+            const defensiveRecommendations = (
+              sanitizeStringArray(parsed.defensiveRecommendations, 1, 6, 450) ??
+              (remediationSteps && remediationSteps.length > 0
+                ? remediationSteps
+                : evaluationCriteria)
+            )
+              .map(stripLeadNum)
               .filter(Boolean);
 
             return {
@@ -4278,6 +4394,7 @@ export function createGeminiGateway(
               generateCandidateFromPrompt({
                 prompt: contentPrompt,
                 incidentId: canonical?.incidentId ?? incidentId,
+                canonical,
                 execOpts,
               })
           );

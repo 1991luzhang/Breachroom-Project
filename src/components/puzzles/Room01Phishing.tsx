@@ -114,7 +114,13 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
+export function Room01Phishing({
+  onSolve,
+  onMistake,
+  onCaptureSolution,
+  onVerifySolution,
+  viewSolutionControl,
+}: Props) {
   const [selectedId, setSelectedId] = useState<string>(EMAILS[0].id);
   const [verdicts, setVerdicts] = useState<Record<string, 'safe' | 'phishing' | null>>({
     'mail-1': null,
@@ -474,14 +480,17 @@ export function Room01Phishing({ onSolve, onMistake, onCaptureSolution, onVerify
                   <span className="text-slate-500 ml-1.5">({activeSourceLabel})</span>
                 )}
               </div>
-              <button
-                type="button"
-                onClick={handleVerify}
-                disabled={submitting}
-                className="px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {submitting ? 'Verifying...' : 'Verify & Unlock Door'}
-              </button>
+              <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {viewSolutionControl}
+                <button
+                  type="button"
+                  onClick={handleVerify}
+                  disabled={submitting}
+                  className="px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {submitting ? 'Verifying...' : 'Verify & Unlock Door'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

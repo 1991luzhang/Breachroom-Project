@@ -160,6 +160,10 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     );
 
     expect(await screen.findByText('Curriculum Topics (10)')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: /Try Live AI Dynamic Challenges/i })
+    ).not.toBeInTheDocument();
     expect(screen.getByText('Showing 100 of 100 challenges')).toBeInTheDocument();
     expect(screen.getByText('/ 100')).toBeInTheDocument();
     expect(screen.getByText('(0%)')).toBeInTheDocument();
@@ -307,10 +311,10 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     expect(onRetryCloudSync).toHaveBeenCalledTimes(1);
 
     // Reveal Hint 1 (free, no penalty)
-    fireEvent.click(screen.getByRole('button', { name: 'Reveal Hint 1' }));
+    fireEvent.click(screen.getByRole('button', { name: /Hint.*\(0\/3\)/i }));
     expect(await screen.findByText(SAMPLE_DEF.hints[0])).toBeInTheDocument();
 
-    // Fill first field to enable Submit Investigation -> partial result (50%)
+    // Fill first field to enable Submit Answer -> partial result (50%)
     const firstField = SAMPLE_PUBLIC.investigationFields[0];
     if (firstField.type === 'single_select' && firstField.options) {
       fireEvent.click(screen.getByLabelText(firstField.options[0].label));
@@ -322,12 +326,12 @@ describe('Training Academy & Three-Mode UI Flows', () => {
       });
     }
 
-    fireEvent.click(screen.getByRole('button', { name: /Submit Investigation/i }));
-    expect(await screen.findByText('Partial Investigation — Retry Anytime')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
+    expect(await screen.findByText('Partial Investigation')).toBeInTheDocument();
     expect(screen.queryByText('Canonical Investigation Answers')).not.toBeInTheDocument();
 
     // Re-submit -> 100% solved -> unlocks Solution & Analysis and Practice Again button
-    fireEvent.click(screen.getByRole('button', { name: /Re-submit Findings/i }));
+    fireEvent.click(screen.getByRole('button', { name: 'Re-submit Answer' }));
     expect(await screen.findByText('Challenge Solved')).toBeInTheDocument();
     expect(screen.getByText('Completed')).toBeInTheDocument();
     expect(screen.queryByText('Independently Solved')).not.toBeInTheDocument();

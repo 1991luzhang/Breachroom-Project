@@ -46,7 +46,7 @@ export interface AuthContextValue {
   signInWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (email: string, password: string) => Promise<void>;
   signOutUser: () => Promise<void>;
-  getFreshToken: () => Promise<string | null>;
+  getFreshToken: (forceRefresh?: boolean) => Promise<string | null>;
   updateAccountDisplayName?: (nextDisplayName: string) => Promise<string>;
   resetAccountDisplayNameToProvider?: () => Promise<string>;
 }
@@ -160,7 +160,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       let token: string;
       try {
-        token = await activeUser.getIdToken(Boolean(options?.forceTokenRefresh));
+        let shouldForceRefresh = Boolean(options?.forceTokenRefresh);
+        if (!shouldForceRefresh && activeUser.emailVerified && typeof activeUser.getIdTokenResult === 'function') {
+          try {
+            const cachedResult = await activeUser.getIdTokenResult(false);
+            if (cachedResult?.claims?.email_verified !== true) {
+              // User verified email after the cached JWT was issued; force-refresh so Firestore receives email_verified=true
+              shouldForceRefresh = true;
+            }
+          } catch {
+            // Fall through to standard getIdToken
+          }
+        }
+        token = await activeUser.getIdToken(shouldForceRefresh);
       } catch {
         if (!isEpochCurrent(epoch)) return;
         setUser(null);
@@ -324,15 +336,45 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await signOut(auth);
   }, [clearAccountProfileState]);
 
-  const getFreshToken = useCallback(async (): Promise<string | null> => {
+  const getFreshToken = useCallback(async (forceRefresh = false): Promise<string | null> => {
     const activeUser = auth.currentUser;
     if (!activeUser) return null;
     const targetUid = activeUser.uid;
     const epochAtStart = authEpochRef.current;
     try {
-      const token = await activeUser.getIdToken();
+      let shouldForceRefresh = Boolean(forceRefresh);
+      if (shouldForceRefresh) {
+        try {
+          await reload(activeUser);
+        } catch {
+          // Proceed with forced token refresh even if reload fails transiently
+        }
+        if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+          return null;
+        }
+      }
+      const currentUser =
+        auth.currentUser && auth.currentUser.uid === targetUid ? auth.currentUser : activeUser;
+      if (
+        !shouldForceRefresh &&
+        currentUser.emailVerified &&
+        typeof currentUser.getIdTokenResult === 'function'
+      ) {
+        try {
+          const cachedResult = await currentUser.getIdTokenResult(false);
+          if (cachedResult?.claims?.email_verified !== true) {
+            shouldForceRefresh = true;
+          }
+        } catch {
+          // Ignore and continue with normal token fetch
+        }
+      }
+      const token = await currentUser.getIdToken(shouldForceRefresh);
       if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
         return null;
+      }
+      if (shouldForceRefresh) {
+        setUser(currentUser);
       }
       setIdToken(token);
       return token;

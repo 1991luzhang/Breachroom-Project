@@ -58,7 +58,13 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
+export function Room03Firewall({
+  onSolve,
+  onMistake,
+  onCaptureSolution,
+  onVerifySolution,
+  viewSolutionControl,
+}: Props) {
   const [rules, setRules] = useState<FirewallRule[]>(INITIAL_RULES);
   const [results, setResults] = useState<{ probe: PacketProbe; actual: 'ALLOW' | 'DENY'; matchedRule: string; pass: boolean }[] | null>(null);
   const [mistakes, setMistakes] = useState(0);
@@ -162,15 +168,18 @@ export function Room03Firewall({ onSolve, onMistake, onCaptureSolution, onVerify
               Reorder specificity and toggle ALLOW / DENY. Any valid policy passing all legitimate &amp; unauthorized traffic checks is accepted.
             </p>
           </div>
-          <button
-            type="button"
-            onClick={runSimulation}
-            disabled={submitting}
-            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <Play className="w-3.5 h-3.5" />
-            {submitting ? 'Verifying...' : 'Test Traffic Flow'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            {viewSolutionControl}
+            <button
+              type="button"
+              onClick={runSimulation}
+              disabled={submitting}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Play className="w-3.5 h-3.5" />
+              {submitting ? 'Verifying...' : 'Test Traffic Flow'}
+            </button>
+          </div>
         </div>
 
         <div className="divide-y divide-slate-200 dark:divide-slate-800">

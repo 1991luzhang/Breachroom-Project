@@ -5,8 +5,6 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Eye,
   Lightbulb,
   LogIn,
@@ -20,10 +18,8 @@ import type {
   PuzzleSolvePayload,
   RoomCompletionRecord,
   RoomDefinition,
-  TutorQuotaSummary,
 } from '../types/game';
 import { isSolvedRoomCompletion } from '../utils/achievements';
-import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import { generateIdempotencyKey, isTimeoutError } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
 import {
@@ -39,13 +35,11 @@ import {
   type ServerVerifiedCompletionResponse,
   startServerCampaignSession,
 } from '../utils/storage';
-import { buildCampaignTutorThreadKey } from '../utils/tutorStorage';
-import { AskGeminiButton } from './AskGeminiButton';
-import { AskGeminiPanel } from './AskGeminiPanel';
 import {
   buildCampaignSolutionAnalysis,
   SolutionAndAnalysisSection,
 } from './SolutionAndAnalysisSection';
+import { ChallengeBriefingAndObjective } from './workspace';
 import { Room01Phishing } from './puzzles/Room01Phishing';
 import { Room02Hashing } from './puzzles/Room02Hashing';
 import { Room03Firewall } from './puzzles/Room03Firewall';
@@ -94,6 +88,7 @@ interface Props {
   muted?: boolean;
   onToggleMute?: () => void;
   onBack: () => void;
+  onBackHome?: () => void;
   onReadIntel: (intelId: string) => void;
   onCompleteRoom: (result: RoomCompletionCallbackPayload) => string[];
   onGoNextRoom: (nextRoomId: number) => void;
@@ -107,6 +102,7 @@ export function RoomWorkspace({
   room,
   callsign,
   onBack,
+  onBackHome,
   onReadIntel,
   onCompleteRoom,
   onGoNextRoom,
@@ -139,12 +135,7 @@ export function RoomWorkspace({
   const [forfeitError, setForfeitError] = useState<string | null>(null);
   const [showSolutionDuringReplay, setShowSolutionDuringReplay] = useState(false);
 
-  const [showTutor, setShowTutor] = useState(false);
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
-  const [briefingExpanded, setBriefingExpanded] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return true;
-    return window.innerWidth >= 768;
-  });
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
     return window.matchMedia('(max-width: 1023px)').matches;
@@ -153,11 +144,8 @@ export function RoomWorkspace({
   const [resetSeed, setResetSeed] = useState(0);
   const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
   const [roomLockedOnServer, setRoomLockedOnServer] = useState(false);
-  const [verifiedSolution, setVerifiedSolution] = useState<Record<string, unknown> | null>(null);
-  const [tutorQuota, setTutorQuota] = useState<TutorQuotaSummary | null>(null);
 
   const overflowMenuRef = useRef<HTMLDivElement | null>(null);
-  const savedScrollYRef = useRef<number | null>(null);
   const hintsRevealedRef = useRef(hintsRevealed);
   hintsRevealedRef.current = hintsRevealed;
   const attemptsUsedRef = useRef(attemptsUsed);
@@ -237,12 +225,10 @@ export function RoomWorkspace({
     setForfeiting(false);
     setForfeitError(null);
     setShowSolutionDuringReplay(false);
-    setVerifiedSolution(null);
     setCampaignSessionId(null);
     campaignSessionIdRef.current = null;
     sessionInitPromiseRef.current = null;
     setRoomLockedOnServer(false);
-    setShowTutor(false);
     verifiedResultRef.current = null;
     finalizedGuardRef.current = false;
     forfeitingRef.current = false;
@@ -296,25 +282,6 @@ export function RoomWorkspace({
       cancelled = true;
     };
   }, [room.id, resetSeed, uidScope]);
-
-  useEffect(() => {
-    let cancelled = false;
-    const controller = new AbortController();
-    const epoch = authEpochRef.current;
-    setTutorQuota(null);
-    void getFreshTokenRef.current()
-      .then((token) => (cancelled ? null : fetchAccountEntitlements(token, controller.signal)))
-      .then((ent) => {
-        if (!cancelled && authEpochRef.current === epoch && ent?.tutorQuota) {
-          setTutorQuota(ent.tutorQuota);
-        }
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-      controller.abort();
-    };
-  }, [uidScope]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -375,10 +342,6 @@ export function RoomWorkspace({
     };
   }, [isMobileViewport]);
 
-  const isRoomOutcomeFinalized = Boolean(
-    finalizedSummary || isReplaySession || hasPriorCompletion || verifiedSolution
-  );
-
   const finalizeUnsuccessfulCompetitiveRun = (params: {
     evaluatedAttempts: number;
     hintsUsed: number;
@@ -416,25 +379,6 @@ export function RoomWorkspace({
       isReplay: false,
       newAchievements: newlyUnlocked,
     });
-  };
-
-  const handleOpenTutor = () => {
-    soundFX.click();
-    if (!showTutor && typeof window !== 'undefined') {
-      savedScrollYRef.current = window.scrollY;
-    }
-    setShowTutor(true);
-  };
-
-  const handleCloseTutor = () => {
-    setShowTutor(false);
-    if (typeof window !== 'undefined' && savedScrollYRef.current !== null) {
-      const targetY = savedScrollYRef.current;
-      savedScrollYRef.current = null;
-      window.requestAnimationFrame(() => {
-        window.scrollTo({ top: targetY, behavior: 'auto' });
-      });
-    }
   };
 
   const handleRevealHint = () => {
@@ -709,7 +653,6 @@ export function RoomWorkspace({
     finalized?: boolean;
   }> => {
     if (!user) {
-      setVerifiedSolution(solution);
       return { ok: true };
     }
     if (verifyingRef.current) {
@@ -853,7 +796,6 @@ export function RoomWorkspace({
       }
       pendingVerifyKeyRef.current = null;
       verifiedResultRef.current = { roomId: room.id, data: res };
-      setVerifiedSolution(solution);
       return { ok: true };
     } catch (err) {
       if (!isCurrentVerifyOp()) {
@@ -1013,6 +955,8 @@ export function RoomWorkspace({
     });
   };
 
+  const canForfeitCompetitiveRun = !isReplaySession && !hasPriorCompletion && !finalizedSummary;
+
   const handleStartEducationalReplay = () => {
     soundFX.click();
     completedInCurrentMountRef.current[room.id] = true;
@@ -1021,12 +965,28 @@ export function RoomWorkspace({
     setResetSeed((s) => s + 1);
   };
 
+  const viewSolutionControl = canForfeitCompetitiveRun ? (
+    <button
+      type="button"
+      data-testid="campaign-view-solution-btn"
+      onClick={() => {
+        soundFX.click();
+        setForfeitError(null);
+        setShowForfeitConfirm(true);
+      }}
+      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs sm:text-sm font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+    >
+      <Eye className="w-4 h-4 shrink-0" />
+      View Solution
+    </button>
+  ) : null;
+
   const renderPuzzle = () => {
     const key = `${room.id}-${resetSeed}`;
     const verifyProps = {
       onMistake: handlePuzzleMistake,
-      onCaptureSolution: setVerifiedSolution,
       onVerifySolution: user ? handleVerifySolution : undefined,
+      viewSolutionControl,
     };
 
     switch (room.id) {
@@ -1081,11 +1041,13 @@ export function RoomWorkspace({
   }
 
   const attemptsRemaining = Math.max(0, MAX_ROOM_ATTEMPTS - attemptsUsed);
-  const canForfeitCompetitiveRun = !isReplaySession && !hasPriorCompletion && !finalizedSummary;
 
   return (
-    <div className={`space-y-4 ${isMobileViewport ? 'pb-20' : ''}`}>
-      <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800/80">
+    <div className={`space-y-4 ${isMobileViewport && !finalizedSummary ? 'pb-20' : ''}`}>
+      <div
+        data-workspace-section="header"
+        className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800/80"
+      >
         <div className="space-y-1 min-w-0">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-600 dark:text-slate-400">
             <button
@@ -1099,6 +1061,21 @@ export function RoomWorkspace({
               <ArrowLeft className="w-3.5 h-3.5" />
               Back to Campaign
             </button>
+            {onBackHome && (
+              <>
+                <span aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    onBackHome();
+                  }}
+                  className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+                >
+                  Back to Home
+                </button>
+              </>
+            )}
             <span aria-hidden="true">·</span>
             <span className="text-sky-700 dark:text-sky-400 font-semibold font-mono tabular-nums">
               Room {String(room.id).padStart(2, '0')}
@@ -1146,21 +1123,6 @@ export function RoomWorkspace({
                 {hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
               </button>
 
-              {canForfeitCompetitiveRun && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setForfeitError(null);
-                    setShowForfeitConfirm(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-rose-700 dark:hover:text-rose-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                >
-                  <Eye className="w-3.5 h-3.5" />
-                  View Solution
-                </button>
-              )}
-
               {(isReplaySession || hasPriorCompletion) && (
                 <button
                   type="button"
@@ -1175,13 +1137,6 @@ export function RoomWorkspace({
                 </button>
               )}
             </>
-          )}
-
-          {!isMobileViewport && (
-            <AskGeminiButton
-              active={showTutor}
-              onClick={() => (showTutor ? handleCloseTutor() : handleOpenTutor())}
-            />
           )}
 
           <div ref={overflowMenuRef} className="relative">
@@ -1206,23 +1161,6 @@ export function RoomWorkspace({
                   </p>
                   <p className="truncate">{room.threatIntel.actorPattern}</p>
                 </div>
-
-                {canForfeitCompetitiveRun && (
-                  <button
-                    type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      soundFX.click();
-                      setForfeitError(null);
-                      setShowForfeitConfirm(true);
-                      setShowOverflowMenu(false);
-                    }}
-                    className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
-                  >
-                    <Eye className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300" />
-                    View Solution (Forfeits Points)
-                  </button>
-                )}
 
                 {(isReplaySession || hasPriorCompletion) && !finalizedSummary && (
                   <>
@@ -1260,6 +1198,14 @@ export function RoomWorkspace({
           </div>
         </div>
       </div>
+
+      {/* Sections 2 & 3: Incident Briefing & Investigation Objective */}
+      <ChallengeBriefingAndObjective
+        briefing={room.briefing}
+        objective={room.objective}
+        severity={room.threatIntel.severity}
+        maxScore={room.basePoints}
+      />
 
       {/* Signed-out competitive integrity notice */}
       {!user && !finalizedSummary && (
@@ -1307,101 +1253,6 @@ export function RoomWorkspace({
           </button>
         </div>
       )}
-
-      {/* Inline View Solution Forfeit Confirmation (No browser alert/confirm) */}
-      {showForfeitConfirm && canForfeitCompetitiveRun && (
-        <div
-          role="alertdialog"
-          aria-labelledby={`forfeit-room-heading-${room.id}`}
-          className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/25 p-4 space-y-3"
-        >
-          <div className="flex items-start gap-3">
-            <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="space-y-1 min-w-0">
-              <h2
-                id={`forfeit-room-heading-${room.id}`}
-                className="text-sm font-semibold text-slate-900 dark:text-slate-100"
-              >
-                Reveal Solution &amp; Forfeit Competitive Points?
-              </h2>
-              <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                Revealing the solution forfeits competitive points for Room{' '}
-                {String(room.id).padStart(2, '0')}. This room will be finalized as{' '}
-                <strong className="text-slate-950 dark:text-slate-100">
-                  unsuccessful with 0 points
-                </strong>
-                , the full{' '}
-                <strong className="text-slate-950 dark:text-slate-100">
-                  Solution &amp; Analysis
-                </strong>{' '}
-                walkthrough will unlock, and the next sequential room will open. You can still
-                replay this room afterward for educational practice without altering the official
-                result.
-              </p>
-              {forfeitError && (
-                <p className="text-xs text-rose-700 dark:text-rose-300 pt-1">{forfeitError}</p>
-              )}
-            </div>
-          </div>
-
-          <div className="flex flex-wrap items-center justify-end gap-2.5">
-            <button
-              type="button"
-              disabled={forfeiting}
-              onClick={() => {
-                soundFX.click();
-                setShowForfeitConfirm(false);
-                setForfeitError(null);
-              }}
-              className="px-3.5 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              disabled={forfeiting}
-              onClick={() => void handleConfirmViewSolution()}
-              className="px-4 py-2 min-h-[38px] text-xs font-semibold bg-rose-500 hover:bg-rose-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {forfeiting ? 'Revealing Solution...' : 'Confirm & Reveal Solution (0 pts)'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      <div className="bg-white dark:bg-slate-900/55 border border-slate-200 dark:border-slate-800/80 rounded-xl px-4 py-3.5 space-y-2.5 shadow-xs dark:shadow-none">
-        <div className="flex items-start justify-between gap-3">
-          <div className="space-y-1 min-w-0">
-            <h2 className="text-xs font-semibold text-sky-700 dark:text-sky-400">
-              Investigation Objective
-            </h2>
-            <p className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed">
-              {room.objective}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => setBriefingExpanded((v) => !v)}
-            aria-expanded={briefingExpanded}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white bg-slate-100 dark:bg-slate-950/60 hover:bg-slate-200 dark:hover:bg-slate-800/80 border border-slate-200 dark:border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
-          >
-            <span>Incident Briefing</span>
-            {briefingExpanded ? (
-              <ChevronUp className="w-3.5 h-3.5" />
-            ) : (
-              <ChevronDown className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-
-        {briefingExpanded && (
-          <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/70 space-y-1">
-            <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-              {room.briefing}
-            </p>
-          </div>
-        )}
-      </div>
 
       {hintsRevealed > 0 && !finalizedSummary && !showSolutionDuringReplay && (
         <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 rounded-xl p-4 space-y-2.5">
@@ -1579,68 +1430,92 @@ export function RoomWorkspace({
             />
           </div>
         ) : (
-          renderPuzzle()
+          <>
+            {renderPuzzle()}
+
+            {/* Inline View Solution Forfeit Confirmation (No browser alert/confirm) */}
+            {showForfeitConfirm && canForfeitCompetitiveRun && (
+              <div
+                role="alertdialog"
+                aria-labelledby={`forfeit-room-heading-${room.id}`}
+                className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/25 p-4 space-y-3"
+              >
+                <div className="flex items-start gap-3">
+                  <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                  <div className="space-y-1 min-w-0">
+                    <h2
+                      id={`forfeit-room-heading-${room.id}`}
+                      className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+                    >
+                      Reveal Solution &amp; Forfeit Competitive Points?
+                    </h2>
+                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                      Revealing the solution forfeits competitive points for Room{' '}
+                      {String(room.id).padStart(2, '0')}. This room will be finalized as{' '}
+                      <strong className="text-slate-950 dark:text-slate-100">
+                        unsuccessful with 0 points
+                      </strong>
+                      , the full{' '}
+                      <strong className="text-slate-950 dark:text-slate-100">
+                        Solution &amp; Analysis
+                      </strong>{' '}
+                      walkthrough will unlock, and the next sequential room will open. You can still
+                      replay this room afterward for educational practice without altering the official
+                      result.
+                    </p>
+                    {forfeitError && (
+                      <p className="text-xs text-rose-700 dark:text-rose-300 pt-1">{forfeitError}</p>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-end gap-2.5">
+                  <button
+                    type="button"
+                    disabled={forfeiting}
+                    onClick={() => {
+                      soundFX.click();
+                      setShowForfeitConfirm(false);
+                      setForfeitError(null);
+                    }}
+                    className="px-3.5 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={forfeiting}
+                    onClick={() => void handleConfirmViewSolution()}
+                    className="px-4 py-2 min-h-[38px] text-xs font-semibold bg-rose-500 hover:bg-rose-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    {forfeiting ? 'Revealing Solution...' : 'Confirm & Reveal Solution (0 pts)'}
+                  </button>
+                </div>
+              </div>
+            )}
+          </>
         )}
       </div>
 
-      <AskGeminiPanel
-        key={`campaign-tutor:room-${room.id}:${uidScope ?? 'guest'}`}
-        open={showTutor}
-        presentation="drawer"
-        challengeType="campaign"
-        threadKey={buildCampaignTutorThreadKey(room.id)}
-        challengeTitle={room.title}
-        domain={room.domain}
-        difficulty={room.difficulty}
-        roomId={room.id}
-        isCompleted={isRoomOutcomeFinalized}
-        solvedProof={verifiedSolution ?? undefined}
-        revealedHintsCount={hintsRevealed}
-        attemptsUsed={attemptsUsed}
-        quota={tutorQuota}
-        onQuotaUpdate={setTutorQuota}
-        onRequestSignIn={onRequestSignIn}
-        onClose={handleCloseTutor}
-      />
-
-      {isMobileViewport && !showTutor && !virtualKeyboardOpen && (
+      {isMobileViewport && !virtualKeyboardOpen && !finalizedSummary && (
         <div
           role="region"
           aria-label="Room actions bar"
           className="fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
         >
           <div className="flex items-center gap-2 max-w-lg mx-auto">
-            {!finalizedSummary && (
-              <button
-                type="button"
-                onClick={handleRevealHint}
-                disabled={hintsRevealed >= 3 || hintCooldownActive}
-                aria-label={hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
-                className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 disabled:opacity-50 border border-slate-300 dark:border-slate-800 text-amber-700 dark:text-amber-300 rounded-lg transition-colors whitespace-nowrap"
-              >
-                <Lightbulb className="w-4 h-4 shrink-0" />
-                <span>
-                  {hintsRevealed >= 3 ? 'All Hints Shown' : `Hint (${hintsRevealed}/3)`}
-                </span>
-              </button>
-            )}
-
-            {canForfeitCompetitiveRun && (
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setForfeitError(null);
-                  setShowForfeitConfirm(true);
-                }}
-                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <Eye className="w-4 h-4 shrink-0" />
-                <span>View Solution</span>
-              </button>
-            )}
-
-            <AskGeminiButton active={showTutor} onClick={handleOpenTutor} />
+            <button
+              type="button"
+              onClick={handleRevealHint}
+              disabled={hintsRevealed >= 3 || hintCooldownActive}
+              aria-label={hintsRevealed >= 3 ? 'All Hints Shown' : `Reveal Hint (${hintsRevealed}/3)`}
+              className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-slate-800 disabled:opacity-50 border border-slate-300 dark:border-slate-800 text-amber-700 dark:text-amber-300 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Lightbulb className="w-4 h-4 shrink-0" />
+              <span>
+                {hintsRevealed >= 3 ? 'All Hints Shown' : `Hint (${hintsRevealed}/3)`}
+              </span>
+            </button>
           </div>
         </div>
       )}

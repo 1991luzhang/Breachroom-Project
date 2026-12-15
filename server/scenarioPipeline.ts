@@ -2764,19 +2764,20 @@ export function buildStage2ContentPrompt(params: {
     `- Match exact vendor syntax (Cisco IOS ACLs = wildcard masks; Cisco ASA ACLs = subnet masks; JSON/NDJSON must parse cleanly with JSON.parse).`,
     `- Any cryptographic hash labeled SHA-256, SHA-1, or MD5 MUST use exact valid hex length (64, 40, or 32 hex chars) or append "..." when abbreviated (e.g., sha256: 7a8b9c0d1e2f...).`,
     `- Every IPv4 address, CIDR, hostname, or indicator mentioned in briefing MUST appear verbatim in at least one evidence[] artifact content or topology (never introduce an uncorroborated IP in briefing).`,
-    `- Keep text tight and high-signal: briefing 3-5 sentences, objective 2-3 neutral sentences (no spoilers), 3 progressive hints (1-2 sentences each; Hint 1/2 must NOT reveal root cause or fix), concise expectedAnswer & explanation.`,
-    `- Populate acceptableAlternativeAnswers, 3-5 evaluationCriteria, rubric (2-5 categories with positive integer weights summing to EXACTLY 100 and valid evidenceRefs), and all 9 semantically distinct Solution & Analysis fields:`,
-    `  1. incidentSummary: concise post-investigation summary of what occurred and confirmed findings (DO NOT copy the raw unresolved briefing).`,
+    `- Keep text tight and high-signal: briefing 3-4 sentences, objective 2-3 neutral sentences (no spoilers), 3 progressive hints (1-2 sentences each; Hint 1/2 must NOT reveal root cause or fix), concise expectedAnswer.`,
+    `- Populate acceptableAlternativeAnswers, 3-4 evaluationCriteria, rubric (2-4 categories with positive integer weights summing to EXACTLY 100 and valid evidenceRefs), and concise Solution & Analysis fields (2-4 items per array, 1-2 sentences each):`,
+    `  1. incidentSummary: concise 2-3 sentence post-investigation summary of what occurred and confirmed findings (DO NOT copy the raw unresolved briefing).`,
     `  2. rootCause: evidence-supported causal explanation of WHY the incident occurred (the underlying technical failure, vulnerability, or misconfiguration). NEVER put remediation instructions or commands in rootCause.`,
     `  3. supportingEvidence: array of { evidenceId, artifactLabel, finding, supportsConclusion } using the exact human-readable label from evidence[] (NEVER write raw "ev-1"/"ev-2" inside artifactLabel, finding, or supportsConclusion).`,
-    `  4. stepByStepExplanation: the logical investigation workflow leading to the conclusion (triage -> correlation -> elimination -> finding). Do NOT prefix items with "1." or "Step 1:" and do NOT dump fix steps here.`,
-    `  5. containmentSteps: immediate actions to limit ongoing damage or exposure (no leading numbers).`,
-    `  6. remediationSteps: permanent changes correcting the underlying security control failures (no leading numbers; also mirror concisely in defensiveRecommendations).`,
-    `  7. recoverySteps: safe steps to restore affected systems/services when applicable, or an empty array [] if no restoration is needed.`,
-    `  8. verificationSteps: concrete post-change checks confirming the remediation is effective (no leading numbers).`,
-    `  9. keyTakeaways: 2-4 complete, transferable cybersecurity lessons (full actionable sentences, NOT 1-3 word topic tags).`,
-    `- Also populate explanation (concise root-cause + fix synthesis), keyEvidenceSupportingSolution (human-readable artifact names, zero raw ev-N prefixes), cybersecurityConcepts, and defensiveRecommendations for compatibility.`,
-    `- Neutral topology linked to valid evidenceIds. (${spec.minArtifacts}-${spec.maxArtifacts} artifacts total.)`,
+    `  4. stepByStepExplanation: 2-4 concise steps showing the logical investigation workflow (triage -> correlation -> finding). Do NOT prefix items with "1." or "Step 1:" and do NOT dump fix steps here.`,
+    `  5. containmentSteps: 2-3 immediate actions to limit ongoing damage or exposure (no leading numbers).`,
+    `  6. remediationSteps: 2-4 permanent changes correcting the underlying security control failures (no leading numbers).`,
+    `  7. recoverySteps: safe restoration steps if needed, or [] if none.`,
+    `  8. verificationSteps: 2-3 concrete post-change checks confirming the remediation is effective (no leading numbers).`,
+    `  9. keyTakeaways: 2-3 complete, transferable cybersecurity lessons (full actionable sentences, NOT 1-3 word topic tags).`,
+    params.canonical.networkTopology && params.canonical.networkTopology.nodes.length >= 2
+      ? `- Topology is already anchored by Stage 1; do NOT emit a topology field. (${spec.minArtifacts}-${spec.maxArtifacts} artifacts total.)`
+      : `- Neutral topology linked to valid evidenceIds. (${spec.minArtifacts}-${spec.maxArtifacts} artifacts total.)`,
   ]
     .filter(Boolean)
     .join('\n');

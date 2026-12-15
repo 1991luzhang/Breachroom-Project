@@ -688,7 +688,8 @@ describe('Firestore Sync Client Utilities & Spark Quota Efficiency', () => {
     expect(permErr).toBeInstanceOf(FirestoreSyncError);
     expect(permErr.code).toBe('permission-denied');
     expect(permErr.retryable).toBe(true);
-    expect(permErr.message).toMatch(/permission was denied/i);
+    expect(permErr.message).toMatch(/sign-in session expired|permission/i);
+    expect(permErr.message).toContain('Challenge Library');
 
     const quotaErr = toFirestoreSyncError(
       { code: 'resource-exhausted', message: 'Quota exceeded.' },

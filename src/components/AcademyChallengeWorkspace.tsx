@@ -3,27 +3,8 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  Award,
-  BookOpen,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Cloud,
-  CloudOff,
-  FileText,
-  History,
-  Lightbulb,
-  ListChecks,
   Loader2,
-  Network,
-  NotebookPen,
-  PanelRightClose,
-  PanelRightOpen,
-  RefreshCw,
   RotateCcw,
-  Send,
-  Star,
-  XCircle,
 } from 'lucide-react';
 import {
   createEmptyAcademyProgress,
@@ -55,15 +36,24 @@ import {
 import { generateIdempotencyKey } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
 import { buildAcademyTutorThreadKey } from '../utils/tutorStorage';
-import { AskGeminiButton } from './AskGeminiButton';
 import { AskGeminiPanel } from './AskGeminiPanel';
-import { EvidenceExplorer } from './EvidenceExplorer';
-import { InvestigationNotebook } from './InvestigationReportForm';
-import { NetworkTopologyViewer } from './NetworkTopologyViewer';
 import {
   buildAcademySolutionAnalysis,
   SolutionAndAnalysisSection,
 } from './SolutionAndAnalysisSection';
+import {
+  ChallengeBriefingAndObjective,
+  ChallengeWorkspaceHeader,
+  EvaluationFeedbackSection,
+  FloatingAskGeminiButton,
+  InvestigationNotebookSection,
+  InvestigationTaskField,
+  InvestigationTasksSection,
+  SubmissionControlsSection,
+  WorkspaceEvidenceTopologySection,
+  type ChallengeHeaderMetaItem,
+  type EvidenceTopologyView,
+} from './workspace';
 
 interface AcademyChallengeWorkspaceProps {
   challengeSummary: AcademyChallengeSummary;
@@ -76,6 +66,7 @@ interface AcademyChallengeWorkspaceProps {
   onRetryCloudSync: () => void;
   onUpdateProgress: (next: AcademyChallengeProgress) => void;
   onBackToHub: () => void;
+  onBackHome?: () => void;
   onOpenChallenge: (challengeId: string) => void;
   onRequestSignIn: () => void;
 }
@@ -91,6 +82,7 @@ export function AcademyChallengeWorkspace({
   onRetryCloudSync,
   onUpdateProgress,
   onBackToHub,
+  onBackHome,
   onOpenChallenge,
   onRequestSignIn,
 }: AcademyChallengeWorkspaceProps) {
@@ -120,11 +112,8 @@ export function AcademyChallengeWorkspace({
   );
 
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
-  const [workspaceTab, setWorkspaceTab] = useState<'evidence' | 'topology' | 'report' | 'notes'>(
-    'evidence'
-  );
-  const [desktopMainView, setDesktopMainView] = useState<'evidence' | 'topology'>('evidence');
-  const [desktopSidePanel, setDesktopSidePanel] = useState<'report' | 'notes' | 'hidden'>('report');
+  const [evidenceView, setEvidenceView] = useState<EvidenceTopologyView>('evidence');
+  const [draftSyncState, setDraftSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
 
   const [revealingHint, setRevealingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
@@ -208,9 +197,8 @@ export function AcademyChallengeWorkspace({
     setPracticeMode(false);
     setTutorSelectedEvidence(null);
     setEvidenceFocusTarget(null);
-    setWorkspaceTab('evidence');
-    setDesktopMainView('evidence');
-    setDesktopSidePanel('report');
+    setEvidenceView('evidence');
+    setDraftSyncState('idle');
 
     const latestProg =
       progress ??
@@ -283,6 +271,7 @@ export function AcademyChallengeWorkspace({
       };
       currentProgressRef.current = updated;
       onUpdateProgress(updated);
+      setDraftSyncState('saved');
     },
     [onUpdateProgress]
   );
@@ -299,6 +288,7 @@ export function AcademyChallengeWorkspace({
     }
     if (!challenge) return;
     cancelPendingDraftFlush();
+    setDraftSyncState('saving');
     draftFlushTimerRef.current = window.setTimeout(() => {
       draftFlushTimerRef.current = null;
       const snap = draftSnapshotRef.current;
@@ -555,8 +545,7 @@ export function AcademyChallengeWorkspace({
     );
     if (!match) return;
     setActiveArtifactId(match.id);
-    setWorkspaceTab('evidence');
-    setDesktopMainView('evidence');
+    setEvidenceView('evidence');
     setEvidenceFocusTarget({
       artifactId: match.id,
       lineNumber: target.lineNumber,
@@ -597,24 +586,24 @@ export function AcademyChallengeWorkspace({
     const fieldEval = evaluation?.fieldResults.find((r) => r.fieldId === field.id);
 
     return (
-      <div
+      <InvestigationTaskField
         key={field.id}
-        className="space-y-2 pb-4 border-b border-slate-200 dark:border-slate-800/75 last:border-b-0 last:pb-0"
+        id={field.id}
+        inputId={`academy-field-${field.id}`}
+        label={field.label}
+        prompt={field.prompt}
+        metaText={fieldEval ? `${fieldEval.scorePercent}%` : `${field.weight} pts`}
+        formatExample={field.formatExample}
+        evaluation={
+          fieldEval
+            ? {
+                status: fieldEval.status,
+                feedback: fieldEval.feedback,
+              }
+            : null
+        }
+        modifiedSinceEvaluation={modifiedAfterEvalIds.includes(field.id)}
       >
-        <div className="flex items-start justify-between gap-2">
-          <label
-            htmlFor={`academy-field-${field.id}`}
-            className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-snug"
-          >
-            {field.label}
-          </label>
-          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-            {fieldEval ? `${fieldEval.scorePercent}%` : `${field.weight} pts`}
-          </span>
-        </div>
-
-        <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{field.prompt}</p>
-
         {field.type === 'single_select' && field.options ? (
           <div className="space-y-1.5" role="radiogroup" aria-label={field.label}>
             {field.options.map((opt) => {
@@ -698,43 +687,7 @@ export function AcademyChallengeWorkspace({
             className="w-full px-3 py-2 min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-sky-500 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none"
           />
         )}
-
-        {field.formatExample && (
-          <p className="text-[11px] text-slate-500 font-mono">
-            Format example: {field.formatExample}
-          </p>
-        )}
-
-        {fieldEval &&
-          (modifiedAfterEvalIds.includes(field.id) ? (
-            <div className="text-[11px] px-2.5 py-1.5 rounded-md border bg-slate-100 dark:bg-slate-900/70 border-slate-300 dark:border-slate-700/80 text-slate-700 dark:text-slate-300">
-              Modified since last check — re-submit to verify your updated response.
-            </div>
-          ) : (
-            <div
-              className={`text-[11px] px-2.5 py-1.5 rounded-md border ${
-                fieldEval.status === 'correct'
-                  ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
-                  : fieldEval.status === 'partial'
-                    ? 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800/60 text-amber-800 dark:text-amber-200'
-                    : fieldEval.status === 'missing'
-                      ? 'bg-amber-50 dark:bg-slate-900/90 border-amber-300 dark:border-amber-700/60 text-amber-800 dark:text-amber-200'
-                      : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/60 text-rose-800 dark:text-rose-200'
-              }`}
-            >
-              <span className="font-semibold uppercase tracking-wide mr-1.5">
-                {fieldEval.status === 'correct'
-                  ? 'Verified:'
-                  : fieldEval.status === 'partial'
-                    ? 'Partial:'
-                    : fieldEval.status === 'missing'
-                      ? 'Missing:'
-                      : 'Incorrect:'}
-              </span>
-              {fieldEval.feedback}
-            </div>
-          ))}
-      </div>
+      </InvestigationTaskField>
     );
   };
 
@@ -772,733 +725,315 @@ export function AcademyChallengeWorkspace({
           className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          Back to Academy
+          Back to Training Academy
         </button>
       </div>
     );
   }
 
-  const hasTopology = Boolean(challenge.topology && challenge.topology.nodes.length > 0);
   const hintsRevealedCount = currentProgress.revealedHintIndexes.length;
+  const isResubmit = Boolean(
+    (evaluation && !evaluation.correct) ||
+      (!evaluation && currentProgress.attemptsCount > 0 && !currentProgress.completed && !practiceMode)
+  );
+
+  const headerMetaItems: ChallengeHeaderMetaItem[] = [
+    {
+      id: 'order',
+      label: `#${challenge.orderInTopic}/10`,
+      tone: 'mono',
+    },
+    {
+      id: 'status',
+      label: currentProgress.completed
+        ? 'Completed'
+        : currentProgress.status === 'in_progress'
+          ? 'In Progress'
+          : 'Not Started',
+      tone: currentProgress.completed
+        ? 'success'
+        : currentProgress.status === 'in_progress'
+          ? 'warning'
+          : 'default',
+    },
+    {
+      id: 'retries',
+      label: 'Untimed · Unlimited Retries',
+      tone: 'default',
+    },
+  ];
+
+  const evaluationOutcome = evaluation
+    ? evaluation.correct
+      ? 'correct'
+      : evaluation.scorePercent === 0
+        ? 'incorrect'
+        : 'partial'
+    : null;
+
+  const evaluationHeadline = evaluation
+    ? evaluation.correct
+      ? 'Challenge Solved'
+      : evaluation.criticalGateFailed
+        ? 'Critical Criteria Not Met'
+        : evaluation.scorePercent === 0
+          ? 'Investigation Needs Revision'
+          : 'Partial Investigation'
+    : '';
+
+  const canonicalAnswers = unlockedSolution
+    ? challenge.investigationFields.map((f) => {
+        const ans = unlockedSolution.canonicalAnswersByField[f.id];
+        return {
+          id: f.id,
+          label: f.label,
+          answer: Array.isArray(ans) ? ans.join(', ') : String(ans ?? ''),
+        };
+      })
+    : undefined;
+
+  const statusBanner =
+    currentProgress.attemptsCount > 0 || currentProgress.completed ? (
+      <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800/90 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+          <span>
+            Attempts:{' '}
+            <strong className="text-slate-900 dark:text-slate-100">
+              {currentProgress.attemptsCount}
+            </strong>
+          </span>
+          {currentProgress.firstAttempt && (
+            <span>
+              First Attempt:{' '}
+              <strong className="text-slate-900 dark:text-slate-100">
+                {currentProgress.firstAttempt.scorePercent}%
+              </strong>
+            </span>
+          )}
+          <span>
+            Best Score:{' '}
+            <strong className="text-emerald-700 dark:text-emerald-300">
+              {currentProgress.bestScorePercent}%
+            </strong>
+          </span>
+        </div>
+
+        {currentProgress.completed && !practiceMode && (
+          <button
+            type="button"
+            onClick={handleStartPracticeAgain}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg transition-colors"
+          >
+            <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+            Practice Again
+          </button>
+        )}
+        {practiceMode && (
+          <span className="text-xs font-medium text-sky-700 dark:text-sky-300">
+            Practice Replay Active — your best &amp; first attempt records remain preserved
+          </span>
+        )}
+      </div>
+    ) : null;
 
   return (
-    <div className="space-y-4 sm:space-y-5">
-      {/* Top Challenge Header */}
-      <header className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pb-3.5 border-b border-slate-200 dark:border-slate-800/80">
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.click();
-                onBackToHub();
-              }}
-              className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap"
-            >
-              <ArrowLeft className="w-3.5 h-3.5" />
-              Academy Catalog
-            </button>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-            <span className="text-sky-700 dark:text-sky-400 font-medium">{challenge.topicTitle}</span>
-            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-            <span className="font-mono text-slate-700 dark:text-slate-300">
-              #{challenge.orderInTopic}/10 · {challenge.difficulty} · {challenge.incidentId}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100 tracking-tight">
-              {challenge.title}
-            </h1>
-            {currentProgress.completed ? (
-              <span className="inline-flex items-center gap-1 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Completed
+    <div className="space-y-5 pb-24" data-workspace-mode="academy">
+      {/* 1. Challenge Header */}
+      <ChallengeWorkspaceHeader
+        title={challenge.title}
+        difficulty={challenge.difficulty}
+        domain={challenge.topicTitle}
+        backLabel="Back to Training Academy"
+        onBackToLibrary={() => {
+          soundFX.click();
+          onBackToHub();
+        }}
+        secondaryBreadcrumb={
+          onBackHome ? (
+            <>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                ·
               </span>
-            ) : currentProgress.status === 'in_progress' ? (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-700 dark:text-amber-300">
-                In Progress
-              </span>
-            ) : (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 dark:text-slate-400">
-                Not Started
-              </span>
-            )}
-          </div>
-
-          <p className="text-xs text-slate-600 dark:text-slate-400">
-            {challenge.environment} · {challenge.severity} Severity · ~{challenge.estimatedMinutes}m · Untimed · Unlimited Retries
-          </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {user && user.emailVerified && cloudSyncStatus !== 'idle' && (
-            <div className="flex items-center gap-1.5">
-              <span
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-lg border ${
-                  cloudSyncStatus === 'error'
-                    ? 'bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-700/60 text-rose-700 dark:text-rose-200'
-                    : cloudSyncStatus === 'syncing'
-                      ? 'bg-sky-50 dark:bg-slate-900 border-sky-200 dark:border-sky-500/40 text-sky-700 dark:text-sky-300'
-                      : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 text-emerald-700 dark:text-emerald-300/90'
-                }`}
-              >
-                {cloudSyncStatus === 'syncing' ? (
-                  <>
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    <span>Syncing…</span>
-                  </>
-                ) : cloudSyncStatus === 'error' ? (
-                  <>
-                    <CloudOff className="w-3.5 h-3.5" />
-                    <span>Sync Failed</span>
-                  </>
-                ) : (
-                  <>
-                    <Cloud className="w-3.5 h-3.5" />
-                    <span>Cloud Synced</span>
-                  </>
-                )}
-              </span>
-              {cloudSyncStatus === 'error' && (
-                <button
-                  type="button"
-                  onClick={onRetryCloudSync}
-                  title={cloudSyncError ?? 'Retry Cloud Sync'}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 min-h-[34px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors"
-                >
-                  <RefreshCw className="w-3 h-3" />
-                  Retry
-                </button>
-              )}
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleToggleFavorite}
-            aria-pressed={currentProgress.favorite}
-            title={currentProgress.favorite ? 'Remove favorite' : 'Favorite challenge'}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium rounded-lg border transition-colors ${
-              currentProgress.favorite
-                ? 'bg-amber-50 dark:bg-amber-500/15 border-amber-300 dark:border-amber-500/50 text-amber-800 dark:text-amber-300'
-                : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            <Star
-              className={`w-3.5 h-3.5 ${currentProgress.favorite ? 'fill-amber-500 text-amber-500 dark:fill-amber-400 dark:text-amber-400' : ''}`}
-            />
-            <span>{currentProgress.favorite ? 'Favorited' : 'Favorite'}</span>
-          </button>
-
-          <AskGeminiButton
-            active={showTutor}
-            onClick={() => {
-              soundFX.click();
-              setShowTutor((prev) => !prev);
-            }}
-          />
-        </div>
-      </header>
-
-      {/* Progress & Attempt History Strip (preserving first & best attempt separately) */}
-      {(currentProgress.attemptsCount > 0 || currentProgress.completed) && (
-        <div className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800/90 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs shadow-xs dark:shadow-none">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-            <span>
-              Attempts:{' '}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {currentProgress.attemptsCount}
-              </strong>
-            </span>
-            {currentProgress.firstAttempt && (
-              <span>
-                First Attempt:{' '}
-                <strong className="text-slate-900 dark:text-slate-100">
-                  {currentProgress.firstAttempt.scorePercent}%
-                </strong>
-              </span>
-            )}
-            <span>
-              Best Score:{' '}
-              <strong className="text-emerald-700 dark:text-emerald-300">
-                {currentProgress.bestScorePercent}%
-              </strong>
-            </span>
-          </div>
-
-          {currentProgress.completed && !practiceMode && (
-            <button
-              type="button"
-              onClick={handleStartPracticeAgain}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-              Practice Again
-            </button>
-          )}
-          {practiceMode && (
-            <span className="text-xs font-medium text-sky-700 dark:text-sky-300">
-              Practice Replay Active — your best &amp; first attempt records remain preserved
-            </span>
-          )}
-        </div>
-      )}
-
-      {/* Incident Briefing & Learning Objectives */}
-      <section className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-3 shadow-xs dark:shadow-none">
-        <div className="space-y-1.5">
-          <h2 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-700 dark:text-sky-400">
-            Incident Briefing
-          </h2>
-          <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-            {challenge.briefing}
-          </p>
-        </div>
-
-        <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/80 space-y-1">
-          <h3 className="text-xs font-semibold uppercase tracking-[0.08em] text-emerald-700 dark:text-emerald-400">
-            Investigation Objective
-          </h3>
-          <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-            {challenge.objective}
-          </p>
-        </div>
-
-        <details className="pt-2 border-t border-slate-200 dark:border-slate-800/70 group">
-          <summary className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer list-none inline-flex items-center gap-1.5 select-none">
-            <Award className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-            <span>Learning Objectives ({challenge.learningObjectives.length})</span>
-            <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-          </summary>
-          <ul className="mt-2 space-y-1 text-xs text-slate-700 dark:text-slate-300 list-disc pl-5">
-            {challenge.learningObjectives.map((obj, idx) => (
-              <li key={`obj-${idx}`}>{obj}</li>
-            ))}
-          </ul>
-        </details>
-      </section>
-
-      {/* Progressive Free Hints Drawer (No Score/Quota Penalty) */}
-      <section className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800/90 rounded-xl p-3.5 sm:p-4 space-y-2.5 shadow-xs dark:shadow-none">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-2 text-xs">
-            <Lightbulb className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-            <span className="font-semibold text-slate-900 dark:text-slate-200">
-              Progressive Hints ({hintsRevealedCount}/{challenge.hintsTotal})
-            </span>
-            <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">
-              · Free learning guidance (no score penalty)
-            </span>
-          </div>
-          <button
-            type="button"
-            disabled={revealingHint || hintsRevealedCount >= challenge.hintsTotal}
-            onClick={() => void handleRevealNextHint()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-amber-50 dark:bg-amber-500/15 hover:bg-amber-100 dark:hover:bg-amber-500/25 disabled:opacity-45 border border-amber-300 dark:border-amber-500/40 text-amber-800 dark:text-amber-200 rounded-lg transition-colors"
-          >
-            {revealingHint ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                Loading Hint...
-              </>
-            ) : hintsRevealedCount >= challenge.hintsTotal ? (
-              'All Hints Revealed'
-            ) : (
-              `Reveal Hint ${hintsRevealedCount + 1}`
-            )}
-          </button>
-        </div>
-
-        {hintError && <p className="text-xs text-rose-700 dark:text-rose-300">{hintError}</p>}
-
-        {currentProgress.revealedHints.length > 0 && (
-          <ol className="space-y-1.5 pt-1">
-            {currentProgress.revealedHints.map((hint, idx) => (
-              <li
-                key={`hint-${idx}`}
-                className="text-xs text-amber-950 dark:text-amber-100/90 bg-amber-50 dark:bg-amber-950/25 border border-amber-200 dark:border-amber-800/40 rounded-lg px-3 py-2 leading-relaxed"
-              >
-                <span className="font-mono font-semibold text-amber-800 dark:text-amber-300 mr-1.5">
-                  Hint {idx + 1}:
-                </span>
-                {hint}
-              </li>
-            ))}
-          </ol>
-        )}
-      </section>
-
-      {/* Mobile Tab Switcher */}
-      <div
-        role="tablist"
-        aria-label="Workspace panels"
-        className="flex lg:hidden items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={workspaceTab === 'evidence'}
-          onClick={() => {
-            soundFX.click();
-            setWorkspaceTab('evidence');
-          }}
-          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg transition-colors ${
-            workspaceTab === 'evidence'
-              ? 'bg-sky-500 text-slate-950'
-              : 'text-slate-700 dark:text-slate-300'
-          }`}
-        >
-          <FileText className="w-3.5 h-3.5" />
-          Evidence
-        </button>
-        {hasTopology && (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={workspaceTab === 'topology'}
-            onClick={() => {
-              soundFX.click();
-              setWorkspaceTab('topology');
-            }}
-            className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg transition-colors ${
-              workspaceTab === 'topology'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            <Network className="w-3.5 h-3.5" />
-            Topology
-          </button>
-        )}
-        <button
-          type="button"
-          role="tab"
-          aria-selected={workspaceTab === 'report'}
-          onClick={() => {
-            soundFX.click();
-            setWorkspaceTab('report');
-          }}
-          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg transition-colors ${
-            workspaceTab === 'report'
-              ? 'bg-sky-500 text-slate-950'
-              : 'text-slate-700 dark:text-slate-300'
-          }`}
-        >
-          <ListChecks className="w-3.5 h-3.5" />
-          Findings
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={workspaceTab === 'notes'}
-          onClick={() => {
-            soundFX.click();
-            setWorkspaceTab('notes');
-          }}
-          className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[40px] text-xs font-semibold rounded-lg transition-colors ${
-            workspaceTab === 'notes'
-              ? 'bg-sky-500 text-slate-950'
-              : 'text-slate-700 dark:text-slate-300'
-          }`}
-        >
-          <NotebookPen className="w-3.5 h-3.5" />
-          Notes
-        </button>
-      </div>
-
-      {/* Desktop View Bar */}
-      <div className="hidden lg:flex w-full items-center justify-between gap-3">
-        <div
-          role="tablist"
-          aria-label="Primary investigation view"
-          className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-lg"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={desktopMainView === 'evidence'}
-            onClick={() => {
-              soundFX.click();
-              setDesktopMainView('evidence');
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-md transition-colors ${
-              desktopMainView === 'evidence'
-                ? 'bg-white dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 shadow-xs dark:shadow-none'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
-            }`}
-          >
-            <FileText className="w-3.5 h-3.5" />
-            Evidence ({challenge.evidence.length})
-          </button>
-          {hasTopology && (
-            <button
-              type="button"
-              role="tab"
-              aria-selected={desktopMainView === 'topology'}
-              onClick={() => {
-                soundFX.click();
-                setDesktopMainView('topology');
-              }}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-md transition-colors ${
-                desktopMainView === 'topology'
-                  ? 'bg-white dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 shadow-xs dark:shadow-none'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
-              }`}
-            >
-              <Network className="w-3.5 h-3.5" />
-              Topology
-            </button>
-          )}
-        </div>
-
-        <div
-          role="group"
-          aria-label="Side panel controls"
-          className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-lg"
-        >
-          <button
-            type="button"
-            aria-pressed={desktopSidePanel === 'report'}
-            onClick={() => {
-              soundFX.click();
-              setDesktopSidePanel((cur) => (cur === 'report' ? 'hidden' : 'report'));
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors ${
-              desktopSidePanel === 'report'
-                ? 'bg-white dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 font-semibold shadow-xs dark:shadow-none'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
-            }`}
-          >
-            <ListChecks className="w-3.5 h-3.5" />
-            Investigation Tasks
-          </button>
-          <button
-            type="button"
-            aria-pressed={desktopSidePanel === 'notes'}
-            onClick={() => {
-              soundFX.click();
-              setDesktopSidePanel((cur) => (cur === 'notes' ? 'hidden' : 'notes'));
-            }}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors ${
-              desktopSidePanel === 'notes'
-                ? 'bg-white dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 font-semibold shadow-xs dark:shadow-none'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
-            }`}
-          >
-            <NotebookPen className="w-3.5 h-3.5" />
-            Notes
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              setDesktopSidePanel((cur) => (cur === 'hidden' ? 'report' : 'hidden'));
-            }}
-            aria-label={desktopSidePanel === 'hidden' ? 'Show side panel' : 'Hide side panel'}
-            className="p-1.5 min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100 transition-colors"
-          >
-            {desktopSidePanel === 'hidden' ? (
-              <PanelRightOpen className="w-3.5 h-3.5" />
-            ) : (
-              <PanelRightClose className="w-3.5 h-3.5" />
-            )}
-          </button>
-        </div>
-      </div>
-
-      {/* Main Split Workspace */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        <div
-          className={`space-y-5 min-w-0 ${
-            desktopSidePanel === 'hidden' ? 'lg:col-span-12' : 'lg:col-span-7 xl:col-span-8'
-          }`}
-        >
-          <div
-            ref={evidenceSectionRef}
-            className={`${workspaceTab === 'evidence' ? 'block' : 'hidden'} ${
-              desktopMainView === 'evidence' ? 'lg:block' : 'lg:hidden'
-            }`}
-          >
-            <EvidenceExplorer
-              evidence={challenge.evidence}
-              activeArtifactId={activeArtifactId}
-              onSelectArtifact={setActiveArtifactId}
-              bookmarkedIds={bookmarkedEvidenceIds}
-              onToggleBookmark={handleToggleBookmark}
-              markedLines={markedLines}
-              onToggleMarkLine={handleToggleMarkLine}
-              expanded={desktopSidePanel === 'hidden'}
-              onToggleExpanded={() =>
-                setDesktopSidePanel((cur) => (cur === 'hidden' ? 'report' : 'hidden'))
-              }
-              onAskGeminiAboutEvidence={(ev) => {
-                setTutorSelectedEvidence(ev);
-                setShowTutor(true);
-              }}
-              focusTarget={evidenceFocusTarget}
-            />
-          </div>
-
-          {hasTopology && challenge.topology && (
-            <div
-              className={`${workspaceTab === 'topology' ? 'block' : 'hidden'} ${
-                desktopMainView === 'topology' ? 'lg:block' : 'lg:hidden'
-              }`}
-            >
-              <NetworkTopologyViewer
-                topology={challenge.topology}
-                evidence={challenge.evidence}
-                onInspectEvidence={(artifactId) => handleJumpToArtifact({ artifactId })}
-              />
-            </div>
-          )}
-        </div>
-
-        {/* Side Panel: Structured Investigation Tasks & Notebook */}
-        <div
-          className={`space-y-4 min-w-0 ${
-            desktopSidePanel === 'hidden' ? 'lg:hidden' : 'lg:col-span-5 xl:col-span-4'
-          }`}
-        >
-          <div
-            className={`${workspaceTab === 'report' ? 'block' : 'hidden'} ${
-              desktopSidePanel === 'report' ? 'lg:block' : 'lg:hidden'
-            }`}
-          >
-            <form
-              onSubmit={(e) => void handleSubmit(e)}
-              className="bg-white dark:bg-slate-900/75 border border-slate-200 dark:border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-4 shadow-xs dark:shadow-none"
-            >
-              <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800/80">
-                <div>
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    Investigation Findings
-                  </h2>
-                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                    Passing score: 80%+ · Deterministic server validation
-                  </p>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                {challenge.investigationFields.map(renderFieldInput)}
-              </div>
-
-              {submitError && (
-                <div className="bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-800/70 rounded-lg px-3 py-2 text-xs text-rose-800 dark:text-rose-200">
-                  {submitError}
-                </div>
-              )}
-
-              <div className="pt-2 flex flex-col gap-2">
-                <button
-                  type="submit"
-                  disabled={submitting || !hasAnyAnswerInput}
-                  className="w-full min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors"
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                      Validating Findings...
-                    </>
-                  ) : (
-                    <>
-                      <Send className="w-4 h-4" />
-                      {practiceMode
-                        ? 'Submit Practice Attempt'
-                        : currentProgress.attemptsCount > 0
-                          ? 'Re-submit Findings'
-                          : 'Submit Investigation'}
-                    </>
-                  )}
-                </button>
-
-                {!isSolutionUnlocked && (
-                  confirmRevealSolution ? (
-                    <div className="bg-amber-50 dark:bg-slate-950 border border-amber-300 dark:border-amber-700/50 rounded-lg p-3 space-y-2 text-xs">
-                      <p className="text-slate-800 dark:text-slate-200 leading-relaxed">
-                        Reveal the official solution and analysis? Reviewing the solution marks this challenge as Completed with zero penalty, and you can still practice or submit attempts anytime.
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          disabled={revealingSolution}
-                          onClick={() => void handleConfirmViewSolution()}
-                          className="px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-md transition-colors"
-                        >
-                          {revealingSolution ? 'Unlocking...' : 'Confirm View Solution'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setConfirmRevealSolution(false)}
-                          className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-md transition-colors"
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFX.click();
-                        setConfirmRevealSolution(true);
-                      }}
-                      className="w-full min-h-[38px] inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium bg-slate-50 dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 rounded-lg transition-colors"
-                    >
-                      <BookOpen className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-                      View Official Solution
-                    </button>
-                  )
-                )}
-              </div>
-            </form>
-          </div>
-
-          <div
-            className={`${workspaceTab === 'notes' ? 'block' : 'hidden'} ${
-              desktopSidePanel === 'notes' ? 'lg:block' : 'lg:hidden'
-            }`}
-          >
-            <InvestigationNotebook
-              inputId="academy-notebook-input"
-              notes={notes}
-              onChangeNotes={setNotes}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Deterministic Grading Results & Solution Breakdown */}
-      {(evaluation || unlockedSolution) && (
-        <section
-          ref={resultsRef}
-          aria-label="Evaluation and solution analysis"
-          className={`rounded-xl border p-4 sm:p-5 space-y-4 ${
-            evaluation?.correct
-              ? 'bg-emerald-50/70 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60'
-              : evaluation
-                ? 'bg-amber-50/70 dark:bg-amber-950/20 border-amber-200 dark:border-amber-800/60'
-                : 'bg-white dark:bg-slate-900/75 border-slate-200 dark:border-slate-800'
-          }`}
-        >
-          {evaluation && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  {evaluation.correct ? (
-                    <CheckCircle2 className="w-5 h-5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                  ) : (
-                    <XCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
-                  )}
-                  <h3 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100">
-                    {evaluation.correct
-                      ? 'Challenge Solved'
-                      : evaluation.criticalGateFailed
-                        ? 'Critical Criteria Not Met — Retry Anytime'
-                        : evaluation.scorePercent === 0
-                          ? 'Investigation Needs Revision — Retry Anytime'
-                          : 'Partial Investigation — Retry Anytime'}
-                  </h3>
-                </div>
-                <span className="font-mono text-sm font-bold text-slate-900 dark:text-slate-100 tabular-nums">
-                  Score: {evaluation.scorePercent}%
-                </span>
-              </div>
-
-              <p className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed">
-                {evaluation.feedbackSummary}
-              </p>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {evaluation.whatYouGotRight.length > 0 && (
-                  <div className="bg-white dark:bg-slate-950/60 border border-emerald-200 dark:border-emerald-900/50 rounded-lg p-3 space-y-1.5">
-                    <h4 className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">
-                      Verified Findings
-                    </h4>
-                    <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300 list-disc pl-4">
-                      {evaluation.whatYouGotRight.map((item, idx) => (
-                        <li key={`right-${idx}`}>{item}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {evaluation.whatYouMissed.length > 0 && (
-                  <div className="bg-white dark:bg-slate-950/60 border border-amber-200 dark:border-amber-900/50 rounded-lg p-3 space-y-1.5">
-                    <h4 className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                      Needs Review
-                    </h4>
-                    <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-300 list-disc pl-4">
-                      {evaluation.whatYouMissed.map((item, idx) => (
-                        <li key={`missed-${idx}`}>{item}</li>
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {unlockedSolution && (
-            <div className="space-y-3 pt-1">
-              <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-2">
-                <h4 className="text-xs font-semibold uppercase tracking-[0.06em] text-sky-700 dark:text-sky-400">
-                  Canonical Investigation Answers
-                </h4>
-                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                  {challenge.investigationFields.map((f) => {
-                    const ans = unlockedSolution.canonicalAnswersByField[f.id];
-                    const formatted = Array.isArray(ans) ? ans.join(', ') : ans;
-                    return (
-                      <div
-                        key={`canon-${f.id}`}
-                        className="bg-white dark:bg-slate-900/70 border border-slate-200/80 dark:border-transparent rounded px-2.5 py-1.5"
-                      >
-                        <dt className="text-slate-500 dark:text-slate-400 text-[11px]">{f.label}</dt>
-                        <dd className="font-mono text-emerald-700 dark:text-emerald-300 break-words mt-0.5">
-                          {formatted}
-                        </dd>
-                      </div>
-                    );
-                  })}
-                </dl>
-              </div>
-
-              <SolutionAndAnalysisSection
-                analysis={buildAcademySolutionAnalysis(challenge, unlockedSolution)}
-                variant="standalone"
-                onSelectEvidence={(artifactId) => handleJumpToArtifact({ artifactId })}
-              />
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800/80">
-            <button
-              type="button"
-              onClick={onBackToHub}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors"
-            >
-              <History className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-              Back to Topic Catalog
-            </button>
-            {nextChallengeSummary && (
               <button
                 type="button"
                 onClick={() => {
                   soundFX.click();
-                  onOpenChallenge(nextChallengeSummary.challengeId);
+                  onBackHome();
                 }}
-                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[38px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors"
+                className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0"
               >
-                <span>Next: {nextChallengeSummary.title}</span>
-                <ArrowRight className="w-3.5 h-3.5" />
+                <span>Back to Home</span>
               </button>
-            )}
-          </div>
-        </section>
+            </>
+          ) : undefined
+        }
+        metaItems={headerMetaItems}
+        cloudSyncStatus={user && user.emailVerified ? cloudSyncStatus : 'idle'}
+        cloudSyncError={cloudSyncError}
+        onRetryCloudSync={onRetryCloudSync}
+        favorite={currentProgress.favorite}
+        onToggleFavorite={handleToggleFavorite}
+        hintsRevealed={hintsRevealedCount}
+        hintsTotal={challenge.hintsTotal}
+        revealedHints={currentProgress.revealedHints}
+        hintError={hintError}
+        hintNote="Free learning guidance"
+        statusBanner={statusBanner}
+      />
+
+      {/* 2. Incident Briefing & 3. Investigation Objective */}
+      <ChallengeBriefingAndObjective
+        briefing={challenge.briefing}
+        objective={challenge.objective}
+        incidentId={challenge.incidentId}
+        environment={challenge.environment}
+        severity={challenge.severity}
+        estimatedMinutes={challenge.estimatedMinutes}
+        learningObjectives={challenge.learningObjectives}
+      />
+
+      {/* 4. Evidence / Topology & 5-7. Investigation Tasks / Notes / Submission (Side-by-side on desktop) */}
+      <div
+        data-workspace-split="evidence-tasks"
+        className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:gap-6 lg:items-start"
+      >
+        <div className="lg:col-span-7 min-w-0 lg:sticky lg:top-20">
+          <WorkspaceEvidenceTopologySection
+            evidence={challenge.evidence}
+            topology={challenge.topology}
+            activeView={evidenceView}
+            onChangeView={setEvidenceView}
+            activeArtifactId={activeArtifactId}
+            onSelectArtifact={setActiveArtifactId}
+            bookmarkedIds={bookmarkedEvidenceIds}
+            onToggleBookmark={handleToggleBookmark}
+            markedLines={markedLines}
+            onToggleMarkLine={handleToggleMarkLine}
+            onAskGeminiAboutEvidence={(ev) => {
+              setTutorSelectedEvidence(ev);
+              setShowTutor(true);
+            }}
+            onInspectEvidenceFromTopology={(artifactId) => handleJumpToArtifact({ artifactId })}
+            focusTarget={evidenceFocusTarget}
+            sectionRef={evidenceSectionRef}
+          />
+        </div>
+
+        {/* 5. Investigation Tasks, 6. Notes, 7. Submit Answer / Re-submit Answer */}
+        <form onSubmit={(e) => void handleSubmit(e)} className="lg:col-span-5 min-w-0 space-y-5">
+          <InvestigationTasksSection subtitle="Passing score: 80%+ · Deterministic server validation">
+            {challenge.investigationFields.map(renderFieldInput)}
+          </InvestigationTasksSection>
+
+          <InvestigationNotebookSection
+            inputId="academy-notebook-input"
+            value={notes}
+            onChange={setNotes}
+            syncState={draftSyncState}
+          />
+
+          <SubmissionControlsSection
+            isResubmit={isResubmit}
+            canSubmit={hasAnyAnswerInput}
+            isSubmitting={submitting}
+            submittingLabel="Evaluating Answer..."
+            submittingDetail="Validating your findings against deterministic scenario criteria."
+            submitButtonType="submit"
+            error={submitError}
+            onRetry={hasAnyAnswerInput ? () => void handleSubmit() : undefined}
+            helperText={
+              practiceMode
+                ? 'Practice replay active — best score and first attempt remain preserved.'
+                : 'Unlimited attempts with instant deterministic validation.'
+            }
+            showViewSolutionButton={!isSolutionUnlocked}
+            canRevealSolution={!revealingSolution}
+            isRevealingSolution={revealingSolution}
+            viewSolutionLabel="View Solution"
+            viewSolutionConfirmTitle="Reveal Official Solution?"
+            viewSolutionConfirmBody="Reviewing the solution unlocks the full technical walkthrough and marks this challenge as Completed with zero penalty. You can still practice or submit attempts anytime."
+            confirmViewSolutionOpen={confirmRevealSolution}
+            onRequestViewSolution={() => {
+              soundFX.click();
+              setConfirmRevealSolution(true);
+            }}
+            onCancelViewSolution={() => {
+              soundFX.click();
+              setConfirmRevealSolution(false);
+            }}
+            onConfirmViewSolution={() => void handleConfirmViewSolution()}
+          />
+        </form>
+      </div>
+
+      {/* 8. Evaluation Feedback */}
+      {evaluation && evaluationOutcome && (
+        <EvaluationFeedbackSection
+          ref={resultsRef}
+          outcome={evaluationOutcome}
+          headline={evaluationHeadline}
+          summary={evaluation.feedbackSummary}
+          scorePercent={evaluation.scorePercent}
+          attemptSummary={`Attempt ${currentProgress.attemptsCount} · Unlimited retries`}
+          strengths={evaluation.whatYouGotRight}
+          gaps={evaluation.whatYouMissed}
+        />
       )}
+
+      {/* 9. Solution & Analysis (when unlocked) */}
+      {unlockedSolution && (
+        <SolutionAndAnalysisSection
+          analysis={buildAcademySolutionAnalysis(challenge, unlockedSolution)}
+          variant="standalone"
+          canonicalAnswers={canonicalAnswers}
+          onSelectEvidence={(artifactId) => handleJumpToArtifact({ artifactId })}
+        />
+      )}
+
+      {/* Post-Evaluation / Post-Solution Navigation */}
+      {(evaluation || unlockedSolution) && (
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              onBackToHub();
+            }}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors"
+          >
+            <ArrowLeft className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+            Back to Training Academy
+          </button>
+          {nextChallengeSummary && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                onOpenChallenge(nextChallengeSummary.challengeId);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors"
+            >
+              <span>Next: {nextChallengeSummary.title}</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Persistent Floating Hint & Ask Gemini Controls */}
+      <FloatingAskGeminiButton
+        open={showTutor}
+        onClick={() => {
+          soundFX.click();
+          setShowTutor(true);
+        }}
+        hint={{
+          hintsRevealed: hintsRevealedCount,
+          hintsTotal: challenge.hintsTotal,
+          revealingHint,
+          onRevealHint: () => void handleRevealNextHint(),
+        }}
+      />
 
       <AskGeminiPanel
         key={`academy-tutor:${challenge.challengeId}:${scopeUid ?? 'guest'}`}

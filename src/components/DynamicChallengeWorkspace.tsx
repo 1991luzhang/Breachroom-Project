@@ -1,37 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertOctagon,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
   BookOpen,
-  CheckCircle2,
-  ChevronDown,
   Cloud,
   CloudOff,
-  Compass,
-  FileText,
   FolderArchive,
-  HelpCircle,
-  History,
-  Lightbulb,
-  ListChecks,
   Loader2,
   Lock,
   LogIn,
   MoreHorizontal,
-  Network,
-  NotebookPen,
-  PanelRightClose,
-  PanelRightOpen,
   Plus,
   RefreshCw,
   RotateCcw,
-  Send,
-  ShieldAlert,
   Shuffle,
   Sparkles,
-  XCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import {
@@ -125,26 +109,34 @@ import {
 } from '../utils/guestChallengeLibrary';
 import { soundFX } from '../utils/sound';
 import { buildDynamicTutorThreadKey, clearLocalTutorThread } from '../utils/tutorStorage';
-import { AskGeminiButton } from './AskGeminiButton';
 import { AskGeminiPanel } from './AskGeminiPanel';
 import { DynamicChallengeLibrary } from './DynamicChallengeLibrary';
-import { EvidenceExplorer } from './EvidenceExplorer';
 import {
   composeStructuredReport,
+  DynamicInvestigationTaskInputs,
   EMPTY_STRUCTURED_REPORT,
-  InvestigationNotebook,
-  InvestigationReportForm,
+  hydrateStructuredReportFromAnswer,
 } from './InvestigationReportForm';
-import { NetworkTopologyViewer } from './NetworkTopologyViewer';
 import {
   buildDynamicSolutionAnalysis,
   SolutionAndAnalysisSection,
 } from './SolutionAndAnalysisSection';
+import {
+  ChallengeBriefingAndObjective,
+  ChallengeWorkspaceHeader,
+  EvaluationFeedbackSection,
+  FloatingAskGeminiButton,
+  hasMeaningfulTopology,
+  InvestigationNotebookSection,
+  InvestigationTasksSection,
+  SubmissionControlsSection,
+  WorkspaceEvidenceTopologySection,
+  type ChallengeHeaderMetaItem,
+  type EvidenceTopologyView,
+} from './workspace';
 
 const DIFFICULTIES: Difficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 
-type WorkspaceTab = 'evidence' | 'topology' | 'report' | 'notes';
-type DesktopSidePanel = 'report' | 'notes' | 'hidden';
 type DynamicSectionTab = 'generate' | 'library';
 
 const INITIAL_LIBRARY_QUERY: SavedChallengeLibraryQuery = {
@@ -165,7 +157,7 @@ export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   selectedDomain: 'Any Domain',
   challenge: null,
   answer: '',
-  answerFormat: 'freeform',
+  answerFormat: 'structured',
   structuredReport: { ...EMPTY_STRUCTURED_REPORT },
   notes: '',
   bookmarkedEvidenceIds: [],
@@ -265,7 +257,6 @@ function getRubricAssessmentStyles(assessment: RubricCategoryAssessment['assessm
 
 export function DynamicChallengeWorkspace({
   onBackHome,
-  onSwitchToCampaign,
   onRequestSignIn,
   draft,
   onDraftChange,
@@ -284,13 +275,13 @@ export function DynamicChallengeWorkspace({
   const [uncontrolledDraft, setUncontrolledDraft] = useState<DynamicSessionDraft>(
     INITIAL_DYNAMIC_DRAFT
   );
-  const [uncontrolledStats, setUncontrolledStats] = useState<DynamicChallengeStats>(() =>
+  const [, setUncontrolledStats] = useState<DynamicChallengeStats>(() =>
     loadLocalDynamicStats(uidScope)
   );
+  void stats;
 
   const activeDraft = draft ?? uncontrolledDraft;
   const setActiveDraft = onDraftChange ?? setUncontrolledDraft;
-  const dynamicStats = stats ?? uncontrolledStats;
   const setDynamicStats = onStatsChange ?? setUncontrolledStats;
 
   const {
@@ -300,9 +291,11 @@ export function DynamicChallengeWorkspace({
     answer,
     evaluation,
   } = activeDraft;
-  const answerFormat = activeDraft.answerFormat ?? 'freeform';
-  const structuredReport: StructuredReportDraft =
-    activeDraft.structuredReport ?? EMPTY_STRUCTURED_REPORT;
+  const answerFormat = 'structured' as const;
+  const structuredReport: StructuredReportDraft = useMemo(
+    () => hydrateStructuredReportFromAnswer(activeDraft.answer, activeDraft.structuredReport),
+    [activeDraft.answer, activeDraft.structuredReport]
+  );
   const notes = activeDraft.notes ?? '';
   const bookmarkedEvidenceIds = activeDraft.bookmarkedEvidenceIds ?? [];
   const markedLines = activeDraft.markedLines ?? {};
@@ -354,22 +347,15 @@ export function DynamicChallengeWorkspace({
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(
     challenge?.evidence[0]?.id ?? null
   );
-  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>('evidence');
-  const [desktopSidePanel, setDesktopSidePanel] = useState<DesktopSidePanel>('report');
-  const [desktopMainView, setDesktopMainView] = useState<'evidence' | 'topology'>('evidence');
+  const [evidenceView, setEvidenceView] = useState<EvidenceTopologyView>('evidence');
+  const [favoriteOverrides, setFavoriteOverrides] = useState<Record<string, boolean>>({});
   const [showSetupView, setShowSetupView] = useState(false);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
-  const [briefingExpanded, setBriefingExpanded] = useState<boolean>(() =>
-    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
-      ? !window.matchMedia('(max-width: 767px)').matches
-      : true
-  );
   const [isMobileViewport, setIsMobileViewport] = useState<boolean>(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(max-width: 1023px)').matches
       : false
   );
-  const [virtualKeyboardOpen, setVirtualKeyboardOpen] = useState(false);
 
   const [showTutor, setShowTutor] = useState(false);
   const [tutorSelectedEvidence, setTutorSelectedEvidence] =
@@ -393,6 +379,13 @@ export function DynamicChallengeWorkspace({
   const [viewingSolution, setViewingSolution] = useState(false);
   const [confirmViewSolution, setConfirmViewSolution] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [modifiedAfterEvalKeys, setModifiedAfterEvalKeys] = useState<
+    Array<keyof StructuredReportDraft>
+  >([]);
+
+  useEffect(() => {
+    setModifiedAfterEvalKeys([]);
+  }, [challenge?.sessionId]);
   const [entitlement, setEntitlement] = useState<AccountEntitlement | null>(null);
 
   const generatingRef = useRef(false);
@@ -413,7 +406,7 @@ export function DynamicChallengeWorkspace({
   activeSessionIdRef.current = challenge?.sessionId ?? null;
   const activeChallengeIdRef = useRef<string | null>(challenge?.challengeId ?? null);
   activeChallengeIdRef.current = challenge?.challengeId ?? null;
-  const evaluationRef = useRef<HTMLDivElement | null>(null);
+  const evaluationRef = useRef<HTMLElement | null>(null);
   const evidenceSectionRef = useRef<HTMLDivElement | null>(null);
   const headerMenuRef = useRef<HTMLDivElement | null>(null);
   const savedScrollYRef = useRef<number>(0);
@@ -450,9 +443,7 @@ export function DynamicChallengeWorkspace({
         (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false))
   );
 
-  const hasTopology = Boolean(
-    challenge?.topology && challenge.topology.nodes.length >= 2
-  );
+  const hasTopology = hasMeaningfulTopology(challenge?.topology);
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -462,36 +453,6 @@ export function DynamicChallengeWorkspace({
     mq.addEventListener?.('change', onChange);
     return () => mq.removeEventListener?.('change', onChange);
   }, []);
-
-  // Detect mobile virtual keyboard via actual visualViewport shrinkage so bottom action bar never disappears without an on-screen keyboard
-  useEffect(() => {
-    if (!isMobileViewport || typeof window === 'undefined') {
-      setVirtualKeyboardOpen(false);
-      return;
-    }
-    const vv = window.visualViewport;
-    const checkViewport = () => {
-      if (!vv) {
-        setVirtualKeyboardOpen(false);
-        return;
-      }
-      const shrunk =
-        window.innerHeight - vv.height > 120 || vv.height < window.innerHeight * 0.8;
-      setVirtualKeyboardOpen(shrunk);
-    };
-    const handleFocusChange = () => {
-      window.setTimeout(checkViewport, 100);
-    };
-    checkViewport();
-    vv?.addEventListener('resize', checkViewport);
-    document.addEventListener('focusin', handleFocusChange);
-    document.addEventListener('focusout', handleFocusChange);
-    return () => {
-      vv?.removeEventListener('resize', checkViewport);
-      document.removeEventListener('focusin', handleFocusChange);
-      document.removeEventListener('focusout', handleFocusChange);
-    };
-  }, [isMobileViewport]);
 
   // Close header overflow menu on outside click or Escape
   useEffect(() => {
@@ -517,7 +478,7 @@ export function DynamicChallengeWorkspace({
     setEvidenceFocusTarget(null);
     if (challenge?.sessionId) {
       setShowSetupView(false);
-      setDesktopMainView('evidence');
+      setEvidenceView('evidence');
     }
   }, [challenge?.sessionId]);
 
@@ -533,13 +494,10 @@ export function DynamicChallengeWorkspace({
   }, [challenge?.sessionId, challenge?.evidence, activeArtifactId]);
 
   useEffect(() => {
-    if (workspaceTab === 'topology' && !hasTopology) {
-      setWorkspaceTab('evidence');
+    if (evidenceView === 'topology' && !hasTopology) {
+      setEvidenceView('evidence');
     }
-    if (desktopMainView === 'topology' && !hasTopology) {
-      setDesktopMainView('evidence');
-    }
-  }, [workspaceTab, desktopMainView, hasTopology]);
+  }, [evidenceView, hasTopology]);
 
   // Honest elapsed-seconds counter while real backend progress streams in
   useEffect(() => {
@@ -609,6 +567,7 @@ export function DynamicChallengeWorkspace({
     setBusyAction(null);
     setActiveSection('generate');
     setShowSetupView(false);
+    setFavoriteOverrides({});
 
     if (!onStatsChange) {
       setUncontrolledStats(uidScope ? EMPTY_DYNAMIC_STATS : loadLocalDynamicStats(null));
@@ -817,10 +776,13 @@ export function DynamicChallengeWorkspace({
           // Backfill missing sealedScenario / completionProof on Firestore docs that exist in current container
           if (user && backendData) {
             const backendIdSet = new Set(backendData.items.map((i) => i.challengeId));
+            const reconcileIdSet = new Set(reconcileToFirestoreIds.map((t) => t.id));
             const missingSealIds = mergedList
               .filter(
                 (item) =>
+                  Boolean(firestoreLoaded.rawDocsById[item.challengeId]) &&
                   backendIdSet.has(item.challengeId) &&
+                  !reconcileIdSet.has(item.challengeId) &&
                   !deletedSet.has(item.challengeId) &&
                   (!firestoreLoaded.hasSealedById[item.challengeId] ||
                     (item.status === 'completed' && !firestoreLoaded.hasCompletionProofById[item.challengeId]))
@@ -845,8 +807,12 @@ export function DynamicChallengeWorkspace({
                 const backfillEntries = missingSealIds
                   .map((id) => ({
                     challengeId: id,
-                    sealedScenario: sealed.sealedById[id] ?? null,
-                    completionProof: sealed.completionProofsById[id] ?? null,
+                    sealedScenario: !firestoreLoaded.hasSealedById[id]
+                      ? (sealed.sealedById[id] ?? null)
+                      : null,
+                    completionProof: !firestoreLoaded.hasCompletionProofById[id]
+                      ? (sealed.completionProofsById[id] ?? null)
+                      : null,
                   }))
                   .filter((e) => e.sealedScenario || e.completionProof);
 
@@ -993,6 +959,13 @@ export function DynamicChallengeWorkspace({
     setCloudSyncStatus('syncing');
     setCloudSyncError(null);
     setLibraryError(null);
+
+    // Force-refresh Firebase Auth user & ID token so any stale verification claim self-heals
+    await getFreshToken(true).catch(() => null);
+    if (authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtStart) {
+      return;
+    }
+
     let failed = false;
     for (let i = 0; i < queued.length; i += 1) {
       const op = queued[i];
@@ -1009,10 +982,59 @@ export function DynamicChallengeWorkspace({
         break;
       }
     }
+
+    // Reconcile any active workspace challenge/draft that may have missed a cloud save
+    if (
+      !failed &&
+      authEpochRef.current === epoch &&
+      uidScopeRef.current === scopeAtStart &&
+      user.emailVerified &&
+      challenge?.challengeId &&
+      !isReviewMode &&
+      !challenge.isReplay
+    ) {
+      try {
+        await saveChallengeToFirestore(user, {
+          challenge,
+          draftState: {
+            answer,
+            answerFormat,
+            structuredReport,
+            notes,
+            bookmarkedEvidenceIds,
+            markedLines,
+          },
+          latestEvaluation: evaluation ?? null,
+          lastSubmittedAnswer: answer.trim() ? answer : null,
+          solutionBreakdown: evaluation?.solutionBreakdown ?? null,
+          attemptHistory,
+          completionProof: evaluation?.completionProof ?? null,
+        });
+      } catch (err) {
+        failed = true;
+        recordCloudSyncFailure(err, undefined, epoch, scopeAtStart);
+      }
+    }
+
     if (!failed && authEpochRef.current === epoch && uidScopeRef.current === scopeAtStart) {
       await refreshLibrary();
     }
-  }, [user, refreshLibrary, recordCloudSyncFailure]);
+  }, [
+    user,
+    getFreshToken,
+    refreshLibrary,
+    recordCloudSyncFailure,
+    challenge,
+    isReviewMode,
+    answer,
+    answerFormat,
+    structuredReport,
+    notes,
+    bookmarkedEvidenceIds,
+    markedLines,
+    evaluation,
+    attemptHistory,
+  ]);
 
   const refreshDynamicMetadata = useCallback(async () => {
     if (!authReady) return;
@@ -1530,6 +1552,7 @@ export function DynamicChallengeWorkspace({
           prev.selectedDomain === 'Random Domain' ? 'Any Domain' : prev.selectedDomain,
         challenge: next,
         answer: '',
+        answerFormat: 'structured',
         structuredReport: { ...EMPTY_STRUCTURED_REPORT },
         notes: '',
         bookmarkedEvidenceIds: [],
@@ -1540,8 +1563,7 @@ export function DynamicChallengeWorkspace({
         attemptHistory: [],
       }));
       setActiveArtifactId(next.evidence[0]?.id ?? null);
-      setWorkspaceTab('evidence');
-      setDesktopSidePanel('report');
+      setEvidenceView('evidence');
       setShowSetupView(false);
       setTutorSelectedEvidence(null);
       setEvidenceFocusTarget(null);
@@ -1864,10 +1886,7 @@ export function DynamicChallengeWorkspace({
     }
   };
 
-  const getEffectiveSubmissionAnswer = () =>
-    answerFormat === 'structured'
-      ? composeStructuredReport(structuredReport)
-      : answer.trim();
+  const getEffectiveSubmissionAnswer = () => composeStructuredReport(structuredReport);
 
   const performSubmit = async () => {
     if (
@@ -1973,6 +1992,7 @@ export function DynamicChallengeWorkspace({
       }
       if (isStale()) return;
       pendingSubmitKeyRef.current = null;
+      setModifiedAfterEvalKeys([]);
       setActiveDraft((prev) =>
         prev.challenge && prev.challenge.sessionId === expectedSessionId
           ? {
@@ -2325,13 +2345,18 @@ export function DynamicChallengeWorkspace({
       pendingSubmitKeyRef.current = null;
       pendingHintKeyRef.current = null;
       pendingGiveUpKeyRef.current = null;
+      const resumedGuestAnswer = localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '';
+      const resumedGuestReport = hydrateStructuredReportFromAnswer(
+        resumedGuestAnswer,
+        localRec.draftState?.structuredReport
+      );
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: localRec.challenge.difficulty,
         challenge: localRec.challenge,
-        answer: localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '',
-        answerFormat: localRec.draftState?.answerFormat ?? 'freeform',
-        structuredReport: localRec.draftState?.structuredReport ?? { ...EMPTY_STRUCTURED_REPORT },
+        answer: composeStructuredReport(resumedGuestReport) || resumedGuestAnswer,
+        answerFormat: 'structured',
+        structuredReport: resumedGuestReport,
         notes: localRec.draftState?.notes ?? '',
         bookmarkedEvidenceIds: localRec.draftState?.bookmarkedEvidenceIds ?? [],
         markedLines: localRec.draftState?.markedLines ?? {},
@@ -2341,8 +2366,7 @@ export function DynamicChallengeWorkspace({
         attemptHistory: localRec.attemptHistory,
       }));
       setActiveArtifactId(localRec.challenge.evidence[0]?.id ?? null);
-      setWorkspaceTab('evidence');
-      setDesktopSidePanel('report');
+      setEvidenceView('evidence');
       setShowSetupView(false);
       setActiveSection('generate');
       return;
@@ -2422,13 +2446,18 @@ export function DynamicChallengeWorkspace({
       pendingSubmitKeyRef.current = null;
       pendingHintKeyRef.current = null;
       pendingGiveUpKeyRef.current = null;
+      const resumedAnswer = data.draftState?.answer ?? data.lastSubmittedAnswer ?? '';
+      const resumedReport = hydrateStructuredReportFromAnswer(
+        resumedAnswer,
+        data.draftState?.structuredReport
+      );
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
         challenge: data.challenge,
-        answer: data.draftState?.answer ?? data.lastSubmittedAnswer ?? '',
-        answerFormat: data.draftState?.answerFormat ?? 'freeform',
-        structuredReport: data.draftState?.structuredReport ?? { ...EMPTY_STRUCTURED_REPORT },
+        answer: composeStructuredReport(resumedReport) || resumedAnswer,
+        answerFormat: 'structured',
+        structuredReport: resumedReport,
         notes: data.draftState?.notes ?? '',
         bookmarkedEvidenceIds: data.draftState?.bookmarkedEvidenceIds ?? [],
         markedLines: data.draftState?.markedLines ?? {},
@@ -2438,8 +2467,7 @@ export function DynamicChallengeWorkspace({
         attemptHistory: data.attemptHistory,
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
-      setWorkspaceTab('evidence');
-      setDesktopSidePanel('report');
+      setEvidenceView('evidence');
       setShowSetupView(false);
       setDraftSyncState('idle');
       setActiveSection('generate');
@@ -2524,7 +2552,7 @@ export function DynamicChallengeWorkspace({
         difficulty: data.challenge.difficulty,
         challenge: data.challenge,
         answer: '',
-        answerFormat: 'freeform',
+        answerFormat: 'structured',
         structuredReport: { ...EMPTY_STRUCTURED_REPORT },
         notes: '',
         bookmarkedEvidenceIds: [],
@@ -2535,8 +2563,7 @@ export function DynamicChallengeWorkspace({
         attemptHistory: [],
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
-      setWorkspaceTab('evidence');
-      setDesktopSidePanel('report');
+      setEvidenceView('evidence');
       setShowSetupView(false);
       setDraftSyncState('idle');
       setActiveSection('generate');
@@ -2568,13 +2595,18 @@ export function DynamicChallengeWorkspace({
       pendingSubmitKeyRef.current = null;
       pendingHintKeyRef.current = null;
       pendingGiveUpKeyRef.current = null;
+      const reviewedGuestAnswer = localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '';
+      const reviewedGuestReport = hydrateStructuredReportFromAnswer(
+        reviewedGuestAnswer,
+        localRec.draftState?.structuredReport
+      );
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: localRec.challenge.difficulty,
         challenge: localRec.challenge,
-        answer: localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '',
-        answerFormat: localRec.draftState?.answerFormat ?? 'freeform',
-        structuredReport: localRec.draftState?.structuredReport ?? { ...EMPTY_STRUCTURED_REPORT },
+        answer: composeStructuredReport(reviewedGuestReport) || reviewedGuestAnswer,
+        answerFormat: 'structured',
+        structuredReport: reviewedGuestReport,
         notes: localRec.draftState?.notes ?? '',
         bookmarkedEvidenceIds: localRec.draftState?.bookmarkedEvidenceIds ?? [],
         markedLines: localRec.draftState?.markedLines ?? {},
@@ -2584,8 +2616,7 @@ export function DynamicChallengeWorkspace({
         attemptHistory: localRec.attemptHistory,
       }));
       setActiveArtifactId(localRec.challenge.evidence[0]?.id ?? null);
-      setWorkspaceTab('evidence');
-      setDesktopSidePanel('report');
+      setEvidenceView('evidence');
       setShowSetupView(false);
       setActiveSection('generate');
       return;
@@ -2689,13 +2720,18 @@ export function DynamicChallengeWorkspace({
           }
         : null;
 
+      const reviewedAnswer = data.draftState?.answer ?? data.lastSubmittedAnswer ?? '';
+      const reviewedReport = hydrateStructuredReportFromAnswer(
+        reviewedAnswer,
+        data.draftState?.structuredReport
+      );
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
         challenge: data.challenge,
-        answer: data.draftState?.answer ?? data.lastSubmittedAnswer ?? '',
-        answerFormat: data.draftState?.answerFormat ?? 'freeform',
-        structuredReport: data.draftState?.structuredReport ?? { ...EMPTY_STRUCTURED_REPORT },
+        answer: composeStructuredReport(reviewedReport) || reviewedAnswer,
+        answerFormat: 'structured',
+        structuredReport: reviewedReport,
         notes: data.draftState?.notes ?? '',
         bookmarkedEvidenceIds: data.draftState?.bookmarkedEvidenceIds ?? [],
         markedLines: data.draftState?.markedLines ?? {},
@@ -2705,8 +2741,7 @@ export function DynamicChallengeWorkspace({
         attemptHistory: data.attemptHistory,
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
-      setWorkspaceTab('evidence');
-      setDesktopSidePanel('report');
+      setEvidenceView('evidence');
       setShowSetupView(false);
       setActiveSection('generate');
     } catch (err) {
@@ -2723,6 +2758,12 @@ export function DynamicChallengeWorkspace({
 
   const handleToggleLibraryFavorite = async (challengeId: string, favorite: boolean) => {
     soundFX.click();
+    setFavoriteOverrides((prev) => ({ ...prev, [challengeId]: favorite }));
+    setActiveDraft((prev) =>
+      prev.reviewEntry && prev.reviewEntry.challengeId === challengeId
+        ? { ...prev, reviewEntry: { ...prev.reviewEntry, favorite } }
+        : prev
+    );
     if (!user) {
       toggleGuestChallengeFavorite(challengeId, favorite);
       setLibraryData(queryGuestChallengeLibrary(libraryQuery));
@@ -2882,8 +2923,7 @@ export function DynamicChallengeWorkspace({
 
   const handleInspectEvidenceFromTopology = (evidenceId: string) => {
     setActiveArtifactId(evidenceId);
-    setWorkspaceTab('evidence');
-    setDesktopMainView('evidence');
+    setEvidenceView('evidence');
   };
 
   const handleSelectEvidenceFromAnalysis = (artifactId: string) => {
@@ -2893,8 +2933,7 @@ export function DynamicChallengeWorkspace({
       nonce: Date.now(),
     });
     setActiveArtifactId(artifactId);
-    setWorkspaceTab('evidence');
-    setDesktopMainView('evidence');
+    setEvidenceView('evidence');
     evidenceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
@@ -2927,8 +2966,7 @@ export function DynamicChallengeWorkspace({
       nonce: Date.now(),
     });
     setActiveArtifactId(target.artifactId);
-    setWorkspaceTab('evidence');
-    setDesktopMainView('evidence');
+    setEvidenceView('evidence');
     if (isMobileViewport) {
       setShowTutor(false);
     }
@@ -2964,49 +3002,258 @@ export function DynamicChallengeWorkspace({
   const rubricBreakdown = evaluation?.rubricBreakdown ?? [];
   const solutionBreakdown = isCompleted ? evaluation?.solutionBreakdown ?? null : null;
 
-  const safeStats = dynamicStats ?? EMPTY_DYNAMIC_STATS;
   const isShowingActiveChallenge = Boolean(
     activeSection === 'generate' && challenge && !showSetupView
   );
+  const isUnlimitedQuota = Boolean(
+    entitlement && (entitlement.unlimitedQuota || entitlement.tier === 'developer')
+  );
   const dailyRemaining =
-    entitlement && !entitlement.unlimitedQuota && entitlement.tier !== 'developer'
-      ? Math.max(0, (entitlement.dailyLimit ?? 0) - entitlement.dailyUsed)
+    entitlement && !isUnlimitedQuota && entitlement.dailyLimit !== null
+      ? Math.max(0, entitlement.dailyLimit - entitlement.dailyUsed)
       : null;
-  const quotaDepleted = dailyRemaining !== null && dailyRemaining <= 0;
-  const showQuotaWarning = Boolean(quotaDepleted || (entitlement && !isDifficultyAllowed));
+  const monthlyRemaining =
+    entitlement && !isUnlimitedQuota && entitlement.monthlyLimit !== null
+      ? Math.max(0, entitlement.monthlyLimit - entitlement.monthlyUsed)
+      : null;
+  const dailyQuotaDepleted = dailyRemaining !== null && dailyRemaining <= 0;
+  const monthlyQuotaDepleted = monthlyRemaining !== null && monthlyRemaining <= 0;
+  const monthlyQuotaLow = Boolean(
+    !monthlyQuotaDepleted &&
+      !dailyQuotaDepleted &&
+      entitlement &&
+      monthlyRemaining !== null &&
+      ((dailyRemaining !== null && monthlyRemaining < dailyRemaining) ||
+        (entitlement.monthlyUsed > 0 &&
+          (entitlement.monthlyLimit ?? 0) > 2 &&
+          monthlyRemaining <= 2))
+  );
+  const showQuotaWarning = Boolean(
+    dailyQuotaDepleted ||
+      monthlyQuotaDepleted ||
+      monthlyQuotaLow ||
+      (entitlement && !isDifficultyAllowed)
+  );
   const currentAnswerLength = getEffectiveSubmissionAnswer().length;
 
-  const handleMobilePrimaryAction = () => {
-    soundFX.click();
-    if (isCompleted) {
-      if (evaluationRef.current) {
-        evaluationRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      } else {
-        setShowSetupView(true);
-      }
-      return;
+  const activeChallengeFavoriteKey = challenge
+    ? challenge.challengeId || challenge.sessionId
+    : null;
+  const isActiveChallengeFavorited = useMemo(() => {
+    if (!activeChallengeFavoriteKey) return false;
+    if (Object.prototype.hasOwnProperty.call(favoriteOverrides, activeChallengeFavoriteKey)) {
+      return favoriteOverrides[activeChallengeFavoriteKey];
     }
-    if (currentAnswerLength === 0) {
-      setWorkspaceTab('report');
-      window.setTimeout(() => {
-        const inputEl = document.getElementById(
-          answerFormat === 'freeform' ? 'dynamic-answer-input' : 'structured-rootCause'
-        );
-        inputEl?.focus();
-      }, 60);
-      return;
+    const fromSummaries = rawLibrarySummaries?.find(
+      (item) => item.challengeId === activeChallengeFavoriteKey
+    );
+    if (fromSummaries) return Boolean(fromSummaries.favorite);
+    if (activeDraft.reviewEntry?.challengeId === activeChallengeFavoriteKey) {
+      return Boolean(activeDraft.reviewEntry.favorite);
     }
-    void performSubmit();
+    if (!user) {
+      return Boolean(getGuestChallengeRecord(activeChallengeFavoriteKey)?.favorite);
+    }
+    return false;
+  }, [activeChallengeFavoriteKey, favoriteOverrides, rawLibrarySummaries, activeDraft.reviewEntry, user]);
+
+  const handleToggleActiveChallengeFavorite = () => {
+    if (!activeChallengeFavoriteKey) return;
+    void handleToggleLibraryFavorite(activeChallengeFavoriteKey, !isActiveChallengeFavorited);
   };
 
+  const activeHeaderMetaItems: ChallengeHeaderMetaItem[] = challenge
+    ? [
+        {
+          id: 'attempts',
+          label: isReviewMode
+            ? `Review · ${attemptsUsed}/${maxAttempts} attempts`
+            : isCompleted
+              ? `Completed · ${attemptsUsed}/${maxAttempts} attempts`
+              : `Attempts remaining: ${attemptsRemaining}/${maxAttempts}`,
+          tone: 'mono',
+        },
+        ...(challenge.isOfflinePractice || challenge.servedFromFallbackPool
+          ? [
+              {
+                id: 'offline',
+                label: 'Offline Practice Challenge',
+                tone: 'warning' as const,
+              },
+            ]
+          : []),
+      ]
+    : [];
+
+  const localSaveStatusLabel = challenge
+    ? draftSyncState === 'saved' && !isReviewMode && !challenge.isReplay
+      ? 'Draft saved'
+      : challenge.savedToLibrary && !isReviewMode && !(user && user.emailVerified && cloudSyncStatus !== 'idle')
+        ? 'Saved'
+        : !user && guestSavedFlag === 'saved' && !isReviewMode
+          ? 'Saved locally'
+          : null
+    : null;
+
+  const activeStatusBanner = challenge ? (
+    <>
+      {!isReviewMode && challenge.libraryFull && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200"
+        >
+          <span>
+            Challenge Library is full ({challenge.libraryCount ?? 100}/
+            {challenge.libraryLimit ?? 100}). Delete an older challenge to auto-save new ones.
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setActiveSection('library');
+            }}
+            className="text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 font-semibold whitespace-nowrap"
+          >
+            Manage Library →
+          </button>
+        </div>
+      )}
+
+      {!isReviewMode && challenge.saveError && (
+        <div
+          role="status"
+          className="px-3.5 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200"
+        >
+          Challenge is playable now, but could not be saved to your Challenge Library due to a temporary storage issue.
+        </div>
+      )}
+
+      {(challenge.isReplay || challenge.unrankedPractice) && !isReviewMode && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-sky-50 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/50 text-xs text-sky-900 dark:text-sky-100"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+            <span>
+              <strong className="text-sky-950 dark:text-sky-200">Unranked Replay Practice:</strong> Replaying saved scenario. Original best score remains preserved.
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              setActiveSection('library');
+            }}
+            className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold whitespace-nowrap"
+          >
+            Back to Library
+          </button>
+        </div>
+      )}
+
+      {isReviewMode && (
+        <div
+          role="status"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 text-xs text-emerald-900 dark:text-emerald-100"
+        >
+          <span className="font-medium text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1.5">
+            <BookOpen className="w-3.5 h-3.5 shrink-0" />
+            Completed Investigation Review (Archived — No AI Quota Used)
+          </span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {user && challenge.challengeId && (
+              <button
+                type="button"
+                onClick={() => void handleReplayFromLibrary(challenge.challengeId!)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Replay Practice
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveSection('library');
+              }}
+              className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md transition-colors whitespace-nowrap"
+            >
+              Back to Library
+            </button>
+          </div>
+        </div>
+      )}
+
+      {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800/50 text-xs text-amber-900 dark:text-amber-100"
+        >
+          <span>
+            <strong className="text-amber-950 dark:text-amber-200">Offline Practice Challenge:</strong> Prevalidated scenario loaded while live generation recovers.
+          </span>
+        </div>
+      )}
+    </>
+  ) : null;
+
+  const evaluationOutcome = resolvedStatus
+    ? resolvedStatus === 'correct'
+      ? 'correct'
+      : resolvedStatus === 'partially_correct'
+        ? 'partial'
+        : 'incorrect'
+    : null;
+
+  const dynamicPointsEarnedLabel = evaluation
+    ? evaluation.isReplay || evaluation.unrankedPractice
+      ? 'Unranked Replay (+0 pts)'
+      : !evaluation.alreadySubmitted && evaluation.pointsAwarded > 0
+        ? `+${evaluation.pointsAwarded.toLocaleString()} pts earned`
+        : null
+    : null;
+
+  const mappedRubricBreakdown = rubricBreakdown.map((item, idx) => {
+    const style = getRubricAssessmentStyles(item.assessment);
+    return {
+      id: `rubric-${idx}-${item.category}`,
+      label: item.category,
+      earned: item.scorePercent,
+      max: 100,
+      scoreText: `${style.label} · ${item.scorePercent}%`,
+      note: item.rationale,
+    };
+  });
+
+  const mappedAttemptHistory = attemptHistory.map((item) => ({
+    attemptNumber: item.attemptNumber,
+    scorePercent: item.evaluation.scorePercent ?? 0,
+    statusLabel: `${item.runMode === 'replay' ? 'Replay Practice' : 'Primary Run'} (${item.evaluation.score} pts)`,
+    submittedAnswer: item.submittedAnswer,
+  }));
+
   return (
-    <div className={`space-y-5 ${isShowingActiveChallenge ? 'pb-24 lg:pb-6' : ''}`}>
-      {/* Compact Header: Setup/Library Mode vs. Active Investigation Mode */}
+    <div
+      className={`space-y-5 ${isShowingActiveChallenge ? 'pb-24' : ''}`}
+      data-workspace-mode={isShowingActiveChallenge ? 'dynamic' : undefined}
+    >
+      {/* Compact Header: Setup/Library Mode vs. Standardized Active Investigation Mode */}
       {isShowingActiveChallenge && challenge ? (
-        <header className="pb-4 border-b border-slate-200 dark:border-slate-800/90 space-y-2.5">
-          {/* Subtle top back/library breadcrumb row */}
-          <div className="flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
-            <div className="flex items-center gap-2.5 min-w-0">
+        <ChallengeWorkspaceHeader
+          title={challenge.title}
+          difficulty={challenge.difficulty}
+          domain={challenge.domain}
+          backLabel="Back to Challenge Library"
+          onBackToLibrary={() => {
+            soundFX.click();
+            setActiveSection('library');
+            void refreshLibrary();
+          }}
+          secondaryBreadcrumb={
+            <>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
               <button
                 type="button"
                 onClick={() => {
@@ -3015,283 +3262,154 @@ export function DynamicChallengeWorkspace({
                 }}
                 className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
               >
-                <ArrowLeft className="w-3.5 h-3.5" />
                 <span>Setup</span>
               </button>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">/</span>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
               <button
                 type="button"
                 onClick={() => {
                   soundFX.click();
-                  setActiveSection('library');
-                  void refreshLibrary();
+                  onBackHome();
                 }}
-                className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors whitespace-nowrap"
               >
-                <FolderArchive className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                <span>Challenge Library</span>
-                {(libraryData?.summary?.total ?? 0) > 0 && (
-                  <span className="font-mono text-[11px] text-slate-500">
-                    ({libraryData?.summary?.total})
-                  </span>
-                )}
+                <span>Back to Home</span>
               </button>
-              {onSwitchToCampaign && (
-                <>
-                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700 hidden sm:inline">·</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      onSwitchToCampaign();
-                    }}
-                    className="hidden sm:inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 transition-colors whitespace-nowrap"
-                  >
-                    Switch to Campaign Mode
-                  </button>
-                </>
-              )}
-            </div>
+            </>
+          }
+          metaItems={activeHeaderMetaItems}
+          cloudSyncStatus={user && user.emailVerified ? cloudSyncStatus : 'idle'}
+          cloudSyncError={cloudSyncError}
+          cloudSyncTitle={`Firebase project ${firebaseIdentity.projectId} (${firebaseIdentity.firestoreDatabaseId})`}
+          onRetryCloudSync={() => void handleRetryCloudSync()}
+          localSaveStatusLabel={localSaveStatusLabel}
+          favorite={isActiveChallengeFavorited}
+          onToggleFavorite={handleToggleActiveChallengeFavorite}
+          hintsRevealed={challenge.hintsRevealed ?? 0}
+          hintsTotal={challenge.hintsTotal ?? 3}
+          revealedHints={challenge.revealedHints ?? []}
+          hintError={hintError}
+          hintNote={`-${(challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)} pts`}
+          statusBanner={activeStatusBanner}
+          overflowMenu={
+            <div ref={headerMenuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setShowHeaderMenu((v) => !v);
+                }}
+                aria-label="Challenge details and actions"
+                aria-haspopup="menu"
+                aria-expanded={showHeaderMenu}
+                title="Challenge details & actions"
+                className={`inline-flex items-center justify-center p-2 min-h-[40px] min-w-[40px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg border transition-colors ${
+                  showHeaderMenu
+                    ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white'
+                    : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
+                }`}
+              >
+                <MoreHorizontal className="w-4 h-4" />
+              </button>
 
-            {/* Subtle Saved & Cloud Sync indicator */}
-            <div className="flex items-center gap-2.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 shrink-0">
-              {user && user.emailVerified && cloudSyncStatus === 'error' ? (
-                <div className="inline-flex items-center gap-1.5 font-sans">
-                  <span className="inline-flex items-center gap-1 text-rose-700 dark:text-rose-300 font-medium">
-                    <CloudOff className="w-3 h-3" />
-                    <span>Sync Failed</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => void handleRetryCloudSync()}
-                    className="px-2 py-0.5 text-[11px] font-semibold bg-rose-500/15 dark:bg-rose-500/20 hover:bg-rose-500/25 dark:hover:bg-rose-500/30 border border-rose-500/40 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded transition-colors"
-                  >
-                    Retry
-                  </button>
-                </div>
-              ) : user && user.emailVerified && cloudSyncStatus === 'syncing' ? (
-                <span className="inline-flex items-center gap-1 text-sky-700 dark:text-sky-300 font-sans">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  <span>Syncing…</span>
-                </span>
-              ) : draftSyncState === 'saved' && !isReviewMode && !challenge.isReplay ? (
-                <span className="text-emerald-700 dark:text-emerald-400/90">Draft saved</span>
-              ) : user && user.emailVerified && cloudSyncStatus === 'synced' ? (
-                <span
-                  title={`Firebase project ${firebaseIdentity.projectId} (${firebaseIdentity.firestoreDatabaseId})`}
-                  className="inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-300/90 font-sans"
+              {showHeaderMenu && (
+                <div
+                  role="menu"
+                  aria-label="Challenge options"
+                  className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl dark:shadow-2xl py-2 z-30"
                 >
-                  <Cloud className="w-3 h-3" />
-                  <span>Cloud synced</span>
-                </span>
-              ) : challenge.savedToLibrary && !isReviewMode ? (
-                <span className="text-slate-500 dark:text-slate-400">Saved</span>
-              ) : !user && guestSavedFlag === 'saved' && !isReviewMode ? (
-                <span className="text-slate-500 dark:text-slate-400">Saved locally</span>
-              ) : null}
-            </div>
-          </div>
-
-          {/* Primary Compact Challenge Header Row */}
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0 space-y-1">
-              <h1 className="text-lg sm:text-2xl font-bold text-slate-900 dark:text-slate-100 leading-snug break-words">
-                {challenge.title}
-              </h1>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
-                <span className="text-slate-800 dark:text-slate-200 font-medium">{challenge.domain}</span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                <span className="font-medium text-slate-700 dark:text-slate-300">{challenge.difficulty}</span>
-                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                  {isReviewMode
-                    ? `Review · ${attemptsUsed}/${maxAttempts} attempts`
-                    : isCompleted
-                      ? `Completed · ${attemptsUsed}/${maxAttempts} attempts`
-                      : `Attempts remaining: ${attemptsRemaining}/${maxAttempts}`}
-                </span>
-                {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
-                  <>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                    <span className="text-amber-700 dark:text-amber-300 font-medium">Offline Practice Challenge</span>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {/* Header Actions: Desktop Hint + Single Ask Gemini + Overflow Menu */}
-            <div className="flex items-center gap-2 shrink-0">
-              {!isMobileViewport && (
-                <>
-                  <button
-                    type="button"
-                    onClick={handleRevealHint}
-                    disabled={
-                      revealingHint ||
-                      challenge.hintsRevealed >= challenge.hintsTotal ||
-                      isCompleted
-                    }
-                    className="inline-flex items-center gap-1.5 px-3 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 border border-slate-200 dark:border-slate-800 text-amber-700 dark:text-amber-300 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <Lightbulb className="w-3.5 h-3.5" />
-                    {revealingHint
-                      ? 'Unlocking...'
-                      : `Hint (${challenge.hintsRevealed}/${challenge.hintsTotal})`}
-                  </button>
-
-                  <AskGeminiButton
-                    active={showTutor}
-                    onClick={() => {
-                      soundFX.click();
-                      if (showTutor) {
-                        closeTutorDrawer();
-                      } else {
-                        openTutorDrawer();
-                      }
-                    }}
-                  />
-                </>
-              )}
-
-              {/* Overflow Menu for Secondary Metadata & Actions */}
-              <div ref={headerMenuRef} className="relative">
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setShowHeaderMenu((v) => !v);
-                  }}
-                  aria-label="Challenge details and actions"
-                  aria-haspopup="menu"
-                  aria-expanded={showHeaderMenu}
-                  title="Challenge details & actions"
-                  className={`inline-flex items-center justify-center p-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-[38px] rounded-lg border transition-colors ${
-                    showHeaderMenu
-                      ? 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-900 dark:text-white'
-                      : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-300'
-                  }`}
-                >
-                  <MoreHorizontal className="w-4 h-4" />
-                </button>
-
-                {showHeaderMenu && (
-                  <div
-                    role="menu"
-                    aria-label="Challenge options"
-                    className="absolute right-0 mt-1.5 w-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl dark:shadow-2xl py-2 z-30"
-                  >
-                    {/* Secondary Metadata Summary */}
-                    <div className="px-3.5 pb-2.5 mb-1.5 border-b border-slate-200 dark:border-slate-800 space-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                      {challenge.incidentId && (
-                        <div className="flex justify-between gap-2">
-                          <span>Incident</span>
-                          <span className="text-sky-600 dark:text-sky-400">{challenge.incidentId}</span>
-                        </div>
-                      )}
-                      {challenge.severity && (
-                        <div className="flex justify-between gap-2">
-                          <span>Severity</span>
-                          <span className="text-slate-800 dark:text-slate-200">{challenge.severity}</span>
-                        </div>
-                      )}
-                      {challenge.environment && (
-                        <div className="flex justify-between gap-2">
-                          <span>Environment</span>
-                          <span className="text-slate-800 dark:text-slate-200 truncate max-w-[140px]">
-                            {challenge.environment}
-                          </span>
-                        </div>
-                      )}
+                  <div className="px-3.5 pb-2.5 mb-1.5 border-b border-slate-200 dark:border-slate-800 space-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                    {challenge.incidentId && (
                       <div className="flex justify-between gap-2">
-                        <span>Max Score</span>
-                        <span className="text-slate-800 dark:text-slate-200 tabular-nums">
-                          {(challenge.maxScore ?? 1000).toLocaleString()} pts
+                        <span>Incident</span>
+                        <span className="text-sky-600 dark:text-sky-400">{challenge.incidentId}</span>
+                      </div>
+                    )}
+                    {challenge.severity && (
+                      <div className="flex justify-between gap-2">
+                        <span>Severity</span>
+                        <span className="text-slate-800 dark:text-slate-200">{challenge.severity}</span>
+                      </div>
+                    )}
+                    {challenge.environment && (
+                      <div className="flex justify-between gap-2">
+                        <span>Environment</span>
+                        <span className="text-slate-800 dark:text-slate-200 truncate max-w-[140px]">
+                          {challenge.environment}
                         </span>
                       </div>
+                    )}
+                    <div className="flex justify-between gap-2">
+                      <span>Max Score</span>
+                      <span className="text-slate-800 dark:text-slate-200 tabular-nums">
+                        {(challenge.maxScore ?? 1000).toLocaleString()} pts
+                      </span>
                     </div>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        soundFX.click();
-                        setShowHeaderMenu(false);
-                        setShowSetupView(true);
-                      }}
-                      className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                    >
-                      <Plus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                      New Challenge Setup
-                    </button>
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        soundFX.click();
-                        setShowHeaderMenu(false);
-                        setActiveSection('library');
-                        void refreshLibrary();
-                      }}
-                      className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                    >
-                      <FolderArchive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                      Open Challenge Library
-                    </button>
-
-                    {!isCompleted && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          soundFX.click();
-                          setShowHeaderMenu(false);
-                          setWorkspaceTab('report');
-                          setDesktopSidePanel('report');
-                          setConfirmViewSolution(true);
-                        }}
-                        className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
-                      >
-                        <BookOpen className="w-3.5 h-3.5" />
-                        View Official Solution
-                      </button>
-                    )}
-
-                    {onSwitchToCampaign && (
-                      <button
-                        type="button"
-                        role="menuitem"
-                        onClick={() => {
-                          soundFX.click();
-                          setShowHeaderMenu(false);
-                          onSwitchToCampaign();
-                        }}
-                        className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 border-t border-slate-200 dark:border-slate-800 mt-1 pt-2"
-                      >
-                        <ArrowRight className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
-                        Switch to Campaign Mode
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        soundFX.click();
-                        setShowHeaderMenu(false);
-                        onBackHome();
-                      }}
-                      className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2.5"
-                    >
-                      <ArrowLeft className="w-3.5 h-3.5" />
-                      Back to Home
-                    </button>
                   </div>
-                )}
-              </div>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      soundFX.click();
+                      setShowHeaderMenu(false);
+                      setShowSetupView(true);
+                    }}
+                    className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    <Plus className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                    New Challenge Setup
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      soundFX.click();
+                      setShowHeaderMenu(false);
+                      setActiveSection('library');
+                      void refreshLibrary();
+                    }}
+                    className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                  >
+                    <FolderArchive className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+                    Open Challenge Library
+                  </button>
+
+                  {!isCompleted && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        soundFX.click();
+                        setShowHeaderMenu(false);
+                        setConfirmViewSolution(true);
+                      }}
+                      className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-amber-700 dark:text-amber-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5"
+                    >
+                      <BookOpen className="w-3.5 h-3.5" />
+                      View Official Solution
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      soundFX.click();
+                      setShowHeaderMenu(false);
+                      onBackHome();
+                    }}
+                    className="w-full text-left px-3.5 py-2 min-h-[40px] text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 flex items-center gap-2.5 border-t border-slate-200 dark:border-slate-800 mt-1 pt-2"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    Back to Home
+                  </button>
+                </div>
+              )}
             </div>
-          </div>
-        </header>
+          }
+        />
       ) : (
         /* Setup / Library Compact Top Header */
         <header className="space-y-4 pb-4 border-b border-slate-200 dark:border-slate-800/90">
@@ -3307,23 +3425,8 @@ export function DynamicChallengeWorkspace({
                   className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  Home
+                  Back to Home
                 </button>
-                {onSwitchToCampaign && (
-                  <>
-                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        soundFX.click();
-                        onSwitchToCampaign();
-                      }}
-                      className="inline-flex items-center gap-1 font-medium text-slate-600 dark:text-slate-400 hover:text-sky-600 dark:hover:text-sky-300 transition-colors"
-                    >
-                      Switch to Campaign Mode
-                    </button>
-                  </>
-                )}
                 {challenge && showSetupView && activeSection === 'generate' && (
                   <>
                     <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
@@ -3341,29 +3444,9 @@ export function DynamicChallengeWorkspace({
                 )}
               </div>
 
-              <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-                <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
-                  Dynamic Challenge Mode · Train Your Skills
-                </h1>
-                {entitlement && (
-                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {entitlement.unlimitedQuota || entitlement.tier === 'developer' ? (
-                      <>
-                        {entitlement.tier.toUpperCase()} Quota:{' '}
-                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold">Unlimited</span>
-                      </>
-                    ) : (
-                      <>
-                        {entitlement.tier.toUpperCase()} Quota:{' '}
-                        {dailyRemaining} / {entitlement.dailyLimit ?? 0} available today
-                      </>
-                    )}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Untimed AI-generated practice scenarios · Guided Gemini tutor · Personal learning statistics. Build your investigation skills here before competing in Campaign Mode.
-              </p>
+              <h1 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
+                Dynamic Challenge Mode · Train Your Skills
+              </h1>
             </div>
 
             {user && user.emailVerified && cloudSyncStatus !== 'idle' && (
@@ -3493,7 +3576,7 @@ export function DynamicChallengeWorkspace({
       ) : !isShowingActiveChallenge ? (
         /* SECTION 2: STREAMLINED DYNAMIC CHALLENGE SETUP */
         <div className="max-w-3xl space-y-5">
-          {/* Prominent Quota / Access Warning ONLY when it actually blocks generation */}
+          {/* Prominent Quota / Access Warning ONLY when relevant */}
           {showQuotaWarning && (
             <div
               role="alert"
@@ -3502,7 +3585,11 @@ export function DynamicChallengeWorkspace({
               <span>
                 {!isDifficultyAllowed
                   ? `${difficulty} difficulty requires a signed-in account. Switch to Easy/Medium or sign in free.`
-                  : 'Daily generation quota reached. Resume or replay saved scenarios in your Challenge Library, or try again tomorrow.'}
+                  : monthlyQuotaDepleted
+                    ? `Monthly generation quota reached (${entitlement?.monthlyUsed ?? 0}/${entitlement?.monthlyLimit ?? 0} used this month). Resume or replay saved scenarios in your Challenge Library.`
+                    : dailyQuotaDepleted
+                      ? 'Daily generation quota reached. Resume or replay saved scenarios in your Challenge Library, or try again tomorrow.'
+                      : `Monthly generation limit approaching (${monthlyRemaining ?? 0} of ${entitlement?.monthlyLimit ?? 0} remaining this month).`}
               </span>
               {!user && (
                 <button
@@ -3652,36 +3739,59 @@ export function DynamicChallengeWorkspace({
               </div>
             </div>
 
-            {/* Primary Generate Action — single unified button below configuration, full-width on mobile */}
-            <div className="pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2.5">
-              {!user && !isDifficultyAllowed && (
+            {/* Primary Generate Action — single unified button below configuration with compact daily quota directly underneath */}
+            <div className="pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-col sm:items-end gap-2">
+              <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2.5">
+                {!user && !isDifficultyAllowed && (
+                  <button
+                    type="button"
+                    onClick={onRequestSignIn}
+                    className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-sky-50 dark:bg-slate-800 hover:bg-sky-100 dark:hover:bg-slate-700 border border-sky-300 dark:border-sky-500/40 text-sky-700 dark:text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <LogIn className="w-3.5 h-3.5" />
+                    Sign In for {difficulty}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={onRequestSignIn}
-                  className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-sky-50 dark:bg-slate-800 hover:bg-sky-100 dark:hover:bg-slate-700 border border-sky-300 dark:border-sky-500/40 text-sky-700 dark:text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  onClick={() => void handleGenerate()}
+                  disabled={generating || !isDifficultyAllowed}
+                  className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
-                  <LogIn className="w-3.5 h-3.5" />
-                  Sign In for {difficulty}
+                  {generating ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      Generating Challenge...
+                    </>
+                  ) : (
+                    <>
+                      <RefreshCw className="w-4 h-4" />
+                      Generate New Challenge
+                    </>
+                  )}
                 </button>
+              </div>
+
+              {entitlement && (
+                <p
+                  data-testid="dynamic-daily-quota-indicator"
+                  className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 text-center sm:text-right"
+                >
+                  {isUnlimitedQuota ? (
+                    <>
+                      {entitlement.tier.toUpperCase()} Quota:{' '}
+                      <span className="text-emerald-700 dark:text-emerald-300 font-semibold">
+                        Unlimited
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      {entitlement.tier.toUpperCase()} Quota:{' '}
+                      {dailyRemaining ?? 0} / {entitlement.dailyLimit ?? 0} available today
+                    </>
+                  )}
+                </p>
               )}
-              <button
-                type="button"
-                onClick={() => void handleGenerate()}
-                disabled={generating || !isDifficultyAllowed}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                {generating ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    Generating Challenge...
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="w-4 h-4" />
-                    Generate New Challenge
-                  </>
-                )}
-              </button>
             </div>
           </section>
 
@@ -3755,941 +3865,221 @@ export function DynamicChallengeWorkspace({
             </div>
           )}
 
-          {/* Secondary Expandable Statistics, Quota & Instructions Disclosure */}
-          <details className="bg-white dark:bg-slate-900/50 border border-slate-200 dark:border-slate-800/90 rounded-xl group">
-            <summary className="px-4 py-3.5 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 select-none">
-              <span>Statistics, Quota &amp; How It Works</span>
-              <span className="inline-flex items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                <span>
-                  {safeStats.challengesSolved}/{safeStats.challengesAttempted} solved ·{' '}
-                  {safeStats.totalPoints.toLocaleString()} pts
-                </span>
-                <ChevronDown className="w-4 h-4 text-slate-400 dark:text-slate-500 transition-transform group-open:rotate-180" />
-              </span>
-            </summary>
-
-            <div className="px-4 pb-4 pt-2 border-t border-slate-200 dark:border-slate-800/80 space-y-4">
-              <section
-                aria-label="Dynamic Challenge Mode Scorecard"
-                className="grid grid-cols-2 sm:grid-cols-4 gap-3"
-              >
-                <div className="space-y-0.5">
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Attempted</p>
-                  <p className="text-lg font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums">
-                    {safeStats.challengesAttempted}
-                  </p>
-                </div>
-                <div className="space-y-0.5">
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Solved</p>
-                  <p className="text-lg font-bold font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-                    {safeStats.challengesSolved}
-                  </p>
-                </div>
-                <div className="space-y-0.5">
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Total Points</p>
-                  <p className="text-lg font-bold font-mono text-sky-600 dark:text-sky-400 tabular-nums">
-                    {safeStats.totalPoints.toLocaleString()}
-                  </p>
-                </div>
-                <div className="space-y-0.5">
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400">Avg. Score</p>
-                  <p className="text-lg font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums">
-                    {safeStats.averageScorePercent}%
-                  </p>
-                </div>
-              </section>
-
-              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Your challenges are automatically saved to your Challenge Library so you can resume
-                or review them anytime.
-              </p>
-
-              {!user && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800/80 text-xs text-slate-600 dark:text-slate-400">
-                  <span>
-                    Guest mode includes Easy &amp; Medium scenarios ({entitlement?.dailyLimit ?? 2}/day). Sign in for Hard, Expert, and cross-device storage.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={onRequestSignIn}
-                    className="text-sky-600 dark:text-sky-400 hover:text-sky-500 dark:hover:text-sky-300 font-semibold whitespace-nowrap"
-                  >
-                    Sign In Free →
-                  </button>
-                </div>
-              )}
-            </div>
-          </details>
         </div>
       ) : (
-        /* SECTION 3: ACTIVE INVESTIGATION WORKSPACE */
+        /* SECTION 3: STANDARDIZED ACTIVE INVESTIGATION WORKSPACE */
         challenge && (
-          <div className={`space-y-4 ${generating ? 'opacity-60 pointer-events-none' : ''}`}>
-            {/* Critical / Contextual Notices ONLY when relevant */}
-            {!isReviewMode && challenge.libraryFull && (
-              <div
-                role="status"
-                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200"
-              >
-                <span>
-                  Challenge Library is full ({challenge.libraryCount ?? 100}/
-                  {challenge.libraryLimit ?? 100}). Delete an older challenge to auto-save new ones.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setActiveSection('library');
-                  }}
-                  className="text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 font-semibold whitespace-nowrap"
-                >
-                  Manage Library →
-                </button>
-              </div>
-            )}
+          <div className={`space-y-5 ${generating ? 'opacity-60 pointer-events-none' : ''}`}>
+            {/* 2. Incident Briefing & 3. Investigation Objective */}
+            <ChallengeBriefingAndObjective
+              briefing={challenge.briefing}
+              objective={challenge.objective}
+              incidentId={challenge.incidentId}
+              environment={challenge.environment}
+              severity={challenge.severity}
+              maxScore={challenge.maxScore ?? 1000}
+            />
 
-            {!isReviewMode && challenge.saveError && (
-              <div
-                role="status"
-                className="px-3.5 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200"
-              >
-                Challenge is playable now, but could not be saved to your Challenge Library due to a temporary storage issue.
-              </div>
-            )}
-
-            {(challenge.isReplay || challenge.unrankedPractice) && !isReviewMode && (
-              <div
-                role="status"
-                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-sky-50 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/50 text-xs text-sky-900 dark:text-sky-100"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                  <span>
-                    <strong className="text-sky-950 dark:text-sky-200">Unranked Replay Practice:</strong> Replaying saved scenario. Original best score remains preserved.
-                  </span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setActiveSection('library');
-                  }}
-                  className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold whitespace-nowrap"
-                >
-                  Back to Library
-                </button>
-              </div>
-            )}
-
-            {isReviewMode && (
-              <div
-                role="status"
-                className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 text-xs text-emerald-900 dark:text-emerald-100"
-              >
-                <span className="font-medium text-emerald-800 dark:text-emerald-200 inline-flex items-center gap-1.5">
-                  <BookOpen className="w-3.5 h-3.5 shrink-0" />
-                  Completed Investigation Review (Archived — No AI Quota Used)
-                </span>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  {user && challenge.challengeId && (
-                    <button
-                      type="button"
-                      onClick={() => void handleReplayFromLibrary(challenge.challengeId!)}
-                      className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      Replay Practice
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setActiveSection('library');
-                    }}
-                    className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md transition-colors whitespace-nowrap"
-                  >
-                    Back to Library
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
-              <div
-                role="status"
-                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/25 border border-amber-300 dark:border-amber-800/50 text-xs text-amber-900 dark:text-amber-100"
-              >
-                <span>
-                  <strong className="text-amber-950 dark:text-amber-200">Offline Practice Challenge:</strong> Prevalidated scenario loaded while live generation recovers.
-                </span>
-                {onSwitchToCampaign && (
-                  <button
-                    type="button"
-                    onClick={onSwitchToCampaign}
-                    className="text-amber-800 dark:text-amber-200 hover:text-amber-950 dark:hover:text-amber-100 font-semibold whitespace-nowrap"
-                  >
-                    Open Campaign Rooms →
-                  </button>
-                )}
-              </div>
-            )}
-
-            {/* Streamlined Investigation Objective + Expandable Full Incident Briefing */}
-            <section
-              aria-label="Investigation Objective and Briefing"
-              className="bg-white dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden"
+            {/* 4. Evidence / Topology & 5-7. Investigation Tasks / Notes / Submission (Side-by-side on desktop) */}
+            <div
+              data-workspace-split="evidence-tasks"
+              className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:gap-6 lg:items-start"
             >
-              <div className="px-4 py-3 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                <div className="space-y-1 min-w-0 flex-1">
-                  <span className="text-[11px] font-semibold uppercase tracking-wider text-sky-600 dark:text-sky-400">
-                    Objective
-                  </span>
-                  <p className="text-sm text-slate-900 dark:text-slate-100 leading-relaxed whitespace-pre-wrap">
-                    {challenge.objective}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    soundFX.click();
-                    setBriefingExpanded((v) => !v);
-                  }}
-                  aria-expanded={briefingExpanded}
-                  className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 min-h-[38px] text-xs font-medium bg-slate-50 dark:bg-slate-950/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0 self-start"
-                >
-                  <span>{briefingExpanded ? 'Hide Briefing' : 'Incident Briefing'}</span>
-                  <ChevronDown
-                    className={`w-3.5 h-3.5 transition-transform ${briefingExpanded ? 'rotate-180' : ''}`}
-                  />
-                </button>
+              <div className="lg:col-span-7 min-w-0 lg:sticky lg:top-20">
+                <WorkspaceEvidenceTopologySection
+                  evidence={challenge.evidence}
+                  topology={challenge.topology}
+                  activeView={evidenceView}
+                  onChangeView={setEvidenceView}
+                  activeArtifactId={activeArtifactId}
+                  onSelectArtifact={setActiveArtifactId}
+                  bookmarkedIds={bookmarkedEvidenceIds}
+                  onToggleBookmark={handleToggleBookmark}
+                  markedLines={markedLines}
+                  onToggleMarkLine={handleToggleMarkLine}
+                  onAskGeminiAboutEvidence={handleAskGeminiAboutEvidence}
+                  onInspectEvidenceFromTopology={handleInspectEvidenceFromTopology}
+                  focusTarget={evidenceFocusTarget}
+                  sectionRef={evidenceSectionRef}
+                />
               </div>
 
-              <div
-                className={
-                  briefingExpanded
-                    ? 'px-4 pb-3.5 pt-2.5 border-t border-slate-200 dark:border-slate-800/80 space-y-2'
-                    : 'hidden'
-                }
-              >
-                <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-wrap">
-                  {challenge.briefing}
-                </p>
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] font-mono text-slate-500">
-                  {challenge.incidentId && <span>{challenge.incidentId}</span>}
-                  {challenge.severity && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>Severity: {challenge.severity}</span>
-                    </>
-                  )}
-                  {challenge.environment && (
-                    <>
-                      <span aria-hidden="true">·</span>
-                      <span>{challenge.environment}</span>
-                    </>
-                  )}
-                  <span aria-hidden="true">·</span>
-                  <span>Max {(challenge.maxScore ?? 1000).toLocaleString()} pts</span>
-                </div>
-              </div>
-            </section>
-
-            {/* Hint Error & Unlocked Hints */}
-            {hintError && (
-              <div className="flex items-center gap-2 p-3 rounded-lg border bg-rose-50 dark:bg-rose-950/35 border-rose-200 dark:border-rose-800/70 text-rose-800 dark:text-rose-200 text-xs">
-                <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-                <span>{hintError}</span>
-              </div>
-            )}
-
-            {(challenge.revealedHints ?? []).length > 0 && (
-              <details
-                open
-                className="bg-amber-50/80 dark:bg-amber-950/15 border border-amber-200 dark:border-amber-800/50 rounded-xl group"
-              >
-                <summary className="px-4 py-2.5 min-h-[42px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs select-none">
-                  <span className="font-semibold text-amber-800 dark:text-amber-300 inline-flex items-center gap-1.5">
-                    <Lightbulb className="w-3.5 h-3.5" />
-                    Hints ({challenge.hintsRevealed ?? 0}/{challenge.hintsTotal ?? 3})
-                  </span>
-                  <span className="inline-flex items-center gap-2 font-mono text-[11px] text-amber-700 dark:text-amber-400/80 tabular-nums">
-                    <span>
-                      -{(challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)} pts
-                    </span>
-                    <ChevronDown className="w-3.5 h-3.5 transition-transform group-open:rotate-180" />
-                  </span>
-                </summary>
-                <div className="px-4 pb-3 pt-2 border-t border-amber-200 dark:border-amber-800/30 space-y-1.5">
-                  {(challenge.revealedHints ?? []).map((hint, i) => (
-                    <p
-                      key={`${challenge.sessionId}-hint-${i}`}
-                      className="text-xs sm:text-sm text-slate-800 dark:text-slate-200 leading-relaxed"
-                    >
-                      <span className="font-mono text-xs text-amber-700 dark:text-amber-300 mr-2">#{i + 1}</span>
-                      {hint}
-                    </p>
-                  ))}
-                </div>
-              </details>
-            )}
-
-            {/* Unified Workspace Navigation Bar */}
-            <div className="flex items-center justify-between gap-2">
-              {/* Mobile Primary Navigation: Evidence, (Topology), Report, Notes */}
-              <div
-                role="tablist"
-                aria-label="Investigation workspace panels"
-                className="flex lg:hidden w-full items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceTab === 'evidence'}
-                  onClick={() => {
-                    soundFX.click();
-                    setWorkspaceTab('evidence');
-                  }}
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[42px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    workspaceTab === 'evidence'
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
+              {/* 5. Investigation Tasks, 6. Notes, 7. Submit Answer / Re-submit Answer */}
+              <form onSubmit={handleSubmit} className="lg:col-span-5 min-w-0 space-y-5">
+                <InvestigationTasksSection
+                  subtitle="Graded against the scenario rubric; vendor-equivalent solutions earn full credit."
                 >
-                  <FileText className="w-3.5 h-3.5 shrink-0" />
-                  <span>Evidence</span>
-                </button>
-
-                {hasTopology && (
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={workspaceTab === 'topology'}
-                    onClick={() => {
-                      soundFX.click();
-                      setWorkspaceTab('topology');
-                    }}
-                    className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[42px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                      workspaceTab === 'topology'
-                        ? 'bg-sky-500 text-slate-950'
-                        : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    <Network className="w-3.5 h-3.5 shrink-0" />
-                    <span>Topology</span>
-                  </button>
-                )}
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceTab === 'report'}
-                  onClick={() => {
-                    soundFX.click();
-                    setWorkspaceTab('report');
-                  }}
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[42px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    workspaceTab === 'report'
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <ListChecks className="w-3.5 h-3.5 shrink-0" />
-                  <span>Report</span>
-                </button>
-
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={workspaceTab === 'notes'}
-                  onClick={() => {
-                    soundFX.click();
-                    setWorkspaceTab('notes');
-                  }}
-                  className={`flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[42px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                    workspaceTab === 'notes'
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
-                  }`}
-                >
-                  <NotebookPen className="w-3.5 h-3.5 shrink-0" />
-                  <span>Notes</span>
-                </button>
-              </div>
-
-              {/* Desktop Workspace Bar: Evidence / (Topology) on Left + Collapsible Report / Notes Side Panel Toggle on Right */}
-              <div className="hidden lg:flex w-full items-center justify-between gap-3">
-                <div
-                  role="tablist"
-                  aria-label="Primary investigation view"
-                  className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-lg"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={desktopMainView === 'evidence'}
-                    onClick={() => {
-                      soundFX.click();
-                      setDesktopMainView('evidence');
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-md transition-colors ${
-                      desktopMainView === 'evidence'
-                        ? 'bg-white dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 shadow-xs dark:shadow-none'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    <FileText className="w-3.5 h-3.5" />
-                    Evidence ({challenge.evidence.length})
-                  </button>
-
-                  {hasTopology && (
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={desktopMainView === 'topology'}
-                      onClick={() => {
-                        soundFX.click();
-                        setDesktopMainView('topology');
-                      }}
-                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-md transition-colors ${
-                        desktopMainView === 'topology'
-                          ? 'bg-white dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 shadow-xs dark:shadow-none'
-                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                      }`}
-                    >
-                      <Network className="w-3.5 h-3.5" />
-                      Topology
-                    </button>
-                  )}
-                </div>
-
-                <div
-                  role="group"
-                  aria-label="Side panel controls"
-                  className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-900/80 border border-slate-200 dark:border-slate-800 rounded-lg"
-                >
-                  <button
-                    type="button"
-                    aria-pressed={desktopSidePanel === 'report'}
-                    onClick={() => {
-                      soundFX.click();
-                      setDesktopSidePanel((cur) => (cur === 'report' ? 'hidden' : 'report'));
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors ${
-                      desktopSidePanel === 'report'
-                        ? 'bg-white dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 font-semibold shadow-xs dark:shadow-none'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    <ListChecks className="w-3.5 h-3.5" />
-                    Report
-                  </button>
-
-                  <button
-                    type="button"
-                    aria-pressed={desktopSidePanel === 'notes'}
-                    onClick={() => {
-                      soundFX.click();
-                      setDesktopSidePanel((cur) => (cur === 'notes' ? 'hidden' : 'notes'));
-                    }}
-                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors ${
-                      desktopSidePanel === 'notes'
-                        ? 'bg-white dark:bg-sky-500/20 text-sky-700 dark:text-sky-200 font-semibold shadow-xs dark:shadow-none'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    <NotebookPen className="w-3.5 h-3.5" />
-                    Notes
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setDesktopSidePanel((cur) => (cur === 'hidden' ? 'report' : 'hidden'));
-                    }}
-                    aria-label={
-                      desktopSidePanel === 'hidden'
-                        ? 'Show side panel'
-                        : 'Hide side panel for full-width evidence'
-                    }
-                    title={
-                      desktopSidePanel === 'hidden'
-                        ? 'Show Report & Notes side panel'
-                        : 'Hide side panel'
-                    }
-                    className="p-1.5 min-h-[34px] min-w-[34px] inline-flex items-center justify-center rounded-md text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
-                  >
-                    {desktopSidePanel === 'hidden' ? (
-                      <PanelRightOpen className="w-3.5 h-3.5" />
-                    ) : (
-                      <PanelRightClose className="w-3.5 h-3.5" />
-                    )}
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Spacious Investigation Workspace Grid (Gemini is a slide-over drawer so Evidence NEVER gets squeezed!) */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-              {/* Primary Canvas: Evidence Explorer + Topology (kept mounted to preserve scroll/filter state) */}
-              <div
-                className={`space-y-5 min-w-0 ${
-                  desktopSidePanel === 'hidden' ? 'lg:col-span-12' : 'lg:col-span-7 xl:col-span-8'
-                }`}
-              >
-                <div
-                  ref={evidenceSectionRef}
-                  className={`${
-                    workspaceTab === 'evidence' ? 'block' : 'hidden'
-                  } ${desktopMainView === 'evidence' ? 'lg:block' : 'lg:hidden'}`}
-                >
-                  <EvidenceExplorer
-                    evidence={challenge.evidence}
-                    activeArtifactId={activeArtifactId}
-                    onSelectArtifact={setActiveArtifactId}
-                    bookmarkedIds={bookmarkedEvidenceIds}
-                    onToggleBookmark={handleToggleBookmark}
-                    markedLines={markedLines}
-                    onToggleMarkLine={handleToggleMarkLine}
-                    expanded={desktopSidePanel === 'hidden'}
-                    onToggleExpanded={() =>
-                      setDesktopSidePanel((cur) => (cur === 'hidden' ? 'report' : 'hidden'))
-                    }
-                    onAskGeminiAboutEvidence={handleAskGeminiAboutEvidence}
-                    focusTarget={evidenceFocusTarget}
-                  />
-                </div>
-
-                {hasTopology && challenge.topology && (
-                  <div
-                    className={`${
-                      workspaceTab === 'topology' ? 'block' : 'hidden'
-                    } ${desktopMainView === 'topology' ? 'lg:block' : 'lg:hidden'}`}
-                  >
-                    <NetworkTopologyViewer
-                      topology={challenge.topology}
-                      evidence={challenge.evidence}
-                      onInspectEvidence={handleInspectEvidenceFromTopology}
-                    />
-                  </div>
-                )}
-              </div>
-
-              {/* Collapsible Report & Notes Side Panel */}
-              <div
-                className={`space-y-4 min-w-0 ${
-                  desktopSidePanel === 'hidden'
-                    ? 'lg:hidden'
-                    : 'lg:col-span-5 xl:col-span-4'
-                }`}
-              >
-                <div
-                  className={`${
-                    workspaceTab === 'report' ? 'block' : 'hidden'
-                  } ${desktopSidePanel === 'report' ? 'lg:block' : 'lg:hidden'}`}
-                >
-                  <InvestigationReportForm
-                    answerFormat={answerFormat}
-                    onChangeAnswerFormat={(nextFormat) =>
-                      setActiveDraft((prev) => ({ ...prev, answerFormat: nextFormat }))
-                    }
-                    answer={answer}
-                    onChangeAnswer={(nextValue) => {
-                      setActiveDraft((prev) => ({ ...prev, answer: nextValue }));
-                      if (submitError) setSubmitError(null);
-                    }}
+                  <DynamicInvestigationTaskInputs
                     structuredReport={structuredReport}
                     onChangeStructuredField={(key, value) => {
-                      setActiveDraft((prev) => ({
-                        ...prev,
-                        structuredReport: {
-                          ...(prev.structuredReport ?? EMPTY_STRUCTURED_REPORT),
+                      setActiveDraft((prev) => {
+                        const baseReport = hydrateStructuredReportFromAnswer(
+                          prev.answer,
+                          prev.structuredReport
+                        );
+                        const nextReport: StructuredReportDraft = {
+                          ...baseReport,
                           [key]: value,
-                        },
-                      }));
+                        };
+                        return {
+                          ...prev,
+                          answerFormat: 'structured',
+                          structuredReport: nextReport,
+                          answer: composeStructuredReport(nextReport),
+                        };
+                      });
+                      if (evaluation) {
+                        setModifiedAfterEvalKeys((prev) =>
+                          prev.includes(key) ? prev : [...prev, key]
+                        );
+                      }
                       if (submitError) setSubmitError(null);
                     }}
                     recommendedSections={challenge.recommendedReportSections}
-                    notes={notes}
-                    onChangeNotes={(nextNotes) =>
-                      setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
-                    }
-                    showNotebookInline={false}
-                    hideSubmitButton={isMobileViewport && !virtualKeyboardOpen}
+                    rubricBreakdown={evaluation?.rubricBreakdown}
+                    modifiedAfterEvalKeys={modifiedAfterEvalKeys}
                     attemptsUsed={attemptsUsed}
                     maxAttempts={maxAttempts}
                     isCompleted={isCompleted}
-                    canRetry={Boolean(evaluation?.canRetry)}
-                    submitting={submitting}
-                    viewingSolution={viewingSolution}
-                    confirmViewSolution={confirmViewSolution}
-                    onOpenConfirmViewSolution={() => {
-                      soundFX.click();
-                      setConfirmViewSolution(true);
-                    }}
-                    onCancelConfirmViewSolution={() => {
-                      soundFX.click();
-                      setConfirmViewSolution(false);
-                    }}
-                    onConfirmViewSolution={() => {
-                      void handleConfirmViewSolution();
-                    }}
-                    submitError={submitError}
-                    onSubmit={handleSubmit}
-                    onRetrySubmit={() => {
-                      void performSubmit();
-                    }}
+                    disabled={submitting || viewingSolution}
                   />
-                </div>
+                </InvestigationTasksSection>
 
-                {/* Investigation Notebook (mounted persistently for Notes tab on mobile & Notes panel on desktop) */}
-                <div
-                  className={`${
-                    workspaceTab === 'notes' ? 'block' : 'hidden'
-                  } ${desktopSidePanel === 'notes' ? 'lg:block' : 'lg:hidden'}`}
-                >
-                  <InvestigationNotebook
-                    inputId="investigation-notebook-input"
-                    notes={notes}
-                    onChangeNotes={(nextNotes) =>
-                      setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
-                    }
-                  />
-                </div>
-              </div>
+                <InvestigationNotebookSection
+                  inputId="investigation-notebook-input"
+                  value={notes}
+                  onChange={(nextNotes) =>
+                    setActiveDraft((prev) => ({ ...prev, notes: nextNotes }))
+                  }
+                  syncState={draftSyncState}
+                />
+
+                <SubmissionControlsSection
+                  isResubmit={Boolean(evaluation?.canRetry)}
+                  canSubmit={
+                    !isCompleted &&
+                    currentAnswerLength > 0 &&
+                    currentAnswerLength <= 6000 &&
+                    !viewingSolution
+                  }
+                  isSubmitting={submitting}
+                  submittingLabel="Evaluating Answer..."
+                  submittingDetail={
+                    viewingSolution
+                      ? 'Loading the official solution guide and technical explanation...'
+                      : 'Grading your submission against the original scenario rubric...'
+                  }
+                  submitButtonType="submit"
+                  error={submitError}
+                  onRetry={
+                    !isCompleted && currentAnswerLength > 0
+                      ? () => void performSubmit()
+                      : undefined
+                  }
+                  helperText={
+                    isCompleted
+                      ? 'Challenge review complete.'
+                      : 'Graded against the scenario rubric; vendor-equivalent solutions earn full credit.'
+                  }
+                  showViewSolutionButton={!isCompleted}
+                  canRevealSolution={!submitting && !viewingSolution && !confirmViewSolution}
+                  isRevealingSolution={viewingSolution}
+                  viewSolutionLabel={viewingSolution ? 'Loading Solution...' : 'View Solution'}
+                  viewSolutionConfirmTitle="Reveal Official Solution?"
+                  viewSolutionConfirmBody="Viewing the solution will end this challenge. You can review the full technical explanation and start a new challenge afterward."
+                  confirmViewSolutionOpen={confirmViewSolution && !isCompleted}
+                  onRequestViewSolution={() => {
+                    soundFX.click();
+                    setConfirmViewSolution(true);
+                  }}
+                  onCancelViewSolution={() => {
+                    soundFX.click();
+                    setConfirmViewSolution(false);
+                  }}
+                  onConfirmViewSolution={() => void handleConfirmViewSolution()}
+                />
+              </form>
             </div>
 
-            {/* Grading Loading State */}
-            {(submitting || viewingSolution) && (
-              <div
-                role="status"
-                aria-live="polite"
-                className="bg-white dark:bg-slate-900/90 border border-sky-300 dark:border-sky-700/50 rounded-xl p-5 flex items-center gap-3.5"
-              >
-                <Loader2 className="w-5 h-5 text-sky-600 dark:text-sky-400 animate-spin shrink-0" />
-                <div className="space-y-0.5">
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {viewingSolution
-                      ? 'Loading the official solution guide and technical explanation...'
-                      : 'Grading your submission against the original scenario rubric...'}
-                  </p>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {viewingSolution
-                      ? 'Retrieving the verified solution, key forensic evidence, and defensive guidance.'
-                      : 'Analyzing technical accuracy, rubric categories, and next steps.'}
-                  </p>
-                </div>
+            {/* 8. Evaluation Feedback */}
+            {evaluation && resultMeta && evaluationOutcome && (
+              <EvaluationFeedbackSection
+                ref={evaluationRef}
+                outcome={evaluationOutcome}
+                headline={resultMeta.headline}
+                summary={evaluation.feedback}
+                scorePercent={evaluation.scorePercent ?? 0}
+                scoreLabel={`${(evaluation.score ?? 0).toLocaleString()} / ${(evaluation.maxScore ?? challenge.maxScore ?? 1000).toLocaleString()} pts`}
+                pointsEarnedLabel={dynamicPointsEarnedLabel}
+                attemptSummary={
+                  evaluation.canRetry
+                    ? `Attempt ${attemptsUsed} of ${maxAttempts} · ${attemptsRemaining} remaining`
+                    : `Attempt ${attemptsUsed} of ${maxAttempts}`
+                }
+                strengths={whatYouGotRight}
+                gaps={whatYouMissed}
+                nextSteps={recommendedNextSteps}
+                rubricBreakdown={mappedRubricBreakdown}
+                unsupportedAssumptions={unsupportedAssumptions}
+                safetyWarnings={dangerousRecommendations}
+                attemptHistory={mappedAttemptHistory}
+              />
+            )}
+
+            {/* 9. Solution & Analysis (when unlocked) */}
+            {solutionBreakdown && (
+              <SolutionAndAnalysisSection
+                analysis={buildDynamicSolutionAnalysis(challenge, solutionBreakdown)}
+                variant="standalone"
+                onSelectEvidence={handleSelectEvidenceFromAnalysis}
+              />
+            )}
+
+            {/* Post-Evaluation / Post-Solution Navigation */}
+            {(evaluation || solutionBreakdown) && (
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800/80">
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setActiveSection('library');
+                    void refreshLibrary();
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] text-xs font-medium bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <FolderArchive className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                  Challenge Library
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundFX.click();
+                    setShowSetupView(true);
+                  }}
+                  disabled={generating}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                  Start Another Challenge
+                </button>
               </div>
             )}
 
-            {/* Progressive-Disclosure Evaluation Feedback */}
-            {evaluation && resultMeta && (
-              <section
-                ref={evaluationRef}
-                aria-label="Evaluation Results"
-                className={`bg-white dark:bg-slate-900/80 border rounded-xl p-5 space-y-4 ${resultMeta.borderClass}`}
-              >
-                {/* Essential Summary First: Status, Score, Concise Feedback, Remaining Attempts */}
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800/90">
-                  <div className="flex items-start gap-3 min-w-0">
-                    <div
-                      className={`w-9 h-9 rounded-lg border flex items-center justify-center shrink-0 mt-0.5 ${resultMeta.iconBoxClass}`}
-                    >
-                      {resolvedStatus === 'correct' ? (
-                        <CheckCircle2 className="w-5 h-5" />
-                      ) : resolvedStatus === 'partially_correct' ? (
-                        <ShieldAlert className="w-5 h-5" />
-                      ) : (
-                        <XCircle className="w-5 h-5" />
-                      )}
-                    </div>
-                    <div className="space-y-1 min-w-0">
-                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs">
-                        <span className="font-semibold text-slate-900 dark:text-slate-100">
-                          Result: {resultMeta.label}
-                        </span>
-                        <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                        <span className="font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                          Attempt {attemptsUsed} of {maxAttempts}
-                        </span>
-                        {evaluation.canRetry && (
-                          <>
-                            <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-                            <span className="text-sky-700 dark:text-sky-300 font-medium">
-                              {attemptsRemaining} remaining
-                            </span>
-                          </>
-                        )}
-                      </div>
-                      <h4 className="sr-only">Explanation</h4>
-                      <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                        {evaluation.feedback}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="text-left sm:text-right space-y-0.5 shrink-0">
-                    <div className="flex sm:justify-end items-baseline gap-2">
-                      <span className="text-2xl font-bold font-mono text-sky-600 dark:text-sky-300 tabular-nums">
-                        {evaluation.scorePercent ?? 0}%
-                      </span>
-                      <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                        {(evaluation.score ?? 0).toLocaleString()} /{' '}
-                        {(evaluation.maxScore ?? challenge.maxScore ?? 1000).toLocaleString()} pts
-                      </span>
-                    </div>
-                    {evaluation.isReplay || evaluation.unrankedPractice ? (
-                      <p className="text-xs font-mono text-sky-700 dark:text-sky-300">Unranked Replay (+0 pts)</p>
-                    ) : (
-                      !evaluation.alreadySubmitted &&
-                      evaluation.pointsAwarded > 0 && (
-                        <p className="text-xs font-mono text-emerald-600 dark:text-emerald-400 tabular-nums">
-                          +{evaluation.pointsAwarded.toLocaleString()} pts earned
-                        </p>
-                      )
-                    )}
-                  </div>
-                </div>
-
-                {/* Expandable Detailed Breakdowns */}
-                <div className="divide-y divide-slate-200 dark:divide-slate-800/80 border border-slate-200 dark:border-slate-800/80 rounded-xl bg-slate-50 dark:bg-slate-950/50">
-                  {/* Rubric Breakdown */}
-                  {rubricBreakdown.length > 0 && (
-                    <details className="group">
-                      <summary className="px-4 py-3 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-slate-800 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white select-none">
-                        <span className="inline-flex items-center gap-1.5">
-                          <span>Rubric Breakdown</span>
-                          <span className="font-mono text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                            ({rubricBreakdown.length})
-                          </span>
-                        </span>
-                        <ChevronDown className="w-4 h-4 text-slate-400 dark:text-slate-500 transition-transform group-open:rotate-180" />
-                      </summary>
-                      <div className="px-4 pb-4 pt-1 grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {rubricBreakdown.map((item, idx) => {
-                          const style = getRubricAssessmentStyles(item.assessment);
-                          return (
-                            <div
-                              key={`rubric-${idx}-${item.category}`}
-                              className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/80 rounded-lg p-3 space-y-1.5"
-                            >
-                              <div className="flex items-center justify-between gap-2 text-xs">
-                                <span className="font-semibold text-slate-900 dark:text-slate-100">
-                                  {item.category}
-                                </span>
-                                <span
-                                  className={`font-mono tabular-nums font-semibold ${style.textClass}`}
-                                >
-                                  {style.label} · {item.scorePercent}%
-                                </span>
-                              </div>
-                              <div className="h-1.5 w-full bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                                <div
-                                  className={`h-full rounded-full ${style.barClass}`}
-                                  style={{
-                                    width: `${Math.max(4, Math.min(100, item.scorePercent))}%`,
-                                  }}
-                                />
-                              </div>
-                              {item.rationale && (
-                                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                                  {item.rationale}
-                                </p>
-                              )}
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </details>
-                  )}
-
-                  {/* Detailed Feedback: What You Got Right, Missed, Explanation & Next Steps */}
-                  <details className="group">
-                    <summary className="px-4 py-3 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-slate-800 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white select-none">
-                      <span>Detailed Feedback &amp; Next Steps</span>
-                      <ChevronDown className="w-4 h-4 text-slate-400 dark:text-slate-500 transition-transform group-open:rotate-180" />
-                    </summary>
-                    <div className="px-4 pb-4 pt-1 space-y-4">
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                          <h4 className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                            What You Got Right
-                          </h4>
-                          {whatYouGotRight.length > 0 ? (
-                            <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-200 list-disc list-inside leading-relaxed">
-                              {whatYouGotRight.map((pt, idx) => (
-                                <li key={`right-${idx}-${pt}`}>{pt}</li>
-                              ))}
-                            </ul>
-                          ) : (
-                            <p className="text-xs text-slate-500">
-                              No validated technical concepts were identified in this attempt.
-                            </p>
-                          )}
-                        </div>
-
-                        <div className="space-y-2">
-                          <h4 className="text-xs font-semibold text-amber-700 dark:text-amber-400">
-                            What You Missed
-                          </h4>
-                          {whatYouMissed.length > 0 ? (
-                            <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-200 list-disc list-inside leading-relaxed">
-                              {whatYouMissed.map((pt, idx) => (
-                                <li key={`missed-${idx}-${pt}`}>{pt}</li>
-                              ))}
-                            </ul>
-                          ) : (
-                            <p className="text-xs text-emerald-700 dark:text-emerald-400">
-                              All critical forensic findings and remediation points were covered.
-                            </p>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800/80 space-y-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <Compass className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
-                          <h4 className="text-xs font-semibold text-sky-700 dark:text-sky-300">
-                            Recommended Next Steps
-                          </h4>
-                        </div>
-                        {recommendedNextSteps.length > 0 ? (
-                          <ul className="space-y-1 text-xs text-slate-700 dark:text-slate-200 list-disc list-inside leading-relaxed">
-                            {recommendedNextSteps.map((step, idx) => (
-                              <li key={`next-${idx}-${step}`}>{step}</li>
-                            ))}
-                          </ul>
-                        ) : (
-                          <p className="text-xs text-slate-600 dark:text-slate-400">
-                            Compare your findings directly against the forensic artifacts above before finalizing your answer.
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </details>
-
-                  {/* Warnings & Unsupported Assumptions */}
-                  {(unsupportedAssumptions.length > 0 || dangerousRecommendations.length > 0) && (
-                    <details className="group">
-                      <summary className="px-4 py-3 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-200 select-none">
-                        <span>
-                          Safety Warnings &amp; Assumptions (
-                          {unsupportedAssumptions.length + dangerousRecommendations.length})
-                        </span>
-                        <ChevronDown className="w-4 h-4 text-slate-400 dark:text-slate-500 transition-transform group-open:rotate-180" />
-                      </summary>
-                      <div className="px-4 pb-4 pt-1 grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {unsupportedAssumptions.length > 0 && (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center gap-1.5">
-                              <HelpCircle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <h4 className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-                                Unsupported Assumptions
-                              </h4>
-                            </div>
-                            <ul className="space-y-1 text-xs text-amber-950 dark:text-amber-100/90 list-disc list-inside leading-relaxed">
-                              {unsupportedAssumptions.map((item, idx) => (
-                                <li key={`assume-${idx}-${item}`}>{item}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-
-                        {dangerousRecommendations.length > 0 && (
-                          <div className="space-y-1.5">
-                            <div className="flex items-center gap-1.5">
-                              <AlertOctagon className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" />
-                              <h4 className="text-xs font-semibold text-rose-700 dark:text-rose-300">
-                                Operational &amp; Safety Warnings
-                              </h4>
-                            </div>
-                            <ul className="space-y-1 text-xs text-rose-950 dark:text-rose-100/90 list-disc list-inside leading-relaxed">
-                              {dangerousRecommendations.map((item, idx) => (
-                                <li key={`danger-${idx}-${item}`}>{item}</li>
-                              ))}
-                            </ul>
-                          </div>
-                        )}
-                      </div>
-                    </details>
-                  )}
-
-                  {/* Recorded Submission History */}
-                  {attemptHistory.length > 0 && (
-                    <details className="group">
-                      <summary className="px-4 py-3 min-h-[44px] flex items-center justify-between gap-2 cursor-pointer list-none text-xs font-semibold text-slate-800 dark:text-slate-200 hover:text-slate-950 dark:hover:text-white select-none">
-                        <span className="inline-flex items-center gap-1.5">
-                          <History className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                          Recorded Submissions ({attemptHistory.length})
-                        </span>
-                        <ChevronDown className="w-4 h-4 text-slate-400 dark:text-slate-500 transition-transform group-open:rotate-180" />
-                      </summary>
-                      <div className="px-4 pb-4 pt-1 space-y-2.5">
-                        {attemptHistory.map((item, idx) => (
-                          <div
-                            key={item.attemptId || `hist-${idx}`}
-                            className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3 space-y-1 text-xs"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                              <span>
-                                {item.runMode === 'replay' ? 'Replay Practice' : 'Primary Run'} ·
-                                Attempt {item.attemptNumber}
-                              </span>
-                              <span className="text-slate-800 dark:text-slate-200">
-                                {item.evaluation.scorePercent ?? 0}% ({item.evaluation.score} pts)
-                              </span>
-                            </div>
-                            {item.submittedAnswer && (
-                              <p className="text-slate-700 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                                {item.submittedAnswer}
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                      </div>
-                    </details>
-                  )}
-
-                  {/* Unified Solution & Analysis (accessible only after legitimate unlock) */}
-                  {solutionBreakdown && (
-                    <SolutionAndAnalysisSection
-                      analysis={buildDynamicSolutionAnalysis(challenge, solutionBreakdown)}
-                      variant="embedded"
-                      onSelectEvidence={handleSelectEvidenceFromAnalysis}
-                    />
-                  )}
-                </div>
-
-                {/* Footer Actions */}
-                <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setActiveSection('library');
-                      void refreshLibrary();
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] text-xs font-medium bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <FolderArchive className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                    Challenge Library
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      soundFX.click();
-                      setShowSetupView(true);
-                    }}
-                    disabled={generating}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Start Another Challenge
-                  </button>
-                </div>
-              </section>
-            )}
+            {/* Persistent Floating Hint & Ask Gemini Controls */}
+            <FloatingAskGeminiButton
+              open={showTutor}
+              onClick={() => {
+                soundFX.click();
+                openTutorDrawer();
+              }}
+              hint={{
+                hintsRevealed: challenge.hintsRevealed ?? 0,
+                hintsTotal: challenge.hintsTotal ?? 3,
+                revealingHint,
+                hintDisabled: isCompleted,
+                onRevealHint: () => void handleRevealHint(),
+              }}
+            />
 
             {/* Single Ask Gemini Slide-Over Drawer (Desktop) / Fullscreen Chat (Mobile) */}
             <AskGeminiPanel
@@ -4740,67 +4130,6 @@ export function DynamicChallengeWorkspace({
               onRequestSignIn={onRequestSignIn}
               onClose={closeTutorDrawer}
             />
-
-            {/* Compact Mobile Bottom Action Bar (hidden on desktop, hidden when Gemini or virtual keyboard is open) */}
-            {isMobileViewport && !showTutor && !virtualKeyboardOpen && (
-              <div
-                role="region"
-                aria-label="Investigation quick actions"
-                className="fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 px-3 pt-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]"
-              >
-                <div className="flex items-center gap-2 max-w-lg mx-auto">
-                  <button
-                    type="button"
-                    onClick={handleMobilePrimaryAction}
-                    disabled={submitting || viewingSolution || currentAnswerLength > 6000}
-                    className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[44px] text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                  >
-                    {submitting ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                        Evaluating...
-                      </>
-                    ) : isCompleted ? (
-                      <>
-                        <BookOpen className="w-4 h-4 shrink-0" />
-                        {evaluation ? 'View Results' : 'New Challenge'}
-                      </>
-                    ) : (
-                      <>
-                        <Send className="w-4 h-4 shrink-0" />
-                        {evaluation?.canRetry ? 'Revise Answer' : 'Submit Answer'}
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={handleRevealHint}
-                    disabled={
-                      revealingHint ||
-                      challenge.hintsRevealed >= challenge.hintsTotal ||
-                      isCompleted
-                    }
-                    aria-label={`Reveal Hint (${challenge.hintsRevealed}/${challenge.hintsTotal})`}
-                    title={`Hint (${challenge.hintsRevealed}/${challenge.hintsTotal})`}
-                    className="inline-flex items-center justify-center gap-1 px-2.5 py-2 min-h-[44px] min-w-[52px] text-xs font-mono font-semibold bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 border border-slate-200 dark:border-slate-800 text-amber-700 dark:text-amber-300 rounded-lg transition-colors shrink-0"
-                  >
-                    <Lightbulb className="w-4 h-4 shrink-0" />
-                    <span>
-                      {challenge.hintsRevealed}/{challenge.hintsTotal}
-                    </span>
-                  </button>
-
-                  <AskGeminiButton
-                    active={showTutor}
-                    onClick={() => {
-                      soundFX.click();
-                      openTutorDrawer();
-                    }}
-                  />
-                </div>
-              </div>
-            )}
           </div>
         )
       )}

@@ -518,8 +518,8 @@ export function buildScenarioSignature(
       rootCause: input.rootCause,
     }),
     seenAt:
-      typeof input.seenAt === 'string' && input.seenAt.trim()
-        ? input.seenAt.trim().slice(0, 40)
+      typeof input.seenAt === 'string' && input.seenAt.trim().length >= 10
+        ? input.seenAt.trim().slice(0, 64)
         : new Date().toISOString(),
   };
 }
@@ -569,8 +569,13 @@ export function buildSignatureFromCanonicalBlueprint(
       ? deterministicHexHash(`${domainClean.toLowerCase()}|${solTokens.join(',')}`)
       : '';
 
+  const rawBpId =
+    typeof bp.incidentId === 'string' && /^[a-zA-Z0-9_-]{2,64}$/.test(bp.incidentId.trim())
+      ? bp.incidentId.trim()
+      : `bp_${publicHash}`;
+
   return {
-    id: bp.incidentId?.trim() || `bp_${publicHash}`,
+    id: rawBpId,
     titleKey: titleKey || `untitled_${publicHash.slice(0, 8)}`,
     domain: domainClean,
     difficulty: bp.difficulty,
@@ -887,7 +892,7 @@ export function sanitizeEncounterSignature(raw: unknown): EncounterScenarioSigna
 
   const domain =
     typeof rec.domain === 'string' && rec.domain.trim()
-      ? rec.domain.trim().slice(0, 80)
+      ? rec.domain.trim().slice(0, 120)
       : 'Security Operations';
 
   const canonicalHash =
@@ -911,12 +916,12 @@ export function sanitizeEncounterSignature(raw: unknown): EncounterScenarioSigna
 
   const summary =
     typeof rec.summary === 'string' && rec.summary.trim()
-      ? rec.summary.replace(/\s+/g, ' ').trim().slice(0, 220)
-      : `[${difficulty} | ${domain}] ${rawTitleKey}`.slice(0, 220);
+      ? rec.summary.replace(/\s+/g, ' ').trim().slice(0, 260)
+      : `[${difficulty} | ${domain}] ${rawTitleKey}`.slice(0, 260);
 
   const seenAt =
     typeof rec.seenAt === 'string' && rec.seenAt.trim().length >= 10
-      ? rec.seenAt.trim().slice(0, 40)
+      ? rec.seenAt.trim().slice(0, 64)
       : new Date().toISOString();
 
   return {

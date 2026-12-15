@@ -442,6 +442,12 @@ export function buildAcademySolutionAnalysis(
   };
 }
 
+export interface CanonicalAnswerEntry {
+  id: string;
+  label: string;
+  answer: string;
+}
+
 export interface SolutionAndAnalysisSectionProps {
   analysis: UnifiedSolutionAnalysis;
   /**
@@ -451,6 +457,10 @@ export interface SolutionAndAnalysisSectionProps {
   variant?: 'standalone' | 'embedded';
   defaultOpen?: boolean;
   /**
+   * Optional canonical answers key (used by Training Academy structured tasks).
+   */
+  canonicalAnswers?: CanonicalAnswerEntry[];
+  /**
    * Optional handler invoked when the user clicks a supporting evidence artifact reference
    * to jump directly to that artifact in the Evidence Explorer.
    */
@@ -458,8 +468,8 @@ export interface SolutionAndAnalysisSectionProps {
 }
 
 /**
- * Unified post-unlock "Solution & Analysis" component shared across Campaign Mode
- * and Dynamic Challenge Mode. Renders the canonical 9-section structure:
+ * Unified post-unlock "Solution & Analysis" component shared across Campaign Mode,
+ * Training Academy, and Dynamic Challenge Mode. Renders the canonical 9-section structure:
  * 1. Incident summary
  * 2. Root cause
  * 3. Supporting evidence
@@ -474,6 +484,7 @@ export function SolutionAndAnalysisSection({
   analysis,
   variant = 'standalone',
   defaultOpen = true,
+  canonicalAnswers,
   onSelectEvidence,
 }: SolutionAndAnalysisSectionProps) {
   const wrapperClass =
@@ -486,7 +497,11 @@ export function SolutionAndAnalysisSection({
     .join(' · ');
 
   return (
-    <section aria-label="Solution & Analysis" className={wrapperClass}>
+    <section
+      aria-label="Solution & Analysis"
+      data-workspace-section="solution-analysis"
+      className={wrapperClass}
+    >
       <details open={defaultOpen} className="group">
         <summary className="px-4 py-3.5 min-h-[44px] flex items-center justify-between gap-3 cursor-pointer list-none hover:bg-slate-100/80 dark:hover:bg-slate-900/40 transition-colors select-none">
           <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -515,6 +530,27 @@ export function SolutionAndAnalysisSection({
         </summary>
 
         <div className="px-4 pb-5 pt-1 border-t border-slate-200 dark:border-slate-800/80 divide-y divide-slate-200 dark:divide-slate-800/70">
+          {canonicalAnswers && canonicalAnswers.length > 0 && (
+            <div className="py-3.5 space-y-2">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-700 dark:text-sky-400">
+                Canonical Investigation Answers
+              </h4>
+              <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                {canonicalAnswers.map((entry) => (
+                  <div
+                    key={`canon-${entry.id}`}
+                    className="bg-white dark:bg-slate-900/70 border border-slate-200/80 dark:border-slate-800 rounded-lg px-3 py-2"
+                  >
+                    <dt className="text-slate-500 dark:text-slate-400 text-[11px]">{entry.label}</dt>
+                    <dd className="font-mono text-emerald-700 dark:text-emerald-300 break-words mt-0.5">
+                      {entry.answer}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            </div>
+          )}
+
           {/* 1. Incident summary */}
           {analysis.incidentSummary && (
             <div className="py-3.5 space-y-1.5">

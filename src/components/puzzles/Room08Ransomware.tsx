@@ -123,7 +123,13 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
+export function Room08Ransomware({
+  onSolve,
+  onMistake,
+  onCaptureSolution,
+  onVerifySolution,
+  viewSolutionControl,
+}: Props) {
   const [selectedNodeId, setSelectedNodeId] = useState<string>('ws04');
   const [isolatedIds, setIsolatedIds] = useState<string[]>([]);
   const [shadowCmd, setShadowCmd] = useState('');
@@ -389,15 +395,18 @@ export function Room08Ransomware({ onSolve, onMistake, onCaptureSolution, onVeri
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleContain}
-            disabled={submitting}
-            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            {submitting ? 'Verifying...' : `Execute Network Containment (${isolatedIds.length} hosts)`}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleContain}
+              disabled={submitting}
+              className="inline-flex items-center justify-center gap-2 flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {submitting ? 'Verifying...' : `Execute Network Containment (${isolatedIds.length} hosts)`}
+            </button>
+            {viewSolutionControl}
+          </div>
         </div>
       </div>
 

@@ -1071,6 +1071,10 @@ export default function App() {
             callsign={progress.callsign}
             muted={muted}
             onBack={() => setActiveRoomId(null)}
+            onBackHome={() => {
+              setActiveRoomId(null);
+              setActiveView('home');
+            }}
             onReadIntel={handleMarkIntelRead}
             onCompleteRoom={handleCompleteRoom}
             onGoNextRoom={(nextId) => handleLaunchRoom(nextId)}
@@ -1103,10 +1107,6 @@ export default function App() {
               }))
             }
             onBackHome={() => setActiveView('home')}
-            onSwitchToDynamic={() => {
-              setActiveRoomId(null);
-              setActiveView('dynamic');
-            }}
             onRequestSignIn={openAuthModal}
           />
         ) : activeView === 'academy' ? (
@@ -1117,11 +1117,6 @@ export default function App() {
               setActiveAcademyChallenge(null);
               setActiveView('home');
             }}
-            onSwitchToDynamic={() => {
-              setActiveAcademyChallenge(null);
-              setActiveRoomId(null);
-              setActiveView('dynamic');
-            }}
             onRequestSignIn={openAuthModal}
             onActiveChallengeChange={setActiveAcademyChallenge}
             resetHubNonce={academyResetNonce}
@@ -1131,11 +1126,6 @@ export default function App() {
             key={`dynamic:${user?.uid ?? 'guest'}`}
             muted={muted}
             onBackHome={() => setActiveView('home')}
-            onSwitchToCampaign={() => {
-              setActiveRoomId(null);
-              setCampaignSubView('rooms');
-              setActiveView('campaign');
-            }}
             onRequestSignIn={openAuthModal}
             draft={dynamicDraft}
             onDraftChange={setDynamicDraft}

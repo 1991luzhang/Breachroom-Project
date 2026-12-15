@@ -124,7 +124,13 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
+export function Room04PacketForensics({
+  onSolve,
+  onMistake,
+  onCaptureSolution,
+  onVerifySolution,
+  viewSolutionControl,
+}: Props) {
   const [selectedId, setSelectedId] = useState<number>(1);
   const [flagged, setFlagged] = useState<number[]>([]);
   const [overrideInput, setOverrideInput] = useState('');
@@ -341,14 +347,17 @@ export function Room04PacketForensics({ onSolve, onMistake, onCaptureSolution, o
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleSubmit}
-            disabled={submitting}
-            className="w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-          >
-            {submitting ? 'Verifying...' : 'Seal Wiretap & Unlock Door'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleSubmit}
+              disabled={submitting}
+              className="flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            >
+              {submitting ? 'Verifying...' : 'Seal Wiretap & Unlock Door'}
+            </button>
+            {viewSolutionControl}
+          </div>
         </div>
       </div>
 

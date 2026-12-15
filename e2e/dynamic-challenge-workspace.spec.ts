@@ -635,11 +635,11 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     await expect(page.getByText('Result: Correct')).toBeVisible();
     await expect(page.getByRole('region', { name: 'Solution & Analysis' })).toBeVisible();
 
-    // Open Setup -> Statistics, Quota & How It Works to verify Dynamic Challenge Mode Scorecard updated
+    // Return to Setup -> verify simplified dashboard without Statistics, Quota & How It Works and compact daily quota visible
     await page.getByRole('button', { name: 'Start Another Challenge' }).click();
-    await page.getByText('Statistics, Quota & How It Works').click();
-    const dynScorecard = page.getByRole('region', { name: 'Dynamic Challenge Mode Scorecard' });
-    await expect(dynScorecard.getByText('1,200')).toBeVisible();
+    await expect(page.getByText('Statistics, Quota & How It Works')).toHaveCount(0);
+    await expect(page.getByRole('region', { name: 'Dynamic Challenge Mode Scorecard' })).toHaveCount(0);
+    await expect(page.getByTestId('dynamic-daily-quota-indicator')).toBeVisible();
     expect(pageErrors).toEqual([]);
   });
 
@@ -709,12 +709,9 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     await page.getByRole('button', { name: 'Mute audio' }).click();
     await page.getByRole('button', { name: 'Unmute audio' }).click();
 
-    // 2. Statistics, Quota & How It Works disclosure + Sign In Free →
-    await page.getByText('Statistics, Quota & How It Works').click();
-    await expect(page.getByRole('region', { name: 'Dynamic Challenge Mode Scorecard' })).toBeVisible();
-    await page.getByRole('button', { name: 'Sign In Free →' }).click();
-    await page.getByRole('button', { name: 'Close sign in dialog' }).click();
-    await page.getByText('Statistics, Quota & How It Works').click();
+    // 2. Simplified setup dashboard: compact daily quota below Generate New Challenge, no Statistics disclosure
+    await expect(page.getByText('Statistics, Quota & How It Works')).toHaveCount(0);
+    await expect(page.getByTestId('dynamic-daily-quota-indicator')).toBeVisible();
 
     // 3. Locked Hard & Expert Difficulty combos as guest -> quota alert & Sign In prompts -> switch Medium -> Easy
     const configSection = page.getByRole('region', { name: 'Challenge configuration' });

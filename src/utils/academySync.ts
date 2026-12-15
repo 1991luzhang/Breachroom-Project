@@ -30,7 +30,11 @@ import {
   isFirestorePermissionError,
   OperationType,
 } from './firebase';
-import { toFirestoreSyncError } from './firestoreSync';
+import {
+  readTokenEmailVerifiedClaim,
+  runWithFreshAuthTokenRetry,
+  toFirestoreSyncError,
+} from './firestoreSync';
 
 const VALID_ACADEMY_ID_REGEX = /^[a-z0-9-]{2,64}$/;
 
@@ -295,7 +299,7 @@ export async function loadAllAcademyProgressFromFirestore(
       where('uid', '==', user.uid),
       limit(120)
     );
-    const snap = await getDocs(q);
+    const snap = await runWithFreshAuthTokenRetry(user, () => getDocs(q));
     if (!isActiveAuthenticatedUser(user)) return null;
     const map: Record<string, AcademyChallengeProgress> = {};
     for (const d of snap.docs) {
@@ -307,7 +311,8 @@ export async function loadAllAcademyProgressFromFirestore(
     return map;
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return null;
-    throw toFirestoreSyncError(err, OperationType.LIST, colPath);
+    const tokenEmailVerifiedClaim = await readTokenEmailVerifiedClaim(user);
+    throw toFirestoreSyncError(err, OperationType.LIST, colPath, { tokenEmailVerifiedClaim });
   }
 }
 
@@ -327,55 +332,69 @@ export async function saveAcademyProgressToFirestore(
   const docRef = doc(db, 'users', user.uid, 'academyProgress', progress.challengeId);
 
   try {
-    const authoritative = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(docRef);
-      const snapData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
-      const liveRemote = snapData
-        ? docToAcademyProgress(snapData, progress.challengeId)
-        : null;
-      const effectiveRemote = liveRemote ?? existingRemoteHint ?? null;
-      const merged = mergeAcademyProgressAuthoritatively(effectiveRemote, progress, user.uid);
+    const authoritative = await runWithFreshAuthTokenRetry(user, () =>
+      runTransaction(db, async (tx) => {
+        const snap = await tx.get(docRef);
+        const snapData = snap.exists() ? (snap.data() as Record<string, unknown>) : null;
+        const liveRemote = snapData
+          ? docToAcademyProgress(snapData, progress.challengeId)
+          : null;
+        const effectiveRemote = liveRemote ?? existingRemoteHint ?? null;
+        const merged = mergeAcademyProgressAuthoritatively(effectiveRemote, progress, user.uid);
 
-      const baseFields = {
-        status: merged.status,
-        completed: merged.completed,
-        solutionViewed: merged.solutionViewed,
-        favorite: merged.favorite,
-        attemptsCount: merged.attemptsCount,
-        bestScorePercent: merged.bestScorePercent,
-        firstAttempt: merged.firstAttempt,
-        bestAttempt: merged.bestAttempt,
-        latestAttempt: merged.latestAttempt,
-        revealedHintIndexes: merged.revealedHintIndexes,
-        revealedHints: merged.revealedHints,
-        draft: merged.draft,
-        lastPlayedAt: merged.lastPlayedAt,
-        firstCompletedAt: merged.firstCompletedAt,
-      };
+        // Preserve existing remote immutable fields verbatim so legacy records with older key shapes
+        // never fail Firestore immutability equality checks on update.
+        const persistedFirstAttempt =
+          snapData && snapData.firstAttempt && typeof snapData.firstAttempt === 'object'
+            ? snapData.firstAttempt
+            : merged.firstAttempt;
+        const persistedFirstCompletedAt =
+          snapData && typeof snapData.firstCompletedAt === 'string' && snapData.firstCompletedAt
+            ? snapData.firstCompletedAt
+            : merged.firstCompletedAt;
 
-      if (!snap.exists()) {
-        tx.set(docRef, {
-          uid: user.uid,
-          challengeId: merged.challengeId,
-          topicSlug: merged.topicSlug,
-          ...baseFields,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        tx.update(docRef, {
-          ...baseFields,
-          ...(snapData && 'completionType' in snapData ? { completionType: deleteField() } : {}),
-          updatedAt: serverTimestamp(),
-        });
-      }
+        const baseFields = {
+          status: merged.status,
+          completed: merged.completed,
+          solutionViewed: merged.solutionViewed,
+          favorite: merged.favorite,
+          attemptsCount: merged.attemptsCount,
+          bestScorePercent: merged.bestScorePercent,
+          firstAttempt: persistedFirstAttempt,
+          bestAttempt: merged.bestAttempt,
+          latestAttempt: merged.latestAttempt,
+          revealedHintIndexes: merged.revealedHintIndexes,
+          revealedHints: merged.revealedHints,
+          draft: merged.draft,
+          lastPlayedAt: merged.lastPlayedAt,
+          firstCompletedAt: persistedFirstCompletedAt,
+        };
 
-      return merged;
-    });
+        if (!snap.exists()) {
+          tx.set(docRef, {
+            uid: user.uid,
+            challengeId: merged.challengeId,
+            topicSlug: merged.topicSlug,
+            ...baseFields,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.update(docRef, {
+            ...baseFields,
+            ...(snapData && 'completionType' in snapData ? { completionType: deleteField() } : {}),
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        return merged;
+      })
+    );
 
     return authoritative;
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return null;
-    throw toFirestoreSyncError(err, OperationType.WRITE, docPath);
+    const tokenEmailVerifiedClaim = await readTokenEmailVerifiedClaim(user);
+    throw toFirestoreSyncError(err, OperationType.WRITE, docPath, { tokenEmailVerifiedClaim });
   }
 }

@@ -63,7 +63,13 @@ interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
-export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVerifySolution }: Props) {
+export function Room10SupplyChain({
+  onSolve,
+  onMistake,
+  onCaptureSolution,
+  onVerifySolution,
+  viewSolutionControl,
+}: Props) {
   const [evidenceTab, setEvidenceTab] = useState<'sbom' | 'provenance' | 'telemetry'>('sbom');
   const [selectedArtifact, setSelectedArtifact] = useState<string>('');
   const [base64Input, setBase64Input] = useState('');
@@ -465,15 +471,18 @@ export function Room10SupplyChain({ onSolve, onMistake, onCaptureSolution, onVer
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleFinalSeal}
-            disabled={submitting}
-            className="inline-flex items-center justify-center gap-2 w-full py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-          >
-            <ShieldCheck className="w-4 h-4" />
-            {submitting ? 'Verifying...' : 'Seal Core Vault & Escape'}
-          </button>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleFinalSeal}
+              disabled={submitting}
+              className="inline-flex items-center justify-center gap-2 flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {submitting ? 'Verifying...' : 'Seal Core Vault & Escape'}
+            </button>
+            {viewSolutionControl}
+          </div>
         </div>
       </div>
 

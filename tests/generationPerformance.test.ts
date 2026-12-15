@@ -1268,4 +1268,221 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     expect(dlErr.performanceProfile?.stageDurationsMs.evidence_generation).toBeGreaterThanOrEqual(0);
     expect(dlErr.performanceProfile?.stages.some((s) => s.stage === 'evidence_generation' && !s.ok)).toBe(true);
   });
+
+  it('does not prematurely abort healthy gemini-4-hydrogen Stage 2 streams after 8s and reuses canonical topology + derived summary fields', async () => {
+    vi.useFakeTimers();
+    try {
+      const config = loadServerConfig({
+        dataDir: createTempDir(),
+        geminiApiKey: 'test-key-perf',
+        geminiModelGenerate: 'gemini-4-hydrogen',
+        geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite'],
+        geminiTimeoutMs: 25_000,
+        generationDeadlineMs: 40_000,
+        generationPipelineMode: 'multi_stage',
+        aiReviewMode: 'off',
+      });
+      const logger = new StructuredLogger(true);
+      const metrics = new MetricsRegistry();
+      const easyRef = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
+
+      const canonicalPayload = {
+        incidentId: 'INC-G4-TTFT',
+        domain: easyRef.domain,
+        difficulty: 'Easy',
+        severity: 'Medium',
+        title: easyRef.title,
+        technicalEnvironment: {
+          organizationType: 'Multi-site Financial Enterprise',
+          vendorPlatforms: ['Cisco IOS-XE 17.9', 'Cisco ISE 3.2'],
+          architectureSummary:
+            'Branch router BR-RTR-01 authenticates VTY management logins via TACACS+ server CORP-ISE-01 (10.10.50.10).',
+          networkSegments: [
+            { name: 'Branch Mgmt', cidr: '10.10.50.0/24', zone: 'corp-mgmt', purpose: 'AAA' },
+            { name: 'DMZ', cidr: '198.51.100.0/24', zone: 'external', purpose: 'Peer' },
+          ],
+        },
+        networkTopology: {
+          summary: 'BR-RTR-01 connected to CORP-ISE-01',
+          nodes: [
+            { id: 'n1', label: 'BR-RTR-01', type: 'router', zone: 'corp-mgmt', ipOrCidr: '10.10.50.1' },
+            { id: 'n2', label: 'CORP-ISE-01', type: 'server', zone: 'corp-mgmt', ipOrCidr: '10.10.50.10' },
+          ],
+          links: [{ from: 'n1', to: 'n2', label: 'TACACS+ TCP/49' }],
+        },
+        intendedSecurityRequirements: [
+          'Enforce centralized TACACS+ authentication on VTY management plane.',
+        ],
+        actualDeviceState: [
+          {
+            deviceName: 'BR-RTR-01',
+            platform: 'Cisco IOS-XE 17.9',
+            role: 'Branch Gateway Router',
+            interfacesOrEndpoints: ['GigabitEthernet0/0 (198.51.100.1)'],
+            actualConfigurationState: 'aaa authentication login default group tacacs+ none',
+            deviationFromPolicy: 'Uses "none" fallback instead of "local".',
+          },
+        ],
+        incidentTimeline: [
+          {
+            timestamp: '2026-12-10T09:14:02Z',
+            actorOrDevice: 'BR-RTR-01',
+            event: 'TACACS+ 10.10.50.10 became unreachable',
+            evidenceId: 'ev-2',
+          },
+          {
+            timestamp: '2026-12-10T09:14:18Z',
+            actorOrDevice: '198.51.100.22',
+            event: 'SSH login succeeded with method none for ops_temp',
+            evidenceId: 'ev-2',
+          },
+        ],
+        rootCause: {
+          summary: 'BR-RTR-01 AAA authentication falls back to "none" during TACACS+ outage.',
+          mechanism: 'IOS-XE sequential fallback reaches "none" and permits passwordless access.',
+          primaryDeviceOrComponent: 'BR-RTR-01',
+          exploitedOrBrokenControl: 'AAA fallback method list',
+        },
+        evidenceRelationships: [
+          {
+            evidenceId: 'ev-1',
+            artifactType: 'Cisco IOS-XE Config',
+            sourceDevice: 'BR-RTR-01',
+            provesWhat: 'Shows group tacacs+ none misconfiguration',
+            correlatesWithIds: ['ev-2'],
+          },
+          {
+            evidenceId: 'ev-2',
+            artifactType: 'Syslog',
+            sourceDevice: 'BR-RTR-01',
+            provesWhat: 'Records unreachable TACACS+ 10.10.50.10 and method none SSH login',
+            correlatesWithIds: ['ev-1'],
+          },
+        ],
+        expectedAnswers: {
+          primaryAnswer: easyRef.expectedAnswer,
+          requiredFindings: ['group tacacs+ none fallback', 'Replace none with local'],
+          acceptableAlternativeAnswers: ['Use local-case fallback with secondary TACACS+ peer'],
+        },
+        remediationSteps: [
+          {
+            stepOrder: 1,
+            targetDeviceOrControl: 'BR-RTR-01',
+            action: 'Replace fallback none with local',
+            vendorCommandsOrControls: ['aaa authentication login default group tacacs+ local'],
+            operationalImpactNote: 'Verify console break-glass first.',
+          },
+        ],
+        expectedPostRemediationBehavior: ['Unauthenticated logins fail if TACACS+ is unreachable.'],
+      };
+
+      const mockGenerateContent = vi.fn(async () => ({
+        text: JSON.stringify(canonicalPayload),
+        usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 500 },
+      }));
+
+      const streamModels: string[] = [];
+      let observedStage2SchemaProps: string[] = [];
+      const mockGenerateContentStream = vi.fn(
+        async (params: {
+          model: string;
+          config?: {
+            abortSignal?: AbortSignal;
+            responseSchema?: { properties?: Record<string, unknown> };
+          };
+        }) => {
+          streamModels.push(params.model);
+          observedStage2SchemaProps = Object.keys(params.config?.responseSchema?.properties ?? {});
+          // Simulate realistic 10.5s time-to-first-token on gemini-4-hydrogen (previously killed at 8s)
+          await new Promise<void>((resolve, reject) => {
+            const onAbort = () => reject(new Error('Aborted'));
+            params.config?.abortSignal?.addEventListener('abort', onAbort, { once: true });
+            setTimeout(() => {
+              params.config?.abortSignal?.removeEventListener('abort', onAbort);
+              resolve();
+            }, 10_500);
+          });
+          // Omit topology, explanation, keyEvidenceSupportingSolution, cybersecurityConcepts, defensiveRecommendations
+          const slimStage2Payload = {
+            title: easyRef.title,
+            domain: easyRef.domain,
+            briefing: easyRef.briefing,
+            objective: easyRef.objective,
+            evidence: easyRef.evidence,
+            hints: easyRef.hints,
+            expectedAnswer: easyRef.expectedAnswer,
+            evaluationCriteria: easyRef.evaluationCriteria,
+            rubric: easyRef.rubric,
+            incidentSummary:
+              'Confirmed unauthorized passwordless SSH access occurred on BR-RTR-01 while CORP-ISE-01 (10.10.50.10) was unreachable.',
+            rootCause:
+              'BR-RTR-01 uses "aaa authentication login default group tacacs+ none", allowing unauthenticated logins whenever TACACS+ fails.',
+            supportingEvidence: [
+              {
+                evidenceId: easyRef.evidence[0].id,
+                artifactLabel: easyRef.evidence[0].label,
+                finding: 'Configured default login method list ends with "none" fallback.',
+                supportsConclusion: 'Explains why logins succeed without credentials during TACACS+ outage.',
+              },
+              {
+                evidenceId: easyRef.evidence[1].id,
+                artifactLabel: easyRef.evidence[1].label,
+                finding: 'Syslog shows TACACS+ timeout followed by SSH login with method none from 198.51.100.22.',
+                supportsConclusion: 'Directly confirms exploitation of the insecure fallback path.',
+              },
+            ],
+            stepByStepExplanation: [
+              'Correlated the TACACS+ unreachability alert with subsequent SSH login events in router syslog.',
+              'Inspected the running AAA configuration on BR-RTR-01 and identified the trailing "none" fallback method.',
+            ],
+            containmentSteps: [
+              'Terminate active unauthorized VTY sessions from 198.51.100.22 and restrict VTY access with an ingress ACL.',
+            ],
+            remediationSteps: [
+              'Update AAA login authentication to "aaa authentication login default group tacacs+ local" and configure an encrypted break-glass local account.',
+            ],
+            verificationSteps: [
+              'Simulate TACACS+ unavailability and verify passwordless SSH logins are rejected while local break-glass credentials remain enforced.',
+            ],
+            keyTakeaways: [
+              'Never terminate production AAA authentication method lists with "none", as any AAA server outage becomes an authentication bypass.',
+            ],
+          };
+          return (async function* () {
+            yield {
+              text: JSON.stringify(slimStage2Payload),
+              candidates: [{ finishReason: 'STOP' }],
+              usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 1200 },
+            };
+          })();
+        }
+      );
+
+      const gateway = createGeminiGateway(config, logger, metrics, mockGenerateContent as never, undefined, {
+        generateContentStreamOverride: mockGenerateContentStream as never,
+      });
+
+      const genPromise = gateway.generateScenario({
+        difficulty: 'Easy',
+        domain: easyRef.domain,
+        avoidTitles: [],
+      });
+
+      await vi.advanceTimersByTimeAsync(11_000);
+      const scenario = await genPromise;
+
+      expect(streamModels).toEqual(['gemini-4-hydrogen']);
+      expect(observedStage2SchemaProps).not.toContain('topology');
+      expect(observedStage2SchemaProps).not.toContain('keyEvidenceSupportingSolution');
+      expect(observedStage2SchemaProps).not.toContain('explanation');
+      expect(scenario.topology?.nodes.length).toBe(2);
+      expect(scenario.topology?.nodes[0].evidenceIds).toEqual(expect.arrayContaining(['ev-1', 'ev-2']));
+      expect(scenario.explanation.length).toBeGreaterThan(10);
+      expect((scenario.keyEvidenceSupportingSolution ?? []).length).toBeGreaterThan(0);
+      expect((scenario.defensiveRecommendations ?? []).length).toBeGreaterThan(0);
+      expect(metrics.snapshot().generationPerformance.deadlineExceededCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

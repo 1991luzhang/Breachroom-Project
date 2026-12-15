@@ -340,20 +340,13 @@ describe('Ask Gemini Frontend Components & Integration', () => {
     expect(screen.getByText(/Focused: Firewall Policy \(Line 1\)/)).toBeInTheDocument();
   });
 
-  it('opens Ask Gemini drawer in Campaign RoomWorkspace cleanly', async () => {
-    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+  it('does not render Ask Gemini button or drawer in Campaign RoomWorkspace', () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(
         JSON.stringify({
-          authenticated: true,
-          tier: 'free',
+          authenticated: false,
+          tier: 'guest',
           status: 'active',
-          dailyUsed: 0,
-          dailyLimit: 5,
-          monthlyUsed: 0,
-          monthlyLimit: 30,
-          tutorQuota: { unlimited: false, dailyUsed: 0, dailyLimit: 15, monthlyUsed: 0, monthlyLimit: 150 },
-          allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
-          currentPeriodEnd: null,
         }),
         { status: 200 }
       )
@@ -372,14 +365,15 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Ask Gemini' }));
-    await waitFor(() => {
-      expect(screen.getByLabelText('Ask Gemini Cybersecurity Tutor')).toBeInTheDocument();
-    });
-    expect(screen.getByText(/Conceptual Guidance Only \(Competitive Room\)/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Ask Gemini/i })).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Ask Gemini Cybersecurity Tutor')).not.toBeInTheDocument();
+    expect(fetchSpy).not.toHaveBeenCalledWith(
+      expect.stringContaining('/api/account/entitlements'),
+      expect.anything()
+    );
   });
 
-  it('renders identical shared Ask Gemini primary button across Campaign Mode and Dynamic Challenge Mode on desktop and mobile', () => {
+  it('omits Ask Gemini in Campaign Mode and renders standardized floating Ask Gemini button in Dynamic Challenge Mode on desktop and mobile', () => {
     const challenge = makeMockDynamicChallenge();
     const draft: DynamicSessionDraft = {
       difficulty: 'Medium',
@@ -425,13 +419,12 @@ describe('Ask Gemini Frontend Components & Integration', () => {
           onOpenLeaderboard={vi.fn()}
         />
       );
-      const campaignPrimaryTriggers = campaignView.container.querySelectorAll(
-        'button[data-ask-gemini-trigger="primary"]'
-      );
-      expect(campaignPrimaryTriggers).toHaveLength(1);
-      const campaignBtn = campaignPrimaryTriggers[0] as HTMLButtonElement;
-      const campaignLabel = campaignBtn.textContent?.trim();
-      const campaignClass = campaignBtn.className;
+      expect(
+        campaignView.container.querySelectorAll('button[data-ask-gemini-trigger]')
+      ).toHaveLength(0);
+      expect(
+        campaignView.container.querySelector('button[aria-label*="Ask Gemini"]')
+      ).toBeNull();
       campaignView.unmount();
 
       const dynamicView = render(
@@ -451,10 +444,15 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       const dynamicBtn = dynamicPrimaryTriggers[0] as HTMLButtonElement;
 
       expect(dynamicBtn.textContent?.trim()).toBe('Ask Gemini');
-      expect(campaignLabel).toBe('Ask Gemini');
-      expect(dynamicBtn.className).toBe(campaignClass);
+      expect(dynamicBtn.getAttribute('data-ask-gemini-floating')).toBe('true');
+      const floatingDock = dynamicBtn.closest('[data-floating-workspace-actions="true"]') as HTMLElement | null;
+      expect(floatingDock).toBeTruthy();
+      expect(floatingDock?.className).toContain('fixed');
+      expect(floatingDock?.querySelector('button[data-hint-floating="true"]')?.textContent?.trim()).toBe(
+        'Hint (0/3)'
+      );
       expect(dynamicBtn.querySelector('svg')).toBeTruthy();
-      expect(dynamicBtn.getAttribute('aria-pressed')).toBe('false');
+      expect(dynamicBtn.getAttribute('aria-expanded')).toBe('false');
       dynamicView.unmount();
     }
   });

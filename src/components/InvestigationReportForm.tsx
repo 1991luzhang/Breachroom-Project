@@ -1,14 +1,15 @@
 import {
   AlertTriangle,
   BookOpen,
-  FileEdit,
-  LayoutList,
   Loader2,
   NotebookPen,
   Send,
 } from 'lucide-react';
-import type { StructuredReportDraft } from '../types/game';
-import { soundFX } from '../utils/sound';
+import type { RubricCategoryAssessment, StructuredReportDraft } from '../types/game';
+import {
+  InvestigationTaskField,
+  type InvestigationTaskFieldEval,
+} from './workspace/InvestigationTaskField';
 
 export const EMPTY_STRUCTURED_REPORT: StructuredReportDraft = {
   rootCause: '',
@@ -19,49 +20,71 @@ export const EMPTY_STRUCTURED_REPORT: StructuredReportDraft = {
   verification: '',
 };
 
-export const STRUCTURED_REPORT_FIELDS: ReadonlyArray<{
+export interface StructuredReportFieldDefinition {
   key: keyof StructuredReportDraft;
   label: string;
+  prompt: string;
   placeholder: string;
   rows: number;
-}> = [
+}
+
+export const STRUCTURED_REPORT_FIELDS: ReadonlyArray<StructuredReportFieldDefinition> = [
   {
     key: 'rootCause',
     label: 'Root Cause',
+    prompt:
+      'Identify the primary vulnerability, misconfiguration, or attack mechanism behind the incident.',
     placeholder: 'State the exact vulnerability, misconfiguration, or attack mechanism...',
-    rows: 2,
+    rows: 3,
   },
   {
     key: 'supportingEvidence',
     label: 'Supporting Evidence',
+    prompt:
+      'Cite specific IPs, timestamps, device configs, hashes, or log entries that prove your findings.',
     placeholder: 'Cite specific IPs, timestamps, configs, hashes, or log entries observed...',
     rows: 2,
   },
   {
     key: 'impactAssessment',
     label: 'Impact & Scope',
+    prompt:
+      'Describe the affected hosts, network segments, accounts, or traffic flows impacted by the incident.',
     placeholder: 'Identify affected systems, segments, accounts, or traffic flows...',
     rows: 2,
   },
   {
     key: 'containment',
     label: 'Immediate Containment',
+    prompt:
+      'Specify safe short-term isolation or mitigation steps that avoid disrupting legitimate services.',
     placeholder: 'Specify safe short-term isolation or mitigation steps without breaking core services...',
     rows: 2,
   },
   {
     key: 'remediation',
     label: 'Remediation & Hardening',
+    prompt:
+      'Provide exact configuration changes, rules, or security controls to permanently fix the issue.',
     placeholder: 'Provide exact configuration changes, rules, or controls to permanently fix the issue...',
     rows: 3,
   },
   {
     key: 'verification',
     label: 'Verification & Operational Checks',
+    prompt:
+      'Explain how to validate the fix and confirm legitimate production services remain healthy.',
     placeholder: 'Explain how to validate the fix and confirm legitimate services remain healthy...',
     rows: 2,
   },
 ];
+
+export function hasStructuredReportContent(
+  report: StructuredReportDraft | null | undefined
+): boolean {
+  if (!report) return false;
+  return STRUCTURED_REPORT_FIELDS.some((field) => (report[field.key] ?? '').trim().length > 0);
+}
 
 export function composeStructuredReport(report: StructuredReportDraft): string {
   const sections: string[] = [];
@@ -74,14 +97,142 @@ export function composeStructuredReport(report: StructuredReportDraft): string {
   return sections.join('\n\n').trim();
 }
 
+const SECTION_LABEL_TO_KEY: ReadonlyArray<{
+  key: keyof StructuredReportDraft;
+  pattern: RegExp;
+}> = [
+  { key: 'rootCause', pattern: /^Root Cause:\s*$/i },
+  { key: 'supportingEvidence', pattern: /^Supporting Evidence:\s*$/i },
+  { key: 'impactAssessment', pattern: /^Impact & Scope:\s*$/i },
+  { key: 'containment', pattern: /^Immediate Containment:\s*$/i },
+  { key: 'remediation', pattern: /^Remediation & Hardening:\s*$/i },
+  { key: 'verification', pattern: /^Verification & Operational Checks:\s*$/i },
+];
+
+/**
+ * Hydrates a StructuredReportDraft from an existing structured draft or legacy
+ * free-form answer text so previously saved challenges and drafts load with
+ * zero data loss.
+ */
+export function hydrateStructuredReportFromAnswer(
+  legacyAnswer: string | null | undefined,
+  existingStructured: StructuredReportDraft | null | undefined
+): StructuredReportDraft {
+  const base: StructuredReportDraft = {
+    ...EMPTY_STRUCTURED_REPORT,
+    ...(existingStructured ?? {}),
+  };
+  if (hasStructuredReportContent(base)) {
+    return base;
+  }
+
+  const trimmed = (legacyAnswer ?? '').trim();
+  if (!trimmed) {
+    return base;
+  }
+
+  const parsed: StructuredReportDraft = { ...EMPTY_STRUCTURED_REPORT };
+  const lines = trimmed.split(/\r?\n/);
+  let currentKey: keyof StructuredReportDraft | null = null;
+  let matchedAnyHeader = false;
+  const buffers: Record<keyof StructuredReportDraft, string[]> = {
+    rootCause: [],
+    supportingEvidence: [],
+    impactAssessment: [],
+    containment: [],
+    remediation: [],
+    verification: [],
+  };
+
+  for (const line of lines) {
+    const headerMatch = SECTION_LABEL_TO_KEY.find((entry) => entry.pattern.test(line.trim()));
+    if (headerMatch) {
+      currentKey = headerMatch.key;
+      matchedAnyHeader = true;
+      continue;
+    }
+    if (currentKey) {
+      buffers[currentKey].push(line);
+    }
+  }
+
+  if (matchedAnyHeader) {
+    for (const field of STRUCTURED_REPORT_FIELDS) {
+      parsed[field.key] = buffers[field.key].join('\n').trim();
+    }
+    if (hasStructuredReportContent(parsed)) {
+      return parsed;
+    }
+  }
+
+  // Legacy unformatted free-form text: preserve safely in Root Cause so nothing is lost.
+  return {
+    ...EMPTY_STRUCTURED_REPORT,
+    rootCause: trimmed,
+  };
+}
+
+function matchRubricCategoryToFieldKey(
+  category: string
+): keyof StructuredReportDraft | null {
+  const lower = category.toLowerCase();
+  if (/root[\s-]*cause|diagnosis|mechanism|vulnerability/.test(lower)) {
+    return 'rootCause';
+  }
+  if (/evidence|artifact|log|telemetry|correlation|interpretation|indicator/.test(lower)) {
+    return 'supportingEvidence';
+  }
+  if (/impact|scope|blast|affected/.test(lower)) {
+    return 'impactAssessment';
+  }
+  if (/contain|isolat|mitigat/.test(lower)) {
+    return 'containment';
+  }
+  if (/remediat|harden|fix|patch|config|corrective/.test(lower)) {
+    return 'remediation';
+  }
+  if (/verif|validat|check|prevent|monitor|operational/.test(lower)) {
+    return 'verification';
+  }
+  return null;
+}
+
+export function mapRubricBreakdownToFieldEvaluations(
+  rubricBreakdown: RubricCategoryAssessment[] | undefined
+): Partial<Record<keyof StructuredReportDraft, InvestigationTaskFieldEval>> {
+  if (!Array.isArray(rubricBreakdown) || rubricBreakdown.length === 0) {
+    return {};
+  }
+
+  const mapped: Partial<Record<keyof StructuredReportDraft, InvestigationTaskFieldEval>> = {};
+  for (const item of rubricBreakdown) {
+    const fieldKey = matchRubricCategoryToFieldKey(item.category);
+    if (!fieldKey || mapped[fieldKey]) continue;
+
+    const status: InvestigationTaskFieldEval['status'] =
+      item.assessment === 'strong'
+        ? 'correct'
+        : item.assessment === 'partial'
+          ? 'partial'
+          : item.assessment === 'missing'
+            ? 'missing'
+            : 'incorrect';
+
+    mapped[fieldKey] = {
+      status,
+      scorePercent: Math.round(item.scorePercent),
+      feedback: item.rationale,
+    };
+  }
+  return mapped;
+}
+
 interface InvestigationReportFormProps {
-  answerFormat: 'freeform' | 'structured';
-  onChangeAnswerFormat: (format: 'freeform' | 'structured') => void;
-  answer: string;
-  onChangeAnswer: (value: string) => void;
   structuredReport: StructuredReportDraft;
   onChangeStructuredField: (key: keyof StructuredReportDraft, value: string) => void;
   recommendedSections?: string[];
+  rubricBreakdown?: RubricCategoryAssessment[];
+  modifiedAfterEvalKeys?: Array<keyof StructuredReportDraft>;
   notes: string;
   onChangeNotes: (value: string) => void;
   showNotebookInline?: boolean;
@@ -102,13 +253,11 @@ interface InvestigationReportFormProps {
 }
 
 export function InvestigationReportForm({
-  answerFormat,
-  onChangeAnswerFormat,
-  answer,
-  onChangeAnswer,
   structuredReport,
   onChangeStructuredField,
   recommendedSections,
+  rubricBreakdown,
+  modifiedAfterEvalKeys = [],
   notes,
   onChangeNotes,
   showNotebookInline = true,
@@ -127,11 +276,9 @@ export function InvestigationReportForm({
   onSubmit,
   onRetrySubmit,
 }: InvestigationReportFormProps) {
-  const composedText =
-    answerFormat === 'structured' ? composeStructuredReport(structuredReport) : answer;
+  const composedText = composeStructuredReport(structuredReport);
   const effectiveLength = composedText.length;
   const maxChars = 6000;
-  const recommendedSet = new Set(recommendedSections ?? []);
 
   return (
     <div className="space-y-4">
@@ -139,119 +286,17 @@ export function InvestigationReportForm({
         onSubmit={onSubmit}
         className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 rounded-xl p-4 sm:p-5 space-y-4 shadow-xs dark:shadow-none"
       >
-        {/* Mode Switch & Counter */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-          <div className="space-y-1">
-            <label
-              htmlFor={answerFormat === 'freeform' ? 'dynamic-answer-input' : 'structured-rootCause'}
-              className="text-sm font-semibold text-slate-900 dark:text-slate-100 block"
-            >
-              Your Investigation Answer &amp; Remediation Plan
-            </label>
-            <div className="flex items-center gap-2 text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-              <span>
-                Attempt {Math.min(maxAttempts, isCompleted ? attemptsUsed : attemptsUsed + 1)} /{' '}
-                {maxAttempts}
-              </span>
-              <span aria-hidden="true">·</span>
-              <span className={effectiveLength > maxChars ? 'text-rose-600 dark:text-rose-400' : ''}>
-                {effectiveLength.toLocaleString()} / {maxChars.toLocaleString()} chars
-              </span>
-            </div>
-          </div>
-
-          <div
-            role="group"
-            aria-label="Answer format"
-            className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg"
-          >
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.click();
-                onChangeAnswerFormat('freeform');
-              }}
-              aria-pressed={answerFormat === 'freeform'}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                answerFormat === 'freeform'
-                  ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
-              }`}
-            >
-              <FileEdit className="w-3.5 h-3.5" />
-              Free-Form
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.click();
-                onChangeAnswerFormat('structured');
-              }}
-              aria-pressed={answerFormat === 'structured'}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
-                answerFormat === 'structured'
-                  ? 'bg-sky-500 text-slate-950 font-semibold'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-slate-100'
-              }`}
-            >
-              <LayoutList className="w-3.5 h-3.5" />
-              Structured Report
-            </button>
-          </div>
-        </div>
-
-        {/* Input surface */}
-        {answerFormat === 'freeform' ? (
-          <textarea
-            id="dynamic-answer-input"
-            rows={7}
-            maxLength={maxChars}
-            disabled={submitting || viewingSolution || isCompleted}
-            value={answer}
-            onChange={(e) => onChangeAnswer(e.target.value)}
-            placeholder="Explain the root cause, cite specific indicators from the evidence above, state safe containment and remediation steps, and include how you would verify the fix..."
-            className="w-full p-3.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500 disabled:opacity-60 leading-relaxed"
-          />
-        ) : (
-          <div className="space-y-3.5">
-            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Complete the sections relevant to this incident. Sections marked{' '}
-              <span className="text-sky-700 dark:text-sky-400 font-medium">Recommended</span> align
-              with the grading rubric for this difficulty tier.
-            </p>
-            <div className="grid grid-cols-1 gap-3">
-              {STRUCTURED_REPORT_FIELDS.map((field) => {
-                const isRecommended = recommendedSet.has(field.key);
-                return (
-                  <div key={field.key} className="space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <label
-                        htmlFor={`structured-${field.key}`}
-                        className="text-xs font-semibold text-slate-800 dark:text-slate-200"
-                      >
-                        {field.label}
-                      </label>
-                      {isRecommended && (
-                        <span className="text-[11px] font-medium text-sky-700 dark:text-sky-400">
-                          Recommended
-                        </span>
-                      )}
-                    </div>
-                    <textarea
-                      id={`structured-${field.key}`}
-                      rows={field.rows}
-                      disabled={submitting || viewingSolution || isCompleted}
-                      value={structuredReport[field.key] ?? ''}
-                      onChange={(e) => onChangeStructuredField(field.key, e.target.value)}
-                      placeholder={field.placeholder}
-                      className="w-full p-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500 disabled:opacity-60 leading-relaxed"
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+        <DynamicInvestigationTaskInputs
+          structuredReport={structuredReport}
+          onChangeStructuredField={onChangeStructuredField}
+          recommendedSections={recommendedSections}
+          rubricBreakdown={rubricBreakdown}
+          modifiedAfterEvalKeys={modifiedAfterEvalKeys}
+          attemptsUsed={attemptsUsed}
+          maxAttempts={maxAttempts}
+          isCompleted={isCompleted}
+          disabled={submitting || viewingSolution}
+        />
 
         {submitError && (
           <div
@@ -356,7 +401,7 @@ export function InvestigationReportForm({
                   ) : (
                     <>
                       <Send className="w-4 h-4" />
-                      {canRetry ? 'Revise & Resubmit' : 'Submit Answer'}
+                      {canRetry ? 'Re-submit Answer' : 'Submit Answer'}
                     </>
                   )}
                 </button>
@@ -408,5 +453,97 @@ export function InvestigationNotebook({
         className="w-full p-3 bg-slate-50 dark:bg-slate-950/90 border border-slate-300 dark:border-slate-800 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-200 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:border-sky-500 leading-relaxed"
       />
     </section>
+  );
+}
+
+export interface DynamicInvestigationTaskInputsProps {
+  structuredReport: StructuredReportDraft;
+  onChangeStructuredField: (key: keyof StructuredReportDraft, value: string) => void;
+  recommendedSections?: string[];
+  rubricBreakdown?: RubricCategoryAssessment[];
+  modifiedAfterEvalKeys?: Array<keyof StructuredReportDraft>;
+  attemptsUsed: number;
+  maxAttempts: number;
+  isCompleted: boolean;
+  disabled: boolean;
+}
+
+/**
+ * Structured investigation tasks for Dynamic Challenge Mode, rendered with the
+ * exact same InvestigationTaskField layout, typography, spacing, monospace
+ * inputs, and inline per-field feedback as Training Academy.
+ */
+export function DynamicInvestigationTaskInputs({
+  structuredReport,
+  onChangeStructuredField,
+  recommendedSections,
+  rubricBreakdown,
+  modifiedAfterEvalKeys = [],
+  attemptsUsed,
+  maxAttempts,
+  isCompleted,
+  disabled,
+}: DynamicInvestigationTaskInputsProps) {
+  const composedText = composeStructuredReport(structuredReport);
+  const effectiveLength = composedText.length;
+  const maxChars = 6000;
+  const recommendedSet = new Set(recommendedSections ?? []);
+  const fieldEvaluations = mapRubricBreakdownToFieldEvaluations(rubricBreakdown);
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+        <span>
+          Complete the investigation tasks below. Fields marked{' '}
+          <span className="text-sky-700 dark:text-sky-400 font-medium">Recommended</span> align
+          directly with the scenario rubric.
+        </span>
+        <div className="flex items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+          <span>
+            Attempt {Math.min(maxAttempts, isCompleted ? attemptsUsed : attemptsUsed + 1)} /{' '}
+            {maxAttempts}
+          </span>
+          <span aria-hidden="true">·</span>
+          <span className={effectiveLength > maxChars ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}>
+            {effectiveLength.toLocaleString()} / {maxChars.toLocaleString()} chars
+          </span>
+        </div>
+      </div>
+
+      <div className="space-y-4">
+        {STRUCTURED_REPORT_FIELDS.map((field) => {
+          const isRecommended = recommendedSet.has(field.key);
+          const fieldEval = fieldEvaluations[field.key] ?? null;
+          const metaText = fieldEval && typeof fieldEval.scorePercent === 'number'
+            ? `${fieldEval.scorePercent}%`
+            : isRecommended
+              ? 'Recommended'
+              : 'Optional';
+
+          return (
+            <InvestigationTaskField
+              key={field.key}
+              id={`structured-${field.key}`}
+              label={field.label}
+              prompt={field.prompt}
+              metaText={metaText}
+              metaTone={!fieldEval && isRecommended ? 'accent' : 'default'}
+              evaluation={fieldEval}
+              modifiedSinceEvaluation={modifiedAfterEvalKeys.includes(field.key)}
+            >
+              <textarea
+                id={`structured-${field.key}`}
+                rows={field.rows}
+                disabled={disabled || isCompleted}
+                value={structuredReport[field.key] ?? ''}
+                onChange={(e) => onChangeStructuredField(field.key, e.target.value)}
+                placeholder={field.placeholder}
+                className="w-full px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-sky-500 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none resize-y disabled:opacity-60"
+              />
+            </InvestigationTaskField>
+          );
+        })}
+      </div>
+    </div>
   );
 }

@@ -326,7 +326,7 @@
         },
         "domain": {
           "type": "string",
-          "maxLength": 80
+          "maxLength": 120
         },
         "messageCount": {
           "type": "integer"
@@ -435,12 +435,12 @@
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
-        "incidentId": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "incidentId": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
         "domain": { "type": "string", "minLength": 1, "maxLength": 120 },
         "difficulty": { "type": "string", "enum": ["Easy", "Medium", "Hard", "Expert"] },
         "severity": { "type": "string", "enum": ["Low", "Medium", "High", "Critical"] },
-        "environment": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "environment": { "type": "string", "minLength": 1, "maxLength": 360 },
         "maxScore": { "type": "integer" },
         "source": { "type": "string", "enum": ["live_generated", "offline_practice"] },
         "status": { "type": "string", "enum": ["unfinished", "completed"] },
@@ -458,8 +458,8 @@
         "generatedAt": { "type": "string", "maxLength": 64 },
         "lastPlayedAt": { "type": "string", "maxLength": 64 },
         "completedAt": { "type": "string", "maxLength": 64 },
-        "briefing": { "type": "string", "maxLength": 8000 },
-        "objective": { "type": "string", "maxLength": 2000 },
+        "briefing": { "type": "string", "maxLength": 16000 },
+        "objective": { "type": "string", "maxLength": 4000 },
         "lastSubmittedAnswer": { "type": "string", "maxLength": 12000 },
         "evidence": { "type": "array" },
         "topology": { "type": "object" },
@@ -471,6 +471,7 @@
         "attemptHistory": { "type": "array" },
         "sealedScenario": { "type": "string", "maxLength": 65536 },
         "completionProof": { "type": "string", "maxLength": 160 },
+        "version": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

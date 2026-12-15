@@ -151,6 +151,7 @@ export interface PuzzleVerifyProps {
     solution: Record<string, unknown>,
     payload: PuzzleSolvePayload
   ) => Promise<PuzzleVerifyResult>;
+  viewSolutionControl?: import('react').ReactNode;
 }
 
 export type PlayMode = 'learning' | 'timed';
