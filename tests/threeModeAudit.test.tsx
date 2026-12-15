@@ -15,50 +15,57 @@ import {
   type AcademyChallengeSummary,
 } from '../shared/academy';
 import type {
-  DynamicChallengeSession,
+  DynamicChallengePublic,
   DynamicSessionDraft,
-  TopologyGraph,
+  NetworkTopologyData,
 } from '../src/types/game';
 
 const VIEWPORTS = [375, 768, 1024, 1440, 1920] as const;
 const THEMES = ['light', 'dark'] as const;
 
-const SHARED_TOPOLOGY: TopologyGraph = {
+const SHARED_TOPOLOGY: NetworkTopologyData = {
   summary: 'Edge firewall in front of DMZ web tier and internal auth subnet.',
   nodes: [
-    { id: 'client', label: 'Internet Client', role: 'client', zone: 'untrusted' },
-    { id: 'fw', label: 'fw-edge-01', role: 'firewall', zone: 'perimeter' },
-    { id: 'web', label: 'web-dmz-01', role: 'server', zone: 'dmz' },
+    { id: 'client', label: 'Internet Client', type: 'endpoint', zone: 'untrusted' },
+    { id: 'fw', label: 'fw-edge-01', type: 'firewall', zone: 'perimeter' },
+    { id: 'web', label: 'web-dmz-01', type: 'server', zone: 'dmz' },
   ],
   links: [
-    { from: 'client', to: 'fw', protocol: 'TCP/443', suspicious: true },
+    { from: 'client', to: 'fw', protocol: 'TCP/443', label: 'Inbound HTTPS' },
     { from: 'fw', to: 'web', protocol: 'TCP/443' },
   ],
 };
 
 const ACADEMY_SUMMARY: AcademyChallengeSummary = {
   challengeId: 'audit-academy-1',
-  topicSlug: 'firewall-acl-policy',
-  topicTitle: 'Firewall & ACL Policy',
-  order: 1,
+  incidentId: 'INC-AUDIT-1',
+  topicSlug: 'firewall-acl-security',
+  topicTitle: 'Firewall and ACL Security',
+  topicOrder: 3,
+  orderInTopic: 1,
   title: 'Shadowed Edge ACL Entry',
   difficulty: 'Medium',
+  severity: 'High',
+  environment: 'Enterprise Perimeter',
+  artifactCount: 1,
   estimatedMinutes: 10,
-  hintsTotal: 3,
+  tags: ['Firewall', 'ACL'],
   learningObjectives: ['Detect shadowed ACL rules'],
 };
 
 const ACADEMY_PUBLIC: AcademyChallengePublic = {
   challengeId: 'audit-academy-1',
-  topicSlug: 'firewall-acl-policy',
-  topicTitle: 'Firewall & ACL Policy',
-  order: 1,
+  topicSlug: 'firewall-acl-security',
+  topicTitle: 'Firewall and ACL Security',
+  topicOrder: 3,
+  orderInTopic: 1,
   title: 'Shadowed Edge ACL Entry',
   difficulty: 'Medium',
   estimatedMinutes: 10,
   incidentId: 'INC-AUDIT-1',
   environment: 'Enterprise Perimeter',
   severity: 'High',
+  tags: ['Firewall', 'ACL'],
   briefing: 'Unexpected inbound TCP/445 traffic reached the DMZ segment.',
   objective: 'Identify the shadowed deny statement and propose the corrected rule order.',
   learningObjectives: ['Detect shadowed ACL rules'],
@@ -76,8 +83,10 @@ const ACADEMY_PUBLIC: AcademyChallengePublic = {
     {
       id: 'root_cause',
       label: 'Root Cause',
+      prompt: 'Identify the ACL ordering defect.',
       type: 'short_text',
       placeholder: 'Explain ACL ordering defect...',
+      weight: 100,
       required: true,
     },
   ],
@@ -85,16 +94,16 @@ const ACADEMY_PUBLIC: AcademyChallengePublic = {
 };
 
 function makeDynamicChallenge(
-  overrides: Partial<DynamicChallengeSession> = {}
-): DynamicChallengeSession {
+  overrides: Partial<DynamicChallengePublic> = {}
+): DynamicChallengePublic {
   return {
     sessionId: 'dyn-audit-sess-1',
     challengeId: 'dyn-audit-ch-1',
     title: 'Misordered Border ACL Filtering',
     domain: 'Firewall & ACL Hardening',
     difficulty: 'Medium',
-    incidentBriefing: 'Unauthorized traffic bypassed the edge perimeter policy.',
-    investigationObjective: 'Diagnose why rule 20 never matches and harden the ACL.',
+    briefing: 'Unauthorized traffic bypassed the edge perimeter policy.',
+    objective: 'Diagnose why rule 20 never matches and harden the ACL.',
     evidence: [
       {
         id: 'ev-1',
@@ -105,15 +114,6 @@ function makeDynamicChallenge(
       },
     ],
     topology: SHARED_TOPOLOGY,
-    investigationFields: [
-      {
-        id: 'root_cause',
-        label: 'Root Cause',
-        type: 'short_text',
-        placeholder: 'Identify shadowed ACL entry...',
-        required: true,
-      },
-    ],
     hintsTotal: 3,
     hintsRevealed: 0,
     revealedHints: [],
@@ -382,6 +382,9 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
               hintsUsed: 3,
               hintPenalty: 225,
               feedback: 'Solved cleanly.',
+              keyPointsCovered: ['ACL rule shadowing'],
+              keyPointsMissed: [],
+              alreadySubmitted: false,
               attemptsUsed: 1,
               maxAttempts: 3,
               attemptsRemaining: 2,
@@ -519,15 +522,32 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
         </AuthProvider>
       );
 
-      // Exactly 1 floating Hint (0/3) button in document.body; zero Ask Gemini
-      expect(document.body.querySelectorAll('button[data-hint-floating="true"]')).toHaveLength(1);
-      expect(document.body.querySelector('button[data-hint-floating="true"]')?.textContent?.trim()).toBe(
-        'Hint (0/3)'
-      );
+      // Exactly 1 floating Hint (0/3) button portaled into document.body; zero Ask Gemini and zero Room actions bar
+      const campDock = document.body.querySelector('[data-floating-workspace-actions="true"]') as HTMLElement;
+      expect(campDock).toBeInTheDocument();
+      expect(campDock.parentElement).toBe(document.body);
+      expect(campDock.className).toContain('fixed');
+      expect(campDock.className).toContain('right-4');
+      expect(campDock.className).toContain('sm:right-6');
+      expect(campDock.className).toContain('bottom-[max(1rem,env(safe-area-inset-bottom))]');
+      expect(campDock.className).toContain('sm:bottom-6');
+      expect(campDock.className).toContain('z-40');
+
+      const campHintBtns = document.body.querySelectorAll('button[data-hint-floating="true"]');
+      expect(campHintBtns).toHaveLength(1);
+      expect(campHintBtns[0].textContent?.trim()).toBe('Hint (0/3)');
+      expect(campHintBtns[0].className).toContain('min-h-[44px]');
+      expect(campHintBtns[0].className).toContain('rounded-full');
+      expect(campHintBtns[0].className).toContain('px-4');
+      expect(campHintBtns[0].className).toContain('py-2.5');
+      expect(campHintBtns[0].className).toContain('text-sm');
+      expect(campHintBtns[0].className).toContain('font-semibold');
+      expect(campHintBtns[0].className).toContain('shadow-lg');
       expect(document.body.querySelectorAll('button[data-ask-gemini-trigger]')).toHaveLength(0);
+      expect(screen.queryByRole('region', { name: /Room actions bar/i })).not.toBeInTheDocument();
 
       // View Solution sits alongside primary button and appears AFTER the primary button in DOM order
-      const viewSolutionBtn = screen.getByTestId('campaign-view-solution-btn');
+      const viewSolutionBtn = screen.getByTestId('campaign-view-solution-btn') as HTMLButtonElement;
       expect(viewSolutionBtn).toHaveTextContent(/^View Solution$/i);
       expect(viewSolutionBtn.className).toContain('min-h-[44px]');
       const actionGroup = viewSolutionBtn.parentElement as HTMLElement;
