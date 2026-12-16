@@ -192,6 +192,9 @@ export function RoomWorkspace({
 
   // Reset per-room state when switching rooms, accounts, or starting an educational replay
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    }
     const epoch = ++authEpochRef.current;
     forfeitOpIdRef.current += 1;
     verifyOpIdRef.current += 1;

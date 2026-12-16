@@ -18,7 +18,9 @@ export function GlobalFooter({
     <footer
       aria-label="Global contact and feedback"
       className={`border-t border-slate-200 dark:border-slate-800/80 bg-white dark:bg-[#0B1120] mt-8 transition-colors ${
-        hasMobileBottomBar ? 'pt-4 pb-24 lg:py-4' : 'py-4'
+        hasMobileBottomBar
+          ? 'pt-4 pb-[max(10rem,calc(env(safe-area-inset-bottom)+9rem))] lg:py-4'
+          : 'py-4'
       }`}
     >
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex flex-col md:flex-row md:items-center md:justify-between gap-3">

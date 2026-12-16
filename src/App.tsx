@@ -759,6 +759,23 @@ export default function App() {
                 soundFX.click();
                 setActiveRoomId(null);
                 setActiveAcademyChallenge(null);
+                setCampaignSubView('rooms');
+                setActiveView('campaign');
+              }}
+              className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                activeView === 'campaign' && campaignSubView === 'rooms'
+                  ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
+                  : ''
+              }`}
+            >
+              Campaign
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                setActiveRoomId(null);
+                setActiveAcademyChallenge(null);
                 setAcademyResetNonce((n) => n + 1);
                 setActiveView('academy');
               }}
@@ -785,23 +802,6 @@ export default function App() {
               }`}
             >
               Dynamic Challenge
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                soundFX.click();
-                setActiveRoomId(null);
-                setActiveAcademyChallenge(null);
-                setCampaignSubView('rooms');
-                setActiveView('campaign');
-              }}
-              className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
-                activeView === 'campaign' && campaignSubView === 'rooms'
-                  ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
-                  : ''
-              }`}
-            >
-              Campaign
             </button>
             <button
               type="button"

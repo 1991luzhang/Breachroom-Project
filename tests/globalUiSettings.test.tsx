@@ -113,6 +113,26 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     setGlobalMuted(false);
   });
 
+  it('orders primary navigation tabs as Home, Campaign, Academy, Dynamic Challenge, Leaderboard to match homepage mode cards', () => {
+    render(
+      <UiSettingsProvider>
+        <App />
+      </UiSettingsProvider>
+    );
+
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const tabLabels = Array.from(nav.querySelectorAll('button')).map((btn) =>
+      btn.textContent?.trim()
+    );
+    expect(tabLabels).toEqual([
+      'Home',
+      'Campaign',
+      'Academy',
+      'Dynamic Challenge',
+      'Leaderboard',
+    ]);
+  });
+
   it('defaults to dark mode and unmuted audio, and toggles theme immediately without reload or network calls', () => {
     const fetchMock = createMockFetch();
     vi.stubGlobal('fetch', fetchMock);

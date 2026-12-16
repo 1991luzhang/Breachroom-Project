@@ -69,8 +69,8 @@ export const FloatingWorkspaceActions: React.FC<FloatingWorkspaceActionsProps> =
   const isAskGeminiOpen = Boolean(askGemini?.open);
 
   const dockPositionClass = isAskGeminiOpen
-    ? 'fixed right-4 sm:right-6 bottom-[calc(max(1rem,env(safe-area-inset-bottom))+5.25rem)] lg:bottom-6 lg:right-[464px] xl:right-[504px] max-lg:z-[52] lg:z-[45]'
-    : 'fixed right-4 sm:right-6 bottom-[max(1rem,env(safe-area-inset-bottom))] sm:bottom-6 z-40';
+    ? 'fixed right-4 sm:right-6 bottom-[calc(max(1rem,env(safe-area-inset-bottom))+5.25rem)] lg:bottom-[max(6rem,calc(env(safe-area-inset-bottom)+4.5rem))] lg:right-[464px] xl:right-[504px] max-lg:z-[52] lg:z-[45]'
+    : 'fixed right-4 sm:right-6 bottom-[calc(max(1rem,env(safe-area-inset-bottom))+4.5rem)] sm:bottom-[max(6rem,calc(env(safe-area-inset-bottom)+4.5rem))] z-40';
 
   const content = (
     <div
@@ -86,7 +86,9 @@ export const FloatingWorkspaceActions: React.FC<FloatingWorkspaceActionsProps> =
           aria-label="Investigation Hints"
           data-hint-panel="true"
           className={`pointer-events-auto w-[min(24rem,calc(100vw-2rem))] ${
-            isAskGeminiOpen ? 'max-h-[min(50vh,340px)] lg:max-h-[min(65vh,460px)]' : 'max-h-[min(65vh,460px)]'
+            isAskGeminiOpen
+              ? 'max-h-[min(50vh,340px)] lg:max-h-[min(calc(100vh-14rem),460px)]'
+              : 'max-h-[min(calc(100vh-14rem),460px)]'
           } flex flex-col rounded-2xl border border-slate-200 dark:border-slate-700/90 bg-white dark:bg-slate-900 shadow-2xl shadow-slate-900/20 dark:shadow-black/70 overflow-hidden`}
         >
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-950/80 flex items-center justify-between gap-2 shrink-0">

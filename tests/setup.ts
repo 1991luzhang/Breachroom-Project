@@ -10,5 +10,7 @@ if (typeof document !== 'undefined') {
 
   if (typeof window !== 'undefined') {
     window.HTMLElement.prototype.scrollIntoView = () => {};
+    window.scrollTo = () => {};
   }
 }
+

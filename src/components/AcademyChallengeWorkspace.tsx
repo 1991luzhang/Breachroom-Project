@@ -205,6 +205,9 @@ export function AcademyChallengeWorkspace({
 
   // Sync local editor state when challenge changes
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
+    }
     const controller = new AbortController();
     cancelPendingDraftFlush();
     submitOpIdRef.current += 1;

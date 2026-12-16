@@ -325,6 +325,7 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
         expect(dynDock.getAttribute('data-ask-gemini-open')).toBe('true');
         expect(dynDock.className).toContain('lg:right-[464px]');
         expect(dynDock.className).toContain('bottom-[calc(max(1rem,env(safe-area-inset-bottom))+5.25rem)]');
+        expect(dynDock.className).toContain('lg:bottom-[max(6rem,calc(env(safe-area-inset-bottom)+4.5rem))]');
         expect(document.body.querySelector('button[data-hint-floating="true"]')).toBeVisible();
         dynamicView.unmount();
       }
@@ -529,8 +530,8 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
       expect(campDock.className).toContain('fixed');
       expect(campDock.className).toContain('right-4');
       expect(campDock.className).toContain('sm:right-6');
-      expect(campDock.className).toContain('bottom-[max(1rem,env(safe-area-inset-bottom))]');
-      expect(campDock.className).toContain('sm:bottom-6');
+      expect(campDock.className).toContain('bottom-[calc(max(1rem,env(safe-area-inset-bottom))+4.5rem)]');
+      expect(campDock.className).toContain('sm:bottom-[max(6rem,calc(env(safe-area-inset-bottom)+4.5rem))]');
       expect(campDock.className).toContain('z-40');
 
       const campHintBtns = document.body.querySelectorAll('button[data-hint-floating="true"]');
