@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import http from 'http';
 import os from 'os';
@@ -17,6 +18,16 @@ import {
   validateScenarioQuality,
 } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
+import type { DynamicChallengeEvaluation, DynamicChallengePublic } from '../src/types/game';
+import {
+  getGuestChallengeRecord,
+  getGuestEncounterHistory,
+  queryGuestChallengeLibrary,
+  recordGuestChallengeEvaluation,
+  saveGuestChallengeToLocalLibrary,
+  updateGuestChallengeDraft,
+  updateGuestChallengeHints,
+} from '../src/utils/guestChallengeLibrary';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-phase1-'));
@@ -1270,4 +1281,568 @@ describe('Phase 1 Production-Readiness Audit: Full Domain×Difficulty Matrix & 1
       expect(blockedSecond.status).toBe(429);
     }
   });
+
+  it('covers unauthenticated guest generation lifecycle: live & pool delivery, hints/submit, guest library, daily/monthly quotas, partial storage rollback & refund, retry, and browser-refresh recovery', async () => {
+    // In-memory localStorage shim for guest library & encounter ledger verification
+    const memStorage = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => (memStorage.has(k) ? memStorage.get(k)! : null),
+        setItem: (k: string, v: string) => {
+          memStorage.set(k, String(v));
+        },
+        removeItem: (k: string) => {
+          memStorage.delete(k);
+        },
+        clear: () => {
+          memStorage.clear();
+        },
+      },
+    });
+    globalThis.localStorage.clear();
+
+    const hashIp = (ip: string) =>
+      crypto.createHash('sha256').update(ip).digest('hex').slice(0, 24);
+
+    // 1. Live generation, SSE delivery, hints, answer submission, guest library, 10-slot cap, daily=1 quota, and refresh recovery
+    {
+      const dataDir = createTempDir();
+      tempDirs.push(dataDir);
+      const config = loadServerConfig({
+        dataDir,
+        nodeEnv: 'test',
+        geminiApiKey: 'test-key-guest',
+        geminiModel: 'gemini-4-hydrogen',
+        geminiFallbackModels: ['gemini-3.5-flash-lite'],
+        generationPipelineMode: 'single_pass',
+        aiReviewMode: 'off',
+        strictQualityGate: true,
+        fallbackChallengePoolEnabled: true,
+        validatedPoolInstantServe: true,
+        quotaGuestDaily: 1,
+        quotaGuestMonthly: 5,
+        rateLimitGenPerMin: 100,
+      });
+
+      const store = new LocalAtomicStore(config);
+      const logger = new StructuredLogger(true);
+      const metrics = new MetricsRegistry();
+      let evalCalls = 0;
+
+      const fixtureLive = buildCanonicalAndGeneratedFixtures({
+        difficulty: 'Easy',
+        domain: 'Firewall and ACL Security',
+        index: 201,
+      });
+      const fullLivePayload = {
+        ...fixtureLive.stage2Payload,
+        explanation: 'Edge firewall rule 10 permitted any source before rule 20 deny.',
+        keyEvidenceSupportingSolution: ['ev-1', 'ev-2'],
+        cybersecurityConcepts: ['Firewall and ACL Security'],
+        defensiveRecommendations: ['Restrict administrative ingress to bastion CIDR'],
+      };
+
+      const sdkMock = vi.fn(async (params: { contents: unknown }) => {
+        const prompt = JSON.stringify(params.contents ?? '');
+        if (prompt.includes('UNTRUSTED_PLAYER_ANSWER')) {
+          evalCalls += 1;
+          const isFinalPass = evalCalls >= 2;
+          return {
+            text: JSON.stringify({
+              resultStatus: isFinalPass ? 'correct' : 'partially_correct',
+              correct: isFinalPass,
+              scorePercent: isFinalPass ? 95 : 55,
+              feedback: isFinalPass
+                ? 'Complete root cause and remediation confirmed.'
+                : 'Root cause identified; include verification and bastion scoping.',
+              whatYouGotRight: ['Identified exposed administrative port'],
+              whatYouMissed: isFinalPass ? [] : ['Specify verification check on telemetry host'],
+              unsupportedAssumptions: [],
+              dangerousRecommendations: [],
+              rubricBreakdown: [
+                {
+                  category: 'Root Cause Identification',
+                  scorePercent: 100,
+                  maxWeight: 40,
+                  assessment: 'strong',
+                  rationale: 'Pinpointed misconfigured device and exposed port.',
+                },
+                {
+                  category: 'Containment & Scoped Remediation',
+                  scorePercent: isFinalPass ? 90 : 40,
+                  maxWeight: 40,
+                  assessment: isFinalPass ? 'strong' : 'partial',
+                  rationale: isFinalPass
+                    ? 'Scoped remediation preserves service.'
+                    : 'Needs explicit bastion restriction.',
+                },
+                {
+                  category: 'Verification',
+                  scorePercent: isFinalPass ? 95 : 0,
+                  maxWeight: 20,
+                  assessment: isFinalPass ? 'strong' : 'missing',
+                  rationale: isFinalPass ? 'Verified clean telemetry.' : 'Verification missing.',
+                },
+              ],
+              recommendedNextSteps: ['Audit remaining ingress ACLs.'],
+            }),
+            candidates: [{ finishReason: 'STOP' }],
+            usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 180 },
+          };
+        }
+        return {
+          text: JSON.stringify(fullLivePayload),
+          candidates: [{ finishReason: 'STOP' }],
+          usageMetadata: { promptTokenCount: 180, candidatesTokenCount: 250 },
+        };
+      });
+
+      const gemini = createGeminiGateway(
+        config,
+        logger,
+        metrics,
+        sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
+      );
+      const { app } = await createApp({
+        config,
+        store,
+        gemini,
+        logger,
+        metrics,
+        tokenVerifier: mockTokenVerifier,
+        enableFrontendMiddleware: false,
+      });
+
+      const guestIp = '203.0.113.10';
+      const guestHash = hashIp(guestIp);
+      const guestSubject = `guest:${guestHash}`;
+
+      // Guest requesting Hard difficulty is blocked (403) without deducting quota
+      const hardBlocked = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('X-Forwarded-For', guestIp)
+        .send({ difficulty: 'Hard', domain: 'Firewall and ACL Security' });
+      expect(hardBlocked.status).toBe(403);
+      expect((await store.getUsageQuota(guestSubject)).dailyCount).toBe(0);
+
+      // Guest live generation (unauthenticated, no Authorization header)
+      const liveRes = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-live-1')
+        .send({
+          difficulty: 'Easy',
+          domain: 'Firewall and ACL Security',
+          forceFresh: true,
+        });
+      expect(liveRes.status).toBe(200);
+      expect(liveRes.body.challengeId).toBeNull();
+      expect(liveRes.body.savedToLibrary).toBe(false);
+      expect(liveRes.body.sealedScenario).toBeUndefined();
+      expect(liveRes.body.servedFromValidatedPool).toBe(false);
+      expect(liveRes.body.quotaRemainingDaily).toBe(0);
+      expect(liveRes.body.quotaRemainingMonthly).toBe(4);
+      expect(typeof liveRes.body.sessionId).toBe('string');
+
+      const sessionId = String(liveRes.body.sessionId);
+      const storedSession = await store.getDynamicSessionById(sessionId, 'guest', guestHash);
+      expect(storedSession).not.toBeNull();
+      expect(storedSession?.ownerType).toBe('guest');
+      expect(storedSession?.ownerId).toBe(guestHash);
+      expect('challengeId' in storedSession!).toBe(false);
+      expect((await store.getEncounterScenarioSignatures(guestSubject)).length).toBe(1);
+
+      // Save into local Guest Challenge Library & update draft
+      const guestChallenge = liveRes.body as DynamicChallengePublic;
+      const saveResult = saveGuestChallengeToLocalLibrary(guestChallenge);
+      expect(saveResult.saved).toBe(true);
+      expect(saveResult.libraryFull).toBe(false);
+      expect(saveResult.challengeId).toBe(sessionId);
+
+      updateGuestChallengeDraft(sessionId, {
+        answer: 'Initial guest triage notes on ingress rule',
+        answerFormat: 'freeform',
+        notes: 'Check ev-1 and ev-2 correlation',
+        bookmarkedEvidenceIds: ['ev-1'],
+        markedLines: { 'ev-1': [0] },
+        updatedAt: new Date().toISOString(),
+      });
+
+      // Another guest IP cannot access this guest's session
+      const crossGuestHint = await request(app)
+        .post(`/api/dynamic-challenges/${sessionId}/hints`)
+        .set('X-Forwarded-For', '203.0.113.11')
+        .set('X-Idempotency-Key', 'guest-cross-hint');
+      expect(crossGuestHint.status).toBe(403);
+
+      // Hint #1 reveal for owning guest
+      const hint1Res = await request(app)
+        .post(`/api/dynamic-challenges/${sessionId}/hints`)
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-hint-1');
+      expect(hint1Res.status).toBe(200);
+      expect(hint1Res.body.hintsRevealed).toBe(1);
+      expect(hint1Res.body.revealedHints.length).toBe(1);
+      updateGuestChallengeHints(sessionId, hint1Res.body.hintsRevealed, hint1Res.body.revealedHints);
+
+      // Attempt #1 partial submit
+      const submit1Res = await request(app)
+        .post(`/api/dynamic-challenges/${sessionId}/submit`)
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-submit-1')
+        .send({ answer: 'Observed exposed administrative rule on edge gateway.' });
+      expect(submit1Res.status).toBe(200);
+      expect(submit1Res.body.correct).toBe(false);
+      expect(submit1Res.body.canRetry).toBe(true);
+      expect(submit1Res.body.attemptsRemaining).toBe(2);
+      recordGuestChallengeEvaluation(
+        sessionId,
+        'Observed exposed administrative rule on edge gateway.',
+        submit1Res.body as DynamicChallengeEvaluation
+      );
+
+      // Same-day second generation for same guest hits daily=1 limit (429 with sign-in upsell)
+      const secondSameDayRes = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-daily-cap')
+        .send({ difficulty: 'Easy', domain: 'Firewall and ACL Security' });
+      expect(secondSameDayRes.status).toBe(429);
+      expect(secondSameDayRes.body.errorCode).toBe('app_quota');
+      expect(secondSameDayRes.body.quotaScope).toBe('daily');
+      expect(String(secondSameDayRes.body.error).toLowerCase()).toContain('sign in');
+
+      // Second distinct guest IP receives Validated Pool scenario instantaneously with 0 Gemini calls
+      const callsBeforePool = sdkMock.mock.calls.length;
+      const guestPoolIp = '203.0.113.20';
+      const poolSseRes = await request(app)
+        .post('/api/dynamic-challenges/generate-stream')
+        .set('X-Forwarded-For', guestPoolIp)
+        .set('X-Idempotency-Key', 'guest-pool-sse-1')
+        .send({
+          difficulty: 'Easy',
+          domain: 'Firewall and ACL Security',
+          preferValidatedPool: true,
+        });
+      expect(poolSseRes.status).toBe(200);
+      const completeMatch = poolSseRes.text.match(/event: complete\ndata: (.+)\n\n/);
+      expect(completeMatch).not.toBeNull();
+      const poolComplete = JSON.parse(completeMatch![1]) as Record<string, unknown>;
+      expect(poolComplete.servedFromValidatedPool).toBe(true);
+      expect(poolComplete.challengeId).toBeNull();
+      expect(poolComplete.savedToLibrary).toBe(false);
+      expect(sdkMock.mock.calls.length).toBe(callsBeforePool);
+
+      // Simulate browser refresh + server store reload from disk before guest resumes & finishes attempt #2
+      const reloadedStore = new LocalAtomicStore(config);
+      const reloadedGemini = createGeminiGateway(
+        config,
+        new StructuredLogger(true),
+        new MetricsRegistry(),
+        sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
+      );
+      const { app: reloadedApp } = await createApp({
+        config,
+        store: reloadedStore,
+        gemini: reloadedGemini,
+        logger: new StructuredLogger(true),
+        metrics: new MetricsRegistry(),
+        tokenVerifier: mockTokenVerifier,
+        enableFrontendMiddleware: false,
+      });
+
+      const restoredRecord = getGuestChallengeRecord(sessionId);
+      expect(restoredRecord).not.toBeNull();
+      expect(restoredRecord?.draftState?.answer).toBe('Initial guest triage notes on ingress rule');
+      expect(restoredRecord?.hintsRevealed).toBe(1);
+      expect(restoredRecord?.attemptsCount).toBe(1);
+      expect(restoredRecord?.status).toBe('unfinished');
+
+      // Continue on recovered sessionId after refresh: reveal hint #2 and submit final passing answer
+      const hint2Res = await request(reloadedApp)
+        .post(`/api/dynamic-challenges/${sessionId}/hints`)
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-hint-2-after-refresh');
+      expect(hint2Res.status).toBe(200);
+      expect(hint2Res.body.hintsRevealed).toBe(2);
+
+      const finalAnswer =
+        'Remediate rule by restricting bastion ingress and verify clean telemetry on monitoring host.';
+      const submit2Res = await request(reloadedApp)
+        .post(`/api/dynamic-challenges/${sessionId}/submit`)
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-submit-2-after-refresh')
+        .send({ answer: finalAnswer });
+      expect(submit2Res.status).toBe(200);
+      expect(submit2Res.body.correct).toBe(true);
+      expect(submit2Res.body.completed).toBe(true);
+      expect(submit2Res.body.solutionBreakdown).toBeDefined();
+      recordGuestChallengeEvaluation(
+        sessionId,
+        finalAnswer,
+        submit2Res.body as DynamicChallengeEvaluation
+      );
+
+      const completedRecord = getGuestChallengeRecord(sessionId);
+      expect(completedRecord?.status).toBe('completed');
+      expect(completedRecord?.solved).toBe(true);
+      expect(completedRecord?.solutionUnlocked).toBe(true);
+      expect(queryGuestChallengeLibrary({ status: 'completed' }).items.length).toBe(1);
+
+      // Verify guest local library enforces 10-slot limit while preserving all encounter fingerprints
+      for (let slot = 1; slot <= 10; slot += 1) {
+        const domain = ALL_DYNAMIC_DOMAINS[slot % ALL_DYNAMIC_DOMAINS.length];
+        const protoSpec = CELL_PROTOCOLS[slot % CELL_PROTOCOLS.length];
+        const res = saveGuestChallengeToLocalLibrary({
+          ...guestChallenge,
+          sessionId: `guest-slot-${slot}`,
+          challengeId: null,
+          domain,
+          title: `Guest ${protoSpec.proto} Incident ${slot}`,
+          briefing: `${protoSpec.proto} fault detected on ${protoSpec.asset} port ${protoSpec.port}: ${protoSpec.vector}.`,
+          objective: `Investigate ${protoSpec.artifact} on ${protoSpec.asset} and enforce ${protoSpec.action}.`,
+          evidence: [
+            {
+              id: 'ev-1',
+              label: `${protoSpec.artifact} ${protoSpec.asset}`,
+              category: 'logs',
+              content: `${protoSpec.asset} ${protoSpec.proto}:${protoSpec.port} ${protoSpec.vector} ${protoSpec.action}`,
+            },
+          ],
+        });
+        if (slot <= 9) {
+          expect(res.saved).toBe(true);
+          expect(res.libraryFull).toBe(false);
+        } else {
+          expect(res.saved).toBe(false);
+          expect(res.libraryFull).toBe(true);
+        }
+      }
+      expect(queryGuestChallengeLibrary({}).summary.total).toBe(10);
+      expect(getGuestEncounterHistory().length).toBe(11);
+    }
+
+    // 2. Guest monthly (5) quota enforcement across simulated days
+    {
+      const dataDir = createTempDir();
+      tempDirs.push(dataDir);
+      const config = loadServerConfig({
+        dataDir,
+        nodeEnv: 'test',
+        geminiApiKey: 'test-key-guest-monthly',
+        generationPipelineMode: 'single_pass',
+        aiReviewMode: 'off',
+        fallbackChallengePoolEnabled: true,
+        validatedPoolInstantServe: true,
+        quotaGuestDaily: 1,
+        quotaGuestMonthly: 5,
+        rateLimitGenPerMin: 100,
+      });
+      const store = new LocalAtomicStore(config);
+      const monthlyGuestIp = '203.0.113.55';
+      const monthlyGuestHash = hashIp(monthlyGuestIp);
+      const monthlySubject = `guest:${monthlyGuestHash}`;
+
+      // Consume 4 prior days within the current UTC month
+      const now = new Date();
+      const baseMonth = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1, 12, 0, 0);
+      for (let d = 0; d < 4; d += 1) {
+        const dayOffsetMs = baseMonth + d * 86_400_000;
+        const rsv = await store.reserveGenerationQuota(monthlySubject, 1, 5, {
+          nowMs: dayOffsetMs,
+          reservationId: `m-rsv-${d}`,
+        });
+        expect(rsv.allowed).toBe(true);
+        await store.commitGenerationQuota(monthlySubject, `m-rsv-${d}`, dayOffsetMs);
+      }
+
+      // Today's request uses slot 5/5 (allowed via Express route)
+      const fixture5 = buildCanonicalAndGeneratedFixtures({
+        difficulty: 'Easy',
+        domain: 'Packet Forensics',
+        index: 205,
+      });
+      const fullPayload5 = {
+        ...fixture5.stage2Payload,
+        explanation: 'Packet capture root cause analysis.',
+        keyEvidenceSupportingSolution: ['ev-1', 'ev-2'],
+        cybersecurityConcepts: ['Packet Forensics'],
+        defensiveRecommendations: ['Block malicious C2 egress IP'],
+      };
+      const sdkMonthly = vi.fn(async () => ({
+        text: JSON.stringify(fullPayload5),
+        candidates: [{ finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 140, candidatesTokenCount: 200 },
+      }));
+      const gemini = createGeminiGateway(
+        config,
+        new StructuredLogger(true),
+        new MetricsRegistry(),
+        sdkMonthly as unknown as Parameters<typeof createGeminiGateway>[3]
+      );
+      const { app } = await createApp({
+        config,
+        store,
+        gemini,
+        logger: new StructuredLogger(true),
+        metrics: new MetricsRegistry(),
+        tokenVerifier: mockTokenVerifier,
+        enableFrontendMiddleware: false,
+      });
+
+      const fifthRes = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('X-Forwarded-For', monthlyGuestIp)
+        .set('X-Idempotency-Key', 'guest-monthly-5')
+        .send({ difficulty: 'Easy', domain: 'Packet Forensics', forceFresh: true });
+      expect(fifthRes.status).toBe(200);
+      expect(fifthRes.body.quotaRemainingMonthly).toBe(0);
+      expect(fifthRes.body.quotaRemainingDaily).toBe(0);
+
+      // Next day in the same month still hits monthly=5 cap (quotaScope: 'monthly')
+      const sameMonthOtherDay =
+        now.getUTCDate() < 28
+          ? Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1, 12, 0, 0)
+          : baseMonth + 5 * 86_400_000;
+      const sixthReserve = await store.reserveGenerationQuota(monthlySubject, 1, 5, {
+        nowMs: sameMonthOtherDay,
+        reservationId: 'm-rsv-6',
+      });
+      expect(sixthReserve.allowed).toBe(false);
+      expect(sixthReserve.quotaScope).toBe('monthly');
+      expect(sixthReserve.monthlyLimit).toBe(5);
+    }
+
+    // 3. Partial persistence failure rollback & quota refund across 3 failure points + immediate retry recovery
+    {
+      const dataDir = createTempDir();
+      tempDirs.push(dataDir);
+      const config = loadServerConfig({
+        dataDir,
+        nodeEnv: 'test',
+        geminiApiKey: 'test-key-guest-rollback',
+        generationPipelineMode: 'single_pass',
+        aiReviewMode: 'off',
+        strictQualityGate: true,
+        fallbackChallengePoolEnabled: false,
+        validatedPoolInstantServe: false,
+        quotaGuestDaily: 1,
+        quotaGuestMonthly: 5,
+        rateLimitGenPerMin: 100,
+      });
+      const store = new LocalAtomicStore(config);
+      const fixtureR = buildCanonicalAndGeneratedFixtures({
+        difficulty: 'Easy',
+        domain: 'DNS and TLS Security',
+        index: 209,
+      });
+      const fullPayloadR = {
+        ...fixtureR.stage2Payload,
+        explanation: 'DNSSEC trust anchor validation failure.',
+        keyEvidenceSupportingSolution: ['ev-1', 'ev-2'],
+        cybersecurityConcepts: ['DNS and TLS Security'],
+        defensiveRecommendations: ['Enable OCSP stapling and rotate trust anchor'],
+      };
+      const sdkR = vi.fn(async () => ({
+        text: JSON.stringify(fullPayloadR),
+        candidates: [{ finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 140, candidatesTokenCount: 210 },
+      }));
+      const gemini = createGeminiGateway(
+        config,
+        new StructuredLogger(true),
+        new MetricsRegistry(),
+        sdkR as unknown as Parameters<typeof createGeminiGateway>[3]
+      );
+      const { app } = await createApp({
+        config,
+        store,
+        gemini,
+        logger: new StructuredLogger(true),
+        metrics: new MetricsRegistry(),
+        tokenVerifier: mockTokenVerifier,
+        enableFrontendMiddleware: false,
+      });
+
+      const guestIp = '203.0.113.77';
+      const guestHash = hashIp(guestIp);
+      const guestSubject = `guest:${guestHash}`;
+
+      // (a) persistSessions throws during createDynamicSession
+      const persistSpy = vi
+        .spyOn(store as unknown as { persistSessions: () => void }, 'persistSessions')
+        .mockImplementationOnce(() => {
+          throw new Error('ENOSPC during dynamic-sessions write');
+        });
+      const failPersistRes = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-rollback-reuse-key')
+        .send({ difficulty: 'Easy', domain: 'DNS and TLS Security', forceFresh: true });
+      persistSpy.mockRestore();
+      expect(failPersistRes.status).toBe(500);
+      expect(failPersistRes.body.errorCode).toBe('storage_error');
+      expect((await store.getUsageQuota(guestSubject)).dailyCount).toBe(0);
+      expect((await store.getUsageQuota(guestSubject)).monthlyCount).toBe(0);
+      expect((await store.getEncounterScenarioSignatures(guestSubject)).length).toBe(0);
+      expect(await new LocalAtomicStore(config).getEncounterScenarioSignatures(guestSubject)).toEqual([]);
+
+      // (b) recordEncounterScenarioSignatures throws after persistSessions
+      const sigSpy = vi
+        .spyOn(store, 'recordEncounterScenarioSignatures')
+        .mockRejectedValueOnce(new Error('Simulated encounter signature persistence failure'));
+      const failSigRes = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-rollback-reuse-key')
+        .send({ difficulty: 'Easy', domain: 'DNS and TLS Security', forceFresh: true });
+      sigSpy.mockRestore();
+      expect(failSigRes.status).toBe(500);
+      expect(failSigRes.body.errorCode).toBe('storage_error');
+      expect((await store.getUsageQuota(guestSubject)).dailyCount).toBe(0);
+      expect((await store.getEncounterScenarioSignatures(guestSubject)).length).toBe(0);
+      // Verify no orphaned session survived on disk
+      const sessionsFile = path.join(dataDir, 'dynamic-sessions.json');
+      if (fs.existsSync(sessionsFile)) {
+        const persistedSessions = JSON.parse(fs.readFileSync(sessionsFile, 'utf8')) as unknown[];
+        expect(persistedSessions.length).toBe(0);
+      }
+
+      // (c) commitGenerationQuota throws after createDynamicSession -> rollbackDynamicSession deletes session & signature
+      const commitSpy = vi
+        .spyOn(store, 'commitGenerationQuota')
+        .mockRejectedValueOnce(new Error('Quota commit I/O timeout'));
+      const failCommitRes = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-rollback-reuse-key')
+        .send({ difficulty: 'Easy', domain: 'DNS and TLS Security', forceFresh: true });
+      commitSpy.mockRestore();
+      expect(failCommitRes.status).toBe(500);
+      expect(failCommitRes.body.errorCode).toBe('storage_error');
+      expect((await store.getUsageQuota(guestSubject)).dailyCount).toBe(0);
+      expect((await store.getUsageQuota(guestSubject)).monthlyCount).toBe(0);
+      expect((await store.getEncounterScenarioSignatures(guestSubject)).length).toBe(0);
+      if (fs.existsSync(sessionsFile)) {
+        const persistedSessions = JSON.parse(fs.readFileSync(sessionsFile, 'utf8')) as unknown[];
+        expect(persistedSessions.length).toBe(0);
+      }
+
+      // Retry immediately with the same idempotency key succeeds and deducts 1/1 daily quota
+      const recoverRes = await request(app)
+        .post('/api/dynamic-challenges/generate')
+        .set('X-Forwarded-For', guestIp)
+        .set('X-Idempotency-Key', 'guest-rollback-reuse-key')
+        .send({ difficulty: 'Easy', domain: 'DNS and TLS Security', forceFresh: true });
+      expect(recoverRes.status).toBe(200);
+      expect(recoverRes.body.quotaRemainingDaily).toBe(0);
+      expect(recoverRes.body.quotaRemainingMonthly).toBe(4);
+      const qFinal = await store.getUsageQuota(guestSubject);
+      expect(qFinal.dailyCount).toBe(1);
+      expect(qFinal.monthlyCount).toBe(1);
+      expect(Object.keys(qFinal.pendingReservations ?? {}).length).toBe(0);
+      expect((await store.getEncounterScenarioSignatures(guestSubject)).length).toBe(1);
+    }
+  }, 30_000);
 });

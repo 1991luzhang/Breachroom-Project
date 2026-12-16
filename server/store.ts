@@ -828,6 +828,13 @@ export interface PersistenceStore {
   getEntitlement(uid: string): Promise<SubscriptionEntitlementRecord | null>;
   getDynamicStats(subjectKey: string): Promise<DynamicChallengeStats>;
   createDynamicSession(session: DynamicChallengeSession): Promise<void>;
+  rollbackDynamicSession?(
+    sessionId: string,
+    options?: {
+      subjectKey?: string;
+      encounterSignature?: EncounterScenarioSignature;
+    }
+  ): Promise<void>;
   getDynamicSessionById(
     sessionId: string,
     ownerType: 'user' | 'guest',
@@ -2155,33 +2162,49 @@ export class LocalAtomicStore implements PersistenceStore {
     const valid = incoming
       .map((s) => sanitizeEncounterSignature(s))
       .filter((s): s is EncounterScenarioSignature => Boolean(s));
-    const current = this.encounterSignatures.get(subjectKey) ?? [];
+    const prevSigs = this.encounterSignatures.get(subjectKey);
+    const current = prevSigs ?? [];
     if (valid.length === 0) return [...current];
 
+    const prevKeys = this.encounteredScenarios.get(subjectKey);
     const merged = mergeEncounterSignatures(current, valid, MAX_ENCOUNTER_HISTORY_ENTRIES);
-    this.encounterSignatures.set(subjectKey, merged);
-    this.persistEncounterSignatures();
+    try {
+      this.encounterSignatures.set(subjectKey, merged);
+      this.persistEncounterSignatures();
 
-    // Keep legacy title-key array synchronized for backward-compatible callers
-    const existingKeys = this.encounteredScenarios.get(subjectKey) ?? [];
-    const keySet = new Set(existingKeys);
-    let keysChanged = false;
-    for (const sig of valid) {
-      const legacyKey = normalizeScenarioKey(sig.difficulty, sig.titleKey);
-      if (legacyKey && !keySet.has(legacyKey)) {
-        keySet.add(legacyKey);
-        keysChanged = true;
+      // Keep legacy title-key array synchronized for backward-compatible callers
+      const existingKeys = prevKeys ?? [];
+      const keySet = new Set(existingKeys);
+      let keysChanged = false;
+      for (const sig of valid) {
+        const legacyKey = normalizeScenarioKey(sig.difficulty, sig.titleKey);
+        if (legacyKey && !keySet.has(legacyKey)) {
+          keySet.add(legacyKey);
+          keysChanged = true;
+        }
       }
-    }
-    if (keysChanged) {
-      this.encounteredScenarios.set(
-        subjectKey,
-        Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES)
-      );
-      this.persistEncounteredScenarios();
-    }
+      if (keysChanged) {
+        this.encounteredScenarios.set(
+          subjectKey,
+          Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES)
+        );
+        this.persistEncounteredScenarios();
+      }
 
-    return [...merged];
+      return [...merged];
+    } catch (err) {
+      if (prevSigs !== undefined) {
+        this.encounterSignatures.set(subjectKey, prevSigs);
+      } else {
+        this.encounterSignatures.delete(subjectKey);
+      }
+      if (prevKeys !== undefined) {
+        this.encounteredScenarios.set(subjectKey, prevKeys);
+      } else {
+        this.encounteredScenarios.delete(subjectKey);
+      }
+      throw err;
+    }
   }
 
   private persistSavedScenarios(): void {
@@ -3228,18 +3251,113 @@ export class LocalAtomicStore implements PersistenceStore {
   }
 
   async createDynamicSession(session: DynamicChallengeSession): Promise<void> {
+    let sessionPersisted = false;
     await this.runWithLock('sessions:global', () => {
-      this.pruneSessions();
-      this.sessions.set(session.sessionId, session);
-      this.recentTitles.push(session.title);
-      if (this.recentTitles.length > 20) this.recentTitles.shift();
-      this.persistSessions();
+      const prevSessions = new Map(this.sessions);
+      const prevTitles = [...this.recentTitles];
+      try {
+        this.pruneSessions();
+        this.sessions.set(session.sessionId, session);
+        this.recentTitles.push(session.title);
+        if (this.recentTitles.length > 20) this.recentTitles.shift();
+        this.persistSessions();
+        sessionPersisted = true;
+      } catch (err) {
+        this.sessions.clear();
+        for (const [k, v] of prevSessions.entries()) {
+          this.sessions.set(k, v);
+        }
+        this.recentTitles.length = 0;
+        this.recentTitles.push(...prevTitles);
+        throw err;
+      }
     });
     if (!session.isReplay && session.runMode !== 'replay') {
       const subjectKey = `${session.ownerType}:${session.ownerId}`;
-      await this.recordEncounterScenarioSignatures(subjectKey, [
-        buildSignatureFromServerScenario(session),
-      ]);
+      try {
+        await this.recordEncounterScenarioSignatures(subjectKey, [
+          buildSignatureFromServerScenario(session),
+        ]);
+      } catch (err) {
+        if (sessionPersisted) {
+          await this.runWithLock('sessions:global', () => {
+            this.sessions.delete(session.sessionId);
+            const idx = this.recentTitles.lastIndexOf(session.title);
+            if (idx >= 0) this.recentTitles.splice(idx, 1);
+            try {
+              this.persistSessions();
+            } catch {
+              // Best-effort cleanup if disk remains unavailable
+            }
+          }).catch(() => {});
+        }
+        throw err;
+      }
+    }
+  }
+
+  async rollbackDynamicSession(
+    sessionId: string,
+    options?: {
+      subjectKey?: string;
+      encounterSignature?: EncounterScenarioSignature;
+    }
+  ): Promise<void> {
+    await this.runWithLock('sessions:global', () => {
+      const existing = this.sessions.get(sessionId);
+      if (existing) {
+        this.sessions.delete(sessionId);
+        const idx = this.recentTitles.lastIndexOf(existing.title);
+        if (idx >= 0) this.recentTitles.splice(idx, 1);
+        try {
+          this.persistSessions();
+        } catch {
+          // Best-effort rollback persistence
+        }
+      }
+    });
+    if (options?.subjectKey && options?.encounterSignature) {
+      const targetSubject = options.subjectKey;
+      const targetSig = options.encounterSignature;
+      await this.runWithLock(`encountered:${targetSubject}`, () => {
+        const currentSigs = this.encounterSignatures.get(targetSubject) ?? [];
+        const filteredSigs = currentSigs.filter(
+          (sig) =>
+            sig.id !== targetSig.id &&
+            !(
+              sig.difficulty === targetSig.difficulty &&
+              sig.titleKey === targetSig.titleKey &&
+              sig.publicHash === targetSig.publicHash
+            )
+        );
+        if (filteredSigs.length !== currentSigs.length) {
+          if (filteredSigs.length > 0) {
+            this.encounterSignatures.set(targetSubject, filteredSigs);
+          } else {
+            this.encounterSignatures.delete(targetSubject);
+          }
+          try {
+            this.persistEncounterSignatures();
+          } catch {
+            // Best-effort rollback persistence
+          }
+        }
+        const legacyKey = normalizeScenarioKey(targetSig.difficulty, targetSig.titleKey);
+        const currentKeys = this.encounteredScenarios.get(targetSubject) ?? [];
+        const filteredKeys = currentKeys.filter((k) => k !== legacyKey);
+        if (filteredKeys.length !== currentKeys.length) {
+          if (filteredKeys.length > 0) {
+            this.encounteredScenarios.set(targetSubject, filteredKeys);
+          } else {
+            this.encounteredScenarios.delete(targetSubject);
+          }
+          try {
+            this.persistEncounteredScenarios();
+          } catch {
+            // Best-effort rollback persistence
+          }
+        }
+      });
     }
   }
 
@@ -5274,6 +5392,37 @@ export class LocalAtomicStore implements PersistenceStore {
   }
 }
 
+function isPlainObjectForFirestore(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== 'object') return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
+/**
+ * Recursively strips `undefined` properties (and `undefined` array entries) from plain objects
+ * before writing to Cloud Firestore, while preserving `Date` instances and Firestore `FieldValue` sentinels.
+ */
+export function stripUndefinedForFirestore<T>(value: T): T {
+  if (value === null || value === undefined) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedForFirestore(item)) as unknown as T;
+  }
+  if (value instanceof Date || !isPlainObjectForFirestore(value)) {
+    return value;
+  }
+  const cleaned: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (v !== undefined) {
+      cleaned[k] = stripUndefinedForFirestore(v);
+    }
+  }
+  return cleaned as T;
+}
+
 /**
  * Cloud Run multi-instance Firestore store using atomic transactions.
  * Activated ONLY when FIRESTORE_ADMIN_ENABLED=true on a user-owned GCP project
@@ -5293,6 +5442,16 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     config.firebaseDatabaseId && config.firebaseDatabaseId !== '(default)'
       ? getFirestore(app, config.firebaseDatabaseId)
       : getFirestore(app);
+  try {
+    const maybeConfigurable = db as {
+      settings?: (settings: { ignoreUndefinedProperties?: boolean }) => void;
+    };
+    if (typeof maybeConfigurable.settings === 'function') {
+      maybeConfigurable.settings({ ignoreUndefinedProperties: true });
+    }
+  } catch {
+    // Ignore if Firestore settings were already locked earlier in the process lifecycle
+  }
 
   const deleteByQuery = async (
     query: FirebaseFirestore.Query,
@@ -6137,15 +6296,65 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     },
     async createDynamicSession(session) {
       const ref = db.collection('dynamicSessions').doc(session.sessionId);
-      await ref.set({
-        ...session,
-        expiresAtTimestamp: new Date(session.expiresAt),
-      });
+      await ref.set(
+        stripUndefinedForFirestore({
+          ...session,
+          expiresAtTimestamp: new Date(session.expiresAt),
+        })
+      );
       if (!session.isReplay && session.runMode !== 'replay') {
         const subjectKey = `${session.ownerType}:${session.ownerId}`;
-        await firestoreStore.recordEncounterScenarioSignatures(subjectKey, [
-          buildSignatureFromServerScenario(session),
-        ]);
+        try {
+          await firestoreStore.recordEncounterScenarioSignatures(subjectKey, [
+            buildSignatureFromServerScenario(session),
+          ]);
+        } catch (err) {
+          await ref.delete().catch(() => undefined);
+          throw err;
+        }
+      }
+    },
+    async rollbackDynamicSession(sessionId, options) {
+      await db.collection('dynamicSessions').doc(sessionId).delete().catch(() => undefined);
+      if (options?.subjectKey && options?.encounterSignature) {
+        const targetSig = options.encounterSignature;
+        const docId = crypto.createHash('sha256').update(options.subjectKey).digest('hex');
+        const encRef = db.collection('encounteredDynamicScenarios').doc(docId);
+        const legacyKey = normalizeScenarioKey(targetSig.difficulty, targetSig.titleKey);
+        await db
+          .runTransaction(async (tx) => {
+            const snap = await tx.get(encRef);
+            if (!snap.exists) return;
+            const data = snap.data() as { keys?: unknown; signatures?: unknown };
+            const existingSigs = Array.isArray(data.signatures)
+              ? data.signatures
+                  .map((item) => sanitizeEncounterSignature(item))
+                  .filter((item): item is EncounterScenarioSignature => Boolean(item))
+              : [];
+            const filteredSigs = existingSigs.filter(
+              (sig) =>
+                sig.id !== targetSig.id &&
+                !(
+                  sig.difficulty === targetSig.difficulty &&
+                  sig.titleKey === targetSig.titleKey &&
+                  sig.publicHash === targetSig.publicHash
+                )
+            );
+            const existingKeys = Array.isArray(data.keys)
+              ? data.keys.filter((k): k is string => typeof k === 'string')
+              : [];
+            const filteredKeys = existingKeys.filter((k) => k !== legacyKey);
+            tx.set(
+              encRef,
+              stripUndefinedForFirestore({
+                keys: filteredKeys,
+                signatures: filteredSigs,
+                updatedAt: new Date().toISOString(),
+              }),
+              { merge: true }
+            );
+          })
+          .catch(() => undefined);
       }
     },
     async getRecentSessionTitles(limit = 6) {
@@ -6188,7 +6397,10 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (findDuplicateInHistory(candidateSig, remoteSigs).duplicate) {
           return;
         }
-        await db.collection('validatedFallbackPool').doc(docId).set(scenario, { merge: true });
+        await db
+          .collection('validatedFallbackPool')
+          .doc(docId)
+          .set(stripUndefinedForFirestore(scenario), { merge: true });
       } catch {
         // Non-fatal: seed fallback pool remains available
       }
@@ -6378,11 +6590,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           }
           tx.set(
             ref,
-            {
+            stripUndefinedForFirestore({
               keys: Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES),
               signatures: mergedResult,
               updatedAt: new Date().toISOString(),
-            },
+            }),
             { merge: true }
           );
         });
@@ -6547,15 +6759,18 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
               ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
               : null,
           };
-          tx.update(ref, {
-            status: isFinal ? 'completed' : 'active',
-            attemptsUsed,
-            maxAttempts,
-            gradingStartedAt: null,
-            gradingLockExpiresAt: null,
-            gradingLockId: null,
-            cachedEvaluation,
-          });
+          tx.update(
+            ref,
+            stripUndefinedForFirestore({
+              status: isFinal ? 'completed' : 'active',
+              attemptsUsed,
+              maxAttempts,
+              gradingStartedAt: null,
+              gradingLockExpiresAt: null,
+              gradingLockId: null,
+              cachedEvaluation,
+            })
+          );
           return true;
         }
 
@@ -6580,20 +6795,23 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
             : null,
         };
-        tx.update(ref, {
-          status: isFinal ? 'completed' : 'active',
-          attemptsUsed,
-          maxAttempts,
-          bestPointsAwarded,
-          bestScorePercent: nextBestScorePercent,
-          statsAttemptRecorded: true,
-          statsSolvedRecorded: Boolean(session.statsSolvedRecorded || evaluation.correct),
-          gradingStartedAt: null,
-          gradingLockExpiresAt: null,
-          gradingLockId: null,
-          cachedEvaluation,
-        });
-        tx.set(statsRef, nextStats);
+        tx.update(
+          ref,
+          stripUndefinedForFirestore({
+            status: isFinal ? 'completed' : 'active',
+            attemptsUsed,
+            maxAttempts,
+            bestPointsAwarded,
+            bestScorePercent: nextBestScorePercent,
+            statsAttemptRecorded: true,
+            statsSolvedRecorded: Boolean(session.statsSolvedRecorded || evaluation.correct),
+            gradingStartedAt: null,
+            gradingLockExpiresAt: null,
+            gradingLockId: null,
+            cachedEvaluation,
+          })
+        );
+        tx.set(statsRef, stripUndefinedForFirestore(nextStats));
         if (isFinal) {
           const completedRef = db.collection('completedDynamicScenarios').doc(statsDocId);
           const key = normalizeScenarioKey(session.difficulty, session.title);
@@ -6670,19 +6888,22 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         }
         const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
         const evaluation = buildGiveUpEvaluation(session);
-        tx.update(ref, {
-          status: 'completed',
-          gaveUp: true,
-          statsAttemptRecorded: isReplay ? session.statsAttemptRecorded ?? false : true,
-          gradingStartedAt: null,
-          gradingLockExpiresAt: null,
-          gradingLockId: null,
-          cachedEvaluation: evaluation,
-        });
+        tx.update(
+          ref,
+          stripUndefinedForFirestore({
+            status: 'completed',
+            gaveUp: true,
+            statsAttemptRecorded: isReplay ? session.statsAttemptRecorded ?? false : true,
+            gradingStartedAt: null,
+            gradingLockExpiresAt: null,
+            gradingLockId: null,
+            cachedEvaluation: evaluation,
+          })
+        );
         if (!isReplay) {
           const prevStats = statsSnap.exists ? (statsSnap.data() as DynamicChallengeStats) : undefined;
           const nextStats = applyDynamicStatsForSolutionView(prevStats, session, nowMs);
-          tx.set(statsRef, nextStats);
+          tx.set(statsRef, stripUndefinedForFirestore(nextStats));
           const completedRef = db.collection('completedDynamicScenarios').doc(statsDocId);
           const key = normalizeScenarioKey(session.difficulty, session.title);
           tx.set(
@@ -6766,8 +6987,14 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         lastSubmittedAnswer: null,
       };
       const batch = db.batch();
-      batch.set(db.collection('savedScenarios').doc(scenario.challengeId), scenario);
-      batch.set(db.collection('userSavedChallenges').doc(entryId), entry);
+      batch.set(
+        db.collection('savedScenarios').doc(scenario.challengeId),
+        stripUndefinedForFirestore(scenario)
+      );
+      batch.set(
+        db.collection('userSavedChallenges').doc(entryId),
+        stripUndefinedForFirestore(entry)
+      );
       await batch.commit();
       return {
         saved: true,
@@ -6820,10 +7047,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const entrySnap = await entryRef.get();
       if (!entrySnap.exists) return 'not_found';
       const nowIso = new Date().toISOString();
-      await entryRef.update({
-        draftState: { ...draft, updatedAt: nowIso },
-        lastPlayedAt: nowIso,
-      });
+      await entryRef.update(
+        stripUndefinedForFirestore({
+          draftState: { ...draft, updatedAt: nowIso },
+          lastPlayedAt: nowIso,
+        })
+      );
       return 'ok';
     },
     async setChallengeFavorite(uid, challengeId, favorite) {
@@ -6920,7 +7149,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           evaluation: { ...params.evaluation },
           createdAt: nowIso,
         };
-        tx.set(attemptRef, attemptRecord);
+        tx.set(attemptRef, stripUndefinedForFirestore(attemptRecord));
 
         const updates: Partial<UserSavedChallengeEntry> = {
           lastPlayedAt: nowIso,
@@ -6952,7 +7181,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             updates.completedAt = entry.completedAt ?? nowIso;
           }
         }
-        tx.update(entryRef, updates);
+        tx.update(entryRef, stripUndefinedForFirestore(updates));
       });
     },
     async recordSavedChallengeReplayStart(uid, challengeId, sessionId) {
@@ -7020,10 +7249,19 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         .map((a) => ({ ...a, uid: params.uid, challengeId: params.scenario.challengeId }))
         .slice(-50);
       const batch = db.batch();
-      batch.set(db.collection('savedScenarios').doc(params.scenario.challengeId), params.scenario);
-      batch.set(db.collection('userSavedChallenges').doc(entryId), storedEntry);
+      batch.set(
+        db.collection('savedScenarios').doc(params.scenario.challengeId),
+        stripUndefinedForFirestore(params.scenario)
+      );
+      batch.set(
+        db.collection('userSavedChallenges').doc(entryId),
+        stripUndefinedForFirestore(storedEntry)
+      );
       for (const att of storedAttempts) {
-        batch.set(db.collection('dynamicChallengeAttempts').doc(att.attemptId), att);
+        batch.set(
+          db.collection('dynamicChallengeAttempts').doc(att.attemptId),
+          stripUndefinedForFirestore(att)
+        );
       }
       await batch.commit();
       return {
