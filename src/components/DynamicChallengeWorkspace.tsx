@@ -709,11 +709,11 @@ export function DynamicChallengeWorkspace({
             recordCloudSyncFailure(backendErr, undefined, epoch, scopeAtStart);
           }
 
-          // Backfill missing sealedScenario / completionProof on Firestore docs that exist in current container
+          // Backfill missing seals/proofs & upgrade unfinished seals signed with non-primary keys on Firestore docs
           if (user && backendData) {
             const backendIdSet = new Set(backendData.items.map((i) => i.challengeId));
             const reconcileIdSet = new Set(reconcileToFirestoreIds.map((t) => t.id));
-            const missingSealIds = mergedList
+            const sealCheckCandidates = mergedList
               .filter(
                 (item) =>
                   Boolean(firestoreLoaded.rawDocsById[item.challengeId]) &&
@@ -721,17 +721,36 @@ export function DynamicChallengeWorkspace({
                   !reconcileIdSet.has(item.challengeId) &&
                   !deletedSet.has(item.challengeId) &&
                   (!firestoreLoaded.hasSealedById[item.challengeId] ||
-                    (item.status === 'completed' && !firestoreLoaded.hasCompletionProofById[item.challengeId]))
+                    (item.status === 'completed' && !firestoreLoaded.hasCompletionProofById[item.challengeId]) ||
+                    item.status === 'unfinished')
               )
-              .map((item) => item.challengeId)
-              .slice(0, 25);
+              .sort((a, b) => {
+                const aMissing =
+                  !firestoreLoaded.hasSealedById[a.challengeId] ||
+                  (a.status === 'completed' && !firestoreLoaded.hasCompletionProofById[a.challengeId]);
+                const bMissing =
+                  !firestoreLoaded.hasSealedById[b.challengeId] ||
+                  (b.status === 'completed' && !firestoreLoaded.hasCompletionProofById[b.challengeId]);
+                if (aMissing !== bMissing) return aMissing ? -1 : 1;
+                return 0;
+              });
+            const targetSealIds = sealCheckCandidates.map((item) => item.challengeId);
+            const existingSealsById: Record<string, string> = {};
+            for (const item of sealCheckCandidates) {
+              if (item.status !== 'unfinished') continue;
+              const rawSealed = firestoreLoaded.rawDocsById[item.challengeId]?.sealedScenario;
+              if (typeof rawSealed === 'string' && rawSealed.trim().length > 0) {
+                existingSealsById[item.challengeId] = rawSealed.trim();
+              }
+            }
 
-            if (missingSealIds.length > 0) {
+            if (targetSealIds.length > 0) {
               try {
                 const sealed = await fetchMissingScenarioSeals(
-                  missingSealIds,
+                  targetSealIds,
                   token,
-                  controller.signal
+                  controller.signal,
+                  Object.keys(existingSealsById).length > 0 ? existingSealsById : undefined
                 );
                 if (
                   controller.signal.aborted ||
@@ -740,16 +759,20 @@ export function DynamicChallengeWorkspace({
                 ) {
                   return;
                 }
-                const backfillEntries = missingSealIds
-                  .map((id) => ({
-                    challengeId: id,
-                    sealedScenario: !firestoreLoaded.hasSealedById[id]
-                      ? (sealed.sealedById[id] ?? null)
-                      : null,
-                    completionProof: !firestoreLoaded.hasCompletionProofById[id]
-                      ? (sealed.completionProofsById[id] ?? null)
-                      : null,
-                  }))
+                const backfillEntries = targetSealIds
+                  .map((id) => {
+                    const isUnfinished = firestoreLoaded.rawDocsById[id]?.status === 'unfinished';
+                    const returnedSeal = sealed.sealedById[id] ?? null;
+                    const shouldWriteSeal =
+                      Boolean(returnedSeal) && (!firestoreLoaded.hasSealedById[id] || isUnfinished);
+                    return {
+                      challengeId: id,
+                      sealedScenario: shouldWriteSeal ? returnedSeal : null,
+                      completionProof: !firestoreLoaded.hasCompletionProofById[id]
+                        ? (sealed.completionProofsById[id] ?? null)
+                        : null,
+                    };
+                  })
                   .filter((e) => e.sealedScenario || e.completionProof);
 
                 if (backfillEntries.length > 0) {

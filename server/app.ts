@@ -92,6 +92,7 @@ import {
 } from './store';
 import {
   InvalidSealedScenarioError,
+  isSealedWithPrimaryKey,
   sanitizeRehydrationSnapshot,
   sealScenarioRecord,
   signCompletionProof,
@@ -2077,14 +2078,14 @@ export async function createApp(deps: AppDependencies = {}) {
 
         const session: DynamicChallengeSession = {
           sessionId,
-          challengeId,
+          ...(challengeId ? { challengeId } : {}),
           runMode: 'primary',
           isReplay: false,
           generatedAt: generatedAtIso,
           version: 1,
-          incidentId: scenarioData.incidentId,
-          environment: scenarioData.environment,
-          severity: scenarioData.severity,
+          ...(scenarioData.incidentId ? { incidentId: scenarioData.incidentId } : {}),
+          ...(scenarioData.environment ? { environment: scenarioData.environment } : {}),
+          ...(scenarioData.severity ? { severity: scenarioData.severity } : {}),
           ownerType: actor.ownerType,
           ownerId: actor.ownerId,
           createdAt: now,
@@ -2096,7 +2097,9 @@ export async function createApp(deps: AppDependencies = {}) {
           objective: scenarioData.objective,
           evidence: scenarioData.evidence,
           topology: scenarioData.topology ?? null,
-          recommendedReportSections: scenarioData.recommendedReportSections,
+          ...(Array.isArray(scenarioData.recommendedReportSections)
+            ? { recommendedReportSections: scenarioData.recommendedReportSections }
+            : {}),
           hints: scenarioData.hints,
           hintsRevealed: 0,
           expectedAnswer: scenarioData.expectedAnswer,
@@ -2104,7 +2107,7 @@ export async function createApp(deps: AppDependencies = {}) {
             ? { acceptableAlternativeAnswers: scenarioData.acceptableAlternativeAnswers }
             : {}),
           evaluationCriteria: scenarioData.evaluationCriteria,
-          rubric: scenarioData.rubric,
+          ...(scenarioData.rubric ? { rubric: scenarioData.rubric } : {}),
           explanation: scenarioData.explanation,
           ...(scenarioData.incidentSummary ? { incidentSummary: scenarioData.incidentSummary } : {}),
           ...(scenarioData.rootCause ? { rootCause: scenarioData.rootCause } : {}),
@@ -2176,7 +2179,9 @@ export async function createApp(deps: AppDependencies = {}) {
             objective: scenarioData.objective,
             evidence: scenarioData.evidence,
             topology: scenarioData.topology ?? null,
-            recommendedReportSections: scenarioData.recommendedReportSections,
+            ...(Array.isArray(scenarioData.recommendedReportSections)
+              ? { recommendedReportSections: scenarioData.recommendedReportSections }
+              : {}),
             maxScore,
             hints: scenarioData.hints,
             expectedAnswer: scenarioData.expectedAnswer,
@@ -2184,7 +2189,7 @@ export async function createApp(deps: AppDependencies = {}) {
               ? { acceptableAlternativeAnswers: scenarioData.acceptableAlternativeAnswers }
               : {}),
             evaluationCriteria: scenarioData.evaluationCriteria,
-            rubric: scenarioData.rubric,
+            ...(scenarioData.rubric ? { rubric: scenarioData.rubric } : {}),
             explanation: scenarioData.explanation,
             ...(scenarioData.incidentSummary ? { incidentSummary: scenarioData.incidentSummary } : {}),
             ...(scenarioData.rootCause ? { rootCause: scenarioData.rootCause } : {}),
@@ -2624,14 +2629,16 @@ export async function createApp(deps: AppDependencies = {}) {
           abortSignal: options.stream ? clientAbort.signal : undefined,
         });
 
-        // Parallelize independent post-generation bookkeeping writes
+        // Parallelize independent post-generation bookkeeping writes (never fail challenge delivery)
         await Promise.all([
-          store.recordTokenUsage(actor.subjectKey, generated.tokensUsed),
+          store.recordTokenUsage(actor.subjectKey, generated.tokensUsed).catch(() => {}),
           manualReservation
-            ? budgetGuard.reconcileAttempt({
-                ...manualReservation,
-                chargedTokens: generated.tokensUsed,
-              })
+            ? budgetGuard
+                .reconcileAttempt({
+                  ...manualReservation,
+                  chargedTokens: generated.tokensUsed,
+                })
+                .catch(() => {})
             : Promise.resolve(),
           store
             .saveValidatedPoolScenario(
@@ -2873,23 +2880,40 @@ export async function createApp(deps: AppDependencies = {}) {
         });
       }
     } catch (unexpectedErr) {
+      let safeReason =
+        unexpectedErr instanceof Error
+          ? unexpectedErr.message
+          : 'Unexpected challenge generation storage or initialization error';
+      for (const secret of [config.geminiApiKey, config.scenarioSealSecret]) {
+        if (secret && secret.trim().length > 0) {
+          safeReason = safeReason.split(secret).join('[REDACTED]');
+        }
+      }
+      safeReason = redactSensitiveTokens(safeReason);
+      const errObj =
+        unexpectedErr && typeof unexpectedErr === 'object'
+          ? (unexpectedErr as Record<string, unknown>)
+          : {};
       logger.error('dynamic_generate_unhandled_error', {
         requestId: req.requestId,
+        databaseMode: store.mode,
         stage: currentLifecycleStage,
         actorType: actor.ownerType,
         difficulty: typedDifficulty,
         requestedDomain: validatedDomain ?? 'Any Domain',
         quotaStatus: quotaReservationId && !quotaCommitted ? 'released' : 'none',
         errorName: unexpectedErr instanceof Error ? unexpectedErr.name : 'UnknownError',
-        reason:
-          unexpectedErr instanceof Error
-            ? unexpectedErr.message
-            : 'Unexpected challenge generation storage or initialization error',
+        errorCode:
+          typeof errObj.code === 'string' || typeof errObj.code === 'number'
+            ? String(errObj.code)
+            : undefined,
+        reason: safeReason,
       });
       sendJsonOrSseError(500, {
         error:
           'We could not save or initialize your challenge session. Your quota was not deducted — please try again.',
         errorCode: 'storage_error',
+        ...(req.requestId ? { requestId: req.requestId } : {}),
         retryable: true,
         fallbackAvailable: false,
       });
@@ -3061,6 +3085,25 @@ export async function createApp(deps: AppDependencies = {}) {
     }
   };
 
+  const logSealedScenarioRejected = (
+    req: Request,
+    uid: string,
+    challengeId: string,
+    err: InvalidSealedScenarioError
+  ) => {
+    logger.warn('dynamic_sealed_scenario_rejected', {
+      ...(req.requestId ? { requestId: req.requestId } : {}),
+      path: req.originalUrl,
+      actorUidHash: hashActorUid(uid),
+      challengeId,
+      errorCode: err.code,
+      hasScenarioSealSecret: Boolean(config.scenarioSealSecret),
+      previousSealSecretsCount: config.scenarioSealPreviousSecrets.length,
+      usingManagedGeminiKey: config.geminiApiKey.startsWith('__AI'),
+      isProduction: config.isProduction,
+    });
+  };
+
   const inFlightResumeSessions = new Map<string, Promise<DynamicChallengeSession>>();
 
   const rehydrateFromRequestBody = async (params: {
@@ -3111,9 +3154,16 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const rawIds = Array.isArray((req.body as Record<string, unknown>)?.challengeIds)
-        ? ((req.body as Record<string, unknown>).challengeIds as unknown[])
+      const rawBody = (req.body ?? {}) as Record<string, unknown>;
+      const rawIds = Array.isArray(rawBody.challengeIds)
+        ? (rawBody.challengeIds as unknown[])
         : [];
+      const rawExistingSeals =
+        rawBody.existingSealsById &&
+        typeof rawBody.existingSealsById === 'object' &&
+        !Array.isArray(rawBody.existingSealsById)
+          ? (rawBody.existingSealsById as Record<string, unknown>)
+          : {};
       const challengeIds = Array.from(
         new Set(
           rawIds
@@ -3129,9 +3179,20 @@ export async function createApp(deps: AppDependencies = {}) {
           challengeIds.map(async (id) => {
             const lookup = await store.getSavedChallengeForOwner(uid, id);
             if (lookup.status !== 'ok' || !lookup.scenario || !lookup.entry) return;
-            const sealed = trySealScenario(lookup.scenario);
-            if (sealed) {
-              sealedById[id] = sealed;
+            const rawExistingSeal = rawExistingSeals[id];
+            const existingSeal =
+              typeof rawExistingSeal === 'string' && rawExistingSeal.trim().length > 0
+                ? rawExistingSeal.trim()
+                : null;
+            const shouldUpgradeExistingSeal =
+              existingSeal !== null &&
+              lookup.entry.status === 'unfinished' &&
+              !isSealedWithPrimaryKey(existingSeal, uid, id, config);
+            if (!existingSeal || shouldUpgradeExistingSeal) {
+              const sealed = trySealScenario(lookup.scenario);
+              if (sealed) {
+                sealedById[id] = sealed;
+              }
             }
             if (
               lookup.entry.status === 'completed' ||
@@ -3321,6 +3382,7 @@ export async function createApp(deps: AppDependencies = {}) {
           }
         } catch (err) {
           if (err instanceof InvalidSealedScenarioError) {
+            logSealedScenarioRejected(req, uid, challengeId, err);
             res
               .status(err.code === 'sealed_scenario_auth_failed' ? 403 : 400)
               .json({ error: err.message, errorCode: err.code });
@@ -3393,9 +3455,9 @@ export async function createApp(deps: AppDependencies = {}) {
           objective: scenario.objective,
           evidence: safeEvidence,
           topology: scenario.topology ?? null,
-          recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
-            ? scenario.recommendedReportSections
-            : undefined,
+          ...(Array.isArray(scenario.recommendedReportSections)
+            ? { recommendedReportSections: scenario.recommendedReportSections }
+            : {}),
           hints: safeHints,
           hintsRevealed: Math.min(safeHints.length, Math.max(0, entry.hintsRevealed ?? 0)),
           expectedAnswer: scenario.expectedAnswer,
@@ -3405,7 +3467,7 @@ export async function createApp(deps: AppDependencies = {}) {
           evaluationCriteria: Array.isArray(scenario.evaluationCriteria)
             ? scenario.evaluationCriteria
             : [],
-          rubric: scenario.rubric,
+          ...(scenario.rubric ? { rubric: scenario.rubric } : {}),
           explanation: scenario.explanation ?? scenario.expectedAnswer,
           ...(scenario.incidentSummary ? { incidentSummary: scenario.incidentSummary } : {}),
           ...(scenario.rootCause ? { rootCause: scenario.rootCause } : {}),
@@ -3447,7 +3509,9 @@ export async function createApp(deps: AppDependencies = {}) {
           attemptsUsed: entry.attemptsCount ?? 0,
           maxAttempts: entry.maxAttempts ?? config.maxDynamicAttempts,
           bestPointsAwarded: entry.bestScore ?? 0,
-          bestScorePercent: (entry.attemptsCount ?? 0) > 0 ? entry.bestScorePercent : undefined,
+          ...((entry.attemptsCount ?? 0) > 0 && typeof entry.bestScorePercent === 'number'
+            ? { bestScorePercent: entry.bestScorePercent }
+            : {}),
           statsAttemptRecorded: (entry.attemptsCount ?? 0) > 0,
           statsSolvedRecorded: Boolean(entry.solved),
           gaveUp: Boolean(entry.gaveUp),
@@ -3528,6 +3592,7 @@ export async function createApp(deps: AppDependencies = {}) {
           }
         } catch (err) {
           if (err instanceof InvalidSealedScenarioError) {
+            logSealedScenarioRejected(req, uid, challengeId, err);
             res
               .status(err.code === 'sealed_scenario_auth_failed' ? 403 : 400)
               .json({ error: err.message, errorCode: err.code });
@@ -3576,9 +3641,9 @@ export async function createApp(deps: AppDependencies = {}) {
         objective: scenario.objective,
         evidence: safeReplayEvidence,
         topology: scenario.topology ?? null,
-        recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
-          ? scenario.recommendedReportSections
-          : undefined,
+        ...(Array.isArray(scenario.recommendedReportSections)
+          ? { recommendedReportSections: scenario.recommendedReportSections }
+          : {}),
         hints: safeReplayHints,
         hintsRevealed: 0,
         expectedAnswer: scenario.expectedAnswer,
@@ -3588,7 +3653,7 @@ export async function createApp(deps: AppDependencies = {}) {
         evaluationCriteria: Array.isArray(scenario.evaluationCriteria)
           ? scenario.evaluationCriteria
           : [],
-        rubric: scenario.rubric,
+        ...(scenario.rubric ? { rubric: scenario.rubric } : {}),
         explanation: scenario.explanation ?? scenario.expectedAnswer,
         ...(scenario.incidentSummary ? { incidentSummary: scenario.incidentSummary } : {}),
         ...(scenario.rootCause ? { rootCause: scenario.rootCause } : {}),
@@ -3718,6 +3783,7 @@ export async function createApp(deps: AppDependencies = {}) {
         }
       } catch (err) {
         if (err instanceof InvalidSealedScenarioError) {
+          logSealedScenarioRejected(req, uid, challengeId, err);
           res
             .status(err.code === 'sealed_scenario_auth_failed' ? 403 : 400)
             .json({ error: err.message, errorCode: err.code });
@@ -4716,6 +4782,7 @@ export async function createApp(deps: AppDependencies = {}) {
             }
           } catch (err) {
             if (err instanceof InvalidSealedScenarioError) {
+              logSealedScenarioRejected(req, actor.uid, resolvedChallengeId, err);
               res
                 .status(err.code === 'sealed_scenario_auth_failed' ? 403 : 400)
                 .json({ error: err.message, errorCode: err.code });

@@ -1368,45 +1368,112 @@ export interface ChallengeRehydrationPayload {
 export async function fetchMissingScenarioSeals(
   challengeIds: string[],
   idToken: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  existingSealsById?: Record<string, string>
 ): Promise<{
   sealedById: Record<string, string>;
   completionProofsById: Record<string, string>;
 }> {
-  if (challengeIds.length === 0) {
+  const uniqueIds = Array.from(new Set(challengeIds.filter(Boolean)));
+  if (uniqueIds.length === 0) {
     return { sealedById: {}, completionProofsById: {} };
   }
-  const { response, data } = await fetchJsonWithTimeout<{
-    sealedById?: Record<string, string>;
-    completionProofsById?: Record<string, string>;
-    error?: string;
-    requestId?: string;
-  }>('/api/dynamic-challenges/library/seal-missing', {
-    method: 'POST',
-    headers: buildHeaders(idToken),
-    body: JSON.stringify({ challengeIds: challengeIds.slice(0, 25) }),
-    signal,
-    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
-  });
-  if (!response.ok || !data) {
-    const headerRequestId = response.headers?.get?.('x-request-id') ?? undefined;
-    throw new DynamicChallengeApiError(
-      data?.error || `Unable to seal saved challenges (${response.status}).`,
-      {
-        status: response.status,
-        requestId:
-          typeof data?.requestId === 'string' && data.requestId
-            ? data.requestId
-            : headerRequestId,
+
+  const normalizedExisting: Record<string, string> = {};
+  if (existingSealsById) {
+    for (const id of uniqueIds) {
+      const val = existingSealsById[id];
+      if (typeof val === 'string' && val.trim().length > 0) {
+        normalizedExisting[id] = val.trim();
       }
-    );
+    }
   }
+
+  const MAX_SEAL_BATCH_IDS = 25;
+  const MAX_SEAL_BATCH_JSON_BYTES = 42_000;
+  const batches: Array<{
+    challengeIds: string[];
+    existingSealsById?: Record<string, string>;
+  }> = [];
+
+  let currentIds: string[] = [];
+  let currentExisting: Record<string, string> = {};
+  let currentBytes = 64;
+
+  for (const id of uniqueIds) {
+    const existingToken = normalizedExisting[id];
+    const entryBytes = id.length + 8 + (existingToken ? id.length + existingToken.length + 12 : 0);
+    if (
+      currentIds.length > 0 &&
+      (currentIds.length >= MAX_SEAL_BATCH_IDS ||
+        currentBytes + entryBytes > MAX_SEAL_BATCH_JSON_BYTES ||
+        (existingToken && Object.keys(currentExisting).length >= 5))
+    ) {
+      batches.push({
+        challengeIds: currentIds,
+        ...(Object.keys(currentExisting).length > 0
+          ? { existingSealsById: currentExisting }
+          : {}),
+      });
+      currentIds = [];
+      currentExisting = {};
+      currentBytes = 64;
+    }
+    currentIds.push(id);
+    if (existingToken) {
+      currentExisting[id] = existingToken;
+    }
+    currentBytes += entryBytes;
+  }
+  if (currentIds.length > 0) {
+    batches.push({
+      challengeIds: currentIds,
+      ...(Object.keys(currentExisting).length > 0
+        ? { existingSealsById: currentExisting }
+        : {}),
+    });
+  }
+
+  const sealedById: Record<string, string> = {};
+  const completionProofsById: Record<string, string> = {};
+
+  for (const batch of batches) {
+    const { response, data } = await fetchJsonWithTimeout<{
+      sealedById?: Record<string, string>;
+      completionProofsById?: Record<string, string>;
+      error?: string;
+      requestId?: string;
+    }>('/api/dynamic-challenges/library/seal-missing', {
+      method: 'POST',
+      headers: buildHeaders(idToken),
+      body: JSON.stringify(batch),
+      signal,
+      timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+    });
+    if (!response.ok || !data) {
+      const headerRequestId = response.headers?.get?.('x-request-id') ?? undefined;
+      throw new DynamicChallengeApiError(
+        data?.error || `Unable to seal saved challenges (${response.status}).`,
+        {
+          status: response.status,
+          requestId:
+            typeof data?.requestId === 'string' && data.requestId
+              ? data.requestId
+              : headerRequestId,
+        }
+      );
+    }
+    if (data.sealedById && typeof data.sealedById === 'object') {
+      Object.assign(sealedById, data.sealedById);
+    }
+    if (data.completionProofsById && typeof data.completionProofsById === 'object') {
+      Object.assign(completionProofsById, data.completionProofsById);
+    }
+  }
+
   return {
-    sealedById: data.sealedById && typeof data.sealedById === 'object' ? data.sealedById : {},
-    completionProofsById:
-      data.completionProofsById && typeof data.completionProofsById === 'object'
-        ? data.completionProofsById
-        : {},
+    sealedById,
+    completionProofsById,
   };
 }
 

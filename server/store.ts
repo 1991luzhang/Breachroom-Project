@@ -5268,6 +5268,32 @@ export class LocalAtomicStore implements PersistenceStore {
 }
 
 /**
+ * Recursively strips keys with `undefined` values from plain objects/arrays before writing
+ * to Firestore so optional fields never trigger `Cannot use "undefined" as a Firestore value`.
+ * Preserves Date instances, Firestore FieldValue sentinels, Buffer, primitives, and null.
+ */
+export function stripUndefinedForFirestore<T>(value: T): T {
+  if (value === undefined || value === null || typeof value !== 'object') {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedForFirestore(item)) as unknown as T;
+  }
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) {
+    return value;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+    if (val === undefined) continue;
+    out[key] = stripUndefinedForFirestore(val);
+  }
+  return out as T;
+}
+
+/**
  * Cloud Run multi-instance Firestore store using atomic transactions.
  * Activated ONLY when FIRESTORE_ADMIN_ENABLED=true on a user-owned GCP project
  * where the runtime service account has roles/datastore.user IAM permissions.
@@ -5286,6 +5312,54 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     config.firebaseDatabaseId && config.firebaseDatabaseId !== '(default)'
       ? getFirestore(app, config.firebaseDatabaseId)
       : getFirestore(app);
+
+  if (typeof (db as { settings?: unknown }).settings === 'function') {
+    try {
+      db.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Firestore settings are write-once per instance; explicit sanitization below still protects all writes.
+    }
+  }
+
+  const setDocSafe = (
+    ref: FirebaseFirestore.DocumentReference,
+    data: object,
+    options?: FirebaseFirestore.SetOptions
+  ) =>
+    options
+      ? ref.set(stripUndefinedForFirestore(data as Record<string, unknown>), options)
+      : ref.set(stripUndefinedForFirestore(data as Record<string, unknown>));
+
+  const updateDocSafe = (
+    ref: FirebaseFirestore.DocumentReference,
+    data: object
+  ) => ref.update(stripUndefinedForFirestore(data as Record<string, unknown>));
+
+  const txSetSafe = (
+    tx: FirebaseFirestore.Transaction,
+    ref: FirebaseFirestore.DocumentReference,
+    data: object,
+    options?: FirebaseFirestore.SetOptions
+  ) =>
+    options
+      ? tx.set(ref, stripUndefinedForFirestore(data as Record<string, unknown>), options)
+      : tx.set(ref, stripUndefinedForFirestore(data as Record<string, unknown>));
+
+  const txUpdateSafe = (
+    tx: FirebaseFirestore.Transaction,
+    ref: FirebaseFirestore.DocumentReference,
+    data: object
+  ) => tx.update(ref, stripUndefinedForFirestore(data as Record<string, unknown>));
+
+  const batchSetSafe = (
+    batch: FirebaseFirestore.WriteBatch,
+    ref: FirebaseFirestore.DocumentReference,
+    data: object,
+    options?: FirebaseFirestore.SetOptions
+  ) =>
+    options
+      ? batch.set(ref, stripUndefinedForFirestore(data as Record<string, unknown>), options)
+      : batch.set(ref, stripUndefinedForFirestore(data as Record<string, unknown>));
 
   const deleteByQuery = async (
     query: FirebaseFirestore.Query,
@@ -5314,7 +5388,17 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
   const firestoreStore: PersistenceStore = {
     mode: 'firestore-admin',
     async healthCheck() {
-      await db.collection('systemHealth').doc('ping').get();
+      const pingRef = db.collection('systemHealth').doc('ping');
+      await pingRef.get();
+      if (typeof (pingRef as { set?: unknown }).set === 'function') {
+        await pingRef.set(
+          {
+            ok: true,
+            checkedAt: new Date().toISOString(),
+          },
+          { merge: true }
+        );
+      }
       return { ok: true, mode: 'firestore-admin' };
     },
     async consumeRateLimit(bucketKey, limit, windowMs) {
@@ -6130,7 +6214,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     },
     async createDynamicSession(session) {
       const ref = db.collection('dynamicSessions').doc(session.sessionId);
-      await ref.set({
+      await setDocSafe(ref, {
         ...session,
         expiresAtTimestamp: new Date(session.expiresAt),
       });
@@ -6181,7 +6265,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (findDuplicateInHistory(candidateSig, remoteSigs).duplicate) {
           return;
         }
-        await db.collection('validatedFallbackPool').doc(docId).set(scenario, { merge: true });
+        await setDocSafe(db.collection('validatedFallbackPool').doc(docId), scenario, { merge: true });
       } catch {
         // Non-fatal: seed fallback pool remains available
       }
@@ -6540,7 +6624,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
               ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
               : null,
           };
-          tx.update(ref, {
+          txUpdateSafe(tx, ref, {
             status: isFinal ? 'completed' : 'active',
             attemptsUsed,
             maxAttempts,
@@ -6573,7 +6657,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             ? evaluation.solutionBreakdown ?? buildSessionSolutionBreakdown(session)
             : null,
         };
-        tx.update(ref, {
+        txUpdateSafe(tx, ref, {
           status: isFinal ? 'completed' : 'active',
           attemptsUsed,
           maxAttempts,
@@ -6586,11 +6670,12 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           gradingLockId: null,
           cachedEvaluation,
         });
-        tx.set(statsRef, nextStats);
+        txSetSafe(tx, statsRef, nextStats);
         if (isFinal) {
           const completedRef = db.collection('completedDynamicScenarios').doc(statsDocId);
           const key = normalizeScenarioKey(session.difficulty, session.title);
-          tx.set(
+          txSetSafe(
+            tx,
             completedRef,
             {
               keys: FieldValue.arrayUnion(key),
@@ -6663,7 +6748,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         }
         const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
         const evaluation = buildGiveUpEvaluation(session);
-        tx.update(ref, {
+        txUpdateSafe(tx, ref, {
           status: 'completed',
           gaveUp: true,
           statsAttemptRecorded: isReplay ? session.statsAttemptRecorded ?? false : true,
@@ -6675,10 +6760,11 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         if (!isReplay) {
           const prevStats = statsSnap.exists ? (statsSnap.data() as DynamicChallengeStats) : undefined;
           const nextStats = applyDynamicStatsForSolutionView(prevStats, session, nowMs);
-          tx.set(statsRef, nextStats);
+          txSetSafe(tx, statsRef, nextStats);
           const completedRef = db.collection('completedDynamicScenarios').doc(statsDocId);
           const key = normalizeScenarioKey(session.difficulty, session.title);
-          tx.set(
+          txSetSafe(
+            tx,
             completedRef,
             {
               keys: FieldValue.arrayUnion(key),
@@ -6759,8 +6845,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         lastSubmittedAnswer: null,
       };
       const batch = db.batch();
-      batch.set(db.collection('savedScenarios').doc(scenario.challengeId), scenario);
-      batch.set(db.collection('userSavedChallenges').doc(entryId), entry);
+      batchSetSafe(batch, db.collection('savedScenarios').doc(scenario.challengeId), scenario);
+      batchSetSafe(batch, db.collection('userSavedChallenges').doc(entryId), entry);
       await batch.commit();
       return {
         saved: true,
@@ -6813,7 +6899,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const entrySnap = await entryRef.get();
       if (!entrySnap.exists) return 'not_found';
       const nowIso = new Date().toISOString();
-      await entryRef.update({
+      await updateDocSafe(entryRef, {
         draftState: { ...draft, updatedAt: nowIso },
         lastPlayedAt: nowIso,
       });
@@ -6913,7 +6999,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           evaluation: { ...params.evaluation },
           createdAt: nowIso,
         };
-        tx.set(attemptRef, attemptRecord);
+        txSetSafe(tx, attemptRef, attemptRecord);
 
         const updates: Partial<UserSavedChallengeEntry> = {
           lastPlayedAt: nowIso,
@@ -6945,7 +7031,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
             updates.completedAt = entry.completedAt ?? nowIso;
           }
         }
-        tx.update(entryRef, updates);
+        txUpdateSafe(tx, entryRef, updates);
       });
     },
     async recordSavedChallengeReplayStart(uid, challengeId, sessionId) {
@@ -7013,10 +7099,10 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         .map((a) => ({ ...a, uid: params.uid, challengeId: params.scenario.challengeId }))
         .slice(-50);
       const batch = db.batch();
-      batch.set(db.collection('savedScenarios').doc(params.scenario.challengeId), params.scenario);
-      batch.set(db.collection('userSavedChallenges').doc(entryId), storedEntry);
+      batchSetSafe(batch, db.collection('savedScenarios').doc(params.scenario.challengeId), params.scenario);
+      batchSetSafe(batch, db.collection('userSavedChallenges').doc(entryId), storedEntry);
       for (const att of storedAttempts) {
-        batch.set(db.collection('dynamicChallengeAttempts').doc(att.attemptId), att);
+        batchSetSafe(batch, db.collection('dynamicChallengeAttempts').doc(att.attemptId), att);
       }
       await batch.commit();
       return {
@@ -7059,7 +7145,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         status: 'active',
         completedAt: null,
       };
-      await db.collection('campaignSessions').doc(session.sessionId).set({
+      await setDocSafe(db.collection('campaignSessions').doc(session.sessionId), {
         ...session,
         expiresAtTimestamp: new Date(session.expiresAt),
       });

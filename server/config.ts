@@ -180,6 +180,8 @@ export interface ServerConfig {
   firebaseProjectId: string;
   firebaseDatabaseId: string;
   firestoreAdminEnabled: boolean;
+  scenarioSealSecret: string;
+  scenarioSealPreviousSecrets: string[];
   dataDir: string;
   distDir: string;
   allowedOrigins: string[];
@@ -259,6 +261,21 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
         : []
     )
   );
+  const scenarioSealSecret =
+    overrides?.scenarioSealSecret !== undefined
+      ? overrides.scenarioSealSecret.trim()
+      : process.env.SCENARIO_SEAL_SECRET?.trim() || '';
+  const scenarioSealPreviousSecrets =
+    overrides?.scenarioSealPreviousSecrets !== undefined
+      ? overrides.scenarioSealPreviousSecrets
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 10)
+      : (process.env.SCENARIO_SEAL_PREVIOUS_SECRETS || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 10);
 
   const hasExplicitDefaultModel = Boolean(
     overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim()
@@ -474,6 +491,8 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     firebaseProjectId: process.env.FIREBASE_PROJECT_ID?.trim() || fbFallback.projectId,
     firebaseDatabaseId: process.env.FIREBASE_DATABASE_ID?.trim() || fbFallback.firestoreDatabaseId,
     firestoreAdminEnabled: process.env.FIRESTORE_ADMIN_ENABLED === 'true',
+    scenarioSealSecret,
+    scenarioSealPreviousSecrets,
     dataDir: process.env.DATA_DIR?.trim() || path.join(ROOT_DIR, 'data'),
     distDir: path.join(ROOT_DIR, 'dist'),
     allowedOrigins: Array.from(new Set(allowedOrigins)),
@@ -540,8 +559,15 @@ export function validateStartupConfig(
   env: NodeJS.ProcessEnv = process.env
 ): { warnings: string[] } {
   const warnings: string[] = [];
+  const missingSharedSealSecret = !config.scenarioSealSecret;
+  const usingManagedGeminiKey = config.geminiApiKey.startsWith('__AI');
 
   if (!config.isProduction) {
+    if (missingSharedSealSecret && usingManagedGeminiKey) {
+      warnings.push(
+        'SCENARIO_SEAL_SECRET is not configured. Saved Dynamic Challenges sealed in Preview use the environment-scoped GEMINI_API_KEY and will fail signature verification when resumed in Published until a shared SCENARIO_SEAL_SECRET is set in Settings > Secrets.'
+      );
+    }
     return { warnings };
   }
 
@@ -549,6 +575,11 @@ export function validateStartupConfig(
     if (!config.firebaseProjectId) {
       throw new StartupConfigurationError(
         'FIRESTORE_ADMIN_ENABLED=true requires FIREBASE_PROJECT_ID (or a configured firebase-applet-config.json).'
+      );
+    }
+    if (missingSharedSealSecret) {
+      warnings.push(
+        'SCENARIO_SEAL_SECRET is not configured in production. Set a shared SCENARIO_SEAL_SECRET across Preview and Published deployments so saved Dynamic Challenges remain resumable across environments and API key changes.'
       );
     }
     return { warnings };
@@ -566,5 +597,10 @@ export function validateStartupConfig(
       ? 'Running on Cloud Run with local-atomic persistence because FIRESTORE_ADMIN_ENABLED is false. Set FIRESTORE_ADMIN_ENABLED=true with roles/datastore.user and MULTI_INSTANCE=true before scaling beyond 1 instance.'
       : 'Running production mode with local-atomic persistence. Set FIRESTORE_ADMIN_ENABLED=true before scaling beyond 1 instance.'
   );
+  if (missingSharedSealSecret) {
+    warnings.push(
+      'SCENARIO_SEAL_SECRET is not configured in production. Set a shared SCENARIO_SEAL_SECRET across Preview and Published deployments so saved Dynamic Challenges remain resumable across environments and API key changes.'
+    );
+  }
   return { warnings };
 }

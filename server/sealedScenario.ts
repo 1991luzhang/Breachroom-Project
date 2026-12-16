@@ -59,8 +59,13 @@ function deriveSealKey(secret: string): Buffer {
     .digest();
 }
 
+export type ScenarioSealConfig = Pick<ServerConfig, 'isProduction' | 'geminiApiKey'> & {
+  scenarioSealSecret?: string;
+  scenarioSealPreviousSecrets?: string[];
+};
+
 function resolveCandidateSealSecretKeys(
-  config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>
+  config: ScenarioSealConfig
 ): Buffer[] {
   const rawSecrets: string[] = [];
   const pushUnique = (val: string | undefined | null) => {
@@ -70,15 +75,22 @@ function resolveCandidateSealSecretKeys(
     }
   };
 
-  // 1. Dedicated primary seal secret (recommended for production stability across API key changes)
-  pushUnique(process.env.SCENARIO_SEAL_SECRET);
+  // 1. Dedicated primary seal secret (required for cross-environment Preview <-> Published stability)
+  const configuredPrimary =
+    config.scenarioSealSecret !== undefined
+      ? config.scenarioSealSecret
+      : process.env.SCENARIO_SEAL_SECRET;
+  pushUnique(configuredPrimary);
 
   // 2. Optional rotated/previous secrets (comma-separated) for seamless zero-downtime key rotation
-  const previousRaw = process.env.SCENARIO_SEAL_PREVIOUS_SECRETS;
-  if (typeof previousRaw === 'string' && previousRaw.trim()) {
-    for (const part of previousRaw.split(',').slice(0, 10)) {
-      pushUnique(part);
-    }
+  const configuredPrevious =
+    config.scenarioSealPreviousSecrets !== undefined
+      ? config.scenarioSealPreviousSecrets
+      : typeof process.env.SCENARIO_SEAL_PREVIOUS_SECRETS === 'string'
+        ? process.env.SCENARIO_SEAL_PREVIOUS_SECRETS.split(',')
+        : [];
+  for (const part of configuredPrevious.slice(0, 10)) {
+    pushUnique(part);
   }
 
   // 3. Fallback to GEMINI_API_KEY so challenges sealed before SCENARIO_SEAL_SECRET was introduced remain recoverable
@@ -101,7 +113,7 @@ function resolveCandidateSealSecretKeys(
   return keys;
 }
 
-function resolveSealSecretKey(config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>): Buffer {
+function resolveSealSecretKey(config: ScenarioSealConfig): Buffer {
   return resolveCandidateSealSecretKeys(config)[0];
 }
 
@@ -116,7 +128,7 @@ function buildAad(uid: string, challengeId: string): Buffer {
 
 export function sealScenarioRecord(
   scenario: SavedScenarioRecord,
-  config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>
+  config: ScenarioSealConfig
 ): string {
   const key = resolveSealSecretKey(config);
   const compact = stripTransientFieldsForSealing(scenario);
@@ -243,7 +255,7 @@ export function unsealScenarioRecord(
   token: string,
   expectedUid: string,
   expectedChallengeId: string,
-  config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>
+  config: ScenarioSealConfig
 ): SavedScenarioRecord {
   if (
     typeof token !== 'string' ||
@@ -308,10 +320,56 @@ export function unsealScenarioRecord(
   return normalized;
 }
 
+export function isSealedWithPrimaryKey(
+  token: unknown,
+  expectedUid: string,
+  expectedChallengeId: string,
+  config: ScenarioSealConfig
+): boolean {
+  if (
+    typeof token !== 'string' ||
+    token.length < 20 ||
+    token.length > MAX_SEALED_TOKEN_CHARS
+  ) {
+    return false;
+  }
+  const parts = token.split('.');
+  if (parts.length !== 4 || parts[0] !== SEALED_SCENARIO_PREFIX) {
+    return false;
+  }
+  const [, ivB64, tagB64, ciphertextB64] = parts;
+  let iv: Buffer;
+  let authTag: Buffer;
+  let ciphertext: Buffer;
+  try {
+    iv = Buffer.from(ivB64, 'base64url');
+    authTag = Buffer.from(tagB64, 'base64url');
+    ciphertext = Buffer.from(ciphertextB64, 'base64url');
+  } catch {
+    return false;
+  }
+  if (iv.length !== 12 || authTag.length !== 16 || ciphertext.length < 1) {
+    return false;
+  }
+
+  try {
+    const primaryKey = resolveSealSecretKey(config);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', primaryKey, iv);
+    decipher.setAAD(buildAad(expectedUid, expectedChallengeId));
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    const inflated = zlib.inflateSync(decrypted, { maxOutputLength: 1024 * 1024 });
+    const parsed = JSON.parse(inflated.toString('utf8'));
+    return normalizeUnsealedScenarioRecord(parsed, expectedUid, expectedChallengeId) !== null;
+  } catch {
+    return false;
+  }
+}
+
 export function signCompletionProof(
   uid: string,
   challengeId: string,
-  config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>
+  config: ScenarioSealConfig
 ): string {
   const key = resolveSealSecretKey(config);
   return crypto
@@ -324,7 +382,7 @@ export function verifyCompletionProof(
   proof: unknown,
   uid: string,
   challengeId: string,
-  config: Pick<ServerConfig, 'isProduction' | 'geminiApiKey'>
+  config: ScenarioSealConfig
 ): boolean {
   if (typeof proof !== 'string' || !proof.trim()) return false;
   const trimmed = proof.trim();

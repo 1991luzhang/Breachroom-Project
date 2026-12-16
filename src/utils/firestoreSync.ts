@@ -2116,7 +2116,10 @@ export async function saveChallengeToFirestore(
           latestEvaluation: latestEvaluationWithProof,
           solutionBreakdown: safeSolutionBreakdown,
           attemptHistory,
-          ...(!prevSealed && incomingSealed ? { sealedScenario: incomingSealed } : {}),
+          ...((!prevSealed || (existingData.status === 'unfinished' && incomingSealed !== prevSealed)) &&
+          incomingSealed
+            ? { sealedScenario: incomingSealed }
+            : {}),
           ...(includeTopLevelProof && !prevTopLevelProof && incomingProof
             ? { completionProof: incomingProof }
             : {}),
@@ -2479,9 +2482,11 @@ export async function backfillSavedChallengeSealsInFirestore(
           const snap = await getDoc(ref);
           if (!snap.exists()) continue;
           existing = snap.data() as Record<string, unknown>;
+          const isUnfinishedExisting = existing.status === 'unfinished';
+          const hasExistingSealed =
+            typeof existing.sealedScenario === 'string' && existing.sealedScenario.trim().length > 0;
           const needsSealed =
-            Boolean(item.sealed) &&
-            (typeof existing.sealedScenario !== 'string' || !existing.sealedScenario.trim());
+            Boolean(item.sealed) && (!hasExistingSealed || isUnfinishedExisting);
           const needsProof =
             Boolean(item.proof) && !readCompletionProofFromDoc(existing);
           if (!needsSealed && !needsProof) continue;

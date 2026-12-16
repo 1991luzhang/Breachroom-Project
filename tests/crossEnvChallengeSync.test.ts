@@ -5,11 +5,12 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app';
 import type { TokenVerifier } from '../server/auth';
-import { loadServerConfig } from '../server/config';
+import { loadServerConfig, validateStartupConfig } from '../server/config';
 import { SEED_FALLBACK_POOL_SCENARIOS } from '../server/fallbackPool';
 import type { GeminiGateway, GeneratedScenarioData, TutorQuestionParams } from '../server/gemini';
 import {
   InvalidSealedScenarioError,
+  isSealedWithPrimaryKey,
   sealScenarioRecord,
   signCompletionProof,
   unsealScenarioRecord,
@@ -29,6 +30,7 @@ import {
   MAX_SAFE_FIRESTORE_DOC_BYTES,
   toFirestoreSyncError,
 } from '../src/utils/firestoreSync';
+import { fetchMissingScenarioSeals } from '../src/utils/dynamicChallenges';
 import type { SavedChallengeSummary } from '../src/types/game';
 
 const tempDirs: string[] = [];
@@ -510,6 +512,178 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
     expect(replayC.body.challenge.unrankedPractice).toBe(true);
     expect(generateSpyB).not.toHaveBeenCalled();
   });
+
+  it('warns on startup when SCENARIO_SEAL_SECRET is unset with managed keys, upgrades legacy unfinished seals via /seal-missing, and logs sealed rejection diagnostics without secrets', async () => {
+    const devWithoutSealSecret = loadServerConfig({
+      nodeEnv: 'development',
+      geminiApiKey: '__AI_MANAGED_DEV_KEY_PLACEHOLDER',
+      scenarioSealSecret: '',
+    });
+    const devWarn = validateStartupConfig(devWithoutSealSecret, {});
+    expect(devWarn.warnings.some((w) => w.includes('SCENARIO_SEAL_SECRET'))).toBe(true);
+
+    const prodWithSealSecret = loadServerConfig({
+      nodeEnv: 'production',
+      firestoreAdminEnabled: true,
+      firebaseProjectId: 'breachroom-prod',
+      geminiApiKey: '__AI_MANAGED_PROD_KEY_PLACEHOLDER',
+      scenarioSealSecret: 'shared-preview-prod-seal-secret-123',
+    });
+    expect(validateStartupConfig(prodWithSealSecret, {}).warnings).toEqual([]);
+
+    // Generate an unfinished challenge in Container A while SCENARIO_SEAL_SECRET is still unset (legacy env-scoped seal)
+    const dirA = createTempDir();
+    const dirB = createTempDir();
+    const scenario = makeScenarioData(3);
+    const sharedScenarioSealSecret = 'shared-preview-prod-seal-secret-xyz';
+
+    const configLegacyA = loadServerConfig({
+      dataDir: dirA,
+      geminiApiKey: '__AI_DEV_CONTAINER_SCOPED_KEY',
+      scenarioSealSecret: '',
+      fallbackChallengePoolEnabled: false,
+      quotaFreeDaily: 10,
+      quotaFreeMonthly: 50,
+    });
+    const storeLegacyA = new LocalAtomicStore(configLegacyA);
+    const { app: appLegacyA } = await createApp({
+      config: configLegacyA,
+      store: storeLegacyA,
+      tokenVerifier: createTokenVerifier(),
+      gemini: {
+        generateScenario: async () => scenario,
+        evaluateSubmission: async () => ({
+          correct: false,
+          scorePercent: 25,
+          feedback: 'Needs work.',
+          keyPointsCovered: [],
+          keyPointsMissed: ['Root cause'],
+          tokensUsed: 50,
+        }),
+      },
+      enableFrontendMiddleware: false,
+    });
+
+    const genRes = await request(appLegacyA)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer token-alice')
+      .send({ difficulty: 'Medium' });
+    expect(genRes.status).toBe(200);
+    const { challengeId, sealedScenario: legacySeal } = genRes.body as {
+      challengeId: string;
+      sealedScenario: string;
+    };
+
+    // In Container B (Published) with DIFFERENT Gemini key and shared SCENARIO_SEAL_SECRET, the legacy seal fails with 403 and emits structured warning
+    const loggerB = new StructuredLogger(true);
+    const warnLogs: Array<Record<string, unknown>> = [];
+    vi.spyOn(loggerB, 'warn').mockImplementation((event, fields) => {
+      warnLogs.push({ event, ...(fields ?? {}) });
+    });
+    const configB = loadServerConfig({
+      dataDir: dirB,
+      nodeEnv: 'production',
+      allowLocalPersistenceInProduction: true,
+      geminiApiKey: '__AI_PUBLISHED_CONTAINER_SCOPED_KEY',
+      scenarioSealSecret: sharedScenarioSealSecret,
+      fallbackChallengePoolEnabled: false,
+    });
+    const { app: appB } = await createApp({
+      config: configB,
+      store: new LocalAtomicStore(configB),
+      logger: loggerB,
+      tokenVerifier: createTokenVerifier(),
+      gemini: {
+        generateScenario: async () => {
+          throw new Error('Must not regenerate');
+        },
+        evaluateSubmission: async () => ({
+          correct: true,
+          scorePercent: 100,
+          feedback: 'OK',
+          keyPointsCovered: [],
+          keyPointsMissed: [],
+          tokensUsed: 10,
+        }),
+      },
+      enableFrontendMiddleware: false,
+    });
+
+    const rejectedRes = await request(appB)
+      .post(`/api/dynamic-challenges/library/${challengeId}/resume`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({ sealedScenario: legacySeal });
+    expect(rejectedRes.status).toBe(403);
+    expect(rejectedRes.body.errorCode).toBe('sealed_scenario_auth_failed');
+
+    const rejectLog = warnLogs.find((l) => l.event === 'dynamic_sealed_scenario_rejected');
+    expect(rejectLog).toBeDefined();
+    expect(rejectLog?.challengeId).toBe(challengeId);
+    expect(rejectLog?.errorCode).toBe('sealed_scenario_auth_failed');
+    expect(rejectLog?.hasScenarioSealSecret).toBe(true);
+    expect(rejectLog?.usingManagedGeminiKey).toBe(true);
+    expect(JSON.stringify(rejectLog)).not.toContain(sharedScenarioSealSecret);
+    expect(JSON.stringify(rejectLog)).not.toContain('__AI_PUBLISHED');
+
+    // Now Preview Container A is restarted with the shared SCENARIO_SEAL_SECRET configured
+    const configUpgradedA = loadServerConfig({
+      dataDir: dirA,
+      geminiApiKey: '__AI_DEV_CONTAINER_SCOPED_KEY',
+      scenarioSealSecret: sharedScenarioSealSecret,
+      fallbackChallengePoolEnabled: false,
+    });
+    const { app: appUpgradedA } = await createApp({
+      config: configUpgradedA,
+      store: new LocalAtomicStore(configUpgradedA),
+      tokenVerifier: createTokenVerifier(),
+      gemini: {
+        generateScenario: async () => scenario,
+        evaluateSubmission: async () => ({
+          correct: false,
+          scorePercent: 25,
+          feedback: 'Needs work.',
+          keyPointsCovered: [],
+          keyPointsMissed: [],
+          tokensUsed: 50,
+        }),
+      },
+      enableFrontendMiddleware: false,
+    });
+
+    // /seal-missing detects that legacySeal is not encrypted with the primary SCENARIO_SEAL_SECRET and returns an upgraded seal
+    const upgradeRes = await request(appUpgradedA)
+      .post('/api/dynamic-challenges/library/seal-missing')
+      .set('Authorization', 'Bearer token-alice')
+      .send({
+        challengeIds: [challengeId],
+        existingSealsById: { [challengeId]: legacySeal },
+      });
+    expect(upgradeRes.status).toBe(200);
+    const upgradedSeal = upgradeRes.body.sealedById[challengeId] as string;
+    expect(upgradedSeal).toMatch(/^brs1\./);
+    expect(upgradedSeal).not.toBe(legacySeal);
+    expect(isSealedWithPrimaryKey(upgradedSeal, 'uid-alice', challengeId, configUpgradedA)).toBe(true);
+
+    // Calling /seal-missing again with the upgraded seal returns no replacement (avoids redundant Firestore writes)
+    const noopRes = await request(appUpgradedA)
+      .post('/api/dynamic-challenges/library/seal-missing')
+      .set('Authorization', 'Bearer token-alice')
+      .send({
+        challengeIds: [challengeId],
+        existingSealsById: { [challengeId]: upgradedSeal },
+      });
+    expect(noopRes.status).toBe(200);
+    expect(noopRes.body.sealedById).toEqual({});
+
+    // Empty Published Container B can now resume the saved challenge seamlessly with the upgraded seal
+    const resumedB = await request(appB)
+      .post(`/api/dynamic-challenges/library/${challengeId}/resume`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({ sealedScenario: upgradedSeal });
+    expect(resumedB.status).toBe(200);
+    expect(resumedB.body.challenge.challengeId).toBe(challengeId);
+    expect(resumedB.body.challenge.title).toBe(scenario.title);
+  });
 });
 
 describe('Firestore Sync Client Utilities & Spark Quota Efficiency', () => {
@@ -866,4 +1040,53 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
     expect(String(libErrLog?.message)).toContain('[REDACTED]');
     expect(String(libErrLog?.message)).not.toContain('AIzaSyFakeSecretToken');
   });
+
+  it('chunks fetchMissingScenarioSeals across >25 challenge IDs cleanly without dropping items beyond index 25', async () => {
+    const ids = Array.from({ length: 60 }, (_, idx) =>
+      `00000000-0000-4000-8000-${String(idx + 1).padStart(12, '0')}`
+    );
+    const existingSealsById: Record<string, string> = {};
+    for (let i = 0; i < 12; i++) {
+      existingSealsById[ids[i * 4]] = `brs1.mock.${i}.payload`;
+    }
+
+    const receivedBatches: Array<{
+      challengeIds: string[];
+      existingSealsById?: Record<string, string>;
+    }> = [];
+
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (_url: unknown, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        challengeIds: string[];
+        existingSealsById?: Record<string, string>;
+      };
+      receivedBatches.push(body);
+      const sealedById: Record<string, string> = {};
+      for (const id of body.challengeIds) {
+        sealedById[id] = `brs1.upgraded.${id.slice(-4)}`;
+      }
+      return new Response(
+        JSON.stringify({ sealedById, completionProofsById: {} }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        }
+      );
+    }) as typeof fetch;
+
+    try {
+      const result = await fetchMissingScenarioSeals(ids, 'token-alice', undefined, existingSealsById);
+      expect(receivedBatches.length).toBeGreaterThanOrEqual(3);
+      for (const batch of receivedBatches) {
+        expect(batch.challengeIds.length).toBeLessThanOrEqual(25);
+        expect(Object.keys(batch.existingSealsById ?? {}).length).toBeLessThanOrEqual(5);
+      }
+      expect(Object.keys(result.sealedById)).toHaveLength(60);
+      expect(result.sealedById[ids[59]]).toBe('brs1.upgraded.0060');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
+
