@@ -76,7 +76,6 @@ import { attachRequestContext, MetricsRegistry, StructuredLogger } from './logge
 import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
 import {
   buildSessionSolutionBreakdown,
-  buildSignatureFromServerScenario,
   buildTutorQuotaKey,
   type DynamicChallengeSession,
   type DynamicChallengeStats,
@@ -2054,18 +2053,14 @@ export async function createApp(deps: AppDependencies = {}) {
 
         const session: DynamicChallengeSession = {
           sessionId,
-          ...(challengeId ? { challengeId } : {}),
+          challengeId,
           runMode: 'primary',
           isReplay: false,
           generatedAt: generatedAtIso,
           version: 1,
-          ...(scenarioData.incidentId !== undefined
-            ? { incidentId: scenarioData.incidentId }
-            : {}),
-          ...(scenarioData.environment !== undefined
-            ? { environment: scenarioData.environment }
-            : {}),
-          ...(scenarioData.severity !== undefined ? { severity: scenarioData.severity } : {}),
+          incidentId: scenarioData.incidentId,
+          environment: scenarioData.environment,
+          severity: scenarioData.severity,
           ownerType: actor.ownerType,
           ownerId: actor.ownerId,
           createdAt: now,
@@ -2077,9 +2072,7 @@ export async function createApp(deps: AppDependencies = {}) {
           objective: scenarioData.objective,
           evidence: scenarioData.evidence,
           topology: scenarioData.topology ?? null,
-          ...(scenarioData.recommendedReportSections !== undefined
-            ? { recommendedReportSections: scenarioData.recommendedReportSections }
-            : {}),
+          recommendedReportSections: scenarioData.recommendedReportSections,
           hints: scenarioData.hints,
           hintsRevealed: 0,
           expectedAnswer: scenarioData.expectedAnswer,
@@ -2087,7 +2080,7 @@ export async function createApp(deps: AppDependencies = {}) {
             ? { acceptableAlternativeAnswers: scenarioData.acceptableAlternativeAnswers }
             : {}),
           evaluationCriteria: scenarioData.evaluationCriteria,
-          ...(scenarioData.rubric !== undefined ? { rubric: scenarioData.rubric } : {}),
+          rubric: scenarioData.rubric,
           explanation: scenarioData.explanation,
           ...(scenarioData.incidentSummary ? { incidentSummary: scenarioData.incidentSummary } : {}),
           ...(scenarioData.rootCause ? { rootCause: scenarioData.rootCause } : {}),
@@ -2235,12 +2228,16 @@ export async function createApp(deps: AppDependencies = {}) {
           }
         };
 
-        // 1. Persist the playable session first.
-        await store.createDynamicSession(session);
+        // Parallelize independent persistence writes (session + encountered history + saved library)
+        await Promise.all([
+          store.createDynamicSession(session),
+          store
+            .markScenarioEncountered(actor.subjectKey, typedDifficulty, scenarioData.title)
+            .catch(() => {}),
+          saveLibraryTask(),
+        ]);
 
-        // 2. Commit personal quota reservation BEFORE marking legacy encountered history or saving to library.
-        //    If quota commit fails, roll back the created session & signature so failed attempts leave
-        //    zero orphaned sessions, zero encounter history pollution, and zero deducted quota.
+        // Commit user quota reservation ONLY after createDynamicSession succeeded
         if (quotaReservationId && !quotaCommitted) {
           try {
             const committed = await store.commitGenerationQuota(
@@ -2257,24 +2254,10 @@ export async function createApp(deps: AppDependencies = {}) {
               };
             }
           } catch (commitErr) {
-            await store
-              .rollbackDynamicSession?.(session.sessionId, {
-                subjectKey: actor.subjectKey,
-                encounterSignature: buildSignatureFromServerScenario(session),
-              })
-              .catch(() => {});
             metrics.recordQuotaReconciliationFailure('personal');
             throw commitErr;
           }
         }
-
-        // 3. Synchronize legacy encountered key list and (authenticated-only) saved library record.
-        await Promise.all([
-          store
-            .markScenarioEncountered(actor.subjectKey, typedDifficulty, scenarioData.title)
-            .catch(() => {}),
-          saveLibraryTask(),
-        ]);
 
         const storagePersistMs = Math.max(0, Date.now() - storageStartMs);
         logger.info('dynamic_generate_storage_persisted', {
