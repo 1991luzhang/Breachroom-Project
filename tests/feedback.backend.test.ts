@@ -20,6 +20,7 @@ import {
   FeedbackDeliveryError,
   type FeedbackEmailMessage,
   type FeedbackMailer,
+  getConfiguredFeedbackProvider,
   isDefinitiveFeedbackDeliveryFailure,
 } from '../server/feedback';
 import type { GeminiGateway } from '../server/gemini';
@@ -220,6 +221,33 @@ describe('Global Feedback & Email Delivery Backend', () => {
     expect(retryRes.status).toBe(200);
     expect(retryRes.body.delivered).toBe(true);
     expect(retryRes.body.messageId).toBe('msg_retry_ok');
+  });
+
+  it('handles HTTP 401 unauthorized email provider rejections gracefully with status 503 mailto fallback and quota refund', async () => {
+    const dataDir = createTempDataDir();
+    tempDirs.push(dataDir);
+    const unauthorizedMailer: FeedbackMailer = {
+      isConfigured: () => true,
+      send: async () => {
+        throw new FeedbackDeliveryError('Resend API rejected feedback email (HTTP 401).', {
+          provider: 'resend',
+          definitiveFailure: true,
+          statusCode: 401,
+        });
+      },
+    };
+
+    const config = loadServerConfig({ dataDir, feedbackMinDwellMs: 0 });
+    const { app } = await createApp({
+      config,
+      feedbackMailer: unauthorizedMailer,
+      enableFrontendMiddleware: false,
+    });
+
+    const res = await request(app).post('/api/feedback').send(VALID_FEATURE_PAYLOAD);
+    expect(res.status).toBe(502);
+    expect(res.body.delivered).toBe(false);
+    expect(res.body.fallbackMode).toBe('mailto');
   });
 
   it('blocks open-relay attempts, honeypot spam, instant bot submits, header injection, URL spam, and redacts sensitive tokens in diagnostics', async () => {
@@ -1345,5 +1373,114 @@ describe('Global Feedback & Email Delivery Backend', () => {
     expect(gemini.callCount()).toBe(0);
     const geminiUsage = await store.getGlobalGeminiUsage();
     expect(geminiUsage.dailyRequests).toBe(0);
+  });
+
+  it('ignores placeholder/invalid Resend & SendGrid API keys so configured SMTP is selected, and fails over on 401 when backup SMTP is configured', async () => {
+    const smtpSent: Array<Record<string, unknown>> = [];
+    const smtpFactory = () => ({
+      sendMail: async (mailOptions: Record<string, unknown>) => {
+        smtpSent.push(mailOptions);
+        return {
+          messageId: '<smtp-fallback-ok@breachroom.local>',
+          accepted: [FEEDBACK_RECIPIENT_EMAIL],
+          rejected: [],
+        };
+      },
+    });
+
+    // 1. Placeholder "N" values in RESEND_API_KEY and SENDGRID_API_KEY without SMTP resolve to "none"
+    expect(
+      getConfiguredFeedbackProvider({
+        resendApiKey: 'N',
+        sendgridApiKey: 'N',
+        feedbackFromEmail: '',
+      })
+    ).toBe('none');
+
+    const unconfiguredMailer = createFeedbackMailer({
+      resendApiKey: 'N',
+      sendgridApiKey: 'none',
+      feedbackFromEmail: '',
+    });
+    expect(unconfiguredMailer.isConfigured()).toBe(false);
+    expect(unconfiguredMailer.providerName).toBe('none');
+
+    // 2. Placeholder "N" API keys do NOT shadow configured Gmail/SMTP
+    const smtpConfig = {
+      resendApiKey: 'N',
+      sendgridApiKey: 'N',
+      smtpHost: 'smtp.gmail.com',
+      smtpPort: 465,
+      smtpSecure: true,
+      smtpUser: 'Breachroom2026@gmail.com',
+      smtpPass: 'abcd efgh ijkl mnop',
+      feedbackFromEmail: 'Breachroom2026@gmail.com',
+    };
+    expect(getConfiguredFeedbackProvider(smtpConfig)).toBe('smtp');
+
+    const fetchSpy = vi.fn();
+    const smtpSelectedMailer = createFeedbackMailer(
+      smtpConfig,
+      fetchSpy as unknown as typeof fetch,
+      smtpFactory
+    );
+    expect(smtpSelectedMailer.isConfigured()).toBe(true);
+    expect(smtpSelectedMailer.providerName).toBe('smtp');
+
+    const smtpDirectRes = await smtpSelectedMailer.send({
+      to: FEEDBACK_RECIPIENT_EMAIL,
+      subject: '[Breachroom Feedback] Overall Experience',
+      text: 'Delivered cleanly via SMTP',
+    });
+    expect(smtpDirectRes).toEqual({
+      accepted: true,
+      provider: 'smtp',
+      messageId: '<smtp-fallback-ok@breachroom.local>',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(smtpSent).toHaveLength(1);
+
+    // 3. Validly formatted but revoked Resend key (401) fails over to configured SMTP
+    const failoverMailer = createFeedbackMailer(
+      {
+        ...smtpConfig,
+        resendApiKey: 're_revoked_key_1234',
+      },
+      (async () => ({
+        ok: false,
+        status: 401,
+        json: async () => ({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }),
+      })) as unknown as typeof fetch,
+      smtpFactory
+    );
+
+    const failoverRes = await failoverMailer.send({
+      to: FEEDBACK_RECIPIENT_EMAIL,
+      subject: '[Breachroom Bug Report] Failover check',
+      text: 'Should deliver via SMTP fallback after Resend 401',
+    });
+    expect(failoverRes.provider).toBe('smtp');
+    expect(smtpSent).toHaveLength(2);
+
+    // 4. Without backup providers, Resend 401 surfaces sanitized upstream detail
+    const singleResendFailMailer = createFeedbackMailer(
+      {
+        resendApiKey: 're_revoked_key_1234',
+        sendgridApiKey: '',
+        feedbackFromEmail: '',
+      },
+      (async () => ({
+        ok: false,
+        status: 401,
+        json: async () => ({ statusCode: 401, name: 'validation_error', message: 'API key is invalid' }),
+      })) as unknown as typeof fetch
+    );
+    await expect(
+      singleResendFailMailer.send({
+        to: FEEDBACK_RECIPIENT_EMAIL,
+        subject: '[Breachroom Bug Report] Rejected',
+        text: 'Body',
+      })
+    ).rejects.toThrow(/Resend API rejected feedback email \(HTTP 401\): API key is invalid\./);
   });
 });

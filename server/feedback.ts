@@ -587,9 +587,48 @@ function resolveSmtpSettings(config: FeedbackMailerConfig): ResolvedSmtpSettings
   return null;
 }
 
+const PLACEHOLDER_SECRET_VALUES = new Set([
+  'n',
+  'no',
+  'none',
+  'na',
+  'n/a',
+  'null',
+  'undefined',
+  'false',
+  'off',
+  'disabled',
+  'unset',
+  'empty',
+  'placeholder',
+  'changeme',
+]);
+
+function normalizeConfiguredApiKey(raw: string | undefined, expectedPrefix: string): string {
+  const trimmed = (raw || '').trim().replace(/^["']|["']$/g, '').trim();
+  if (!trimmed) return '';
+  const lower = trimmed.toLowerCase();
+  if (
+    PLACEHOLDER_SECRET_VALUES.has(lower) ||
+    lower.startsWith('your_') ||
+    lower.startsWith('my_') ||
+    (trimmed.startsWith('<') && trimmed.endsWith('>'))
+  ) {
+    return '';
+  }
+  if (
+    /\s/.test(trimmed) ||
+    !trimmed.startsWith(expectedPrefix) ||
+    trimmed.length < expectedPrefix.length + 4
+  ) {
+    return '';
+  }
+  return trimmed;
+}
+
 export function getConfiguredFeedbackProvider(config: FeedbackMailerConfig): FeedbackProviderName {
-  if ((config.resendApiKey || '').trim()) return 'resend';
-  if ((config.sendgridApiKey || '').trim()) return 'sendgrid';
+  if (normalizeConfiguredApiKey(config.resendApiKey, 're_')) return 'resend';
+  if (normalizeConfiguredApiKey(config.sendgridApiKey, 'SG.')) return 'sendgrid';
   if (resolveSmtpSettings(config)) return 'smtp';
   return 'none';
 }
@@ -717,19 +756,27 @@ function classifySmtpError(err: unknown): FeedbackDeliveryError {
   });
 }
 
+function isProviderAuthRejection(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const obj = err as { statusCode?: unknown; code?: unknown };
+  return obj.statusCode === 401 || obj.statusCode === 403 || obj.code === 'EAUTH';
+}
+
 export function createFeedbackMailer(
   config: FeedbackMailerConfig,
   fetchImpl: typeof fetch = fetch,
   smtpFactory: SmtpTransporterFactory = (options) =>
     nodemailer.createTransport(options as Parameters<typeof nodemailer.createTransport>[0])
 ): FeedbackMailer {
-  const resendKey = (config.resendApiKey || '').trim();
-  const sendgridKey = (config.sendgridApiKey || '').trim();
+  const resendKey = normalizeConfiguredApiKey(config.resendApiKey, 're_');
+  const sendgridKey = normalizeConfiguredApiKey(config.sendgridApiKey, 'SG.');
   const explicitFrom = stripSingleLineControls(config.feedbackFromEmail || '');
   const apiFromAddress = explicitFrom || 'Breachroom Feedback <onboarding@resend.dev>';
 
+  const providers: FeedbackMailer[] = [];
+
   if (resendKey) {
-    return {
+    providers.push({
       providerName: 'resend',
       isConfigured: () => true,
       async send(message: FeedbackEmailMessage): Promise<FeedbackDeliveryResult> {
@@ -754,14 +801,18 @@ export function createFeedbackMailer(
           throw classifyHttpNetworkError('resend', err);
         }
 
-        const payload = (await res.json().catch(() => null)) as
-          | { id?: string; message?: string }
-          | null;
+        const payload = (
+          typeof res.json === 'function' ? await res.json().catch(() => null) : null
+        ) as { id?: string; message?: string } | null;
 
         if (!res.ok) {
           const isAmbiguousTimeout = res.status === 408 || res.status === 504;
+          const detail =
+            typeof payload?.message === 'string' && payload.message.trim()
+              ? `: ${stripSingleLineControls(redactSensitiveTokens(payload.message.trim())).slice(0, 200)}`
+              : '';
           throw new FeedbackDeliveryError(
-            `Resend API rejected feedback email (HTTP ${res.status}).`,
+            `Resend API rejected feedback email (HTTP ${res.status})${detail}.`,
             {
               provider: 'resend',
               definitiveFailure: !isAmbiguousTimeout,
@@ -788,7 +839,7 @@ export function createFeedbackMailer(
           messageId: payload.id.trim(),
         };
       },
-    };
+    });
   }
 
   if (sendgridKey) {
@@ -796,7 +847,7 @@ export function createFeedbackMailer(
     const parsedFromEmail = emailMatch ? emailMatch[1].trim() : apiFromAddress;
     const parsedFromName = emailMatch ? apiFromAddress.replace(/<[^>]+>/, '').trim() : 'Breachroom Feedback';
 
-    return {
+    providers.push({
       providerName: 'sendgrid',
       isConfigured: () => true,
       async send(message: FeedbackEmailMessage): Promise<FeedbackDeliveryResult> {
@@ -849,7 +900,7 @@ export function createFeedbackMailer(
           messageId,
         };
       },
-    };
+    });
   }
 
   const smtp = resolveSmtpSettings(config);
@@ -872,7 +923,7 @@ export function createFeedbackMailer(
         : {}),
     });
 
-    return {
+    providers.push({
       providerName: 'smtp',
       isConfigured: () => true,
       async send(message: FeedbackEmailMessage): Promise<FeedbackDeliveryResult> {
@@ -912,17 +963,44 @@ export function createFeedbackMailer(
           messageId: (typeof info.messageId === 'string' && info.messageId.trim()) || crypto.randomUUID(),
         };
       },
+    });
+  }
+
+  if (providers.length === 0) {
+    return {
+      providerName: 'none',
+      isConfigured: () => false,
+      async send(): Promise<FeedbackDeliveryResult> {
+        throw new FeedbackDeliveryError('Direct email delivery is not configured.', {
+          provider: 'none',
+          definitiveFailure: true,
+        });
+      },
     };
   }
 
+  if (providers.length === 1) {
+    return providers[0];
+  }
+
   return {
-    providerName: 'none',
-    isConfigured: () => false,
-    async send(): Promise<FeedbackDeliveryResult> {
-      throw new FeedbackDeliveryError('Direct email delivery is not configured.', {
-        provider: 'none',
-        definitiveFailure: true,
-      });
+    providerName: providers[0].providerName,
+    isConfigured: () => true,
+    async send(message: FeedbackEmailMessage): Promise<FeedbackDeliveryResult> {
+      let lastError: unknown;
+      for (let idx = 0; idx < providers.length; idx += 1) {
+        try {
+          return await providers[idx].send(message);
+        } catch (err) {
+          lastError = err;
+          const hasNext = idx < providers.length - 1;
+          if (hasNext && isProviderAuthRejection(err)) {
+            continue;
+          }
+          throw err;
+        }
+      }
+      throw lastError;
     },
   };
 }

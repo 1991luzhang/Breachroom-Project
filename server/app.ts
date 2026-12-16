@@ -665,6 +665,30 @@ export async function createApp(deps: AppDependencies = {}) {
               .catch(() => ({ refunded: false }));
             quotaRefunded = refund.refunded;
           }
+          const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};
+          const statusCode = typeof errObj.statusCode === 'number' ? errObj.statusCode : 502;
+          const isAuthError = statusCode === 401 || statusCode === 403 || errObj.code === 'EAUTH';
+
+          if (isAuthError) {
+            logger.info('feedback_provider_unauthorized', {
+              kind: validated.payload.kind,
+              actorType: actor.ownerType,
+              statusCode,
+              quotaRefunded,
+              error:
+                err instanceof Error
+                  ? redactSensitiveTokens(err.message)
+                  : 'Email provider unauthorized',
+            });
+            res.status(502).json({
+              delivered: false,
+              fallbackMode: 'mailto',
+              error:
+                'Unable to deliver your feedback directly right now. You can retry or send it with your email app below.',
+            });
+            return;
+          }
+
           logger.error('feedback_delivery_failed', {
             kind: validated.payload.kind,
             actorType: actor.ownerType,
