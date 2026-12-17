@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, Cloud, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Cloud, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
@@ -12,13 +14,32 @@ export function Room09CloudSsrf({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [blockLinkLocal, setBlockLinkLocal] = useState(false);
-  const [imdsVersion, setImdsVersion] = useState<'v1' | 'v2'>('v1');
-  const [revokeCompromisedCreds, setRevokeCompromisedCreds] = useState(false);
-  const [iamAction, setIamAction] = useState<'wildcard' | 's3_get'>('wildcard');
-  const [iamResource, setIamResource] = useState<'wildcard' | 'specific_bucket'>('wildcard');
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const [blockLinkLocal, setBlockLinkLocal] = useState<boolean>(() =>
+    Boolean(initialSavedState?.blockLinkLocal)
+  );
+  const [imdsVersion, setImdsVersion] = useState<'v1' | 'v2'>(() =>
+    initialSavedState?.imdsVersion === 'v2' ? 'v2' : 'v1'
+  );
+  const [revokeCompromisedCreds, setRevokeCompromisedCreds] = useState<boolean>(() =>
+    Boolean(initialSavedState?.revokeCompromisedCreds)
+  );
+  const [iamAction, setIamAction] = useState<'wildcard' | 's3_get'>(() =>
+    initialSavedState?.iamAction === 's3_get' ? 's3_get' : 'wildcard'
+  );
+  const [iamResource, setIamResource] = useState<'wildcard' | 'specific_bucket'>(() =>
+    initialSavedState?.iamResource === 'specific_bucket' ? 'specific_bucket' : 'wildcard'
+  );
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -26,8 +47,18 @@ export function Room09CloudSsrf({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
+  useEffect(() => {
+    onDraftChange?.({
+      blockLinkLocal,
+      imdsVersion,
+      revokeCompromisedCreds,
+      iamAction,
+      iamResource,
+    });
+  }, [blockLinkLocal, imdsVersion, revokeCompromisedCreds, iamAction, iamResource, onDraftChange]);
+
   const handleDeploy = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
     const solution = { blockLinkLocal, imdsVersion, revokeCompromisedCreds, iamAction, iamResource };
 
     if (onVerifySolution) {
@@ -46,6 +77,7 @@ export function Room09CloudSsrf({
           setErrorMsg(res.error || 'Server verification failed.');
           return;
         }
+        setErrorMsg(null);
         onCaptureSolution?.(solution);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current });
@@ -92,6 +124,7 @@ export function Room09CloudSsrf({
       return;
     }
 
+    setErrorMsg(null);
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve({ mistakes: mistakesRef.current });
@@ -112,7 +145,11 @@ export function Room09CloudSsrf({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+        <div
+          ref={leftPaneScrollRef}
+          data-testid="room-left-scroll-pane"
+          className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
             <Cloud className="w-4 h-4 text-sky-600 dark:text-sky-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">SSRF Trace, Metadata Defense &amp; Active Containment</h3>
@@ -137,11 +174,13 @@ export function Room09CloudSsrf({
               </div>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setBlockLinkLocal((v) => !v);
                 }}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                   blockLinkLocal
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
@@ -156,11 +195,13 @@ export function Room09CloudSsrf({
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setImdsVersion('v1');
                   }}
-                  className={`px-3 py-2 text-xs font-mono rounded-lg border ${
+                  className={`px-3 py-2 text-xs font-mono rounded-lg border disabled:cursor-not-allowed ${
                     imdsVersion === 'v1'
                       ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                       : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -170,11 +211,13 @@ export function Room09CloudSsrf({
                 </button>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setImdsVersion('v2');
                   }}
-                  className={`px-3 py-2 text-xs font-mono rounded-lg border ${
+                  className={`px-3 py-2 text-xs font-mono rounded-lg border disabled:cursor-not-allowed ${
                     imdsVersion === 'v2'
                       ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                       : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -197,11 +240,13 @@ export function Room09CloudSsrf({
               </div>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setRevokeCompromisedCreds((v) => !v);
                 }}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                   revokeCompromisedCreds
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
@@ -213,7 +258,11 @@ export function Room09CloudSsrf({
           </div>
         </div>
 
-        <div className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
+        <div
+          ref={rightPaneScrollRef}
+          data-testid="room-right-scroll-pane"
+          className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="space-y-4">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 pb-2 border-b border-slate-200 dark:border-slate-800">
               IAM Role Policy Editor (web-app-role)
@@ -250,11 +299,13 @@ export function Room09CloudSsrf({
                 <span className="text-xs text-slate-600 dark:text-slate-400 block">Action Scope</span>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setIamAction((prev) => (prev === 'wildcard' ? 's3_get' : 'wildcard'));
                   }}
-                  className={`w-full px-3 py-2 text-xs font-mono rounded-lg border ${
+                  className={`w-full px-3 py-2 text-xs font-mono rounded-lg border disabled:cursor-not-allowed ${
                     iamAction === 's3_get'
                       ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                       : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200'
@@ -268,11 +319,13 @@ export function Room09CloudSsrf({
                 <span className="text-xs text-slate-600 dark:text-slate-400 block">Resource Scope</span>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setIamResource((prev) => (prev === 'wildcard' ? 'specific_bucket' : 'wildcard'));
                   }}
-                  className={`w-full px-3 py-2 text-xs font-mono rounded-lg border ${
+                  className={`w-full px-3 py-2 text-xs font-mono rounded-lg border disabled:cursor-not-allowed ${
                     iamResource === 'specific_bucket'
                       ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                       : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200'
@@ -285,11 +338,12 @@ export function Room09CloudSsrf({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {saveProgressControl}
             <button
               type="button"
               onClick={handleDeploy}
-              disabled={submitting}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              disabled={readOnly || submitting}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
             >
               <ShieldCheck className="w-4 h-4" />
               {submitting ? 'Verifying...' : 'Deploy Cloud Hardening & Unlock'}
@@ -300,10 +354,12 @@ export function Room09CloudSsrf({
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
+        <CampaignEvaluationBanner
+          message={errorMsg}
+          attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+          maxAttempts={maxAttempts}
+          isReplay={isReplay}
+        />
       )}
     </div>
   );

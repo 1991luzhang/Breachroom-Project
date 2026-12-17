@@ -1,8 +1,10 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, KeyRound, Search } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, KeyRound, Search } from 'lucide-react';
 import { normalizeCampaignPassword } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 interface HashRecord {
   user: string;
@@ -52,24 +54,88 @@ export function Room02Hashing({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [crackedUsers, setCrackedUsers] = useState<Record<string, string>>({});
-  const [duplicatePasswordInput, setDuplicatePasswordInput] = useState('');
-  const [selectedAlgo, setSelectedAlgo] = useState<'md5' | 'sha256' | 'bcrypt' | 'argon2id'>('md5');
-  const [perUserSalt, setPerUserSalt] = useState(false);
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(768);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(768);
+  const [crackedUsers, setCrackedUsers] = useState<Record<string, string>>(() => {
+    const raw = initialSavedState?.crackedUsers;
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const rec of RECORDS) {
+      const val = (raw as Record<string, unknown>)[rec.user];
+      if (typeof val === 'string' && val.length > 0) {
+        out[rec.user] = val;
+      }
+    }
+    return out;
+  });
+  const [duplicatePasswordInput, setDuplicatePasswordInput] = useState<string>(() =>
+    typeof initialSavedState?.duplicatePasswordInput === 'string'
+      ? initialSavedState.duplicatePasswordInput
+      : ''
+  );
+  const [selectedAlgo, setSelectedAlgo] = useState<'md5' | 'sha256' | 'bcrypt' | 'argon2id'>(() => {
+    const raw = initialSavedState?.selectedAlgo;
+    return raw === 'md5' || raw === 'sha256' || raw === 'bcrypt' || raw === 'argon2id' ? raw : 'md5';
+  });
+  const [perUserSalt, setPerUserSalt] = useState<boolean>(() =>
+    Boolean(initialSavedState?.perUserSalt)
+  );
 
   // Separate algorithm-specific parameters (never apply bcrypt cost to Argon2id)
-  const [bcryptCost, setBcryptCost] = useState(8);
-  const [argon2MemoryMiB, setArgon2MemoryMiB] = useState(8);
-  const [argon2Iterations, setArgon2Iterations] = useState(1);
-  const [argon2Parallelism, setArgon2Parallelism] = useState(1);
+  const [bcryptCost, setBcryptCost] = useState<number>(() => {
+    const raw = Number(initialSavedState?.bcryptCost);
+    return Number.isFinite(raw) ? Math.min(16, Math.max(6, Math.round(raw))) : 8;
+  });
+  const [argon2MemoryMiB, setArgon2MemoryMiB] = useState<number>(() => {
+    const raw = Number(initialSavedState?.argon2MemoryMiB);
+    return Number.isFinite(raw) ? Math.min(128, Math.max(8, Math.round(raw))) : 8;
+  });
+  const [argon2Iterations, setArgon2Iterations] = useState<number>(() => {
+    const raw = Number(initialSavedState?.argon2Iterations);
+    return Number.isFinite(raw) ? Math.min(6, Math.max(1, Math.round(raw))) : 1;
+  });
+  const [argon2Parallelism, setArgon2Parallelism] = useState<number>(() => {
+    const raw = Number(initialSavedState?.argon2Parallelism);
+    return Number.isFinite(raw) ? Math.min(4, Math.max(1, Math.round(raw))) : 1;
+  });
 
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
+
+  useEffect(() => {
+    onDraftChange?.({
+      crackedUsers,
+      duplicatePasswordInput,
+      selectedAlgo,
+      perUserSalt,
+      bcryptCost,
+      argon2MemoryMiB,
+      argon2Iterations,
+      argon2Parallelism,
+    });
+  }, [
+    crackedUsers,
+    duplicatePasswordInput,
+    selectedAlgo,
+    perUserSalt,
+    bcryptCost,
+    argon2MemoryMiB,
+    argon2Iterations,
+    argon2Parallelism,
+    onDraftChange,
+  ]);
 
   const handleRainbowLookup = (record: HashRecord) => {
     soundFX.click();
@@ -88,7 +154,7 @@ export function Room02Hashing({
   };
 
   const handleSubmitPolicy = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
     const cleanInput = normalizeCampaignPassword(duplicatePasswordInput);
 
     const solutionData =
@@ -124,6 +190,7 @@ export function Room02Hashing({
           setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
           return;
         }
+        setFeedback((prev) => (prev?.type === 'error' ? null : prev));
         onCaptureSolution?.(solutionData);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current });
@@ -214,6 +281,7 @@ export function Room02Hashing({
       }
     }
 
+    setFeedback((prev) => (prev?.type === 'error' ? null : prev));
     onCaptureSolution?.(solutionData);
     soundFX.unlock();
     onSolve({ mistakes: mistakesRef.current });
@@ -285,7 +353,11 @@ export function Room02Hashing({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-        <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+        <div
+          ref={leftPaneScrollRef}
+          data-testid="room-left-scroll-pane"
+          className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 md:max-h-[calc(100vh-7rem)] md:overflow-y-auto md:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="flex items-center gap-2">
             <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">1. Compromised Shared Password</h3>
@@ -296,9 +368,14 @@ export function Room02Hashing({
           <input
             type="text"
             value={duplicatePasswordInput}
-            onChange={(e) => setDuplicatePasswordInput(e.target.value)}
+            readOnly={readOnly}
+            disabled={readOnly}
+            onChange={(e) => {
+              if (readOnly) return;
+              setDuplicatePasswordInput(e.target.value);
+            }}
             placeholder="Enter cracked shared password..."
-            className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
+            className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 disabled:bg-slate-50 dark:disabled:bg-slate-900/80 disabled:cursor-not-allowed border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
           />
 
           <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -315,7 +392,11 @@ export function Room02Hashing({
           </div>
         </div>
 
-        <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+        <div
+          ref={rightPaneScrollRef}
+          data-testid="room-right-scroll-pane"
+          className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 md:max-h-[calc(100vh-7rem)] md:overflow-y-auto md:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">2. Configure Hardened Vault Policy</h3>
 
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
@@ -323,15 +404,17 @@ export function Room02Hashing({
               <button
                 key={algo}
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setSelectedAlgo(algo);
                   setFeedback(null);
                 }}
-                className={`px-3 py-2 text-xs font-mono rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-3 py-2 text-xs font-mono rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                   selectedAlgo === algo
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-500 dark:border-sky-400 text-sky-800 dark:text-sky-200 font-semibold'
-                    : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 enabled:hover:text-slate-900 dark:enabled:hover:text-slate-200'
                 }`}
               >
                 {algo}
@@ -346,11 +429,13 @@ export function Room02Hashing({
             </div>
             <button
               type="button"
+              disabled={readOnly}
               onClick={() => {
+                if (readOnly) return;
                 soundFX.click();
                 setPerUserSalt((v) => !v);
               }}
-              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+              className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                 perUserSalt
                   ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -373,9 +458,13 @@ export function Room02Hashing({
                 type="range"
                 min={6}
                 max={16}
+                disabled={readOnly}
                 value={bcryptCost}
-                onChange={(e) => setBcryptCost(Number(e.target.value))}
-                className="w-full accent-sky-600 dark:accent-sky-400"
+                onChange={(e) => {
+                  if (readOnly) return;
+                  setBcryptCost(Number(e.target.value));
+                }}
+                className="w-full accent-sky-600 dark:accent-sky-400 disabled:cursor-not-allowed"
               />
               <p className="text-xs text-slate-600 dark:text-slate-400">
                 Each +1 increases CPU work exponentially (2^cost rounds). Note: bcrypt truncates inputs at 72 bytes.
@@ -400,9 +489,13 @@ export function Room02Hashing({
                   min={8}
                   max={128}
                   step={1}
+                  disabled={readOnly}
                   value={argon2MemoryMiB}
-                  onChange={(e) => setArgon2MemoryMiB(Number(e.target.value))}
-                  className="w-full accent-sky-600 dark:accent-sky-400"
+                  onChange={(e) => {
+                    if (readOnly) return;
+                    setArgon2MemoryMiB(Number(e.target.value));
+                  }}
+                  className="w-full accent-sky-600 dark:accent-sky-400 disabled:cursor-not-allowed"
                 />
               </div>
 
@@ -417,9 +510,13 @@ export function Room02Hashing({
                     type="range"
                     min={1}
                     max={6}
+                    disabled={readOnly}
                     value={argon2Iterations}
-                    onChange={(e) => setArgon2Iterations(Number(e.target.value))}
-                    className="w-full accent-sky-600 dark:accent-sky-400"
+                    onChange={(e) => {
+                      if (readOnly) return;
+                      setArgon2Iterations(Number(e.target.value));
+                    }}
+                    className="w-full accent-sky-600 dark:accent-sky-400 disabled:cursor-not-allowed"
                   />
                 </div>
 
@@ -433,9 +530,13 @@ export function Room02Hashing({
                     type="range"
                     min={1}
                     max={4}
+                    disabled={readOnly}
                     value={argon2Parallelism}
-                    onChange={(e) => setArgon2Parallelism(Number(e.target.value))}
-                    className="w-full accent-sky-600 dark:accent-sky-400"
+                    onChange={(e) => {
+                      if (readOnly) return;
+                      setArgon2Parallelism(Number(e.target.value));
+                    }}
+                    className="w-full accent-sky-600 dark:accent-sky-400 disabled:cursor-not-allowed"
                   />
                 </div>
               </div>
@@ -453,11 +554,12 @@ export function Room02Hashing({
           )}
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {saveProgressControl}
             <button
               type="button"
               onClick={handleSubmitPolicy}
-              disabled={submitting}
-              className="inline-flex items-center justify-center min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              disabled={readOnly || submitting}
+              className="inline-flex items-center justify-center min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
             >
               {submitting ? 'Verifying...' : 'Rotate Credentials & Unlock Door'}
             </button>
@@ -466,22 +568,20 @@ export function Room02Hashing({
         </div>
       </div>
 
-      {feedback && (
-        <div
-          className={`flex items-center gap-2.5 p-3.5 rounded-lg border text-sm ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200'
-              : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-200'
-          }`}
-        >
-          {feedback.type === 'error' ? (
-            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          ) : (
+      {feedback &&
+        (feedback.type === 'error' ? (
+          <CampaignEvaluationBanner
+            message={feedback.text}
+            attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+            maxAttempts={maxAttempts}
+            isReplay={isReplay}
+          />
+        ) : (
+          <div className="flex items-center gap-2.5 p-3.5 rounded-lg border text-sm bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-200">
             <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
-      )}
+            <span>{feedback.text}</span>
+          </div>
+        ))}
     </div>
   );
 }

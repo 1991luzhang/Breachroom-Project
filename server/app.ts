@@ -202,7 +202,7 @@ function buildPublicChallengePayload(
     sealedScenario?: string | null;
   } = {}
 ) {
-  const attemptsUsed = session.attemptsUsed ?? 0;
+  const attemptsUsed = 0;
   const maxAttempts = session.maxAttempts ?? 3;
   const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
   const safeEvidence = Array.isArray(session.evidence) ? session.evidence : [];
@@ -232,7 +232,7 @@ function buildPublicChallengePayload(
     maxScore: session.maxScore,
     attemptsUsed,
     maxAttempts,
-    attemptsRemaining: Math.max(0, maxAttempts - attemptsUsed),
+    attemptsRemaining: 0,
     servedFromFallbackPool: Boolean(session.servedFromFallbackPool),
     servedFromValidatedPool: Boolean(session.servedFromValidatedPool),
     isOfflinePractice: Boolean(session.servedFromFallbackPool),
@@ -3303,9 +3303,9 @@ export async function createApp(deps: AppDependencies = {}) {
             hintPenaltyPerHint: HINT_PENALTY_POINTS,
             expiresAt: entry.completedAt ?? scenario.generatedAt,
             maxScore: scenario.maxScore ?? 1000,
-            attemptsUsed,
+            attemptsUsed: 0,
             maxAttempts,
-            attemptsRemaining: Math.max(0, maxAttempts - attemptsUsed),
+            attemptsRemaining: 0,
             servedFromFallbackPool: scenario.source === 'offline_practice',
             isOfflinePractice: scenario.source === 'offline_practice',
             isReplay: false,
@@ -3506,13 +3506,23 @@ export async function createApp(deps: AppDependencies = {}) {
             ? { qualityAssurance: scenario.qualityAssurance }
             : {}),
           maxScore: scenario.maxScore ?? 1000,
-          attemptsUsed: entry.attemptsCount ?? 0,
+          attemptsUsed: 0,
           maxAttempts: entry.maxAttempts ?? config.maxDynamicAttempts,
           bestPointsAwarded: entry.bestScore ?? 0,
-          ...((entry.attemptsCount ?? 0) > 0 && typeof entry.bestScorePercent === 'number'
+          ...(Boolean(
+            entry.latestEvaluation ||
+              entry.lastSubmittedAnswer ||
+              (entry.bestScorePercent ?? 0) > 0 ||
+              (entry.attemptsCount ?? 0) > 0
+          ) && typeof entry.bestScorePercent === 'number'
             ? { bestScorePercent: entry.bestScorePercent }
             : {}),
-          statsAttemptRecorded: (entry.attemptsCount ?? 0) > 0,
+          statsAttemptRecorded: Boolean(
+            entry.latestEvaluation ||
+              entry.lastSubmittedAnswer ||
+              (entry.bestScorePercent ?? 0) > 0 ||
+              (entry.attemptsCount ?? 0) > 0
+          ),
           statsSolvedRecorded: Boolean(entry.solved),
           gaveUp: Boolean(entry.gaveUp),
           servedFromFallbackPool: scenario.source === 'offline_practice',
@@ -3849,9 +3859,9 @@ export async function createApp(deps: AppDependencies = {}) {
         hintPenaltyPerHint: HINT_PENALTY_POINTS,
         expiresAt: entry.completedAt ?? scenario.generatedAt,
         maxScore: scenario.maxScore,
-        attemptsUsed: entry.attemptsCount,
+        attemptsUsed: 0,
         maxAttempts: entry.maxAttempts,
-        attemptsRemaining: Math.max(0, entry.maxAttempts - entry.attemptsCount),
+        attemptsRemaining: 0,
         servedFromFallbackPool: scenario.source === 'offline_practice',
         isOfflinePractice: scenario.source === 'offline_practice',
         isReplay: false,
@@ -4230,10 +4240,7 @@ export async function createApp(deps: AppDependencies = {}) {
     }
 
     try {
-      const prevAttempts = session.attemptsUsed ?? 0;
       const maxAttempts = session.maxAttempts ?? config.maxDynamicAttempts;
-      const nextAttemptsUsed = prevAttempts + 1;
-      const attemptsRemaining = Math.max(0, maxAttempts - nextAttemptsUsed);
 
       const graded = await gemini.evaluateSubmission({
         title: session.title,
@@ -4247,7 +4254,6 @@ export async function createApp(deps: AppDependencies = {}) {
         evaluationCriteria: session.evaluationCriteria,
         rubric: session.rubric,
         playerAnswer: answer,
-        attemptsRemainingAfterThis: attemptsRemaining,
       });
 
       await store.recordTokenUsage(actor.subjectKey, graded.tokensUsed);
@@ -4284,7 +4290,7 @@ export async function createApp(deps: AppDependencies = {}) {
       const finalScore = grossScore > 0 ? Math.max(0, grossScore - hintPenalty) : 0;
       const prevBest = session.bestPointsAwarded ?? 0;
       const deltaAwarded = Math.max(0, finalScore - prevBest);
-      const isFinal = isCorrect || attemptsRemaining === 0;
+      const isFinal = Boolean(isCorrect);
 
       const rawRight = graded.whatYouGotRight ?? graded.keyPointsCovered ?? [];
       const rawMissed = graded.whatYouMissed ?? graded.keyPointsMissed ?? [];
@@ -4364,9 +4370,9 @@ export async function createApp(deps: AppDependencies = {}) {
         keyPointsCovered: whatYouGotRight,
         keyPointsMissed: whatYouMissed,
         recommendedNextSteps,
-        attemptsUsed: nextAttemptsUsed,
+        attemptsUsed: 0,
         maxAttempts,
-        attemptsRemaining,
+        attemptsRemaining: 0,
         canRetry: !isFinal,
         completed: isFinal,
         gaveUp: false,
@@ -4402,7 +4408,7 @@ export async function createApp(deps: AppDependencies = {}) {
             challengeId: session.challengeId,
             sessionId: session.sessionId,
             runMode: isReplay ? 'replay' : 'primary',
-            attemptNumber: nextAttemptsUsed,
+            attemptNumber: 0,
             submittedAnswer: answer,
             evaluation,
             isFinal,
@@ -4634,6 +4640,92 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
+  // Dynamic Challenge Mode: Replay an owned active or completed session (works for guests & unsaved sessions, 0 Gemini calls)
+  app.post(
+    '/api/dynamic-challenges/:sessionId/replay',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const sessionId = sanitizeText(req.params.sessionId, 64);
+      if (!UUID_REGEX.test(sessionId)) {
+        res.status(400).json({
+          error: 'Invalid challenge session ID format.',
+          errorCode: 'invalid_session_id',
+        });
+        return;
+      }
+
+      const rl = await store.consumeRateLimit(`replay:${actor.subjectKey}`, 30, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many replay requests. Please wait a moment.' });
+        return;
+      }
+
+      const existing = await store.getDynamicSessionById(
+        sessionId,
+        actor.ownerType,
+        actor.ownerId
+      );
+      if (!existing) {
+        res.status(404).json({
+          error:
+            'This challenge session has expired or is no longer available. Start a new challenge or replay from your Challenge Library.',
+          errorCode: 'session_not_found',
+        });
+        return;
+      }
+
+      const now = Date.now();
+      const rawReplayHints = Array.isArray(existing.hints) ? existing.hints : [];
+      const safeReplayHints: [string, string, string] = [
+        rawReplayHints[0] ?? 'Review the primary evidence artifacts for initial anomalies.',
+        rawReplayHints[1] ??
+          'Correlate timestamps, identities, and configuration changes across artifacts.',
+        rawReplayHints[2] ??
+          'Focus on the root cause and concrete containment steps supported by the logs.',
+      ];
+
+      const replaySession: DynamicChallengeSession = {
+        ...existing,
+        sessionId: crypto.randomUUID(),
+        runMode: 'replay',
+        isReplay: true,
+        createdAt: now,
+        expiresAt: now + config.dynamicSessionTtlMs,
+        hints: safeReplayHints,
+        hintsRevealed: 0,
+        attemptsUsed: 0,
+        bestPointsAwarded: 0,
+        gaveUp: false,
+        status: 'active',
+        gradingStartedAt: null,
+        gradingLockExpiresAt: null,
+        gradingLockId: null,
+        retryCount: 0,
+        cachedEvaluation: null,
+      };
+
+      await store.createDynamicSession(replaySession);
+      if (actor.ownerType === 'user' && existing.challengeId) {
+        await store
+          .recordSavedChallengeReplayStart(
+            actor.ownerId,
+            existing.challengeId,
+            replaySession.sessionId
+          )
+          .catch(() => {});
+      }
+
+      res.json({
+        challenge: buildPublicChallengePayload(replaySession, {
+          savedToLibrary: Boolean(existing.challengeId),
+        }),
+      });
+    })
+  );
+
   // Ask Gemini Context-Aware Cybersecurity Tutor (Dynamic Challenge + Campaign Rooms 1-10)
   app.post(
     '/api/tutor/chat',
@@ -4841,8 +4933,6 @@ export async function createApp(deps: AppDependencies = {}) {
               : null;
           const hintsCount = Math.min(3, Math.max(0, session.hintsRevealed ?? 0));
           revealedHints = session.hints.slice(0, hintsCount);
-          attemptsUsed = session.attemptsUsed ?? 0;
-          maxAttempts = session.maxAttempts ?? config.maxDynamicAttempts;
           const evalSource = session.cachedEvaluation ?? savedEntry?.latestEvaluation ?? null;
           if (evalSource) {
             latestFeedback = {
@@ -4892,8 +4982,6 @@ export async function createApp(deps: AppDependencies = {}) {
               : null;
           const hintsCount = Math.min(3, Math.max(0, savedEntry.hintsRevealed ?? 0));
           revealedHints = savedScenario.hints.slice(0, hintsCount);
-          attemptsUsed = savedEntry.attemptsCount ?? 0;
-          maxAttempts = savedEntry.maxAttempts ?? config.maxDynamicAttempts;
           if (savedEntry.latestEvaluation) {
             latestFeedback = {
               resultStatus: savedEntry.latestEvaluation.resultStatus,
@@ -4968,8 +5056,6 @@ export async function createApp(deps: AppDependencies = {}) {
             ? Math.min(3, Math.max(0, hintsCountRaw))
             : 0;
           revealedHints = academyChallenge.hints.slice(0, hintsCount);
-          const attemptsRaw = Number(clientProgress.attemptsUsed ?? body.attemptsUsed ?? 0);
-          attemptsUsed = Number.isInteger(attemptsRaw) && attemptsRaw >= 0 ? attemptsRaw : undefined;
           privateExpectedAnswer = Object.values(
             academyChallenge.solution.canonicalAnswersByField
           )

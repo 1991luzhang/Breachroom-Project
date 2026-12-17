@@ -236,8 +236,8 @@ interface InvestigationReportFormProps {
   notes: string;
   onChangeNotes: (value: string) => void;
   showNotebookInline?: boolean;
-  attemptsUsed: number;
-  maxAttempts: number;
+  attemptsUsed?: number;
+  maxAttempts?: number;
   isCompleted: boolean;
   canRetry: boolean;
   submitting: boolean;
@@ -261,8 +261,6 @@ export function InvestigationReportForm({
   notes,
   onChangeNotes,
   showNotebookInline = true,
-  attemptsUsed,
-  maxAttempts,
   isCompleted,
   canRetry,
   submitting,
@@ -292,8 +290,6 @@ export function InvestigationReportForm({
           recommendedSections={recommendedSections}
           rubricBreakdown={rubricBreakdown}
           modifiedAfterEvalKeys={modifiedAfterEvalKeys}
-          attemptsUsed={attemptsUsed}
-          maxAttempts={maxAttempts}
           isCompleted={isCompleted}
           disabled={submitting || viewingSolution}
         />
@@ -462,8 +458,8 @@ export interface DynamicInvestigationTaskInputsProps {
   recommendedSections?: string[];
   rubricBreakdown?: RubricCategoryAssessment[];
   modifiedAfterEvalKeys?: Array<keyof StructuredReportDraft>;
-  attemptsUsed: number;
-  maxAttempts: number;
+  attemptsUsed?: number;
+  maxAttempts?: number;
   isCompleted: boolean;
   disabled: boolean;
 }
@@ -479,8 +475,6 @@ export function DynamicInvestigationTaskInputs({
   recommendedSections,
   rubricBreakdown,
   modifiedAfterEvalKeys = [],
-  attemptsUsed,
-  maxAttempts,
   isCompleted,
   disabled,
 }: DynamicInvestigationTaskInputsProps) {
@@ -499,11 +493,6 @@ export function DynamicInvestigationTaskInputs({
           directly with the scenario rubric.
         </span>
         <div className="flex items-center gap-2 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
-          <span>
-            Attempt {Math.min(maxAttempts, isCompleted ? attemptsUsed : attemptsUsed + 1)} /{' '}
-            {maxAttempts}
-          </span>
-          <span aria-hidden="true">·</span>
           <span className={effectiveLength > maxChars ? 'text-rose-600 dark:text-rose-400 font-semibold' : ''}>
             {effectiveLength.toLocaleString()} / {maxChars.toLocaleString()} chars
           </span>

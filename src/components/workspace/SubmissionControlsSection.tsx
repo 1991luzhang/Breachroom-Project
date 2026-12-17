@@ -1,5 +1,5 @@
 import React from 'react';
-import { AlertCircle, BookOpen, Loader2, RefreshCw, Send } from 'lucide-react';
+import { AlertCircle, BookOpen, Check, Loader2, RefreshCw, Save, Send } from 'lucide-react';
 
 export interface SubmissionControlsSectionProps {
   isResubmit: boolean;
@@ -13,6 +13,12 @@ export interface SubmissionControlsSectionProps {
   error?: string | null;
   onRetry?: () => void;
   helperText?: string;
+  showSaveButton?: boolean;
+  canSave?: boolean;
+  isSaving?: boolean;
+  saveState?: 'idle' | 'saving' | 'saved';
+  saveLabel?: string;
+  onSave?: () => void;
   showViewSolutionButton?: boolean;
   canRevealSolution?: boolean;
   isRevealingSolution?: boolean;
@@ -38,6 +44,12 @@ export const SubmissionControlsSection: React.FC<SubmissionControlsSectionProps>
   error,
   onRetry,
   helperText,
+  showSaveButton = false,
+  canSave = true,
+  isSaving = false,
+  saveState = 'idle',
+  saveLabel = 'Save Progress',
+  onSave,
   showViewSolutionButton = false,
   canRevealSolution = true,
   isRevealingSolution = false,
@@ -55,6 +67,13 @@ export const SubmissionControlsSection: React.FC<SubmissionControlsSectionProps>
     : isResubmit
       ? 'Re-submit Answer'
       : 'Submit Answer';
+
+  const effectiveSaving = isSaving || saveState === 'saving';
+  const saveButtonText = effectiveSaving
+    ? 'Saving...'
+    : saveState === 'saved'
+      ? 'Saved'
+      : saveLabel;
 
   return (
     <section
@@ -98,6 +117,30 @@ export const SubmissionControlsSection: React.FC<SubmissionControlsSectionProps>
 
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2.5">
+          {showSaveButton && onSave && (
+            <button
+              type="button"
+              data-testid="workspace-save-progress-btn"
+              onClick={onSave}
+              disabled={!canSave || effectiveSaving || isSubmitting || isRevealingSolution}
+              aria-busy={effectiveSaving}
+              className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-lg border font-medium text-sm px-4 py-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                saveState === 'saved'
+                  ? 'border-emerald-300 dark:border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
+                  : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+              }`}
+            >
+              {effectiveSaving ? (
+                <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              ) : saveState === 'saved' ? (
+                <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              ) : (
+                <Save className="w-4 h-4" aria-hidden="true" />
+              )}
+              <span>{saveButtonText}</span>
+            </button>
+          )}
+
           <button
             type={submitButtonType}
             onClick={submitButtonType === 'button' ? onSubmit : undefined}

@@ -1,8 +1,10 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, Network } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Network } from 'lucide-react';
 import { normalizeOverrideKey } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 interface PacketFrame {
   id: number;
@@ -129,11 +131,36 @@ export function Room04PacketForensics({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [selectedId, setSelectedId] = useState<number>(1);
-  const [flagged, setFlagged] = useState<number[]>([]);
-  const [overrideInput, setOverrideInput] = useState('');
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const [selectedId, setSelectedId] = useState<number>(() => {
+    const raw = Number(initialSavedState?.selectedId);
+    return FRAMES.some((f) => f.id === raw) ? raw : 1;
+  });
+  const [flagged, setFlagged] = useState<number[]>(() => {
+    const raw = initialSavedState?.flagged;
+    if (!Array.isArray(raw)) return [];
+    const validIds = new Set(FRAMES.map((f) => f.id));
+    return Array.from(
+      new Set(
+        raw
+          .map((item) => Number(item))
+          .filter((n) => Number.isInteger(n) && validIds.has(n))
+      )
+    );
+  });
+  const [overrideInput, setOverrideInput] = useState<string>(() =>
+    typeof initialSavedState?.overrideInput === 'string' ? initialSavedState.overrideInput : ''
+  );
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -142,9 +169,18 @@ export function Room04PacketForensics({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
+  useEffect(() => {
+    onDraftChange?.({
+      selectedId,
+      flagged,
+      overrideInput,
+    });
+  }, [selectedId, flagged, overrideInput, onDraftChange]);
+
   const selectedFrame = FRAMES.find((f) => f.id === selectedId) ?? FRAMES[0];
 
   const toggleFlag = (id: number) => {
+    if (readOnly) return;
     soundFX.click();
     setErrorMsg(null);
     const next = flaggedRef.current.includes(id)
@@ -155,7 +191,7 @@ export function Room04PacketForensics({
   };
 
   const handleSubmit = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
     const latestFlagged = flaggedRef.current;
     const normalizedKey = normalizeOverrideKey(overrideInput);
     const solution = { flaggedFrameIds: latestFlagged, overrideKey: normalizedKey };
@@ -176,6 +212,7 @@ export function Room04PacketForensics({
           setErrorMsg(res.error || 'Server verification failed.');
           return;
         }
+        setErrorMsg(null);
         onCaptureSolution?.(solution);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current });
@@ -228,6 +265,7 @@ export function Room04PacketForensics({
       return;
     }
 
+    setErrorMsg(null);
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve({ mistakes: mistakesRef.current });
@@ -273,11 +311,12 @@ export function Room04PacketForensics({
                 </button>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => toggleFlag(frame.id)}
-                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto ${
+                  className={`px-3 py-1.5 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 self-start sm:self-auto disabled:cursor-not-allowed ${
                     isFlagged
                       ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300'
-                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 enabled:hover:text-slate-950 dark:enabled:hover:text-white'
                   }`}
                 >
                   {isFlagged ? 'Flagged' : 'Flag Anomaly'}
@@ -289,7 +328,11 @@ export function Room04PacketForensics({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 shadow-sm dark:shadow-none">
+        <div
+          ref={leftPaneScrollRef}
+          data-testid="room-left-scroll-pane"
+          className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-3 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <Network className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -322,7 +365,11 @@ export function Room04PacketForensics({
           </p>
         </div>
 
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
+        <div
+          ref={rightPaneScrollRef}
+          data-testid="room-right-scroll-pane"
+          className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Submit Forensic Findings</h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
@@ -336,19 +383,25 @@ export function Room04PacketForensics({
                 id="override-key-input"
                 type="text"
                 value={overrideInput}
-                onChange={(e) => setOverrideInput(e.target.value)}
+                readOnly={readOnly}
+                disabled={readOnly}
+                onChange={(e) => {
+                  if (readOnly) return;
+                  setOverrideInput(e.target.value);
+                }}
                 placeholder="e.g. GATE-0000"
-                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
+                className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 disabled:bg-slate-50 dark:disabled:bg-slate-900/80 disabled:cursor-not-allowed border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
               />
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {saveProgressControl}
             <button
               type="button"
               onClick={handleSubmit}
-              disabled={submitting}
-              className="inline-flex items-center justify-center min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              disabled={readOnly || submitting}
+              className="inline-flex items-center justify-center min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
             >
               {submitting ? 'Verifying...' : 'Seal Wiretap & Unlock Door'}
             </button>
@@ -358,10 +411,12 @@ export function Room04PacketForensics({
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
+        <CampaignEvaluationBanner
+          message={errorMsg}
+          attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+          maxAttempts={maxAttempts}
+          isReplay={isReplay}
+        />
       )}
 
     </div>

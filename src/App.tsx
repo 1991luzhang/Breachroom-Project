@@ -140,6 +140,8 @@ export default function App() {
   const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
   const [academyResetNonce, setAcademyResetNonce] = useState(0);
+  const [dynamicOpenLibraryNonce, setDynamicOpenLibraryNonce] = useState(0);
+  const [dynamicInitialView, setDynamicInitialView] = useState<'library' | undefined>(undefined);
   const [accountSyncNonce, setAccountSyncNonce] = useState(0);
   const [initializingAccount, setInitializingAccount] = useState(false);
   const [migrationError, setMigrationError] = useState<string | null>(null);
@@ -715,6 +717,23 @@ export default function App() {
     dynamicDraft.challenge?.incidentId,
   ]);
 
+  useEffect(() => {
+    if (activeView !== 'dynamic') {
+      setDynamicDraft((prev) => {
+        const evalDone = Boolean(
+          prev.evaluation &&
+            (prev.evaluation.completed ||
+              prev.evaluation.gaveUp ||
+              prev.evaluation.canRetry === false)
+        );
+        if (prev.challenge && evalDone && !prev.isReviewMode) {
+          return { ...prev, isReviewMode: true };
+        }
+        return prev;
+      });
+    }
+  }, [activeView]);
+
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800/80 transition-colors">
@@ -793,6 +812,8 @@ export default function App() {
                 soundFX.click();
                 setActiveRoomId(null);
                 setActiveAcademyChallenge(null);
+                setDynamicInitialView('library');
+                setDynamicOpenLibraryNonce((n) => n + 1);
                 setActiveView('dynamic');
               }}
               className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
@@ -1102,6 +1123,8 @@ export default function App() {
               onRequestSignIn={openAuthModal}
               draft={dynamicDraft}
               onDraftChange={setDynamicDraft}
+              initialView={dynamicInitialView}
+              openLibraryNonce={dynamicOpenLibraryNonce}
             />
           </Suspense>
         ) : (
@@ -1122,6 +1145,7 @@ export default function App() {
               soundFX.click();
               setActiveRoomId(null);
               setActiveAcademyChallenge(null);
+              setDynamicInitialView(undefined);
               setActiveView('dynamic');
             }}
           />

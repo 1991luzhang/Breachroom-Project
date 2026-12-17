@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Code2, Database, Play, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Code2, Database, Play, ShieldCheck } from 'lucide-react';
 import {
   evaluateSimulatedSqlSandbox,
   ROOM5_SANDBOX_USERS,
@@ -7,6 +7,8 @@ import {
 } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 const PATCH_OPTIONS = [
   {
@@ -47,14 +49,40 @@ export function Room05SqlInjection({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [stage, setStage] = useState<'exploit' | 'patch'>('exploit');
-  const [payloadInput, setPayloadInput] = useState("' AND '1'='1");
-  const [lastRunResult, setLastRunResult] = useState<Room5SandboxEvaluation | null>(null);
-  const [exploitConfirmed, setExploitConfirmed] = useState(false);
-  const [selectedPatch, setSelectedPatch] = useState<string>('concat');
-  const [strictValidation, setStrictValidation] = useState(false);
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const initialPayload =
+    typeof initialSavedState?.payloadInput === 'string'
+      ? initialSavedState.payloadInput
+      : "' AND '1'='1";
+  const initialExploitConfirmed = Boolean(initialSavedState?.exploitConfirmed);
+
+  const [stage, setStage] = useState<'exploit' | 'patch'>(() =>
+    initialSavedState?.stage === 'patch' && initialExploitConfirmed ? 'patch' : 'exploit'
+  );
+  const [payloadInput, setPayloadInput] = useState<string>(initialPayload);
+  const [lastRunResult, setLastRunResult] = useState<Room5SandboxEvaluation | null>(() =>
+    initialExploitConfirmed || initialSavedState?.hasRunQuery === true
+      ? evaluateSimulatedSqlSandbox(initialPayload)
+      : null
+  );
+  const [exploitConfirmed, setExploitConfirmed] = useState<boolean>(initialExploitConfirmed);
+  const [selectedPatch, setSelectedPatch] = useState<string>(() => {
+    const raw = initialSavedState?.selectedPatch;
+    return typeof raw === 'string' && PATCH_OPTIONS.some((opt) => opt.id === raw) ? raw : 'concat';
+  });
+  const [strictValidation, setStrictValidation] = useState<boolean>(() =>
+    Boolean(initialSavedState?.strictValidation)
+  );
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
@@ -62,7 +90,19 @@ export function Room05SqlInjection({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
+  useEffect(() => {
+    onDraftChange?.({
+      stage,
+      payloadInput,
+      exploitConfirmed,
+      hasRunQuery: Boolean(lastRunResult),
+      selectedPatch,
+      strictValidation,
+    });
+  }, [stage, payloadInput, exploitConfirmed, lastRunResult, selectedPatch, strictValidation, onDraftChange]);
+
   const testVulnerableQuery = () => {
+    if (readOnly) return;
     const result = evaluateSimulatedSqlSandbox(payloadInput);
     setLastRunResult(result);
 
@@ -84,7 +124,7 @@ export function Room05SqlInjection({
   };
 
   const verifyPatch = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
 
     const solution = {
       exploitPayload: payloadInput.trim(),
@@ -108,6 +148,7 @@ export function Room05SqlInjection({
           setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
           return;
         }
+        setFeedback((prev) => (prev?.type === 'error' ? null : prev));
         onCaptureSolution?.(solution);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current });
@@ -142,6 +183,7 @@ export function Room05SqlInjection({
       return;
     }
 
+    setFeedback((prev) => (prev?.type === 'error' ? null : prev));
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve({ mistakes: mistakesRef.current });
@@ -151,14 +193,40 @@ export function Room05SqlInjection({
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-2 text-xs">
-        <span className={stage === 'exploit' ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.click();
+            setStage('exploit');
+          }}
+          className={`${
+            stage === 'exploit'
+              ? 'text-sky-700 dark:text-sky-300 font-semibold'
+              : 'text-emerald-700 dark:text-emerald-400 font-semibold hover:underline'
+          }`}
+        >
           Stage 1: Reproduce Auth Bypass {exploitConfirmed ? '(Verified)' : ''}
-        </span>
+        </button>
         <span className="text-slate-400 dark:text-slate-600">/</span>
-        <span className={stage === 'patch' ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-slate-500 dark:text-slate-400'}>
+        <button
+          type="button"
+          disabled={!exploitConfirmed && !readOnly}
+          onClick={() => {
+            if (!exploitConfirmed && !readOnly) return;
+            soundFX.click();
+            setStage('patch');
+          }}
+          className={`${
+            stage === 'patch'
+              ? 'text-sky-700 dark:text-sky-300 font-semibold'
+              : exploitConfirmed || readOnly
+                ? 'text-slate-600 dark:text-slate-300 hover:underline'
+                : 'text-slate-500 dark:text-slate-400 disabled:cursor-not-allowed'
+          }`}
+        >
           Stage 2: Query Implementation
-        </span>
+        </button>
       </div>
 
       <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
@@ -173,7 +241,11 @@ export function Room05SqlInjection({
         </div>
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-          <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+          <div
+            ref={leftPaneScrollRef}
+            data-testid="room-left-scroll-pane"
+            className="lg:col-span-7 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain"
+          >
             <p className="font-semibold text-slate-800 dark:text-slate-200">
               Isolated Staging Login Handler (Simulated Assumptions)
             </p>
@@ -188,7 +260,11 @@ export function Room05SqlInjection({
             </p>
           </div>
 
-          <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2">
+          <div
+            ref={rightPaneScrollRef}
+            data-testid="room-right-scroll-pane"
+            className="lg:col-span-5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain"
+          >
             <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
               <Database className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
               <span>Staging <code className="font-mono">users</code> Table</span>
@@ -257,19 +333,26 @@ export function Room05SqlInjection({
               >
                 Login Form Input: <code className="font-mono text-sky-700 dark:text-sky-300">username</code>
               </label>
-              <div className="flex flex-col sm:flex-row gap-3">
+              <div className="flex flex-col sm:flex-row flex-wrap gap-2.5">
                 <input
                   id="sqli-username-input"
                   type="text"
                   value={payloadInput}
-                  onChange={(e) => setPayloadInput(e.target.value)}
+                  readOnly={readOnly}
+                  disabled={readOnly}
+                  onChange={(e) => {
+                    if (readOnly) return;
+                    setPayloadInput(e.target.value);
+                  }}
                   placeholder="Enter username input..."
-                  className="flex-1 px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
+                  className="flex-1 min-w-[200px] px-3.5 py-2.5 bg-white dark:bg-slate-950 disabled:bg-slate-50 dark:disabled:bg-slate-900/80 disabled:cursor-not-allowed border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
                 />
+                {saveProgressControl}
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={testVulnerableQuery}
-                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 text-sm font-semibold bg-amber-500 enabled:hover:bg-amber-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   <Play className="w-4 h-4" />
                   Execute Sandbox Query
@@ -283,11 +366,13 @@ export function Room05SqlInjection({
                 <button
                   key={preset}
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setPayloadInput(preset);
                   }}
-                  className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded font-mono text-slate-800 dark:text-slate-200"
+                  className="px-2.5 py-1 bg-slate-100 dark:bg-slate-800 enabled:hover:bg-slate-200 dark:enabled:hover:bg-slate-700 disabled:cursor-not-allowed border border-slate-300 dark:border-slate-700 rounded font-mono text-slate-800 dark:text-slate-200"
                 >
                   {preset}
                 </button>
@@ -304,14 +389,16 @@ export function Room05SqlInjection({
                 <button
                   key={opt.id}
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setSelectedPatch(opt.id);
                   }}
-                  className={`w-full text-left p-3.5 rounded-lg border transition-colors ${
+                  className={`w-full text-left p-3.5 rounded-lg border transition-colors disabled:cursor-not-allowed ${
                     selectedPatch === opt.id
                       ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-400 dark:border-sky-500/70'
-                      : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                      : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 enabled:hover:border-slate-300 dark:enabled:hover:border-slate-700'
                   }`}
                 >
                   <p className="text-xs font-semibold text-slate-900 dark:text-slate-200 mb-1">{opt.label}</p>
@@ -331,11 +418,13 @@ export function Room05SqlInjection({
               </div>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setStrictValidation((v) => !v);
                 }}
-                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-3.5 py-1.5 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                   strictValidation
                     ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
                     : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -346,11 +435,12 @@ export function Room05SqlInjection({
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5">
+              {saveProgressControl}
               <button
                 type="button"
                 onClick={verifyPatch}
-                disabled={submitting}
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                disabled={readOnly || submitting}
+                className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
               >
                 <ShieldCheck className="w-4 h-4" />
                 {submitting ? 'Verifying...' : 'Deploy Patch & Unlock Door'}
@@ -419,22 +509,20 @@ export function Room05SqlInjection({
         )}
       </div>
 
-      {feedback && (
-        <div
-          className={`flex items-center gap-2.5 p-3.5 rounded-lg border text-sm ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200'
-              : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-200'
-          }`}
-        >
-          {feedback.type === 'error' ? (
-            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          ) : (
+      {feedback &&
+        (feedback.type === 'error' ? (
+          <CampaignEvaluationBanner
+            message={feedback.text}
+            attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+            maxAttempts={maxAttempts}
+            isReplay={isReplay}
+          />
+        ) : (
+          <div className="flex items-center gap-2.5 p-3.5 rounded-lg border text-sm bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-200">
             <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
-      )}
+            <span>{feedback.text}</span>
+          </div>
+        ))}
     </div>
   );
 }

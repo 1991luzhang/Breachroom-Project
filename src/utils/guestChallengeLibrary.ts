@@ -289,27 +289,12 @@ export function recordGuestChallengeEvaluation(
   if (!rec) return;
   const nowIso = new Date().toISOString();
   rec.lastPlayedAt = nowIso;
-  if (!evaluation.gaveUp) {
-    rec.attemptsCount = Math.max(rec.attemptsCount, evaluation.attemptsUsed ?? rec.attemptsCount + 1);
+  if (!evaluation.gaveUp && !evaluation.isReplay && !evaluation.unrankedPractice) {
     rec.bestScore = Math.max(rec.bestScore, evaluation.score ?? 0);
     rec.bestScorePercent = Math.max(rec.bestScorePercent, evaluation.scorePercent ?? 0);
     rec.lastSubmittedAnswer = submittedAnswer;
   }
   rec.latestEvaluation = evaluation;
-  rec.attemptHistory = [
-    ...rec.attemptHistory,
-    {
-      attemptId: `guest-${Date.now()}`,
-      challengeId,
-      sessionId: evaluation.sessionId,
-      uid: 'guest',
-      runMode: 'primary' as const,
-      attemptNumber: evaluation.attemptsUsed ?? rec.attemptsCount,
-      submittedAnswer,
-      evaluation,
-      createdAt: nowIso,
-    },
-  ].slice(-10);
   if (evaluation.correct) rec.solved = true;
   if (evaluation.gaveUp) rec.gaveUp = true;
   if (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false) {
@@ -417,3 +402,158 @@ export function queryGuestChallengeLibrary(
     summary,
   };
 }
+
+const DYNAMIC_SAVED_DRAFTS_PREFIX = 'breachroom_dynamic_saved_drafts_v1:';
+
+export interface LocalDynamicSavedDraftEntry {
+  draft: SavedInvestigationDraft;
+  isReplay: boolean;
+  updatedAt: string;
+}
+
+function getDynamicSavedDraftsStorageKey(uid?: string | null): string {
+  const clean = typeof uid === 'string' && uid.trim().length > 0 ? `user:${uid.trim()}` : 'guest';
+  return `${DYNAMIC_SAVED_DRAFTS_PREFIX}${clean}`;
+}
+
+function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDynamicSavedDraftEntry> {
+  const storage = getLocalStorage();
+  if (!storage) return {};
+  try {
+    const raw = storage.getItem(getDynamicSavedDraftsStorageKey(uid));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, LocalDynamicSavedDraftEntry> = {};
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      if (!key || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+      const entry = val as Partial<LocalDynamicSavedDraftEntry>;
+      if (!entry.draft || typeof entry.draft !== 'object') continue;
+      out[key] = {
+        draft: {
+          answer: typeof entry.draft.answer === 'string' ? entry.draft.answer : '',
+          answerFormat: entry.draft.answerFormat === 'freeform' ? 'freeform' : 'structured',
+          ...(entry.draft.structuredReport && typeof entry.draft.structuredReport === 'object'
+            ? { structuredReport: entry.draft.structuredReport }
+            : {}),
+          notes: typeof entry.draft.notes === 'string' ? entry.draft.notes : '',
+          bookmarkedEvidenceIds: Array.isArray(entry.draft.bookmarkedEvidenceIds)
+            ? entry.draft.bookmarkedEvidenceIds.filter((s): s is string => typeof s === 'string')
+            : [],
+          markedLines:
+            entry.draft.markedLines && typeof entry.draft.markedLines === 'object'
+              ? entry.draft.markedLines
+              : {},
+          updatedAt:
+            typeof entry.draft.updatedAt === 'string' && entry.draft.updatedAt
+              ? entry.draft.updatedAt
+              : typeof entry.updatedAt === 'string' && entry.updatedAt
+                ? entry.updatedAt
+                : new Date().toISOString(),
+        },
+        isReplay: Boolean(entry.isReplay),
+        updatedAt:
+          typeof entry.updatedAt === 'string' && entry.updatedAt
+            ? entry.updatedAt
+            : new Date().toISOString(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalDynamicDraftMap(
+  uid: string | null | undefined,
+  map: Record<string, LocalDynamicSavedDraftEntry>
+): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(getDynamicSavedDraftsStorageKey(uid), JSON.stringify(map));
+  } catch {
+    // Ignore localStorage quota overflow gracefully
+  }
+}
+
+export function saveLocalDynamicDraft(
+  uid: string | null | undefined,
+  challengeKey: string,
+  draft: SavedInvestigationDraft,
+  options?: { isReplay?: boolean }
+): LocalDynamicSavedDraftEntry | null {
+  const cleanKey = challengeKey.trim();
+  if (!cleanKey) return null;
+  const nowIso = draft.updatedAt || new Date().toISOString();
+  const entry: LocalDynamicSavedDraftEntry = {
+    draft: { ...draft, updatedAt: nowIso },
+    isReplay: Boolean(options?.isReplay),
+    updatedAt: nowIso,
+  };
+  const map = readLocalDynamicDraftMap(uid);
+  map[cleanKey] = entry;
+  writeLocalDynamicDraftMap(uid, map);
+  return entry;
+}
+
+export function loadLocalDynamicDraft(
+  uid: string | null | undefined,
+  challengeKey: string | null | undefined
+): LocalDynamicSavedDraftEntry | null {
+  if (!challengeKey || !challengeKey.trim()) return null;
+  const map = readLocalDynamicDraftMap(uid);
+  return map[challengeKey.trim()] ?? null;
+}
+
+export function clearLocalDynamicDraft(
+  uid: string | null | undefined,
+  challengeKey: string | null | undefined
+): void {
+  if (!challengeKey || !challengeKey.trim()) return;
+  const map = readLocalDynamicDraftMap(uid);
+  const cleanKey = challengeKey.trim();
+  if (!(cleanKey in map)) return;
+  delete map[cleanKey];
+  writeLocalDynamicDraftMap(uid, map);
+}
+
+export function listLocalDynamicReplayDraftIds(uid?: string | null): Set<string> {
+  const map = readLocalDynamicDraftMap(uid);
+  const ids = new Set<string>();
+  for (const [key, entry] of Object.entries(map)) {
+    if (entry.isReplay) {
+      ids.add(key);
+    }
+  }
+  return ids;
+}
+
+export function clearAllLocalDynamicDrafts(uid?: string | null): void {
+  const storage = getLocalStorage();
+  if (!storage) return;
+  try {
+    storage.removeItem(getDynamicSavedDraftsStorageKey(uid));
+  } catch {
+    // Ignore restricted storage access
+  }
+}
+
+export function pickNewerSavedInvestigationDraft(
+  baseDraft: SavedInvestigationDraft | null | undefined,
+  localEntry: LocalDynamicSavedDraftEntry | null | undefined,
+  options?: { allowReplayDraft?: boolean }
+): SavedInvestigationDraft | null {
+  const candidateLocal =
+    localEntry && (options?.allowReplayDraft || !localEntry.isReplay) ? localEntry.draft : null;
+  if (!baseDraft && !candidateLocal) return null;
+  if (!baseDraft) return candidateLocal;
+  if (!candidateLocal) return baseDraft;
+  const baseTs = baseDraft.updatedAt ? Date.parse(baseDraft.updatedAt) : NaN;
+  const localTs = candidateLocal.updatedAt ? Date.parse(candidateLocal.updatedAt) : NaN;
+  if (Number.isFinite(localTs) && (!Number.isFinite(baseTs) || localTs >= baseTs)) {
+    return candidateLocal;
+  }
+  return baseDraft;
+}
+

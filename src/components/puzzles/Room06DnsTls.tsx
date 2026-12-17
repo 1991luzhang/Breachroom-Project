@@ -1,8 +1,10 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, GlobeLock, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, GlobeLock, ShieldCheck } from 'lucide-react';
 import { normalizeHexFingerprint } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 type TunnelAction = 'quarantine_dns' | 'reject_cert' | 'pin_trust' | null;
 
@@ -78,14 +80,34 @@ export function Room06DnsTls({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [actions, setActions] = useState<Record<'A' | 'B' | 'C', TunnelAction>>({
-    A: null,
-    B: null,
-    C: null,
+  const captureARef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const captureBRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const captureCRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const [actions, setActions] = useState<Record<'A' | 'B' | 'C', TunnelAction>>(() => {
+    const raw =
+      initialSavedState?.actions && typeof initialSavedState.actions === 'object'
+        ? (initialSavedState.actions as Record<string, unknown>)
+        : {};
+    const parseAction = (val: unknown): TunnelAction =>
+      val === 'quarantine_dns' || val === 'reject_cert' || val === 'pin_trust' ? val : null;
+    return {
+      A: parseAction(raw.A),
+      B: parseAction(raw.B),
+      C: parseAction(raw.C),
+    };
   });
-  const [pinPrefix, setPinPrefix] = useState('');
+  const [pinPrefix, setPinPrefix] = useState<string>(() =>
+    typeof initialSavedState?.pinPrefix === 'string' ? initialSavedState.pinPrefix : ''
+  );
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -94,7 +116,15 @@ export function Room06DnsTls({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
+  useEffect(() => {
+    onDraftChange?.({
+      actions,
+      pinPrefix,
+    });
+  }, [actions, pinPrefix, onDraftChange]);
+
   const setAction = (id: 'A' | 'B' | 'C', action: Exclude<TunnelAction, null>) => {
+    if (readOnly) return;
     soundFX.click();
     setErrorMsg(null);
     const next = { ...actionsRef.current, [id]: action };
@@ -103,7 +133,7 @@ export function Room06DnsTls({
   };
 
   const handleVerify = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
     const latestActions = actionsRef.current;
 
     // Non-penalizing completeness guard: all 3 captures must have an action assigned
@@ -133,6 +163,7 @@ export function Room06DnsTls({
           setErrorMsg(res.error || 'Server verification failed.');
           return;
         }
+        setErrorMsg(null);
         onCaptureSolution?.(solution);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current });
@@ -180,6 +211,7 @@ export function Room06DnsTls({
       return;
     }
 
+    setErrorMsg(null);
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve({ mistakes: mistakesRef.current });
@@ -199,8 +231,14 @@ export function Room06DnsTls({
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {CAPTURES.map((cap) => {
           const current = actions[cap.id];
+          const paneRef = cap.id === 'A' ? captureARef : cap.id === 'B' ? captureBRef : captureCRef;
           return (
-            <div key={cap.id} className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
+            <div
+              key={cap.id}
+              ref={paneRef}
+              data-testid={`room-capture-${cap.id.toLowerCase()}-scroll-pane`}
+              className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-4 flex flex-col justify-between gap-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+            >
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
                   <div className="flex items-center gap-2 min-w-0">
@@ -250,33 +288,36 @@ export function Room06DnsTls({
               <div className="grid grid-cols-1 gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => setAction(cap.id, 'quarantine_dns')}
-                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
                     current === 'quarantine_dns'
                       ? 'bg-amber-50 dark:bg-amber-500/20 border-amber-400 dark:border-amber-500/70 text-amber-800 dark:text-amber-200'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                      : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 enabled:hover:text-slate-950 dark:enabled:hover:text-white'
                   }`}
                 >
                   Quarantine Poisoned DNS
                 </button>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => setAction(cap.id, 'reject_cert')}
-                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
                     current === 'reject_cert'
                       ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-400 dark:border-rose-500/70 text-rose-800 dark:text-rose-200'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                      : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 enabled:hover:text-slate-950 dark:enabled:hover:text-white'
                   }`}
                 >
                   Reject Rogue Certificate
                 </button>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => setAction(cap.id, 'pin_trust')}
-                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap ${
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap disabled:cursor-not-allowed ${
                     current === 'pin_trust'
                       ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/70 text-emerald-800 dark:text-emerald-200'
-                      : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                      : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 enabled:hover:text-slate-950 dark:enabled:hover:text-white'
                   }`}
                 >
                   Pin &amp; Trust Tunnel
@@ -303,17 +344,23 @@ export function Room06DnsTls({
             id="cert-pin-input"
             type="text"
             value={pinPrefix}
-            onChange={(e) => setPinPrefix(e.target.value)}
+            readOnly={readOnly}
+            disabled={readOnly}
+            onChange={(e) => {
+              if (readOnly) return;
+              setPinPrefix(e.target.value);
+            }}
             placeholder="e.g. a1b2c3d4..."
-            className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
+            className="w-full px-3.5 py-2.5 bg-white dark:bg-slate-950 disabled:bg-slate-50 dark:disabled:bg-slate-900/80 disabled:cursor-not-allowed border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
           />
         </div>
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {saveProgressControl}
           <button
             type="button"
             onClick={handleVerify}
-            disabled={submitting}
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            disabled={readOnly || submitting}
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             <ShieldCheck className="w-4 h-4" />
             {submitting ? 'Verifying...' : 'Establish Trusted Tunnel'}
@@ -323,11 +370,14 @@ export function Room06DnsTls({
       </div>
 
       {errorMsg ? (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
+        <CampaignEvaluationBanner
+          message={errorMsg}
+          attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+          maxAttempts={maxAttempts}
+          isReplay={isReplay}
+        />
       ) : (
+        !readOnly &&
         Object.values(actions).every(Boolean) && (
           <div className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
             <CheckCircle2 className="w-4 h-4" />

@@ -273,7 +273,7 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
       });
     expect(freshSubmit.status).toBe(200);
     expect(freshSubmit.body.correct).toBe(true);
-    expect(freshSubmit.body.attemptsUsed).toBe(1);
+    expect(freshSubmit.body.attemptsUsed).toBe(0);
 
     // 2. Campaign security session TTL still returns 410 session_expired
     const campStart = await request(app)

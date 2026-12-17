@@ -1,15 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
-  BookOpen,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   Eye,
   LogIn,
   MoreHorizontal,
   RotateCcw,
+  Save,
   XCircle,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -24,12 +25,15 @@ import { generateIdempotencyKey, isTimeoutError } from '../utils/fetchWithTimeou
 import { soundFX } from '../utils/sound';
 import {
   CampaignApiError,
+  clearCampaignRoomDraft,
   clearLocalActiveCampaignRoomState,
   forfeitServerCampaignRoom,
+  loadCampaignRoomDraft,
   loadLocalActiveCampaignRoomState,
   recordServerCampaignMistake,
   recordServerRoomCompletion,
   revealServerCampaignHint,
+  saveCampaignRoomDraft,
   saveLocalActiveCampaignRoomState,
   type ServerProgressDTO,
   type ServerVerifiedCompletionResponse,
@@ -136,14 +140,18 @@ export function RoomWorkspace({
   const [showForfeitConfirm, setShowForfeitConfirm] = useState(false);
   const [forfeiting, setForfeiting] = useState(false);
   const [forfeitError, setForfeitError] = useState<string | null>(null);
-  const [showSolutionDuringReplay, setShowSolutionDuringReplay] = useState(false);
 
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const [resetSeed, setResetSeed] = useState(0);
   const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
   const [roomLockedOnServer, setRoomLockedOnServer] = useState(false);
+  const [campaignSaveState, setCampaignSaveState] = useState<'idle' | 'saved'>('idle');
+  const latestPuzzleDraftRef = useRef<Record<string, unknown>>({});
+  const lastSavedSignatureRef = useRef<string | null>(null);
 
   const overflowMenuRef = useRef<HTMLDivElement | null>(null);
+  const forfeitDialogRef = useRef<HTMLDivElement | null>(null);
+  const finalizedSectionRef = useRef<HTMLElement | null>(null);
   const hintsRevealedRef = useRef(hintsRevealed);
   hintsRevealedRef.current = hintsRevealed;
   const attemptsUsedRef = useRef(attemptsUsed);
@@ -162,6 +170,9 @@ export function RoomWorkspace({
   const isMountedRef = useRef(true);
   const [hintCooldownActive, setHintCooldownActive] = useState(false);
   const completedInCurrentMountRef = useRef<Record<number, boolean>>({});
+  const lockedOfficialRecordRef = useRef<
+    Record<number, { bestScore: number; outcome: CampaignRoomOutcome; verified: boolean }>
+  >({});
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -214,18 +225,25 @@ export function RoomWorkspace({
       (user
         ? Boolean(existingCompletion?.verified === true)
         : Boolean(existingCompletion || isRoomCompletedPreviously));
+    const savedDraftAtEnter = loadCampaignRoomDraft(room.id, scopeAtEffect);
+    const matchingSavedReplayDraft =
+      prior && savedDraftAtEnter?.isReplay ? savedDraftAtEnter : null;
     const localActive = prior
-      ? { hintsRevealed: 0, attemptsUsed: 0 }
+      ? {
+          hintsRevealed: matchingSavedReplayDraft?.hintsRevealed ?? 0,
+          attemptsUsed: matchingSavedReplayDraft?.attemptsUsed ?? 0,
+        }
       : loadLocalActiveCampaignRoomState(room.id, scopeAtEffect);
 
     setHintsRevealed(localActive.hintsRevealed);
     setAttemptsUsed(localActive.attemptsUsed);
     setIsReplaySession(prior);
     setFinalizedSummary(null);
+    setCampaignSaveState('idle');
+    lastSavedSignatureRef.current = null;
     setShowForfeitConfirm(false);
     setForfeiting(false);
     setForfeitError(null);
-    setShowSolutionDuringReplay(false);
     setCampaignSessionId(null);
     campaignSessionIdRef.current = null;
     sessionInitPromiseRef.current = null;
@@ -253,8 +271,17 @@ export function RoomWorkspace({
         }
         if (started.isReplay) {
           setIsReplaySession(true);
-          setHintsRevealed(0);
-          setAttemptsUsed(0);
+          const latestSavedReplay = loadCampaignRoomDraft(room.id, scopeAtEffect);
+          const replayHints =
+            latestSavedReplay?.isReplay && typeof latestSavedReplay.hintsRevealed === 'number'
+              ? latestSavedReplay.hintsRevealed
+              : 0;
+          const replayAttempts =
+            latestSavedReplay?.isReplay && typeof latestSavedReplay.attemptsUsed === 'number'
+              ? latestSavedReplay.attemptsUsed
+              : 0;
+          setHintsRevealed(replayHints);
+          setAttemptsUsed(replayAttempts);
           clearLocalActiveCampaignRoomState(room.id, scopeAtEffect);
         } else {
           const syncedHints = Math.max(localActive.hintsRevealed, started.hintsRevealed ?? 0);
@@ -302,6 +329,22 @@ export function RoomWorkspace({
     };
   }, [showOverflowMenu]);
 
+  useEffect(() => {
+    if (!showForfeitConfirm) return;
+    const timer = window.setTimeout(() => {
+      forfeitDialogRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [showForfeitConfirm]);
+
+  useEffect(() => {
+    if (!finalizedSummary) return;
+    const timer = window.setTimeout(() => {
+      finalizedSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    }, 50);
+    return () => window.clearTimeout(timer);
+  }, [finalizedSummary]);
+
   const finalizeUnsuccessfulCompetitiveRun = (params: {
     evaluatedAttempts: number;
     hintsUsed: number;
@@ -314,6 +357,7 @@ export function RoomWorkspace({
     finalizedGuardRef.current = true;
     completedInCurrentMountRef.current[room.id] = true;
     clearLocalActiveCampaignRoomState(room.id, uidScopeRef.current);
+    clearCampaignRoomDraft(room.id, uidScopeRef.current);
     onReadIntel(room.threatIntel.id);
 
     const newlyUnlocked = onCompleteRoom({
@@ -328,6 +372,11 @@ export function RoomWorkspace({
       leaderboardRank: params.leaderboardRank,
     });
 
+    lockedOfficialRecordRef.current[room.id] = {
+      bestScore: 0,
+      outcome: 'unsuccessful',
+      verified: params.verified,
+    };
     setShowForfeitConfirm(false);
     setFinalizedSummary({
       outcome: 'unsuccessful',
@@ -531,8 +580,26 @@ export function RoomWorkspace({
     setForfeitError(null);
 
     if (isReplaySession || hasPriorCompletion) {
+      finalizedGuardRef.current = true;
+      clearCampaignRoomDraft(room.id, scopeAtStart);
+      const lockedRec = existingCompletion ?? lockedOfficialRecordRef.current[room.id] ?? null;
+      const lockedScore = lockedRec?.bestScore ?? 0;
+      const lockedOutcome: CampaignRoomOutcome =
+        lockedRec?.outcome ??
+        (lockedRec && lockedRec.bestScore === 0 ? 'unsuccessful' : 'solved');
       setShowForfeitConfirm(false);
-      setShowSolutionDuringReplay(true);
+      setFinalizedSummary({
+        outcome: 'unsuccessful',
+        score: lockedScore,
+        hintsUsed: hintsRevealedRef.current,
+        evaluatedAttempts: attemptsUsedRef.current,
+        forfeited: true,
+        verified: Boolean(lockedRec?.verified),
+        isReplay: true,
+        officialScore: lockedScore,
+        officialOutcome: lockedOutcome,
+        newAchievements: [],
+      });
       return;
     }
 
@@ -838,6 +905,7 @@ export function RoomWorkspace({
     finalizedGuardRef.current = true;
     completedInCurrentMountRef.current[room.id] = true;
     clearLocalActiveCampaignRoomState(room.id, uidScopeRef.current);
+    clearCampaignRoomDraft(room.id, uidScopeRef.current);
     onReadIntel(room.threatIntel.id);
 
     const serverVerified =
@@ -862,18 +930,32 @@ export function RoomWorkspace({
         serverVerified,
       });
 
+      const resolvedReplay = Boolean(
+        serverVerified.isReplay || isReplaySession || hasPriorCompletion
+      );
+      const resolvedOfficialScore = officialRec?.bestScore ?? serverVerified.roomScore;
+      const resolvedOfficialOutcome: CampaignRoomOutcome =
+        officialRec?.outcome ??
+        (officialRec && officialRec.bestScore === 0 ? 'unsuccessful' : 'solved');
+      lockedOfficialRecordRef.current[room.id] = {
+        bestScore: resolvedOfficialScore,
+        outcome: resolvedOfficialOutcome,
+        verified: true,
+      };
+
       setFinalizedSummary({
         outcome: 'solved',
         score: serverVerified.roomScore,
         hintsUsed: serverVerified.hintsUsed,
-        evaluatedAttempts:
-          serverVerified.evaluatedAttempts ??
-          Math.min(MAX_ROOM_ATTEMPTS, serverVerified.mistakes + 1),
+        evaluatedAttempts: resolvedReplay
+          ? serverVerified.mistakes + 1
+          : serverVerified.evaluatedAttempts ??
+            Math.min(MAX_ROOM_ATTEMPTS, serverVerified.mistakes + 1),
         forfeited: false,
         verified: true,
-        isReplay: Boolean(serverVerified.isReplay || isReplaySession || hasPriorCompletion),
+        isReplay: resolvedReplay,
         officialScore: officialRec?.bestScore,
-        officialOutcome: officialRec?.outcome ?? (officialRec && officialRec.bestScore === 0 ? 'unsuccessful' : 'solved'),
+        officialOutcome: resolvedOfficialOutcome,
         newAchievements:
           serverVerified.newlyUnlocked.length > 0 ? serverVerified.newlyUnlocked : newlyUnlocked,
       });
@@ -899,33 +981,124 @@ export function RoomWorkspace({
           firstTryBonus: payload.firstTryBonus,
         });
 
+    if (!replayFlag) {
+      lockedOfficialRecordRef.current[room.id] = {
+        bestScore: practiceScore,
+        outcome: 'solved',
+        verified: Boolean(existingCompletion?.verified),
+      };
+    }
+
+    const lockedRec = existingCompletion ?? lockedOfficialRecordRef.current[room.id] ?? null;
+
     setFinalizedSummary({
       outcome: 'solved',
-      score: replayFlag && existingCompletion ? existingCompletion.bestScore : practiceScore,
+      score: replayFlag && lockedRec ? lockedRec.bestScore : practiceScore,
       hintsUsed: hintsRevealed,
-      evaluatedAttempts,
+      evaluatedAttempts: replayFlag ? effectiveMistakes + 1 : evaluatedAttempts,
       forfeited: false,
-      verified: Boolean(existingCompletion?.verified),
+      verified: Boolean(lockedRec?.verified),
       isReplay: replayFlag,
-      officialScore: existingCompletion?.bestScore,
+      officialScore: lockedRec?.bestScore,
       officialOutcome:
-        existingCompletion?.outcome ??
-        (existingCompletion && existingCompletion.bestScore === 0 ? 'unsuccessful' : 'solved'),
+        lockedRec?.outcome ??
+        (lockedRec && lockedRec.bestScore === 0 ? 'unsuccessful' : 'solved'),
       newAchievements: newlyUnlocked,
     });
   };
 
-  const canForfeitCompetitiveRun = !isReplaySession && !hasPriorCompletion && !finalizedSummary;
+  const isReplayMode = isReplaySession || hasPriorCompletion;
+  const canRevealSolution = !finalizedSummary;
 
   const handleStartEducationalReplay = () => {
     soundFX.click();
+    clearCampaignRoomDraft(room.id, uidScopeRef.current);
+    latestPuzzleDraftRef.current = {};
+    lastSavedSignatureRef.current = null;
+    setCampaignSaveState('idle');
+    forfeitOpIdRef.current += 1;
+    verifyOpIdRef.current += 1;
+    hintOpIdRef.current += 1;
+    pendingVerifyKeyRef.current = null;
+    pendingForfeitKeyRef.current = null;
+    forfeitingRef.current = false;
+    verifyingRef.current = false;
+    revealingHintRef.current = false;
+    finalizedGuardRef.current = false;
+    hintsRevealedRef.current = 0;
+    attemptsUsedRef.current = 0;
     completedInCurrentMountRef.current[room.id] = true;
     setIsReplaySession(true);
-    setShowSolutionDuringReplay(false);
+    setFinalizedSummary(null);
+    setHintsRevealed(0);
+    setAttemptsUsed(0);
+    setShowForfeitConfirm(false);
+    setForfeiting(false);
+    setForfeitError(null);
     setResetSeed((s) => s + 1);
   };
 
-  const viewSolutionControl = canForfeitCompetitiveRun ? (
+  const handlePuzzleDraftChange = useCallback((draft: Record<string, unknown>) => {
+    latestPuzzleDraftRef.current = draft;
+    if (lastSavedSignatureRef.current !== null) {
+      try {
+        if (JSON.stringify(draft) !== lastSavedSignatureRef.current) {
+          lastSavedSignatureRef.current = null;
+          setCampaignSaveState('idle');
+        }
+      } catch {
+        lastSavedSignatureRef.current = null;
+        setCampaignSaveState('idle');
+      }
+    }
+  }, []);
+
+  const handleSaveCampaignProgress = () => {
+    if (finalizedSummary) return;
+    soundFX.click();
+    const snapshot = { ...latestPuzzleDraftRef.current };
+    saveCampaignRoomDraft(
+      room.id,
+      {
+        puzzleState: snapshot,
+        isReplay: isReplayMode,
+        hintsRevealed: hintsRevealedRef.current,
+        attemptsUsed: attemptsUsedRef.current,
+      },
+      uidScopeRef.current
+    );
+    try {
+      lastSavedSignatureRef.current = JSON.stringify(snapshot);
+    } catch {
+      lastSavedSignatureRef.current = null;
+    }
+    setCampaignSaveState('saved');
+  };
+
+  const isPuzzleReadOnly = Boolean(finalizedSummary);
+
+  const saveProgressControl = !finalizedSummary ? (
+    <button
+      type="button"
+      data-testid="campaign-save-progress-btn"
+      disabled={isPuzzleReadOnly}
+      onClick={handleSaveCampaignProgress}
+      className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+        campaignSaveState === 'saved'
+          ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-500/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
+          : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+      }`}
+    >
+      {campaignSaveState === 'saved' ? (
+        <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+      ) : (
+        <Save className="w-4 h-4 shrink-0" />
+      )}
+      <span>{campaignSaveState === 'saved' ? 'Saved' : 'Save Progress'}</span>
+    </button>
+  ) : null;
+
+  const viewSolutionControl = canRevealSolution ? (
     <button
       type="button"
       data-testid="campaign-view-solution-btn"
@@ -941,12 +1114,35 @@ export function RoomWorkspace({
     </button>
   ) : null;
 
+  const initialSavedPuzzleState = useMemo(() => {
+    const saved = loadCampaignRoomDraft(room.id, uidScope);
+    if (!saved) return null;
+    const prior =
+      Boolean(completedInCurrentMountRef.current[room.id]) ||
+      (user
+        ? Boolean(existingCompletion?.verified === true)
+        : Boolean(existingCompletion || isRoomCompletedPreviously));
+    if (prior) {
+      return saved.isReplay ? saved.puzzleState : null;
+    }
+    return !saved.isReplay ? saved.puzzleState : null;
+  }, [room.id, uidScope, resetSeed, user, existingCompletion, isRoomCompletedPreviously]);
+
+  const attemptsRemaining = Math.max(0, MAX_ROOM_ATTEMPTS - attemptsUsed);
+
   const renderPuzzle = () => {
-    const key = `${room.id}-${resetSeed}`;
+    const key = `${room.id}-${uidScope ?? 'guest'}-${resetSeed}`;
     const verifyProps = {
       onMistake: handlePuzzleMistake,
       onVerifySolution: user ? handleVerifySolution : undefined,
+      saveProgressControl,
       viewSolutionControl,
+      readOnly: isPuzzleReadOnly,
+      initialSavedState: initialSavedPuzzleState,
+      onDraftChange: handlePuzzleDraftChange,
+      attemptsRemaining,
+      maxAttempts: MAX_ROOM_ATTEMPTS,
+      isReplay: isReplayMode,
     };
 
     switch (room.id) {
@@ -1000,7 +1196,11 @@ export function RoomWorkspace({
     );
   }
 
-  const attemptsRemaining = Math.max(0, MAX_ROOM_ATTEMPTS - attemptsUsed);
+  const finalizedAttemptsLeft = finalizedSummary
+    ? finalizedSummary.forfeited
+      ? 0
+      : Math.max(0, MAX_ROOM_ATTEMPTS - finalizedSummary.evaluatedAttempts)
+    : attemptsRemaining;
 
   return (
     <div className="space-y-5 pb-24" data-workspace-mode="campaign">
@@ -1058,46 +1258,32 @@ export function RoomWorkspace({
                 ·
               </span>
               <span className="font-semibold text-slate-800 dark:text-slate-200">{room.difficulty}</span>
-              {!finalizedSummary && (
-                <>
-                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
-                    ·
-                  </span>
-                  {isReplaySession || hasPriorCompletion ? (
-                    <span className="text-emerald-700 dark:text-emerald-300 font-medium">
-                      Educational Replay · Official Result Locked
-                    </span>
-                  ) : (
-                    <span
-                      className={`font-mono tabular-nums font-medium ${
-                        attemptsRemaining === 1
-                          ? 'text-amber-700 dark:text-amber-300'
-                          : 'text-slate-800 dark:text-slate-200'
-                      }`}
-                    >
-                      Attempts: {attemptsRemaining} / {MAX_ROOM_ATTEMPTS} left
-                    </span>
-                  )}
-                </>
+              <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                ·
+              </span>
+              {finalizedSummary ? (
+                <span className="text-slate-700 dark:text-slate-300 font-medium">
+                  Finalized · Read-Only
+                </span>
+              ) : isReplaySession || hasPriorCompletion ? (
+                <span className="text-emerald-700 dark:text-emerald-300 font-medium">
+                  Educational Replay · Official Result Locked
+                </span>
+              ) : (
+                <span
+                  className={`font-mono tabular-nums font-medium ${
+                    attemptsRemaining === 1
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : 'text-slate-800 dark:text-slate-200'
+                  }`}
+                >
+                  Attempts: {attemptsRemaining} / {MAX_ROOM_ATTEMPTS} left
+                </span>
               )}
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 shrink-0 md:justify-end">
-            {!finalizedSummary && (isReplaySession || hasPriorCompletion) && (
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setShowSolutionDuringReplay((v) => !v);
-                }}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[40px] sm:min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-                {showSolutionDuringReplay ? 'Return to Replay' : 'Solution & Analysis'}
-              </button>
-            )}
-
             <div ref={overflowMenuRef} className="relative">
               <button
                 type="button"
@@ -1121,19 +1307,18 @@ export function RoomWorkspace({
                     <p className="truncate">{room.threatIntel.actorPattern}</p>
                   </div>
 
-                  {(isReplaySession || hasPriorCompletion) && !finalizedSummary && (
+                  {(isReplayMode || finalizedSummary) && (
                     <button
                       type="button"
                       role="menuitem"
                       onClick={() => {
-                        soundFX.click();
-                        setResetSeed((s) => s + 1);
+                        handleStartEducationalReplay();
                         setShowOverflowMenu(false);
                       }}
                       className="w-full flex items-center gap-2.5 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800/80 transition-colors text-left"
                     >
                       <RotateCcw className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-                      Reset Replay Workspace
+                      {finalizedSummary ? 'Replay Challenge' : 'Reset Replay Workspace'}
                     </button>
                   )}
                 </div>
@@ -1174,14 +1359,18 @@ export function RoomWorkspace({
       )}
 
       {/* Educational replay status bar */}
-      {(isReplaySession || hasPriorCompletion) && !finalizedSummary && existingCompletion && (
+      {isReplayMode && !finalizedSummary && (existingCompletion || lockedOfficialRecordRef.current[room.id]) && (
         <div className="flex flex-wrap items-center justify-between gap-2.5 px-4 py-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 text-xs text-slate-700 dark:text-slate-300 shadow-xs dark:shadow-none">
           <span>
             Educational Replay · Official competitive result (
             <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
-              {isSolvedRoomCompletion(existingCompletion)
-                ? `Solved · ${existingCompletion.bestScore.toLocaleString()} pts`
-                : 'Unsuccessful · 0 pts'}
+              {existingCompletion
+                ? isSolvedRoomCompletion(existingCompletion)
+                  ? `Solved · ${existingCompletion.bestScore.toLocaleString()} pts`
+                  : 'Unsuccessful · 0 pts'
+                : lockedOfficialRecordRef.current[room.id]?.outcome === 'solved'
+                  ? `Solved · ${lockedOfficialRecordRef.current[room.id].bestScore.toLocaleString()} pts`
+                  : 'Unsuccessful · 0 pts'}
             </span>
             ) is permanently locked and will not change.
           </span>
@@ -1189,8 +1378,103 @@ export function RoomWorkspace({
       )}
 
       <div className="min-w-0 space-y-5">
-        {finalizedSummary ? (
+        <div
+          data-testid="campaign-puzzle-workspace"
+          data-readonly={isPuzzleReadOnly ? 'true' : 'false'}
+          className="min-w-0"
+        >
+          {renderPuzzle()}
+        </div>
+
+        {/* Inline View Solution Confirmation (No browser alert/confirm) */}
+        {showForfeitConfirm && canRevealSolution && (
+          <div
+            ref={forfeitDialogRef}
+            role="alertdialog"
+            aria-labelledby={`forfeit-room-heading-${room.id}`}
+            className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/25 p-4 space-y-3"
+          >
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 min-w-0">
+                <h2
+                  id={`forfeit-room-heading-${room.id}`}
+                  className="text-sm font-semibold text-slate-900 dark:text-slate-100"
+                >
+                  {isReplayMode
+                    ? 'Reveal Official Solution?'
+                    : 'Reveal Solution & Forfeit Competitive Points?'}
+                </h2>
+                {isReplayMode ? (
+                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                    Revealing the solution ends this educational replay attempt and unlocks the full{' '}
+                    <strong className="text-slate-950 dark:text-slate-100">
+                      Solution &amp; Analysis
+                    </strong>{' '}
+                    walkthrough below. Your official competitive result for Room{' '}
+                    {String(room.id).padStart(2, '0')} remains permanently locked and unchanged, and
+                    you can click{' '}
+                    <strong className="text-slate-950 dark:text-slate-100">Replay Challenge</strong>{' '}
+                    again afterward.
+                  </p>
+                ) : (
+                  <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+                    Revealing the solution forfeits competitive points for Room{' '}
+                    {String(room.id).padStart(2, '0')}. This room will be finalized as{' '}
+                    <strong className="text-slate-950 dark:text-slate-100">
+                      unsuccessful with 0 points
+                    </strong>
+                    , the full{' '}
+                    <strong className="text-slate-950 dark:text-slate-100">
+                      Solution &amp; Analysis
+                    </strong>{' '}
+                    walkthrough will unlock, and the next sequential room will open. You can still
+                    replay this room afterward for educational practice without altering the official
+                    result.
+                  </p>
+                )}
+                {forfeitError && (
+                  <p className="text-xs text-rose-700 dark:text-rose-300 pt-1">{forfeitError}</p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-end gap-2.5">
+              <button
+                type="button"
+                disabled={forfeiting}
+                onClick={() => {
+                  soundFX.click();
+                  setShowForfeitConfirm(false);
+                  setForfeitError(null);
+                }}
+                className="px-3.5 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={forfeiting}
+                onClick={() => void handleConfirmViewSolution()}
+                className={`px-4 py-2 min-h-[38px] text-xs font-semibold disabled:opacity-60 rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                  isReplayMode
+                    ? 'bg-amber-600 hover:bg-amber-500 text-white'
+                    : 'bg-rose-500 hover:bg-rose-400 text-slate-950'
+                }`}
+              >
+                {forfeiting
+                  ? 'Revealing Solution...'
+                  : isReplayMode
+                    ? 'Confirm & View Solution'
+                    : 'Confirm & Reveal Solution (0 pts)'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {finalizedSummary && (
           <section
+            ref={finalizedSectionRef}
             data-workspace-section="evaluation-feedback"
             aria-labelledby={`campaign-eval-heading-${room.id}`}
             className={`bg-white dark:bg-slate-900 border rounded-xl p-5 sm:p-7 space-y-5 shadow-xs dark:shadow-none ${
@@ -1199,14 +1483,28 @@ export function RoomWorkspace({
                 : 'border-amber-300 dark:border-amber-700/60'
             }`}
           >
-            <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-              <ClipboardCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
-              <h2
-                id={`campaign-eval-heading-${room.id}`}
-                className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400"
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <ClipboardCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+                <h2
+                  id={`campaign-eval-heading-${room.id}`}
+                  className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-400"
+                >
+                  Evaluation Feedback
+                </h2>
+              </div>
+              <span
+                data-testid="campaign-finalized-attempts-left"
+                className="text-xs font-mono font-medium text-slate-600 dark:text-slate-300 tabular-nums"
               >
-                Evaluation Feedback
-              </h2>
+                {finalizedSummary.isReplay
+                  ? 'Unlimited replay attempts'
+                  : finalizedSummary.forfeited
+                    ? '0 attempts left (Solution Revealed)'
+                    : `Attempt ${finalizedSummary.evaluatedAttempts} of ${MAX_ROOM_ATTEMPTS} · ${finalizedAttemptsLeft} ${
+                        finalizedAttemptsLeft === 1 ? 'attempt' : 'attempts'
+                      } left`}
+              </span>
             </div>
             <div className="flex items-start gap-3.5">
               <div
@@ -1231,7 +1529,9 @@ export function RoomWorkspace({
                   }`}
                 >
                   {finalizedSummary.isReplay
-                    ? `Room ${String(room.id).padStart(2, '0')} Educational Replay Complete`
+                    ? finalizedSummary.forfeited
+                      ? `Room ${String(room.id).padStart(2, '0')} Educational Replay · Solution Revealed`
+                      : `Room ${String(room.id).padStart(2, '0')} Educational Replay Complete`
                     : finalizedSummary.outcome === 'solved'
                     ? `Room ${String(room.id).padStart(2, '0')} Solved`
                     : finalizedSummary.forfeited
@@ -1241,11 +1541,15 @@ export function RoomWorkspace({
                 <h2 className="text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-100">
                   {finalizedSummary.outcome === 'solved'
                     ? `${room.title} Contained`
+                    : finalizedSummary.isReplay
+                    ? `${room.title} — Solution Revealed`
                     : `${room.title} — Recorded as Unsuccessful (0 pts)`}
                 </h2>
                 <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
                   {finalizedSummary.isReplay
-                    ? 'Educational replay completed. Your original finalized competitive outcome remains preserved.'
+                    ? finalizedSummary.forfeited
+                      ? 'Official solution revealed for this educational replay. Your original finalized competitive outcome remains permanently locked and unchanged.'
+                      : 'Educational replay completed. Your original finalized competitive outcome remains preserved.'
                     : finalizedSummary.outcome === 'solved'
                     ? 'Competitive result finalized. Review the full Solution & Analysis breakdown below or proceed to the next room.'
                     : 'Competitive points for this room are recorded as 0. Review the full Solution & Analysis below, replay for practice, or advance to the next sequential room.'}
@@ -1263,9 +1567,18 @@ export function RoomWorkspace({
                 </p>
               </div>
               <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
-                <p className="text-xs text-slate-500 dark:text-slate-400">Evaluated Attempts</p>
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  {finalizedSummary.isReplay ? 'Replay Attempts' : 'Evaluated Attempts'}
+                </p>
                 <p className="text-xl font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
-                  {finalizedSummary.evaluatedAttempts} / {MAX_ROOM_ATTEMPTS}
+                  {finalizedSummary.isReplay
+                    ? finalizedSummary.evaluatedAttempts
+                    : `${finalizedSummary.evaluatedAttempts} / ${MAX_ROOM_ATTEMPTS}`}
+                </p>
+                <p className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
+                  {finalizedSummary.isReplay
+                    ? 'Unlimited replay attempts'
+                    : `${finalizedAttemptsLeft} ${finalizedAttemptsLeft === 1 ? 'attempt' : 'attempts'} left`}
                 </p>
               </div>
               <div className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
@@ -1322,100 +1635,8 @@ export function RoomWorkspace({
               </div>
             </div>
           </section>
-        ) : showSolutionDuringReplay && (isReplaySession || hasPriorCompletion) ? (
-          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-5 sm:p-7 space-y-5 shadow-xs dark:shadow-none">
-            <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-              <div className="space-y-0.5">
-                <p className="text-xs font-medium text-sky-700 dark:text-sky-400">
-                  Room {String(room.id).padStart(2, '0')} · Finalized Reference
-                </p>
-                <h2 className="text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-100">
-                  Solution &amp; Analysis
-                </h2>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setShowSolutionDuringReplay(false);
-                }}
-                className="min-h-[38px] px-3.5 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                Return to Replay
-              </button>
-            </div>
-
-            <SolutionAndAnalysisSection
-              analysis={buildCampaignSolutionAnalysis(room)}
-              variant="standalone"
-            />
-          </div>
-        ) : (
-          <>
-            {renderPuzzle()}
-
-            {/* Inline View Solution Forfeit Confirmation (No browser alert/confirm) */}
-            {showForfeitConfirm && canForfeitCompetitiveRun && (
-              <div
-                role="alertdialog"
-                aria-labelledby={`forfeit-room-heading-${room.id}`}
-                className="rounded-xl border border-amber-300 dark:border-amber-700/70 bg-amber-50 dark:bg-amber-950/25 p-4 space-y-3"
-              >
-                <div className="flex items-start gap-3">
-                  <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                  <div className="space-y-1 min-w-0">
-                    <h2
-                      id={`forfeit-room-heading-${room.id}`}
-                      className="text-sm font-semibold text-slate-900 dark:text-slate-100"
-                    >
-                      Reveal Solution &amp; Forfeit Competitive Points?
-                    </h2>
-                    <p className="text-xs sm:text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                      Revealing the solution forfeits competitive points for Room{' '}
-                      {String(room.id).padStart(2, '0')}. This room will be finalized as{' '}
-                      <strong className="text-slate-950 dark:text-slate-100">
-                        unsuccessful with 0 points
-                      </strong>
-                      , the full{' '}
-                      <strong className="text-slate-950 dark:text-slate-100">
-                        Solution &amp; Analysis
-                      </strong>{' '}
-                      walkthrough will unlock, and the next sequential room will open. You can still
-                      replay this room afterward for educational practice without altering the official
-                      result.
-                    </p>
-                    {forfeitError && (
-                      <p className="text-xs text-rose-700 dark:text-rose-300 pt-1">{forfeitError}</p>
-                    )}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-end gap-2.5">
-                  <button
-                    type="button"
-                    disabled={forfeiting}
-                    onClick={() => {
-                      soundFX.click();
-                      setShowForfeitConfirm(false);
-                      setForfeitError(null);
-                    }}
-                    className="px-3.5 py-2 min-h-[38px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    disabled={forfeiting}
-                    onClick={() => void handleConfirmViewSolution()}
-                    className="px-4 py-2 min-h-[38px] text-xs font-semibold bg-rose-500 hover:bg-rose-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    {forfeiting ? 'Revealing Solution...' : 'Confirm & Reveal Solution (0 pts)'}
-                  </button>
-                </div>
-              </div>
-            )}
-          </>
         )}
+
       </div>
 
       {/* Persistent Floating Hint Control (Campaign Mode: Hint only, no Ask Gemini) */}

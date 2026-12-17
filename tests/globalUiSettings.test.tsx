@@ -133,6 +133,43 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     ]);
   });
 
+  it('navigates directly to the Challenge Library page when clicking the Dynamic Challenge navigation tab', async () => {
+    render(
+      <UiSettingsProvider>
+        <App />
+      </UiSettingsProvider>
+    );
+
+    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const dynamicTab = Array.from(nav.querySelectorAll('button')).find(
+      (btn) => btn.textContent?.trim() === 'Dynamic Challenge'
+    )!;
+
+    // 1. Clicking Dynamic Challenge tab from Home opens Challenge Library directly
+    fireEvent.click(dynamicTab);
+    const libraryBtn = await screen.findByRole('button', { name: /Challenge Library/i });
+    expect(libraryBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText(/No Saved Challenges Yet/i)).toBeTruthy();
+
+    // 2. Switching to New Challenge and clicking Dynamic Challenge tab again returns to Challenge Library
+    fireEvent.click(screen.getByRole('button', { name: /^New Challenge$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Challenge Library/i })).toHaveAttribute(
+        'aria-pressed',
+        'false'
+      );
+    });
+
+    fireEvent.click(dynamicTab);
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Challenge Library/i })).toHaveAttribute(
+        'aria-pressed',
+        'true'
+      );
+    });
+    expect(await screen.findByText(/No Saved Challenges Yet/i)).toBeTruthy();
+  });
+
   it('defaults to dark mode and unmuted audio, and toggles theme immediately without reload or network calls', () => {
     const fetchMock = createMockFetch();
     vi.stubGlobal('fetch', fetchMock);

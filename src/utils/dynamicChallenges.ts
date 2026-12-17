@@ -30,10 +30,10 @@ import {
 const DYNAMIC_READ_TIMEOUT_MS = 15_000;
 const DYNAMIC_MUTATION_TIMEOUT_MS = 45_000;
 const DYNAMIC_HINT_TIMEOUT_MS = 20_000;
-const DYNAMIC_GENERATE_TIMEOUT_MS = 75_000;
+const DYNAMIC_GENERATE_TIMEOUT_MS = 85_000;
 const DYNAMIC_STREAM_HEADER_TIMEOUT_MS = 25_000;
-const DYNAMIC_STREAM_INACTIVITY_TIMEOUT_MS = 45_000;
-const DYNAMIC_STREAM_OVERALL_TIMEOUT_MS = 85_000;
+const DYNAMIC_STREAM_INACTIVITY_TIMEOUT_MS = 55_000;
+const DYNAMIC_STREAM_OVERALL_TIMEOUT_MS = 95_000;
 
 function buildHeaders(idToken?: string | null, idempotencyKey?: string): Record<string, string> {
   const headers: Record<string, string> = {
@@ -1621,6 +1621,35 @@ export async function replaySavedChallenge(
   }
   return {
     ...data,
+    challenge: normalizeChallengePublic(data.challenge),
+  };
+}
+
+export async function replayDynamicSession(
+  sessionId: string,
+  idToken: string | null,
+  signal?: AbortSignal
+): Promise<{ challenge: DynamicChallengePublic }> {
+  const { response, data } = await fetchJsonWithTimeout<{
+    challenge?: DynamicChallengePublic;
+    error?: string;
+    errorCode?: string;
+    code?: string;
+  }>(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/replay`, {
+    method: 'POST',
+    headers: buildHeaders(idToken),
+    signal,
+    timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
+    timeoutMessage: 'Starting challenge replay timed out. Please try again.',
+    body: JSON.stringify({}),
+  });
+  if (!response.ok || !data || !data.challenge) {
+    throw new DynamicChallengeApiError(
+      data?.error || `Unable to start replay (${response.status}).`,
+      { status: response.status, errorCode: data?.errorCode ?? data?.code }
+    );
+  }
+  return {
     challenge: normalizeChallengePublic(data.challenge),
   };
 }

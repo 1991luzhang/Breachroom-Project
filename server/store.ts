@@ -1775,7 +1775,7 @@ function applyDynamicStatsForSolutionView(
 function buildGiveUpEvaluation(session: DynamicChallengeSession): DynamicEvaluationPayload {
   const prev = session.cachedEvaluation;
   const breakdown = buildSessionSolutionBreakdown(session);
-  const attemptsUsed = session.attemptsUsed ?? 0;
+  const attemptsUsed = 0;
   const maxAttempts = session.maxAttempts ?? 3;
   const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
   return {
@@ -3529,14 +3529,14 @@ export class LocalAtomicStore implements PersistenceStore {
       ) {
         return false;
       }
-      const attemptsUsed = (session.attemptsUsed ?? 0) + 1;
+      const attemptsUsed = 0;
       const maxAttempts = session.maxAttempts ?? 3;
-      const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
-      const isFinal = Boolean(evaluation.correct) || attemptsRemaining === 0;
+      const attemptsRemaining = 0;
+      const isFinal = Boolean(evaluation.correct);
       const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
       const subjectKey = `${ownerType}:${ownerId}`;
 
-      session.attemptsUsed = attemptsUsed;
+      session.attemptsUsed = 0;
       session.maxAttempts = maxAttempts;
       session.status = isFinal ? 'completed' : 'active';
       session.gradingStartedAt = null;
@@ -3982,7 +3982,6 @@ export class LocalAtomicStore implements PersistenceStore {
       // Replays strictly preserve original ranked scores and completion metadata.
       if (params.runMode === 'primary') {
         if (!params.gaveUp) {
-          entry.attemptsCount = Math.max(entry.attemptsCount, params.attemptNumber);
           entry.bestScore = Math.max(entry.bestScore, params.evaluation.score);
           const scorePercent =
             typeof params.evaluation.scorePercent === 'number'
@@ -6602,10 +6601,10 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ) {
           return false;
         }
-        const attemptsUsed = (session.attemptsUsed ?? 0) + 1;
+        const attemptsUsed = 0;
         const maxAttempts = session.maxAttempts ?? 3;
-        const attemptsRemaining = Math.max(0, maxAttempts - attemptsUsed);
-        const isFinal = Boolean(evaluation.correct) || attemptsRemaining === 0;
+        const attemptsRemaining = 0;
+        const isFinal = Boolean(evaluation.correct);
         const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
 
         if (isReplay) {
@@ -7007,7 +7006,6 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
 
         if (params.runMode === 'primary') {
           if (!params.gaveUp) {
-            updates.attemptsCount = Math.max(entry.attemptsCount ?? 0, params.attemptNumber);
             updates.bestScore = Math.max(entry.bestScore ?? 0, params.evaluation.score);
             const scorePercent =
               typeof params.evaluation.scorePercent === 'number'

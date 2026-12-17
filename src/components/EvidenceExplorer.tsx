@@ -530,7 +530,7 @@ export function EvidenceExplorer({
   const viewerMaxHeightClass = isFullscreen
     ? 'flex-1 min-h-0'
     : expanded
-      ? 'max-h-[74vh] min-h-[380px]'
+      ? 'max-h-[66vh] lg:max-h-[calc(100vh-16rem)] min-h-[360px]'
       : 'max-h-[62vh] min-h-[320px]';
 
   const renderArtifactItem = (item: DynamicEvidenceItem, closeDrawerOnSelect: boolean) => {
@@ -1176,8 +1176,8 @@ export function EvidenceExplorer({
           <div
             role="tablist"
             aria-label="Forensic artifacts"
-            className={`hidden md:block md:w-56 lg:w-60 shrink-0 border-r border-slate-200 dark:border-slate-800/90 bg-slate-50/80 dark:bg-slate-950/50 p-2 space-y-1 overflow-y-auto ${
-              isFullscreen ? 'h-full' : 'max-h-[680px]'
+            className={`hidden md:block md:w-56 lg:w-60 shrink-0 border-r border-slate-200 dark:border-slate-800/90 bg-slate-50/80 dark:bg-slate-950/50 p-2 space-y-1 overflow-y-auto overscroll-y-contain ${
+              isFullscreen ? 'h-full' : 'max-h-[66vh] lg:max-h-[calc(100vh-13.75rem)]'
             }`}
           >
             {visibleArtifacts.length === 0 ? (
@@ -1252,7 +1252,7 @@ export function EvidenceExplorer({
                   savedScrollPositions.current[activeArtifact.id] = e.currentTarget.scrollTop;
                 }
               }}
-              className={`bg-white dark:bg-slate-950 overflow-x-auto overflow-y-auto ${viewerMaxHeightClass}`}
+              className={`bg-white dark:bg-slate-950 overflow-x-auto overflow-y-auto overscroll-y-contain ${viewerMaxHeightClass}`}
             >
               {activeViewMode === 'raw' || parsedEvidence.format === 'raw' ? (
                 <RawEvidenceRenderer

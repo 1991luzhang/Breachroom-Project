@@ -2552,6 +2552,163 @@ export const TARGETED_CORRECTION_RESPONSE_SCHEMA = {
   },
 };
 
+type TargetedCorrectionPropertyKey = keyof typeof TARGETED_CORRECTION_RESPONSE_SCHEMA.properties;
+
+export function buildTargetedCorrectionSchema(
+  blockingIssues: QualityIssue[],
+  discoveredValidAlternatives?: string[]
+): {
+  type: Type;
+  properties: Partial<typeof TARGETED_CORRECTION_RESPONSE_SCHEMA.properties>;
+} {
+  if (!blockingIssues || blockingIssues.length === 0) {
+    return TARGETED_CORRECTION_RESPONSE_SCHEMA;
+  }
+
+  const wantedKeys = new Set<TargetedCorrectionPropertyKey>();
+  if (discoveredValidAlternatives && discoveredValidAlternatives.length > 0) {
+    wantedKeys.add('acceptableAlternativeAnswers');
+  }
+
+  for (const issue of blockingIssues) {
+    if (issue.evidenceId) {
+      wantedKeys.add('evidencePatches');
+    }
+
+    switch (issue.targetSection) {
+      case 'briefing':
+        wantedKeys.add('briefing');
+        wantedKeys.add('evidencePatches');
+        break;
+      case 'objective':
+        wantedKeys.add('objective');
+        wantedKeys.add('briefing');
+        break;
+      case 'evidence':
+        wantedKeys.add('evidencePatches');
+        wantedKeys.add('supportingEvidence');
+        break;
+      case 'hints':
+        wantedKeys.add('hints');
+        break;
+      case 'expectedAnswer':
+        wantedKeys.add('expectedAnswer');
+        wantedKeys.add('acceptableAlternativeAnswers');
+        wantedKeys.add('evaluationCriteria');
+        wantedKeys.add('rubric');
+        wantedKeys.add('explanation');
+        wantedKeys.add('rootCause');
+        break;
+      case 'rubric':
+        wantedKeys.add('rubric');
+        wantedKeys.add('evaluationCriteria');
+        wantedKeys.add('expectedAnswer');
+        wantedKeys.add('acceptableAlternativeAnswers');
+        break;
+      case 'remediation':
+        wantedKeys.add('containmentSteps');
+        wantedKeys.add('remediationSteps');
+        wantedKeys.add('recoverySteps');
+        wantedKeys.add('verificationSteps');
+        wantedKeys.add('defensiveRecommendations');
+        wantedKeys.add('expectedAnswer');
+        wantedKeys.add('explanation');
+        break;
+      case 'solutionAnalysis':
+        wantedKeys.add('incidentSummary');
+        wantedKeys.add('rootCause');
+        wantedKeys.add('supportingEvidence');
+        wantedKeys.add('stepByStepExplanation');
+        wantedKeys.add('containmentSteps');
+        wantedKeys.add('remediationSteps');
+        wantedKeys.add('recoverySteps');
+        wantedKeys.add('verificationSteps');
+        wantedKeys.add('keyTakeaways');
+        wantedKeys.add('explanation');
+        break;
+      case 'topology':
+      case 'canonical':
+      default:
+        wantedKeys.add('briefing');
+        wantedKeys.add('objective');
+        wantedKeys.add('evidencePatches');
+        wantedKeys.add('expectedAnswer');
+        wantedKeys.add('rubric');
+        wantedKeys.add('rootCause');
+        wantedKeys.add('supportingEvidence');
+        break;
+    }
+
+    switch (issue.criterion) {
+      case 'technical_accuracy':
+      case 'evidence_consistency':
+      case 'operational_realism':
+        wantedKeys.add('evidencePatches');
+        break;
+      case 'challenge_solvability':
+        wantedKeys.add('evidencePatches');
+        wantedKeys.add('briefing');
+        wantedKeys.add('objective');
+        wantedKeys.add('expectedAnswer');
+        wantedKeys.add('rubric');
+        break;
+      case 'question_clarity':
+        wantedKeys.add('objective');
+        wantedKeys.add('briefing');
+        wantedKeys.add('hints');
+        break;
+      case 'logical_reasoning':
+        wantedKeys.add('rootCause');
+        wantedKeys.add('supportingEvidence');
+        wantedKeys.add('stepByStepExplanation');
+        wantedKeys.add('explanation');
+        break;
+      case 'answer_correctness':
+        wantedKeys.add('expectedAnswer');
+        wantedKeys.add('acceptableAlternativeAnswers');
+        wantedKeys.add('rubric');
+        wantedKeys.add('incidentSummary');
+        wantedKeys.add('rootCause');
+        wantedKeys.add('supportingEvidence');
+        wantedKeys.add('stepByStepExplanation');
+        wantedKeys.add('remediationSteps');
+        wantedKeys.add('keyTakeaways');
+        break;
+      case 'remediation_effectiveness':
+        wantedKeys.add('containmentSteps');
+        wantedKeys.add('remediationSteps');
+        wantedKeys.add('recoverySteps');
+        wantedKeys.add('verificationSteps');
+        wantedKeys.add('defensiveRecommendations');
+        wantedKeys.add('expectedAnswer');
+        break;
+      case 'difficulty_alignment':
+        wantedKeys.add('evidencePatches');
+        wantedKeys.add('hints');
+        wantedKeys.add('objective');
+        wantedKeys.add('rubric');
+        break;
+    }
+  }
+
+  const allProps = TARGETED_CORRECTION_RESPONSE_SCHEMA.properties;
+  const scopedProperties: Partial<typeof allProps> = {};
+  for (const key of Object.keys(allProps) as TargetedCorrectionPropertyKey[]) {
+    if (wantedKeys.has(key)) {
+      (scopedProperties as Record<string, unknown>)[key] = allProps[key];
+    }
+  }
+
+  if (Object.keys(scopedProperties).length === 0) {
+    return TARGETED_CORRECTION_RESPONSE_SCHEMA;
+  }
+
+  return {
+    type: Type.OBJECT,
+    properties: scopedProperties,
+  };
+}
+
 export function buildCompactCanonicalDigest(canonical: CanonicalScenario): Record<string, unknown> {
   return {
     incidentId: canonical.incidentId,
@@ -2956,6 +3113,34 @@ export function buildStage4TargetedCorrectionPrompt(params: {
     })
     .join('\n\n');
 
+  const includeHints = params.blockingIssues.some(
+    (i) =>
+      i.targetSection === 'hints' ||
+      i.criterion === 'question_clarity' ||
+      i.criterion === 'difficulty_alignment'
+  );
+  const includeRubricAndCriteria =
+    Boolean(params.discoveredValidAlternatives && params.discoveredValidAlternatives.length > 0) ||
+    params.blockingIssues.some(
+      (i) =>
+        i.targetSection === 'rubric' ||
+        i.targetSection === 'expectedAnswer' ||
+        i.targetSection === 'canonical' ||
+        i.criterion === 'answer_correctness' ||
+        i.criterion === 'challenge_solvability' ||
+        i.criterion === 'difficulty_alignment'
+    );
+  const includeSolutionAnalysis = params.blockingIssues.some(
+    (i) =>
+      i.targetSection === 'solutionAnalysis' ||
+      i.targetSection === 'remediation' ||
+      i.targetSection === 'expectedAnswer' ||
+      i.targetSection === 'canonical' ||
+      i.criterion === 'logical_reasoning' ||
+      i.criterion === 'answer_correctness' ||
+      i.criterion === 'remediation_effectiveness'
+  );
+
   return [
     `STAGE 4 — TARGETED CORRECTION (Surgical Patch Only).`,
     `Fix EVERY critical and major issue below while preserving unaffected artifacts and 100% alignment with the Canonical Scenario.`,
@@ -2967,22 +3152,30 @@ export function buildStage4TargetedCorrectionPrompt(params: {
     `Briefing: ${params.candidate.briefing}`,
     `Objective: ${params.candidate.objective}`,
     `Evidence:\n${evidenceBlock}`,
-    `Hints: ${JSON.stringify(params.candidate.hints)}`,
+    includeHints ? `Hints: ${JSON.stringify(params.candidate.hints)}` : '',
     `Expected Answer: ${params.candidate.expectedAnswer}`,
-    `Criteria: ${JSON.stringify(params.candidate.evaluationCriteria)}`,
-    params.candidate.rubric ? `Rubric: ${JSON.stringify(params.candidate.rubric)}` : '',
-    `Explanation: ${params.candidate.explanation}`,
-    `Solution & Analysis: ${JSON.stringify({
-      incidentSummary: params.candidate.incidentSummary,
-      rootCause: params.candidate.rootCause,
-      supportingEvidence: params.candidate.supportingEvidence,
-      stepByStepExplanation: params.candidate.stepByStepExplanation,
-      containmentSteps: params.candidate.containmentSteps,
-      remediationSteps: params.candidate.remediationSteps ?? params.candidate.defensiveRecommendations,
-      recoverySteps: params.candidate.recoverySteps,
-      verificationSteps: params.candidate.verificationSteps,
-      keyTakeaways: params.candidate.keyTakeaways,
-    })}`,
+    !includeSolutionAnalysis && params.candidate.rootCause
+      ? `Root Cause: ${params.candidate.rootCause}`
+      : '',
+    includeRubricAndCriteria ? `Criteria: ${JSON.stringify(params.candidate.evaluationCriteria)}` : '',
+    includeRubricAndCriteria && params.candidate.rubric
+      ? `Rubric: ${JSON.stringify(params.candidate.rubric)}`
+      : '',
+    includeSolutionAnalysis ? `Explanation: ${params.candidate.explanation}` : '',
+    includeSolutionAnalysis
+      ? `Solution & Analysis: ${JSON.stringify({
+          incidentSummary: params.candidate.incidentSummary,
+          rootCause: params.candidate.rootCause,
+          supportingEvidence: params.candidate.supportingEvidence,
+          stepByStepExplanation: params.candidate.stepByStepExplanation,
+          containmentSteps: params.candidate.containmentSteps,
+          remediationSteps:
+            params.candidate.remediationSteps ?? params.candidate.defensiveRecommendations,
+          recoverySteps: params.candidate.recoverySteps,
+          verificationSteps: params.candidate.verificationSteps,
+          keyTakeaways: params.candidate.keyTakeaways,
+        })}`
+      : '',
     `BLOCKING ISSUES TO RESOLVE:`,
     ...params.blockingIssues.map(
       (issue, idx) =>

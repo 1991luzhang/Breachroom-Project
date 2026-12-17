@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, KeyRound, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { KeyRound, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 function toBase64Url(obj: unknown): string {
   const json = JSON.stringify(obj);
@@ -113,15 +115,55 @@ export function Room07JwtMfa({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [activeId, setActiveId] = useState<string>(SESSIONS[0].id);
-  const [decodedIds, setDecodedIds] = useState<string[]>([]);
-  const [revokedIds, setRevokedIds] = useState<string[]>([]);
-  const [jwtPolicy, setJwtPolicy] = useState<'honor_header' | 'strict_hs256' | 'strict_rs256_es256'>('honor_header');
-  const [validateClaims, setValidateClaims] = useState(true);
-  const [mfaPolicy, setMfaPolicy] = useState<'push_approve' | 'number_match' | 'fido2_webauthn'>('push_approve');
-  const [rotateCredentials, setRotateCredentials] = useState(false);
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const validSessionIds = new Set(SESSIONS.map((s) => s.id));
+
+  const [activeId, setActiveId] = useState<string>(() => {
+    const raw = initialSavedState?.activeId;
+    return typeof raw === 'string' && validSessionIds.has(raw) ? raw : SESSIONS[0].id;
+  });
+  const [decodedIds, setDecodedIds] = useState<string[]>(() => {
+    const raw = initialSavedState?.decodedIds;
+    if (!Array.isArray(raw)) return [];
+    return Array.from(
+      new Set(raw.filter((id): id is string => typeof id === 'string' && validSessionIds.has(id)))
+    );
+  });
+  const [revokedIds, setRevokedIds] = useState<string[]>(() => {
+    const raw = initialSavedState?.revokedIds;
+    if (!Array.isArray(raw)) return [];
+    return Array.from(
+      new Set(raw.filter((id): id is string => typeof id === 'string' && validSessionIds.has(id)))
+    );
+  });
+  const [jwtPolicy, setJwtPolicy] = useState<'honor_header' | 'strict_hs256' | 'strict_rs256_es256'>(() => {
+    const raw = initialSavedState?.jwtPolicy;
+    return raw === 'honor_header' || raw === 'strict_hs256' || raw === 'strict_rs256_es256'
+      ? raw
+      : 'honor_header';
+  });
+  const [validateClaims, setValidateClaims] = useState<boolean>(() =>
+    typeof initialSavedState?.validateClaims === 'boolean' ? initialSavedState.validateClaims : true
+  );
+  const [mfaPolicy, setMfaPolicy] = useState<'push_approve' | 'number_match' | 'fido2_webauthn'>(() => {
+    const raw = initialSavedState?.mfaPolicy;
+    return raw === 'push_approve' || raw === 'number_match' || raw === 'fido2_webauthn'
+      ? raw
+      : 'push_approve';
+  });
+  const [rotateCredentials, setRotateCredentials] = useState<boolean>(() =>
+    Boolean(initialSavedState?.rotateCredentials)
+  );
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -130,11 +172,33 @@ export function Room07JwtMfa({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
+  useEffect(() => {
+    onDraftChange?.({
+      activeId,
+      decodedIds,
+      revokedIds,
+      jwtPolicy,
+      validateClaims,
+      mfaPolicy,
+      rotateCredentials,
+    });
+  }, [
+    activeId,
+    decodedIds,
+    revokedIds,
+    jwtPolicy,
+    validateClaims,
+    mfaPolicy,
+    rotateCredentials,
+    onDraftChange,
+  ]);
+
   const activeSession = SESSIONS.find((s) => s.id === activeId) ?? SESSIONS[0];
   const [rawHeader, rawPayload, rawSig] = activeSession.token.split('.');
   const isDecoded = decodedIds.includes(activeSession.id);
 
   const toggleRevoke = (id: string) => {
+    if (readOnly) return;
     soundFX.click();
     setErrorMsg(null);
     const next = revokedIdsRef.current.includes(id)
@@ -152,7 +216,7 @@ export function Room07JwtMfa({
   };
 
   const handleLockdown = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
     const latestRevoked = revokedIdsRef.current;
     const solution = {
       revokedIds: latestRevoked,
@@ -178,6 +242,7 @@ export function Room07JwtMfa({
           setErrorMsg(res.error || 'Server verification failed.');
           return;
         }
+        setErrorMsg(null);
         onCaptureSolution?.(solution);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current });
@@ -255,6 +320,7 @@ export function Room07JwtMfa({
       return;
     }
 
+    setErrorMsg(null);
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve({ mistakes: mistakesRef.current });
@@ -272,7 +338,11 @@ export function Room07JwtMfa({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
+        <div
+          ref={leftPaneScrollRef}
+          data-testid="room-left-scroll-pane"
+          className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-hidden overflow-y-hidden lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Active Identity Sessions (Select all compromised)</span>
             <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{revokedIds.length} revoked</span>
@@ -303,11 +373,12 @@ export function Room07JwtMfa({
                   </button>
                   <button
                     type="button"
+                    disabled={readOnly}
                     onClick={() => toggleRevoke(sess.id)}
-                    className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
+                    className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                       isRevoked
                         ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300'
-                        : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                        : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 enabled:hover:text-slate-950 dark:enabled:hover:text-white'
                     }`}
                   >
                     {isRevoked ? 'Revoked' : 'Revoke'}
@@ -318,7 +389,11 @@ export function Room07JwtMfa({
           </div>
         </div>
 
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+        <div
+          ref={rightPaneScrollRef}
+          data-testid="room-right-scroll-pane"
+          className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div className="flex items-center gap-2">
               <KeyRound className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -396,11 +471,13 @@ export function Room07JwtMfa({
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setJwtPolicy('honor_header');
                 }}
-                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border disabled:cursor-not-allowed ${
                   jwtPolicy === 'honor_header'
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -410,11 +487,13 @@ export function Room07JwtMfa({
               </button>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setJwtPolicy('strict_rs256_es256');
                 }}
-                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border disabled:cursor-not-allowed ${
                   jwtPolicy === 'strict_rs256_es256'
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -424,11 +503,13 @@ export function Room07JwtMfa({
               </button>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setJwtPolicy('strict_hs256');
                 }}
-                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border disabled:cursor-not-allowed ${
                   jwtPolicy === 'strict_hs256'
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -444,11 +525,13 @@ export function Room07JwtMfa({
             <div className="grid grid-cols-1 gap-2">
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setMfaPolicy('push_approve');
                 }}
-                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border disabled:cursor-not-allowed ${
                   mfaPolicy === 'push_approve'
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -458,11 +541,13 @@ export function Room07JwtMfa({
               </button>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setMfaPolicy('number_match');
                 }}
-                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border disabled:cursor-not-allowed ${
                   mfaPolicy === 'number_match'
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -472,11 +557,13 @@ export function Room07JwtMfa({
               </button>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setMfaPolicy('fido2_webauthn');
                 }}
-                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border ${
+                className={`text-left px-3 py-2 text-xs font-medium rounded-lg border disabled:cursor-not-allowed ${
                   mfaPolicy === 'fido2_webauthn'
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
@@ -496,11 +583,13 @@ export function Room07JwtMfa({
             </div>
             <button
               type="button"
+              disabled={readOnly}
               onClick={() => {
+                if (readOnly) return;
                 soundFX.click();
                 setValidateClaims((v) => !v);
               }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                 validateClaims
                   ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -517,11 +606,13 @@ export function Room07JwtMfa({
             </div>
             <button
               type="button"
+              disabled={readOnly}
               onClick={() => {
+                if (readOnly) return;
                 soundFX.click();
                 setRotateCredentials((v) => !v);
               }}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+              className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                 rotateCredentials
                   ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
                   : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -533,11 +624,12 @@ export function Room07JwtMfa({
         </div>
 
         <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+          {saveProgressControl}
           <button
             type="button"
             onClick={handleLockdown}
-            disabled={submitting}
-            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+            disabled={readOnly || submitting}
+            className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
           >
             <ShieldCheck className="w-4 h-4" />
             {submitting ? 'Verifying...' : 'Apply Identity Lockdown'}
@@ -547,10 +639,12 @@ export function Room07JwtMfa({
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
+        <CampaignEvaluationBanner
+          message={errorMsg}
+          attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+          maxAttempts={maxAttempts}
+          isReplay={isReplay}
+        />
       )}
     </div>
   );

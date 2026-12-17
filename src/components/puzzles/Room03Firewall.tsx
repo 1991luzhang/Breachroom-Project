@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, CheckCircle2, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
 import {
   matchesFirewallRule,
   ROOM3_PROBES,
@@ -8,6 +8,7 @@ import {
 } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 interface FirewallRule {
   id: string;
@@ -43,9 +44,41 @@ export function Room03Firewall({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [rules, setRules] = useState<FirewallRule[]>(INITIAL_RULES);
+  const [rules, setRules] = useState<FirewallRule[]>(() => {
+    const rawRules = initialSavedState?.rules;
+    if (!Array.isArray(rawRules)) return INITIAL_RULES;
+    const byId = new Map(INITIAL_RULES.map((r) => [r.id, r]));
+    const seen = new Set<string>();
+    const restored: FirewallRule[] = [];
+    for (const item of rawRules) {
+      if (!item || typeof item !== 'object') continue;
+      const id = (item as { id?: unknown }).id;
+      const action = (item as { action?: unknown }).action;
+      if (typeof id !== 'string' || seen.has(id)) continue;
+      const base = byId.get(id);
+      if (!base) continue;
+      seen.add(id);
+      restored.push({
+        ...base,
+        action: action === 'ALLOW' || action === 'DENY' ? action : base.action,
+      });
+    }
+    for (const base of INITIAL_RULES) {
+      if (!seen.has(base.id)) {
+        restored.push(base);
+      }
+    }
+    return restored.length === INITIAL_RULES.length ? restored : INITIAL_RULES;
+  });
   const [results, setResults] = useState<{ probe: Room3Probe; actual: 'ALLOW' | 'DENY'; matchedRule: string; pass: boolean }[] | null>(null);
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
@@ -55,7 +88,14 @@ export function Room03Firewall({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
+  useEffect(() => {
+    onDraftChange?.({
+      rules: rules.map(({ id, action }) => ({ id, action })),
+    });
+  }, [rules, onDraftChange]);
+
   const moveRule = (index: number, delta: -1 | 1) => {
+    if (readOnly) return;
     const current = rulesRef.current;
     const target = index + delta;
     if (target < 0 || target >= current.length) return;
@@ -70,6 +110,7 @@ export function Room03Firewall({
   };
 
   const toggleAction = (id: string) => {
+    if (readOnly) return;
     soundFX.click();
     const next = rulesRef.current.map((r) =>
       r.id === id ? { ...r, action: r.action === 'ALLOW' ? ('DENY' as const) : ('ALLOW' as const) } : r
@@ -81,7 +122,7 @@ export function Room03Firewall({
   };
 
   const runSimulation = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
     setServerError(null);
     const latestRules = rulesRef.current;
     const evaluated = ROOM3_PROBES.map((probe) => {
@@ -179,8 +220,9 @@ export function Room03Firewall({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => toggleAction(rule.id)}
-                  className={`px-3 py-1.5 text-xs font-mono font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 text-xs font-mono font-semibold rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                     rule.action === 'ALLOW'
                       ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/50 text-emerald-700 dark:text-emerald-300'
                       : 'bg-rose-50 dark:bg-rose-500/15 border-rose-400 dark:border-rose-500/50 text-rose-700 dark:text-rose-300'
@@ -191,18 +233,18 @@ export function Room03Firewall({
                 <button
                   type="button"
                   onClick={() => moveRule(idx, -1)}
-                  disabled={idx === 0}
+                  disabled={readOnly || idx === 0}
                   aria-label="Move rule up"
-                  className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
+                  className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 enabled:hover:bg-slate-200 dark:enabled:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
                 >
                   <ArrowUp className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => moveRule(idx, 1)}
-                  disabled={idx === rules.length - 1}
+                  disabled={readOnly || idx === rules.length - 1}
                   aria-label="Move rule down"
-                  className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-30 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
+                  className="p-2 rounded-lg bg-slate-100 dark:bg-slate-800 enabled:hover:bg-slate-200 dark:enabled:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40 text-slate-700 dark:text-slate-200 border border-slate-300 dark:border-slate-700"
                 >
                   <ArrowDown className="w-3.5 h-3.5" />
                 </button>
@@ -232,19 +274,6 @@ export function Room03Firewall({
         <p>
           This perimeter appliance is <strong className="text-slate-800 dark:text-slate-300">stateful</strong>: once an inbound TCP/443 or TCP/22 session is allowed, return packets to the client&apos;s ephemeral port are permitted automatically via the session state table. On a <strong className="text-slate-800 dark:text-slate-300">stateless router ACL</strong> (e.g., Cisco IOS extended ACL or AWS NACL), you would also need an explicit outbound/return rule matching ephemeral TCP ports (1024–65535) or the <code className="text-slate-800 dark:text-slate-300">established</code> flag.
         </p>
-      </div>
-
-      <div className="flex flex-wrap items-center justify-end gap-2.5">
-        <button
-          type="button"
-          onClick={runSimulation}
-          disabled={submitting}
-          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-        >
-          <Play className="w-4 h-4" />
-          {submitting ? 'Verifying...' : 'Test Traffic Flow'}
-        </button>
-        {viewSolutionControl}
       </div>
 
       {results && (
@@ -290,11 +319,27 @@ export function Room03Firewall({
         </div>
       )}
 
+      <div className="flex flex-wrap items-center justify-end gap-2.5">
+        {saveProgressControl}
+        <button
+          type="button"
+          onClick={runSimulation}
+          disabled={readOnly || submitting}
+          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+        >
+          <Play className="w-4 h-4" />
+          {submitting ? 'Verifying...' : 'Test Traffic Flow'}
+        </button>
+        {viewSolutionControl}
+      </div>
+
       {serverError && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span>{serverError}</span>
-        </div>
+        <CampaignEvaluationBanner
+          message={serverError}
+          attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+          maxAttempts={maxAttempts}
+          isReplay={isReplay}
+        />
       )}
     </div>
   );

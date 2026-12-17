@@ -133,6 +133,7 @@ function sanitizeDraftState(raw: unknown): AcademyDraftState {
       typeof d.updatedAt === 'string' && d.updatedAt
         ? d.updatedAt.slice(0, 64)
         : new Date().toISOString(),
+    ...(d.practiceMode === true ? { practiceMode: true } : {}),
   };
 }
 
@@ -171,6 +172,8 @@ export function docToAcademyProgress(
   const status: AcademyChallengeStatus = completed
     ? 'completed'
     : raw.status === 'in_progress' ||
+        Number(raw.bestScorePercent ?? 0) > 0 ||
+        Boolean(latestAttempt) ||
         attemptsCount > 0 ||
         revealedHintIndexes.length > 0 ||
         hasMeaningfulDraftContent(draft)

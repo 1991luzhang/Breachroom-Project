@@ -311,7 +311,7 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
           return new Response(
             JSON.stringify({
               error:
-                'AI grading is temporarily unavailable while model capacity recovers. Your challenge, answer, notes, and progress are preserved — retry evaluation shortly without losing an attempt.',
+                'AI grading is temporarily unavailable while model capacity recovers. Your challenge, answer, notes, and progress are preserved — retry evaluation shortly.',
               errorCode: 'provider_daily_quota',
               retryable: true,
               attemptConsumed: false,
@@ -395,11 +395,12 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(/AI grading is temporarily unavailable/i);
-    expect(alert).toHaveTextContent(/without losing an attempt/i);
+    expect(alert).toHaveTextContent(/preserved/i);
 
-    // Typed answer and remaining attempts (3/3) are fully preserved
+    // Typed answer is fully preserved and no attempts counter is rendered in Dynamic Mode
     expect(answerBox.value).toBe(typedAnswer);
-    expect(screen.getByText(/Attempts remaining: 3\/3/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Attempts remaining/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Attempt 1/i)).not.toBeInTheDocument();
 
     // Retry Evaluation succeeds cleanly
     fireEvent.click(screen.getByRole('button', { name: 'Retry Evaluation' }));

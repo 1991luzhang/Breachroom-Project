@@ -151,7 +151,14 @@ export interface PuzzleVerifyProps {
     solution: Record<string, unknown>,
     payload: PuzzleSolvePayload
   ) => Promise<PuzzleVerifyResult>;
+  saveProgressControl?: import('react').ReactNode;
   viewSolutionControl?: import('react').ReactNode;
+  readOnly?: boolean;
+  initialSavedState?: Record<string, unknown> | null;
+  onDraftChange?: (draft: Record<string, unknown>) => void;
+  attemptsRemaining?: number;
+  maxAttempts?: number;
+  isReplay?: boolean;
 }
 
 export type PlayMode = 'learning' | 'timed';

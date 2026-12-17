@@ -1,7 +1,9 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, Cpu, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Cpu, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 interface NetworkNode {
   id: string;
@@ -129,13 +131,42 @@ export function Room08Ransomware({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [selectedNodeId, setSelectedNodeId] = useState<string>('ws04');
-  const [isolatedIds, setIsolatedIds] = useState<string[]>([]);
-  const [shadowCmd, setShadowCmd] = useState('');
-  const [preserveEvidence, setPreserveEvidence] = useState(false);
-  const [validateBackups, setValidateBackups] = useState(false);
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const validNodeIds = new Set(NODES.map((n) => n.id));
+
+  const [selectedNodeId, setSelectedNodeId] = useState<string>(() => {
+    const raw = initialSavedState?.selectedNodeId;
+    return typeof raw === 'string' && validNodeIds.has(raw) ? raw : 'ws04';
+  });
+  const [isolatedIds, setIsolatedIds] = useState<string[]>(() => {
+    const raw = initialSavedState?.isolatedIds;
+    if (!Array.isArray(raw)) return [];
+    return Array.from(
+      new Set(raw.filter((id): id is string => typeof id === 'string' && validNodeIds.has(id)))
+    );
+  });
+  const [shadowCmd, setShadowCmd] = useState<string>(() => {
+    const raw = initialSavedState?.shadowCmd;
+    return raw === 'certutil' || raw === 'vssadmin' || raw === 'bitsadmin' || raw === 'arp'
+      ? raw
+      : '';
+  });
+  const [preserveEvidence, setPreserveEvidence] = useState<boolean>(() =>
+    Boolean(initialSavedState?.preserveEvidence)
+  );
+  const [validateBackups, setValidateBackups] = useState<boolean>(() =>
+    Boolean(initialSavedState?.validateBackups)
+  );
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -144,9 +175,20 @@ export function Room08Ransomware({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
+  useEffect(() => {
+    onDraftChange?.({
+      selectedNodeId,
+      isolatedIds,
+      shadowCmd,
+      preserveEvidence,
+      validateBackups,
+    });
+  }, [selectedNodeId, isolatedIds, shadowCmd, preserveEvidence, validateBackups, onDraftChange]);
+
   const selectedNode = NODES.find((n) => n.id === selectedNodeId) ?? NODES[0];
 
   const toggleIsolate = (id: string) => {
+    if (readOnly) return;
     soundFX.click();
     setErrorMsg(null);
     const next = isolatedIdsRef.current.includes(id)
@@ -157,7 +199,7 @@ export function Room08Ransomware({
   };
 
   const handleContain = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
     const latestIsolated = isolatedIdsRef.current;
     const solution = {
       isolatedIds: latestIsolated,
@@ -185,6 +227,7 @@ export function Room08Ransomware({
           setErrorMsg(res.error || 'Server verification failed.');
           return;
         }
+        setErrorMsg(null);
         onCaptureSolution?.(solution);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current, firstTryBonus: mistakesRef.current === 0 });
@@ -244,6 +287,7 @@ export function Room08Ransomware({
       return;
     }
 
+    setErrorMsg(null);
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve({ mistakes: mistakesRef.current, firstTryBonus: mistakesRef.current === 0 });
@@ -285,11 +329,12 @@ export function Room08Ransomware({
                 </button>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => toggleIsolate(node.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 ${
+                  className={`px-2.5 py-1 text-xs font-medium rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                     isIsolated
                       ? 'bg-amber-50 dark:bg-amber-500/20 border-amber-400 dark:border-amber-500/70 text-amber-800 dark:text-amber-200'
-                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 enabled:hover:text-slate-950 dark:enabled:hover:text-white'
                   }`}
                 >
                   {isIsolated ? 'Isolated' : 'Isolate Host'}
@@ -301,7 +346,11 @@ export function Room08Ransomware({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+        <div
+          ref={leftPaneScrollRef}
+          data-testid="room-left-scroll-pane"
+          className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="flex items-center justify-between pb-2 border-b border-slate-200 dark:border-slate-800">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               EDR Process &amp; Network Telemetry — {selectedNode.hostname}
@@ -329,7 +378,11 @@ export function Room08Ransomware({
           </p>
         </div>
 
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
+        <div
+          ref={rightPaneScrollRef}
+          data-testid="room-right-scroll-pane"
+          className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="space-y-4">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Incident Containment &amp; Recovery Controls</h3>
             <div className="space-y-2">
@@ -341,14 +394,16 @@ export function Room08Ransomware({
                   <button
                     key={tool}
                     type="button"
+                    disabled={readOnly}
                     onClick={() => {
+                      if (readOnly) return;
                       soundFX.click();
                       setShadowCmd(tool);
                     }}
-                    className={`px-3 py-2 text-xs font-mono rounded-lg border ${
+                    className={`px-3 py-2 text-xs font-mono rounded-lg border disabled:cursor-not-allowed ${
                       shadowCmd === tool
                         ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-500 dark:border-sky-400 text-sky-800 dark:text-sky-200 font-semibold'
-                        : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-800 text-slate-600 dark:text-slate-400 enabled:hover:text-slate-900 dark:enabled:hover:text-slate-200'
                     }`}
                   >
                     {tool}.exe
@@ -361,28 +416,32 @@ export function Room08Ransomware({
               <p className="text-xs text-slate-600 dark:text-slate-400">2. Operational Response Safeguards:</p>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setPreserveEvidence((v) => !v);
                 }}
-                className={`w-full text-left px-3 py-2.5 text-xs rounded-lg border transition-colors ${
+                className={`w-full text-left px-3 py-2.5 text-xs rounded-lg border transition-colors disabled:cursor-not-allowed ${
                   preserveEvidence
                     ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/60 text-emerald-800 dark:text-emerald-200'
-                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 enabled:hover:border-slate-300 dark:enabled:hover:border-slate-700'
                 }`}
               >
                 {preserveEvidence ? '✓ ' : ''}Isolate compromised hosts immediately via EDR, preserve volatile memory/logs without delaying containment, and coordinate AD failover before clean rebuild
               </button>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => {
+                  if (readOnly) return;
                   soundFX.click();
                   setValidateBackups((v) => !v);
                 }}
-                className={`w-full text-left px-3 py-2.5 text-xs rounded-lg border transition-colors ${
+                className={`w-full text-left px-3 py-2.5 text-xs rounded-lg border transition-colors disabled:cursor-not-allowed ${
                   validateBackups
                     ? 'bg-emerald-50 dark:bg-emerald-500/15 border-emerald-400 dark:border-emerald-500/60 text-emerald-800 dark:text-emerald-200'
-                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                    : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 enabled:hover:border-slate-300 dark:enabled:hover:border-slate-700'
                 }`}
               >
                 {validateBackups ? '✓ ' : ''}Verify clean immutable snapshots &amp; scan recovery media before restoration
@@ -391,11 +450,12 @@ export function Room08Ransomware({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {saveProgressControl}
             <button
               type="button"
               onClick={handleContain}
-              disabled={submitting}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              disabled={readOnly || submitting}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
             >
               <ShieldCheck className="w-4 h-4" />
               {submitting ? 'Verifying...' : `Execute Network Containment (${isolatedIds.length} hosts)`}
@@ -406,10 +466,12 @@ export function Room08Ransomware({
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
+        <CampaignEvaluationBanner
+          message={errorMsg}
+          attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+          maxAttempts={maxAttempts}
+          isReplay={isReplay}
+        />
       )}
     </div>
   );

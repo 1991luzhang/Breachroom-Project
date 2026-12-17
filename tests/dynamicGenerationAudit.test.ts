@@ -734,7 +734,7 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
       .set('Authorization', 'Bearer token-alice')
       .send({ answer: 'Initial partial investigation report citing management ACL exposure.' });
     expect(subRes.status).toBe(200);
-    expect(subRes.body.attemptsUsed).toBe(1);
+    expect(subRes.body.attemptsUsed).toBe(0);
 
     // Simulate backend restart AND Gemini API key change in fresh Container B (empty disk!)
     const configB = loadServerConfig({
@@ -779,7 +779,7 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
     expect(resumeB.body.challenge.title).toBe(genRes.body.title);
     expect(resumeB.body.challenge.evidence.length).toBe(genRes.body.evidence.length);
     expect(resumeB.body.challenge.hintsRevealed).toBe(1);
-    expect(resumeB.body.challenge.attemptsUsed).toBe(1);
+    expect(resumeB.body.challenge.attemptsUsed).toBe(0);
     expect(resumeB.body.draftState.notes).toBe(draftPayload.notes);
     expect(fakeGeminiA.generateScenario).not.toHaveBeenCalled();
 

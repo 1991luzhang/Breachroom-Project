@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
+import { useState } from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
+import type { DynamicSessionDraft } from '../src/types/game';
 import * as firestoreSync from '../src/utils/firestoreSync';
 
 const authState = {
@@ -393,8 +395,12 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
       screen.getByText(/Replace "none" fallback with "local"/i)
     ).toBeInTheDocument();
 
-    // 3. Start Replay Challenge directly from Review -> shows Unranked Challenge Replay banner
-    fireEvent.click(screen.getByRole('button', { name: /Replay Challenge/i }));
+    // 3. On re-entering via Review, Replay Challenge is on TOP (dynamic-top-replay-challenge-btn), not duplicated at bottom, with no attempts counter
+    const topReplayBtn = screen.getByTestId('dynamic-top-replay-challenge-btn');
+    expect(topReplayBtn).toHaveTextContent('Replay Challenge');
+    expect(screen.queryByTestId('dynamic-replay-challenge-btn')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Attempts remaining/i)).not.toBeInTheDocument();
+    fireEvent.click(topReplayBtn);
     expect(await screen.findByText(/Unranked Challenge Replay:/i)).toBeInTheDocument();
 
     // Verify zero calls to /generate or /submit occurred during Resume, Review, and Replay
@@ -620,5 +626,170 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
     expect(calledUrls.some((u) => u.includes('/resume'))).toBe(false);
     expect(saveFirestoreSpy).toHaveBeenCalledTimes(1);
     expect(loadFirestoreSpy).toHaveBeenCalled();
+  });
+
+  it('shows Replay Challenge in the Dynamic workspace after completing or viewing solution and starts an unranked replay', async () => {
+    authState.user = null;
+    const origSessionId = '44444444-4444-4444-8444-444444444444';
+    const replaySessionId = '55555555-5555-4555-8555-555555555555';
+    const replayCalls: string[] = [];
+
+    const initialChallenge = {
+      sessionId: origSessionId,
+      challengeId: null,
+      incidentId: 'INC-GUEST-01',
+      title: 'DNS Cache Poisoning on Recursive Resolver',
+      domain: 'DNS Security',
+      difficulty: 'Easy' as const,
+      severity: 'Medium' as const,
+      briefing: 'Corporate recursive resolver returned spoofed records for internal portal.',
+      objective: 'Identify the misconfigured resolver setting and recommend remediation.',
+      evidence: [
+        {
+          id: 'ev-1',
+          label: 'Resolver named.conf',
+          category: 'Config',
+          content: 'options {\n  dnssec-validation no;\n  recursion yes;\n};',
+        },
+      ],
+      hintsTotal: 3,
+      hintsRevealed: 0,
+      revealedHints: [],
+      hintPenaltyPerHint: 75,
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      maxScore: 1000,
+      attemptsUsed: 0,
+      maxAttempts: 3,
+      attemptsRemaining: 3,
+      savedToLibrary: false,
+    };
+
+    const initialEvaluation = {
+      sessionId: origSessionId,
+      resultStatus: 'incorrect' as const,
+      correct: false,
+      scorePercent: 0,
+      score: 0,
+      pointsAwarded: 0,
+      maxScore: 1000,
+      hintsUsed: 0,
+      hintPenalty: 0,
+      feedback: 'Official solution revealed.',
+      whatYouGotRight: [],
+      whatYouMissed: ['Enable DNSSEC validation and source port randomization.'],
+      keyPointsCovered: [],
+      keyPointsMissed: [],
+      recommendedNextSteps: [],
+      attemptsUsed: 0,
+      maxAttempts: 3,
+      attemptsRemaining: 0,
+      canRetry: false,
+      completed: true,
+      gaveUp: true,
+      solutionBreakdown: {
+        correctSolution: 'Enable dnssec-validation auto and restrict recursion to internal subnets.',
+        incidentSummary: 'Disabling DNSSEC validation allows spoofed responses to be cached.',
+        stepByStepExplanation: ['Inspect named.conf for dnssec-validation no.'],
+        keyEvidence: ['Resolver named.conf shows dnssec-validation no.'],
+        cybersecurityConcepts: ['DNSSEC'],
+        defensiveRecommendations: ['Set dnssec-validation auto;'],
+      },
+      alreadySubmitted: false,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: false,
+            tier: 'guest',
+            allowedDifficulties: ['Easy'],
+            dailyLimit: 2,
+            monthlyLimit: 2,
+            remainingDaily: 1,
+            remainingMonthly: 1,
+            libraryCount: 0,
+            libraryLimit: 0,
+            unlimitedQuota: false,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/dynamic-challenges/stats')) {
+        return new Response(
+          JSON.stringify({ totalCompleted: 1, totalPoints: 0, bestScore: 0 }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(`/api/dynamic-challenges/${origSessionId}/replay`) && method === 'POST') {
+        replayCalls.push(url);
+        return new Response(
+          JSON.stringify({
+            challenge: {
+              ...initialChallenge,
+              sessionId: replaySessionId,
+              isReplay: true,
+              unrankedPractice: true,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    const initialDraft: DynamicSessionDraft = {
+      difficulty: 'Easy',
+      selectedDomain: 'Any Domain',
+      challenge: initialChallenge,
+      answer: 'My previous attempt draft',
+      answerFormat: 'structured',
+      structuredReport: {
+        rootCause: 'Previous root cause',
+        supportingEvidence: 'Previous evidence',
+        impactAssessment: 'Previous impact',
+        containment: 'Previous containment',
+        remediation: 'Previous remediation',
+        verification: 'Previous verification',
+      },
+      notes: 'Previous notes',
+      bookmarkedEvidenceIds: ['ev-1'],
+      markedLines: {},
+      evaluation: initialEvaluation,
+      isReviewMode: false,
+      reviewEntry: null,
+      attemptHistory: [],
+    };
+
+    function Harness() {
+      const [draft, setDraft] = useState<DynamicSessionDraft>(initialDraft);
+      return (
+        <DynamicChallengeWorkspace
+          muted={true}
+          onToggleMute={vi.fn()}
+          onBackHome={vi.fn()}
+          onSwitchToCampaign={vi.fn()}
+          onRequestSignIn={vi.fn()}
+          draft={draft}
+          onDraftChange={setDraft}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    // Replay Challenge button is visible directly in the post-solution navigation bar
+    const replayBtn = await screen.findByTestId('dynamic-replay-challenge-btn');
+    expect(replayBtn).toHaveTextContent('Replay Challenge');
+    expect(screen.getByText(/Official solution revealed\./i)).toBeInTheDocument();
+
+    // Clicking Replay Challenge starts a fresh unranked replay session and resets prior evaluation/answers
+    fireEvent.click(replayBtn);
+    expect(await screen.findByText(/Unranked Challenge Replay:/i)).toBeInTheDocument();
+    expect(replayCalls).toHaveLength(1);
+    expect(screen.queryByText(/Official solution revealed\./i)).not.toBeInTheDocument();
+    expect(screen.queryByDisplayValue('Previous root cause')).not.toBeInTheDocument();
   });
 });

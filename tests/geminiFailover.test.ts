@@ -694,8 +694,8 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       .send({ answer: 'Replace none fallback with local authentication and apply VTY ACL.' });
     expect(okRes.status).toBe(200);
     expect(okRes.body.correct).toBe(true);
-    expect(okRes.body.attemptsUsed).toBe(1);
-    expect(okRes.body.attemptsRemaining).toBe(2);
+    expect(okRes.body.attemptsUsed).toBe(0);
+    expect(okRes.body.attemptsRemaining).toBe(0);
   });
 
   it('keeps original 10-room Campaign completely playable when all Gemini models are exhausted', async () => {

@@ -336,10 +336,10 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       { f1: 'wrong' },
       partialResp
     );
-    expect(afterAttempt1.attemptsCount).toBe(1);
+    expect(afterAttempt1.attemptsCount).toBe(0);
     expect(afterAttempt1.completed).toBe(false);
     expect(afterAttempt1.status).toBe('in_progress');
-    expect(afterAttempt1.firstAttempt?.scorePercent).toBe(50);
+    expect(afterAttempt1.firstAttempt).toBeNull();
     expect(afterAttempt1.bestScorePercent).toBe(50);
 
     // 2. Hint reveal does not negatively affect progress
@@ -348,7 +348,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(afterHint.revealedHintIndexes).toEqual([0]);
     expect(afterHint.revealedHints).toEqual(['First hint']);
 
-    // 3. Passing submission (100%) transitions status to completed, preserves firstAttempt=50%, updates bestScore=100%
+    // 3. Passing submission (100%) transitions status to completed, updates bestScore=100%, does not increment attemptsCount
     const passResp = {
       ...partialResp,
       correct: true,
@@ -364,7 +364,8 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     );
     expect(afterSolve.completed).toBe(true);
     expect(afterSolve.status).toBe('completed');
-    expect(afterSolve.firstAttempt?.scorePercent).toBe(50);
+    expect(afterSolve.attemptsCount).toBe(0);
+    expect(afterSolve.firstAttempt).toBeNull();
     expect(afterSolve.bestScorePercent).toBe(100);
     expect('completionType' in (afterSolve as unknown as Record<string, unknown>)).toBe(false);
 
@@ -374,7 +375,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(afterPostView.status).toBe('completed');
     expect(afterPostView.solutionViewed).toBe(true);
 
-    // 5. Practice Again with lower score (40%) preserves completed status, firstAttempt (50%), and bestScorePercent (100%)
+    // 5. Practice Again with lower score (40%) preserves completed status and bestScorePercent (100%) without counting attempts
     const practiceLow = applyAcademySubmissionResult(
       afterPostView,
       chId,
@@ -385,8 +386,8 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     );
     expect(practiceLow.completed).toBe(true);
     expect(practiceLow.status).toBe('completed');
-    expect(practiceLow.attemptsCount).toBe(3);
-    expect(practiceLow.firstAttempt?.scorePercent).toBe(50);
+    expect(practiceLow.attemptsCount).toBe(0);
+    expect(practiceLow.firstAttempt).toBeNull();
     expect(practiceLow.bestScorePercent).toBe(100);
     expect(practiceLow.latestAttempt?.practiceMode).toBe(true);
 
@@ -403,12 +404,12 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       false
     );
 
-    // 7. Merge combines completed status, earliest firstAttempt, and monotonic bestScore
+    // 7. Merge combines completed status, legacy remote records, and monotonic bestScore
     const remoteOlder = {
       ...createEmptyAcademyProgress(chId, topicSlug),
-      attemptsCount: 1,
+      attemptsCount: 0,
       bestScorePercent: 50,
-      firstAttempt: afterAttempt1.firstAttempt,
+      firstAttempt: null,
       bestAttempt: afterAttempt1.bestAttempt,
       latestAttempt: afterAttempt1.latestAttempt,
       completed: true,
@@ -420,8 +421,8 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(merged.completed).toBe(true);
     expect(merged.status).toBe('completed');
     expect(merged.bestScorePercent).toBe(100);
-    expect(merged.firstAttempt?.scorePercent).toBe(50);
-    expect(merged.attemptsCount).toBe(3);
+    expect(merged.firstAttempt).toBeNull();
+    expect(merged.attemptsCount).toBe(0);
     expect(buildAcademyCatalogResponse().totalChallenges).toBe(100);
   });
 

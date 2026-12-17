@@ -25,9 +25,11 @@ import {
 } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import {
+  buildTargetedCorrectionSchema,
   classifyCorrectionImpact,
   isCorrectionStagnated,
   runDeterministicQualityChecks,
+  TARGETED_CORRECTION_RESPONSE_SCHEMA,
   type QualityIssue,
 } from '../server/scenarioPipeline';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
@@ -73,7 +75,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       'gemini-3.1-flash-lite',
       'gemini-4-hydrogen',
     ]);
-    expect(config.generationDeadlineMs).toBe(40_000);
+    expect(config.generationDeadlineMs).toBe(65_000);
     expect(config.poolAutoReplenishEnabled).toBe(false);
     expect(config.validatedPoolInstantServe).toBe(true);
   });
@@ -1651,6 +1653,321 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       expect(scenario.title).toBe(easyRef.title);
       // Stage 2 stays on gemini-3.5-flash-lite across a transient 503 instead of failing back to stalled gemini-4-hydrogen
       expect(stage2Models).toEqual(['gemini-3.5-flash-lite', 'gemini-3.5-flash-lite']);
+      expect(metrics.snapshot().generationPerformance.deadlineExceededCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('completes Medium multi-stage generation + scoped Stage 4 targeted_correction on gemini-4-hydrogen without premature self-abort or 40s deadline failure', async () => {
+    const evidenceOnlyIssue: QualityIssue = {
+      id: 'iss-ev-ts',
+      source: 'deterministic',
+      severity: 'critical',
+      criterion: 'technical_accuracy',
+      targetSection: 'evidence',
+      evidenceId: 'ev-3',
+      description: 'Invalid calendar timestamp 2026-02-30T11:02:10Z in ev-3',
+      suggestedFix: 'Use valid ISO-8601 date 2026-12-10T11:02:10Z in ev-3',
+    };
+    const scopedSchema = buildTargetedCorrectionSchema([evidenceOnlyIssue]);
+    expect(Object.keys(scopedSchema.properties)).toEqual(['evidencePatches', 'supportingEvidence']);
+    expect(Object.keys(scopedSchema.properties).length).toBeLessThan(
+      Object.keys(TARGETED_CORRECTION_RESPONSE_SCHEMA.properties).length
+    );
+
+    vi.useFakeTimers();
+    try {
+      const config = loadServerConfig({
+        dataDir: createTempDir(),
+        geminiApiKey: 'test-key-medium-hydrogen',
+        geminiModelGenerate: 'gemini-4-hydrogen',
+        geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite'],
+        generationPipelineMode: 'multi_stage',
+        aiReviewMode: 'off',
+      });
+      const logger = new StructuredLogger(true);
+      const metrics = new MetricsRegistry();
+      const medBase = DETERMINISTIC_REFERENCE_SCENARIOS.Medium;
+
+      const cleanEv3Content = [
+        '2026-12-10T11:01:55Z EDGE-R1 %BGP-5-NBR_STATE: peer 198.51.100.1 Established (AS64501)',
+        '2026-12-10T11:02:10Z EDGE-R1 %BGP-5-ADJCHANGE: neighbor 203.0.113.1 Up (AS64502)',
+        '2026-12-10T11:02:25Z EDGE-R1 %BGP-4-PFX_EXPORT: advertised 3 prefixes to 203.0.113.1',
+        '2026-12-10T11:02:45Z EDGE-R1 %IF-4-HIGH_UTIL: Gi0/0/1 outbound 98% (flows 198.51.100.0/24 -> 203.0.113.1)',
+        '2026-12-10T11:03:05Z EDGE-R1 %QOS-4-DROP: queue tail-drop on Gi0/0/1 egress',
+      ].join('\n');
+
+      const mediumCandidate = {
+        ...medBase,
+        domain: 'Telecom and Broadband Network Security',
+        hints: [
+          'Compare the prefixes originated locally in EDGE-R1 BGP configuration with what is advertised toward neighbor 203.0.113.1.',
+          'Check whether any outbound export policy restricts routes learned from one external peer before advertising to another external peer.',
+          'Apply an outbound prefix-list permitting only 192.0.2.0/24 (and AS-path ^$) to both eBGP neighbors, then perform soft outbound BGP reset.',
+        ] as [string, string, string],
+        evidence: [
+          medBase.evidence[0],
+          {
+            ...medBase.evidence[1],
+            content: [
+              'EDGE-R1# show bgp ipv4 unicast neighbors 203.0.113.1 advertised-routes',
+              'BGP table version is 42, local router ID is 192.0.2.1',
+              '*> 192.0.2.0/24      0.0.0.0         0 32768 i',
+              '*> 198.51.100.0/24   198.51.100.1    0 64501 i',
+              '*> 203.0.113.128/25  198.51.100.1    0 64501 64509 i',
+            ].join('\n'),
+          },
+          {
+            ...medBase.evidence[2],
+            content: cleanEv3Content,
+          },
+        ],
+        incidentSummary:
+          'Dual-homed edge router EDGE-R1 leaked transit BGP routes learned from ISP-A (AS64501) out toward ISP-B (AS64502), saturating the WAN uplink.',
+        rootCause:
+          'EDGE-R1 eBGP neighbor statements for 198.51.100.1 and 203.0.113.1 lack outbound prefix-list or AS-path export filtering, causing BGP to re-advertise external peer prefixes.',
+        supportingEvidence: [
+          {
+            evidenceId: 'ev-1',
+            artifactLabel: medBase.evidence[0].label,
+            finding: 'Neighbors 198.51.100.1 and 203.0.113.1 are activated without outbound prefix-list or filter-list.',
+            supportsConclusion: 'Demonstrates absence of outbound route export controls on EDGE-R1.',
+          },
+          {
+            evidenceId: 'ev-2',
+            artifactLabel: medBase.evidence[1].label,
+            finding: 'Prefixes 198.51.100.0/24 and 203.0.113.128/25 with AS64501 in AS_PATH are advertised to 203.0.113.1.',
+            supportsConclusion: 'Confirms transit route leak toward AS64502.',
+          },
+        ],
+        stepByStepExplanation: [
+          'Inspect WAN interface utilization telemetry to correlate saturation onset with BGP adjacency establishment on 203.0.113.1.',
+          'Examine advertised BGP routes toward 203.0.113.1 to observe non-local AS64501 prefixes being exported.',
+          'Audit EDGE-R1 BGP address-family configuration to confirm missing outbound prefix-list and AS-path filtering.',
+        ],
+        containmentSteps: [
+          'Apply an emergency outbound prefix-list permitting only 192.0.2.0/24 on eBGP peers 198.51.100.1 and 203.0.113.1.',
+          'Trigger non-disruptive BGP route refresh via clear ip bgp * soft out.',
+        ],
+        remediationSteps: [
+          'Enforce explicit outbound prefix-lists and AS-path filter ^$ on all eBGP peerings via standardized peer-policy templates.',
+          'Configure inbound maximum-prefix limits and bogon/martian filtering on external WAN peers.',
+        ],
+        recoverySteps: [
+          'Monitor Gi0/0/1 egress utilization return to baseline enterprise traffic levels.',
+        ],
+        verificationSteps: [
+          'Run show bgp ipv4 unicast neighbors 203.0.113.1 advertised-routes and confirm only 192.0.2.0/24 is exported.',
+          'Verify interface packet drop counters stop incrementing on Gi0/0/1.',
+        ],
+        keyTakeaways: [
+          'Dual-homed enterprise BGP edges must always enforce explicit outbound prefix-list and empty AS-path (^$) filters to prevent unintended transit routing.',
+          'Soft outbound BGP route refresh applies export policy corrections safely without tearing down active TCP/179 sessions.',
+        ],
+      };
+
+      const canonicalMediumPayload = {
+        incidentId: 'INC-MED-TELECOM',
+        domain: 'Telecom and Broadband Network Security',
+        difficulty: 'Medium',
+        severity: 'High',
+        title: mediumCandidate.title,
+        technicalEnvironment: {
+          organizationType: 'Regional Broadband Edge Provider',
+          vendorPlatforms: ['Cisco IOS-XE 17.9'],
+          architectureSummary:
+            'Dual-homed edge router EDGE-R1 (AS65100, 192.0.2.1) peers via eBGP with ISP-A (198.51.100.1, AS64501) and ISP-B (203.0.113.1, AS64502).',
+          networkSegments: [
+            { name: 'Local Public Block', cidr: '192.0.2.0/24', zone: 'Edge', purpose: 'Originated block' },
+            { name: 'ISP-A Peering', cidr: '198.51.100.0/24', zone: 'Upstream WAN', purpose: 'eBGP Peer A' },
+            { name: 'ISP-B Peering', cidr: '203.0.113.0/24', zone: 'Upstream WAN', purpose: 'eBGP Peer B' },
+          ],
+        },
+        networkTopology: mediumCandidate.topology,
+        intendedSecurityRequirements: [
+          'Advertise only locally originated 192.0.2.0/24 prefix to upstream eBGP neighbors.',
+        ],
+        actualDeviceState: [
+          {
+            deviceName: 'EDGE-R1',
+            platform: 'Cisco IOS-XE 17.9',
+            role: 'WAN Edge Router',
+            interfacesOrEndpoints: ['Gi0/0/0 (198.51.100.2)', 'Gi0/0/1 (203.0.113.2)'],
+            actualConfigurationState: 'eBGP neighbors activated in ipv4 unicast without outbound prefix-list',
+            deviationFromPolicy: 'Missing outbound route export filter on both eBGP neighbors.',
+          },
+        ],
+        incidentTimeline: [
+          {
+            timestamp: '2026-12-10T11:01:55Z',
+            actorOrDevice: 'EDGE-R1',
+            event: 'eBGP session established with ISP-A 198.51.100.1 (AS64501)',
+            evidenceId: 'ev-3',
+          },
+          {
+            timestamp: '2026-12-10T11:02:10Z',
+            actorOrDevice: 'EDGE-R1',
+            event: 'eBGP session established with ISP-B 203.0.113.1 (AS64502) and transit prefixes leaked',
+            evidenceId: 'ev-2',
+          },
+          {
+            timestamp: '2026-12-10T11:02:45Z',
+            actorOrDevice: 'EDGE-R1',
+            event: 'Gi0/0/1 outbound utilization hit 98% due to transit traffic',
+            evidenceId: 'ev-3',
+          },
+        ],
+        rootCause: {
+          summary: mediumCandidate.rootCause,
+          mechanism: 'Unfiltered eBGP export re-advertises AS64501 routes to AS64502.',
+          primaryDeviceOrComponent: 'EDGE-R1',
+          exploitedOrBrokenControl: 'Outbound eBGP prefix-list / AS-path filter',
+        },
+        evidenceRelationships: [
+          {
+            evidenceId: 'ev-1',
+            artifactType: 'Cisco IOS-XE Config',
+            sourceDevice: 'EDGE-R1',
+            provesWhat: 'Shows missing outbound route policy on eBGP peers',
+            correlatesWithIds: ['ev-2'],
+          },
+          {
+            evidenceId: 'ev-2',
+            artifactType: 'BGP Telemetry',
+            sourceDevice: 'EDGE-R1',
+            provesWhat: 'Shows AS64501 routes advertised outbound to 203.0.113.1',
+            correlatesWithIds: ['ev-1', 'ev-3'],
+          },
+          {
+            evidenceId: 'ev-3',
+            artifactType: 'Syslog',
+            sourceDevice: 'EDGE-R1',
+            provesWhat: 'Correlates BGP peer-up with 98% egress link saturation',
+            correlatesWithIds: ['ev-2'],
+          },
+        ],
+        expectedAnswers: {
+          primaryAnswer: mediumCandidate.expectedAnswer,
+          requiredFindings: ['Missing outbound eBGP filter', 'AS64501 transit route leak to AS64502'],
+          acceptableAlternativeAnswers: ['Apply AS-path filter ^$ and soft outbound BGP reset'],
+        },
+        remediationSteps: [
+          {
+            stepOrder: 1,
+            targetDeviceOrControl: 'EDGE-R1',
+            action: 'Restrict outbound eBGP advertisements to 192.0.2.0/24 and reset soft out',
+            vendorCommandsOrControls: [
+              'ip prefix-list OWN-PFX seq 5 permit 192.0.2.0/24',
+              'clear ip bgp * soft out',
+            ],
+            operationalImpactNote: 'Soft outbound refresh avoids BGP session flap.',
+          },
+        ],
+        expectedPostRemediationBehavior: ['Only 192.0.2.0/24 is advertised to AS64501 and AS64502.'],
+      };
+
+      const modelsCalled: string[] = [];
+      let stage4SchemaKeys: string[] = [];
+
+      const waitWithAbort = (ms: number, signal?: AbortSignal) =>
+        new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) {
+            reject(new Error('Aborted'));
+            return;
+          }
+          const t = setTimeout(() => resolve(), ms);
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(t);
+              reject(new Error('Aborted'));
+            },
+            { once: true }
+          );
+        });
+
+      const mockGenerateContent = vi.fn(
+        async (params: {
+          model: string;
+          contents?: unknown;
+          config?: {
+            abortSignal?: AbortSignal;
+            systemInstruction?: string;
+            responseSchema?: { required?: string[]; properties?: Record<string, unknown> };
+          };
+        }) => {
+          modelsCalled.push(params.model);
+          const req = params.config?.responseSchema?.required ?? [];
+          const contentsStr = JSON.stringify(params.contents ?? '');
+
+          // Stage 1 takes 12.5s on gemini-4-hydrogen (previously aborted at 10s!)
+          if (req.includes('technicalEnvironment')) {
+            await waitWithAbort(12_500, params.config?.abortSignal);
+            return {
+              text: JSON.stringify(canonicalMediumPayload),
+              usageMetadata: { promptTokenCount: 550, candidatesTokenCount: 650 },
+            };
+          }
+
+          // Stage 4 takes 11.5s on gemini-4-hydrogen (previously aborted at 7s and blew the 40s deadline!)
+          if (
+            params.config?.systemInstruction?.includes('surgical QA corrections') ||
+            contentsStr.includes('STAGE 4')
+          ) {
+            stage4SchemaKeys = Object.keys(params.config?.responseSchema?.properties ?? {});
+            await waitWithAbort(11_500, params.config?.abortSignal);
+            return {
+              text: JSON.stringify({
+                evidencePatches: [
+                  {
+                    id: 'ev-3',
+                    content: cleanEv3Content,
+                  },
+                ],
+              }),
+              usageMetadata: { promptTokenCount: 900, candidatesTokenCount: 280 },
+            };
+          }
+
+          // Stage 2 takes 8.5s and emits a single deterministic calendar typo (2026-02-30) in ev-3
+          await waitWithAbort(8_500, params.config?.abortSignal);
+          const flawedCandidate = {
+            ...mediumCandidate,
+            evidence: [
+              mediumCandidate.evidence[0],
+              mediumCandidate.evidence[1],
+              {
+                ...mediumCandidate.evidence[2],
+                content: cleanEv3Content.replace('2026-12-10T11:02:10Z', '2026-02-30T11:02:10Z'),
+              },
+            ],
+          };
+          return {
+            text: JSON.stringify(flawedCandidate),
+            usageMetadata: { promptTokenCount: 1100, candidatesTokenCount: 1300 },
+          };
+        }
+      );
+
+      const gateway = createGeminiGateway(config, logger, metrics, mockGenerateContent as never);
+      const genPromise = gateway.generateScenario({
+        difficulty: 'Medium',
+        domain: 'Telecom and Broadband Network Security',
+        avoidTitles: [],
+      });
+
+      await vi.advanceTimersByTimeAsync(35_000);
+      const scenario = await genPromise;
+
+      expect(scenario.title).toBe(mediumCandidate.title);
+      // All 3 stages succeeded on primary gemini-4-hydrogen without premature self-abort or cascading failover
+      expect(modelsCalled).toEqual([
+        'gemini-4-hydrogen',
+        'gemini-4-hydrogen',
+        'gemini-4-hydrogen',
+      ]);
+      expect(stage4SchemaKeys).toEqual(['evidencePatches', 'supportingEvidence']);
       expect(metrics.snapshot().generationPerformance.deadlineExceededCount).toBe(0);
     } finally {
       vi.useRealTimers();

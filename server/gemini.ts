@@ -29,6 +29,7 @@ import {
   buildStage3ABlindSolvePrompt,
   buildStage3BTechnicalReviewPrompt,
   buildStage4TargetedCorrectionPrompt,
+  buildTargetedCorrectionSchema,
   canonicalizeLabeledDigestsInScenario,
   classifyCorrectionImpact,
   evaluateQualityGate,
@@ -37,7 +38,6 @@ import {
   normalizeCriteriaScores,
   normalizeReviewIssues,
   runDeterministicQualityChecks,
-  TARGETED_CORRECTION_RESPONSE_SCHEMA,
   TECHNICAL_REVIEW_RESPONSE_SCHEMA,
   validateCanonicalScenario,
   type BlindSolveResult,
@@ -2687,11 +2687,16 @@ export function createGeminiGateway(
         if (!isFastTestTimeout) {
           if (hasFallbackForTimeout) {
             const budgetCandidates: number[] = [];
+            const minStageFloorMs = opts.stage === 'correct' ? 11_000 : 7_000;
+            const ratioSplitThresholdMs = opts.stage === 'correct' ? 18_000 : 8_000;
             if (typeof remainingMs === 'number') {
               budgetCandidates.push(remainingMs);
-              if (typeof opts.stageBudgetRatio === 'number' && remainingMs > 8_000) {
+              if (
+                typeof opts.stageBudgetRatio === 'number' &&
+                remainingMs > ratioSplitThresholdMs
+              ) {
                 budgetCandidates.push(
-                  Math.max(7_000, Math.floor(remainingMs * opts.stageBudgetRatio))
+                  Math.max(minStageFloorMs, Math.floor(remainingMs * opts.stageBudgetRatio))
                 );
               }
             }
@@ -3226,6 +3231,27 @@ export function createGeminiGateway(
       Math.ceil(prompt.length / 4)
     );
 
+    const stage1TotalBudgetMs =
+      typeof params.execOpts?.deadlineAt === 'number'
+        ? Math.max(0, params.execOpts.deadlineAt - clockNow())
+        : config.generationDeadlineMs;
+    const stage1MaxAttemptTimeoutMs =
+      params.difficulty === 'Expert'
+        ? stage1TotalBudgetMs >= 50_000
+          ? 20_000
+          : 16_000
+        : params.difficulty === 'Hard'
+          ? stage1TotalBudgetMs >= 50_000
+            ? 18_000
+            : 14_000
+          : params.difficulty === 'Medium'
+            ? stage1TotalBudgetMs >= 50_000
+              ? 16_000
+              : 13_000
+            : stage1TotalBudgetMs > 42_000
+              ? 14_000
+              : 10_000;
+
     return runWithRetry({
       stage: 'design',
       candidateModels: generateModels,
@@ -3235,13 +3261,8 @@ export function createGeminiGateway(
       deadlineSignal: params.execOpts?.deadlineSignal,
       deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
       minDownstreamReserveMs: params.execOpts?.minDownstreamReserveMs,
-      maxAttemptTimeoutMs:
-        params.difficulty === 'Expert'
-          ? 16_000
-          : params.difficulty === 'Hard'
-            ? 14_000
-            : 10_000,
-      stageBudgetRatio: 0.35,
+      maxAttemptTimeoutMs: stage1MaxAttemptTimeoutMs,
+      stageBudgetRatio: 0.38,
       externalSignal: params.execOpts?.externalSignal,
       onTelemetry: params.execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
@@ -3487,6 +3508,11 @@ export function createGeminiGateway(
       Math.ceil(prompt.length / 4)
     );
 
+    const targetedCorrectionSchema = buildTargetedCorrectionSchema(
+      params.blockingIssues,
+      params.discoveredValidAlternatives
+    );
+
     return runWithRetry({
       stage: 'correct',
       candidateModels: generateModels,
@@ -3495,8 +3521,8 @@ export function createGeminiGateway(
       deadlineAt: params.execOpts?.deadlineAt,
       deadlineSignal: params.execOpts?.deadlineSignal,
       deadlineErrorFactory: params.execOpts?.deadlineErrorFactory,
-      maxAttemptTimeoutMs: 12_000,
-      stageBudgetRatio: 0.55,
+      maxAttemptTimeoutMs: 18_000,
+      stageBudgetRatio: 0.65,
       externalSignal: params.execOpts?.externalSignal,
       onTelemetry: params.execOpts?.onTelemetry,
       fn: async (abortSignal, reportObservedTokens, activeModel) => {
@@ -3508,7 +3534,7 @@ export function createGeminiGateway(
             temperature: 0.2,
             systemInstruction:
               'You are a principal network security engineer performing surgical QA corrections on a cybersecurity training scenario. Keep evidence artifacts concise (5-12 lines each, compact JWT/PEM/crypto snippets under 1400 chars) and emit compact strictly valid JSON containing only the fields requiring correction.',
-            responseSchema: TARGETED_CORRECTION_RESPONSE_SCHEMA,
+            responseSchema: targetedCorrectionSchema,
           }),
         });
 
@@ -3569,12 +3595,18 @@ export function createGeminiGateway(
             const rec = item as Record<string, unknown>;
             const rawEvId = sanitizeText(rec.evidenceId, 32) || undefined;
             const rawLabel = sanitizeText(rec.artifactLabel, 140);
+            const cleanedRawLabel = rawLabel
+              .replace(/\s*[[(]\s*ev-\d+\s*[\])]\s*/gi, ' ')
+              .replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, '')
+              .replace(/\s+/g, ' ')
+              .trim();
             const matchedEv =
               (rawEvId ? evById.get(rawEvId) : undefined) ??
+              (cleanedRawLabel ? evByLabelLower.get(cleanedRawLabel.toLowerCase()) : undefined) ??
               (rawLabel ? evByLabelLower.get(rawLabel.toLowerCase()) : undefined);
             const resolvedLabel =
               matchedEv?.label ||
-              (rawLabel && !/^ev-\d+$/i.test(rawLabel) ? rawLabel : '');
+              (cleanedRawLabel && !/^ev-\d+$/i.test(cleanedRawLabel) ? cleanedRawLabel : '');
             const finding = sanitizeText(rec.finding, 450)
               .replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, '')
               .trim();
@@ -3583,7 +3615,11 @@ export function createGeminiGateway(
               .trim();
             if (!resolvedLabel || !finding || !supportsConclusion) continue;
             out.push({
-              ...(matchedEv?.id ? { evidenceId: matchedEv.id } : rawEvId ? { evidenceId: rawEvId } : {}),
+              ...(matchedEv?.id
+                ? { evidenceId: matchedEv.id }
+                : rawEvId && evById.has(rawEvId)
+                  ? { evidenceId: rawEvId }
+                  : {}),
               artifactLabel: resolvedLabel,
               finding,
               supportsConclusion,
@@ -3612,7 +3648,7 @@ export function createGeminiGateway(
           sanitizeStringArray(parsed.acceptableAlternativeAnswers, 1, 6, 400) ?? undefined;
         const evaluationCriteria =
           sanitizeStringArray(parsed.evaluationCriteria, 2, 6, 450) ?? undefined;
-        const rubric = parseRubricCategories(parsed.rubric);
+        const rubric = parseRubricCategories(parsed.rubric, mergedEvidenceForLookup);
         const stepByStepExplanation = parseCleanList(parsed.stepByStepExplanation, 8, 650);
         const containmentSteps = parseCleanList(parsed.containmentSteps, 6, 450);
         const remediationSteps = parseCleanList(parsed.remediationSteps, 6, 450);
@@ -4404,11 +4440,20 @@ export function createGeminiGateway(
                 const rec = item as Record<string, unknown>;
                 const rawEvId = sanitizeText(rec.evidenceId, 32) || undefined;
                 const rawLabel = sanitizeText(rec.artifactLabel, 140);
+                const cleanedRawLabel = rawLabel
+                  .replace(/\s*[[(]\s*ev-\d+\s*[\])]\s*/gi, ' ')
+                  .replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, '')
+                  .replace(/\s+/g, ' ')
+                  .trim();
                 const matchedEv =
                   (rawEvId ? evById.get(rawEvId) : undefined) ??
+                  (cleanedRawLabel
+                    ? evByLabelLower.get(cleanedRawLabel.toLowerCase())
+                    : undefined) ??
                   (rawLabel ? evByLabelLower.get(rawLabel.toLowerCase()) : undefined);
                 const resolvedLabel =
-                  matchedEv?.label || (rawLabel && !/^ev-\d+$/i.test(rawLabel) ? rawLabel : '');
+                  matchedEv?.label ||
+                  (cleanedRawLabel && !/^ev-\d+$/i.test(cleanedRawLabel) ? cleanedRawLabel : '');
                 const finding = sanitizeText(rec.finding, 450)
                   .replace(/^\s*ev-\d+\s*[:\-–—]\s*/i, '')
                   .trim();
@@ -4419,7 +4464,7 @@ export function createGeminiGateway(
                 return {
                   ...(matchedEv?.id
                     ? { evidenceId: matchedEv.id }
-                    : rawEvId
+                    : rawEvId && evById.has(rawEvId)
                       ? { evidenceId: rawEvId }
                       : {}),
                   artifactLabel: resolvedLabel,
@@ -5475,7 +5520,6 @@ export function createGeminiGateway(
       evaluationCriteria,
       rubric,
       playerAnswer,
-      attemptsRemainingAfterThis = 0,
     }) {
       const evidenceSummary =
         evidence && evidence.length > 0
@@ -5515,9 +5559,7 @@ export function createGeminiGateway(
           : '';
 
       const retryGuidance =
-        attemptsRemainingAfterThis > 0
-          ? `IMPORTANT: The player has ${attemptsRemainingAfterThis} attempt(s) remaining if not yet fully correct. Give constructive diagnostic guidance on missing evidence, gaps, or unsafe actions WITHOUT revealing the complete expectedAnswer or exact final remediation script.`
-          : `This is the final graded attempt for this scenario. Provide complete, clear rubric-grounded evaluation feedback.`;
+        'IMPORTANT: If the submission is not yet fully correct, give constructive diagnostic guidance on missing evidence, gaps, or unsafe actions WITHOUT revealing the complete expectedAnswer or exact final remediation script.';
 
       const trustedRubricPart = {
         text: [

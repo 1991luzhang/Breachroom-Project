@@ -1,11 +1,13 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Lock, ShieldCheck, Terminal } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Lock, ShieldCheck, Terminal } from 'lucide-react';
 import {
   normalizeCampaignDomain,
   normalizeHexFingerprint,
 } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 const TAMPERED_FULL_SHA256 =
   '9f8e7d6c5b4a3210e4d3c2b1a09f8e7d6c5b4a3210f1e2d3c4b5a69788796a5b';
@@ -70,23 +72,77 @@ export function Room10SupplyChain({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [evidenceTab, setEvidenceTab] = useState<'sbom' | 'provenance' | 'telemetry'>('sbom');
-  const [selectedArtifact, setSelectedArtifact] = useState<string>('');
-  const [base64Input, setBase64Input] = useState('');
-  const [decodedPreview, setDecodedPreview] = useState('');
-  const [hashPrefixInput, setHashPrefixInput] = useState('');
-  const [c2DomainInput, setC2DomainInput] = useState('');
-  const [sinkholeEnabled, setSinkholeEnabled] = useState(false);
-  const [rotatePipelineSecrets, setRotatePipelineSecrets] = useState(false);
-  const [rebuildAffectedDeployments, setRebuildAffectedDeployments] = useState(false);
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const [evidenceTab, setEvidenceTab] = useState<'sbom' | 'provenance' | 'telemetry'>(() => {
+    const raw = initialSavedState?.evidenceTab;
+    return raw === 'sbom' || raw === 'provenance' || raw === 'telemetry' ? raw : 'sbom';
+  });
+  const [selectedArtifact, setSelectedArtifact] = useState<string>(() => {
+    const raw = initialSavedState?.selectedArtifact;
+    return typeof raw === 'string' && ARTIFACTS.some((a) => a.name === raw) ? raw : '';
+  });
+  const [base64Input, setBase64Input] = useState<string>(() =>
+    typeof initialSavedState?.base64Input === 'string' ? initialSavedState.base64Input : ''
+  );
+  const [decodedPreview, setDecodedPreview] = useState<string>(() =>
+    typeof initialSavedState?.decodedPreview === 'string' ? initialSavedState.decodedPreview : ''
+  );
+  const [hashPrefixInput, setHashPrefixInput] = useState<string>(() =>
+    typeof initialSavedState?.hashPrefixInput === 'string' ? initialSavedState.hashPrefixInput : ''
+  );
+  const [c2DomainInput, setC2DomainInput] = useState<string>(() =>
+    typeof initialSavedState?.c2DomainInput === 'string' ? initialSavedState.c2DomainInput : ''
+  );
+  const [sinkholeEnabled, setSinkholeEnabled] = useState<boolean>(() =>
+    Boolean(initialSavedState?.sinkholeEnabled)
+  );
+  const [rotatePipelineSecrets, setRotatePipelineSecrets] = useState<boolean>(() =>
+    Boolean(initialSavedState?.rotatePipelineSecrets)
+  );
+  const [rebuildAffectedDeployments, setRebuildAffectedDeployments] = useState<boolean>(() =>
+    Boolean(initialSavedState?.rebuildAffectedDeployments)
+  );
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
+
+  useEffect(() => {
+    onDraftChange?.({
+      evidenceTab,
+      selectedArtifact,
+      base64Input,
+      decodedPreview,
+      hashPrefixInput,
+      c2DomainInput,
+      sinkholeEnabled,
+      rotatePipelineSecrets,
+      rebuildAffectedDeployments,
+    });
+  }, [
+    evidenceTab,
+    selectedArtifact,
+    base64Input,
+    decodedPreview,
+    hashPrefixInput,
+    c2DomainInput,
+    sinkholeEnabled,
+    rotatePipelineSecrets,
+    rebuildAffectedDeployments,
+    onDraftChange,
+  ]);
 
   const runDecode = () => {
     soundFX.click();
@@ -103,7 +159,7 @@ export function Room10SupplyChain({
   };
 
   const handleFinalSeal = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
     const cleanHash = normalizeHexFingerprint(hashPrefixInput);
     const cleanDomain = normalizeCampaignDomain(c2DomainInput);
     const solution = {
@@ -131,6 +187,7 @@ export function Room10SupplyChain({
           setErrorMsg(res.error || 'Server verification failed.');
           return;
         }
+        setErrorMsg(null);
         onCaptureSolution?.(solution);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current });
@@ -204,6 +261,7 @@ export function Room10SupplyChain({
       return;
     }
 
+    setErrorMsg(null);
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve({ mistakes: mistakesRef.current });
@@ -261,15 +319,17 @@ export function Room10SupplyChain({
                     <button
                       key={art.name}
                       type="button"
+                      disabled={readOnly}
                       onClick={() => {
+                        if (readOnly) return;
                         soundFX.click();
                         setSelectedArtifact(art.name);
                         setErrorMsg(null);
                       }}
-                      className={`text-left p-3.5 rounded-lg border transition-colors space-y-1.5 ${
+                      className={`text-left p-3.5 rounded-lg border transition-colors space-y-1.5 disabled:cursor-not-allowed ${
                         isSelected
                           ? 'bg-sky-50 dark:bg-sky-950/40 border-sky-400 dark:border-sky-500/70'
-                          : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+                          : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 enabled:hover:border-slate-300 dark:enabled:hover:border-slate-700'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -346,7 +406,11 @@ export function Room10SupplyChain({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
+        <div
+          ref={leftPaneScrollRef}
+          data-testid="room-left-scroll-pane"
+          className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="flex items-center gap-2">
             <Terminal className="w-4 h-4 text-sky-600 dark:text-sky-400" />
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Base64 Payload Decoder</h3>
@@ -380,7 +444,11 @@ export function Room10SupplyChain({
           )}
         </div>
 
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 shadow-sm dark:shadow-none">
+        <div
+          ref={rightPaneScrollRef}
+          data-testid="room-right-scroll-pane"
+          className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-4 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="space-y-3">
             <div className="flex items-center gap-2">
               <Lock className="w-4 h-4 text-sky-600 dark:text-sky-400" />
@@ -396,9 +464,14 @@ export function Room10SupplyChain({
                   id="hash-prefix-input"
                   type="text"
                   value={hashPrefixInput}
-                  onChange={(e) => setHashPrefixInput(e.target.value)}
+                  readOnly={readOnly}
+                  disabled={readOnly}
+                  onChange={(e) => {
+                    if (readOnly) return;
+                    setHashPrefixInput(e.target.value);
+                  }}
                   placeholder="e.g. 3a7c9e"
-                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 disabled:bg-slate-50 dark:disabled:bg-slate-900/80 disabled:cursor-not-allowed border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                 />
               </div>
 
@@ -410,9 +483,14 @@ export function Room10SupplyChain({
                   id="c2-domain-input"
                   type="text"
                   value={c2DomainInput}
-                  onChange={(e) => setC2DomainInput(e.target.value)}
+                  readOnly={readOnly}
+                  disabled={readOnly}
+                  onChange={(e) => {
+                    if (readOnly) return;
+                    setC2DomainInput(e.target.value);
+                  }}
                   placeholder="Decoded domain..."
-                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
+                  className="w-full px-3.5 py-2 bg-white dark:bg-slate-950 disabled:bg-slate-50 dark:disabled:bg-slate-900/80 disabled:cursor-not-allowed border border-slate-300 dark:border-slate-700 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500"
                 />
               </div>
             </div>
@@ -425,11 +503,13 @@ export function Room10SupplyChain({
                 </div>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setSinkholeEnabled((v) => !v);
                   }}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                     sinkholeEnabled
                       ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
                       : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -446,11 +526,13 @@ export function Room10SupplyChain({
                 </div>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setRotatePipelineSecrets((v) => !v);
                   }}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                     rotatePipelineSecrets
                       ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
                       : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -467,11 +549,13 @@ export function Room10SupplyChain({
                 </div>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => {
+                    if (readOnly) return;
                     soundFX.click();
                     setRebuildAffectedDeployments((v) => !v);
                   }}
-                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-lg border whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                     rebuildAffectedDeployments
                       ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
                       : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400'
@@ -484,11 +568,12 @@ export function Room10SupplyChain({
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5">
+            {saveProgressControl}
             <button
               type="button"
               onClick={handleFinalSeal}
-              disabled={submitting}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              disabled={readOnly || submitting}
+              className="inline-flex items-center justify-center gap-2 min-h-[44px] flex-1 py-2.5 px-4 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
             >
               <ShieldCheck className="w-4 h-4" />
               {submitting ? 'Verifying...' : 'Seal Core Vault & Escape'}
@@ -499,10 +584,12 @@ export function Room10SupplyChain({
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
-          <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
+        <CampaignEvaluationBanner
+          message={errorMsg}
+          attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+          maxAttempts={maxAttempts}
+          isReplay={isReplay}
+        />
       )}
     </div>
   );

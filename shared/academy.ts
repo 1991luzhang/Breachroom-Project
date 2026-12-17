@@ -353,6 +353,7 @@ export interface AcademyDraftState {
   bookmarkedEvidenceIds: string[];
   markedLines: Record<string, number[]>;
   updatedAt: string;
+  practiceMode?: boolean;
 }
 
 export interface AcademyChallengeProgress {

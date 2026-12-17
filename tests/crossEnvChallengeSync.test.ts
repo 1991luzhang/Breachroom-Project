@@ -406,7 +406,7 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
     expect(resumeB.body.challenge.title).toBe(scenario.title);
     expect(resumeB.body.challenge.hintsRevealed).toBe(1);
     expect(resumeB.body.challenge.revealedHints).toEqual(['HINT_ONE_SECRET']);
-    expect(resumeB.body.challenge.attemptsUsed).toBe(1);
+    expect(resumeB.body.challenge.attemptsUsed).toBe(0);
     expect(resumeB.body.challenge.expectedAnswer).toBeUndefined();
     expect(resumeB.body.draftState.notes).toBe('Check port 443 egress spikes');
 

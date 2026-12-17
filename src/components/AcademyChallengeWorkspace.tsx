@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   RotateCcw,
 } from 'lucide-react';
 import {
@@ -36,6 +37,7 @@ import {
 import { generateIdempotencyKey } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
 import { buildAcademyTutorThreadKey } from '../utils/tutorStorage';
+import { useIsolatedPaneScroll } from '../utils/useIsolatedPaneScroll';
 import {
   buildAcademySolutionAnalysis,
   SolutionAndAnalysisSection,
@@ -94,6 +96,8 @@ export function AcademyChallengeWorkspace({
   const { user, getFreshToken } = useAuth();
   const scopeUid = user?.uid ?? null;
   const [tutorQuota, setTutorQuota] = useState<TutorQuotaSummary | null>(null);
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLFormElement>(1024);
 
   const currentProgress: AcademyChallengeProgress = useMemo(
     () =>
@@ -120,6 +124,7 @@ export function AcademyChallengeWorkspace({
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [evidenceView, setEvidenceView] = useState<EvidenceTopologyView>('evidence');
   const [draftSyncState, setDraftSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [saveButtonState, setSaveButtonState] = useState<'idle' | 'saving' | 'saved'>('idle');
 
   const [revealingHint, setRevealingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
@@ -131,6 +136,15 @@ export function AcademyChallengeWorkspace({
   const [confirmRevealSolution, setConfirmRevealSolution] = useState(false);
   const [revealingSolution, setRevealingSolution] = useState(false);
   const [practiceMode, setPracticeMode] = useState(false);
+  const [isReviewMode, setIsReviewMode] = useState<boolean>(() => {
+    const initReplay = Boolean(
+      currentProgress.draft.practiceMode &&
+        (currentProgress.completed || currentProgress.solutionViewed)
+    );
+    return !initReplay && Boolean(currentProgress.completed || currentProgress.solutionViewed);
+  });
+  const [practiceRevealedHintIndexes, setPracticeRevealedHintIndexes] = useState<number[]>([]);
+  const [practiceRevealedHints, setPracticeRevealedHints] = useState<string[]>([]);
 
   const [showTutor, setShowTutor] = useState(false);
   const [hasOpenedTutor, setHasOpenedTutor] = useState(false);
@@ -144,6 +158,7 @@ export function AcademyChallengeWorkspace({
 
   const evidenceSectionRef = useRef<HTMLDivElement | null>(null);
   const resultsRef = useRef<HTMLElement | null>(null);
+  const solutionSectionRef = useRef<HTMLDivElement | null>(null);
   const draftFlushTimerRef = useRef<number | null>(null);
 
   // Synchronous refs eliminate stale closure reads, draft-flush overwrites, and cross-challenge async races
@@ -152,6 +167,11 @@ export function AcademyChallengeWorkspace({
   const currentProgressRef = useRef<AcademyChallengeProgress>(currentProgress);
   currentProgressRef.current = currentProgress;
   const answersRef = useRef<Record<string, string | string[]>>(answers);
+  const practiceModeRef = useRef(false);
+  practiceModeRef.current = practiceMode;
+  const practiceRevealedHintIndexesRef = useRef<number[]>([]);
+  practiceRevealedHintIndexesRef.current = practiceRevealedHintIndexes;
+  const skipNextDraftDebounceRef = useRef(false);
   const submittingRef = useRef(false);
   const revealingHintRef = useRef(false);
   const revealingSolutionRef = useRef(false);
@@ -213,6 +233,7 @@ export function AcademyChallengeWorkspace({
     submitOpIdRef.current += 1;
     hintOpIdRef.current += 1;
     solutionOpIdRef.current += 1;
+    const loadSolutionOpId = solutionOpIdRef.current;
     submittingRef.current = false;
     revealingHintRef.current = false;
     revealingSolutionRef.current = false;
@@ -227,15 +248,29 @@ export function AcademyChallengeWorkspace({
     setConfirmRevealSolution(false);
     setHintError(null);
     setSubmitError(null);
+    practiceModeRef.current = false;
     setPracticeMode(false);
+    practiceRevealedHintIndexesRef.current = [];
+    setPracticeRevealedHintIndexes([]);
+    setPracticeRevealedHints([]);
     setTutorSelectedEvidence(null);
     setEvidenceFocusTarget(null);
     setEvidenceView('evidence');
     setDraftSyncState('idle');
+    setSaveButtonState('idle');
 
     const latestProg =
       progress ??
       createEmptyAcademyProgress(challengeSummary.challengeId, challengeSummary.topicSlug);
+    const restoredPracticeMode = Boolean(
+      latestProg.draft.practiceMode && (latestProg.completed || latestProg.solutionViewed)
+    );
+    practiceModeRef.current = restoredPracticeMode;
+    setPracticeMode(restoredPracticeMode);
+    setIsReviewMode(
+      !restoredPracticeMode && Boolean(latestProg.completed || latestProg.solutionViewed)
+    );
+
     const initialAnswers = latestProg.draft.answers ?? {};
     answersRef.current = initialAnswers;
     setAnswers(initialAnswers);
@@ -250,10 +285,10 @@ export function AcademyChallengeWorkspace({
         setActiveArtifactId(data.evidence[0]?.id ?? null);
         setLoading(false);
 
-        if (latestProg.completed || latestProg.solutionViewed) {
+        if (!restoredPracticeMode && (latestProg.completed || latestProg.solutionViewed)) {
           void revealAcademySolution(challengeSummary.challengeId, controller.signal)
             .then((solRes) => {
-              if (!controller.signal.aborted) {
+              if (!controller.signal.aborted && solutionOpIdRef.current === loadSolutionOpId) {
                 setUnlockedSolution(solRes.solutionBreakdown);
               }
             })
@@ -276,22 +311,31 @@ export function AcademyChallengeWorkspace({
       nextAnswers: Record<string, string | string[]>,
       nextNotes: string,
       nextBookmarks: string[],
-      nextMarkedLines: Record<string, number[]>
+      nextMarkedLines: Record<string, number[]>,
+      explicitPracticeSave = false
     ) => {
       const latestProgress = currentProgressRef.current;
       if (latestProgress.challengeId !== activeChallengeIdRef.current) return;
       const now = new Date().toISOString();
-      const nextDraft = {
+      const baseDraft = {
         answers: nextAnswers,
         notes: nextNotes,
         bookmarkedEvidenceIds: nextBookmarks,
         markedLines: nextMarkedLines,
         updatedAt: now,
       };
-      const hasDraft = hasMeaningfulDraftContent(nextDraft);
+      const hasDraft = hasMeaningfulDraftContent(baseDraft);
+      const keepPracticeDraft =
+        practiceModeRef.current && (explicitPracticeSave || hasDraft);
+      const nextDraft = keepPracticeDraft
+        ? { ...baseDraft, practiceMode: true }
+        : baseDraft;
       const nextStatus = latestProgress.completed
         ? 'completed'
-        : hasDraft || latestProgress.attemptsCount > 0 || latestProgress.revealedHintIndexes.length > 0
+        : hasDraft ||
+            latestProgress.bestScorePercent > 0 ||
+            Boolean(latestProgress.latestAttempt) ||
+            latestProgress.revealedHintIndexes.length > 0
           ? 'in_progress'
           : 'not_started';
 
@@ -309,6 +353,21 @@ export function AcademyChallengeWorkspace({
     [onUpdateProgress]
   );
 
+  const handleSaveProgress = useCallback(() => {
+    if (!challenge || submittingRef.current || revealingSolutionRef.current) return;
+    cancelPendingDraftFlush();
+    soundFX.click();
+    const snap = draftSnapshotRef.current;
+    flushDraftUpdate(
+      { ...answersRef.current },
+      snap.notes,
+      snap.bookmarkedEvidenceIds,
+      snap.markedLines,
+      true
+    );
+    setSaveButtonState('saved');
+  }, [challenge, cancelPendingDraftFlush, flushDraftUpdate]);
+
   // Debounced draft persistence
   const draftSnapshotRef = useRef({ answers, notes, bookmarkedEvidenceIds, markedLines });
   draftSnapshotRef.current = { answers, notes, bookmarkedEvidenceIds, markedLines };
@@ -317,6 +376,10 @@ export function AcademyChallengeWorkspace({
   useEffect(() => {
     if (initialMountRef.current) {
       initialMountRef.current = false;
+      return;
+    }
+    if (skipNextDraftDebounceRef.current) {
+      skipNextDraftDebounceRef.current = false;
       return;
     }
     if (!challenge) return;
@@ -345,6 +408,7 @@ export function AcademyChallengeWorkspace({
     const next = { ...answersRef.current, [fieldId]: value };
     answersRef.current = next;
     setAnswers(next);
+    setSaveButtonState('idle');
     markFieldModified(fieldId);
     if (submitError) setSubmitError(null);
   };
@@ -358,12 +422,14 @@ export function AcademyChallengeWorkspace({
     const next = { ...answersRef.current, [fieldId]: nextArr };
     answersRef.current = next;
     setAnswers(next);
+    setSaveButtonState('idle');
     markFieldModified(fieldId);
     if (submitError) setSubmitError(null);
   };
 
   const handleToggleBookmark = (artifactId: string) => {
     soundFX.click();
+    setSaveButtonState('idle');
     setBookmarkedEvidenceIds((prev) =>
       prev.includes(artifactId) ? prev.filter((id) => id !== artifactId) : [...prev, artifactId]
     );
@@ -371,6 +437,7 @@ export function AcademyChallengeWorkspace({
 
   const handleToggleMarkLine = (artifactId: string, lineNumber: number) => {
     soundFX.click();
+    setSaveButtonState('idle');
     setMarkedLines((prev) => {
       const existing = prev[artifactId] ?? [];
       const nextLines = existing.includes(lineNumber)
@@ -383,10 +450,11 @@ export function AcademyChallengeWorkspace({
   const handleRevealNextHint = async () => {
     if (!challenge || revealingHintRef.current || revealingHint) return;
     const targetChallengeId = challenge.challengeId;
-    const latestProgress = currentProgressRef.current;
-    const nextIndex = [0, 1, 2].find(
-      (idx) => !latestProgress.revealedHintIndexes.includes(idx)
-    );
+    const isReplayAtClick = practiceModeRef.current;
+    const revealedIndexes = isReplayAtClick
+      ? practiceRevealedHintIndexesRef.current
+      : currentProgressRef.current.revealedHintIndexes;
+    const nextIndex = [0, 1, 2].find((idx) => !revealedIndexes.includes(idx));
     if (nextIndex === undefined) return;
 
     const opId = ++hintOpIdRef.current;
@@ -403,6 +471,19 @@ export function AcademyChallengeWorkspace({
       const res = await revealAcademyHint(targetChallengeId, nextIndex);
       if (!isCurrentHintOp()) return;
       soundFX.hint();
+      if (practiceModeRef.current) {
+        const pairMap = new Map<number, string>();
+        practiceRevealedHintIndexesRef.current.forEach((idx, i) => {
+          const text = practiceRevealedHints[i];
+          if (text) pairMap.set(idx, text);
+        });
+        pairMap.set(res.hintIndex, res.hintText);
+        const sortedIndexes = Array.from(pairMap.keys()).sort((a, b) => a - b);
+        const sortedTexts = sortedIndexes.map((idx) => pairMap.get(idx) ?? '');
+        practiceRevealedHintIndexesRef.current = sortedIndexes;
+        setPracticeRevealedHintIndexes(sortedIndexes);
+        setPracticeRevealedHints(sortedTexts);
+      }
       const updated = applyAcademyHintReveal(
         currentProgressRef.current,
         challenge.challengeId,
@@ -429,6 +510,7 @@ export function AcademyChallengeWorkspace({
     if (!challenge || submittingRef.current || submitting) return;
 
     const targetChallengeId = challenge.challengeId;
+    const isReplayAtSubmit = practiceModeRef.current;
     const submittedAnswers = { ...answersRef.current };
     const snap = draftSnapshotRef.current;
     const opId = ++submitOpIdRef.current;
@@ -445,7 +527,9 @@ export function AcademyChallengeWorkspace({
     setSubmitError(null);
     try {
       const result = await submitAcademyAttempt(targetChallengeId, submittedAnswers, {
-        alreadyUnlockedSolution: Boolean(unlockedSolution || currentProgressRef.current.solutionViewed),
+        alreadyUnlockedSolution: Boolean(
+          unlockedSolution || (!isReplayAtSubmit && currentProgressRef.current.solutionViewed)
+        ),
         idempotencyKey: generateIdempotencyKey('acad'),
       });
       if (!isCurrentSubmitOp()) return;
@@ -457,6 +541,7 @@ export function AcademyChallengeWorkspace({
       }
       if (result.correct) {
         soundFX.unlock();
+        practiceModeRef.current = false;
         setPracticeMode(false);
       } else {
         soundFX.error();
@@ -477,7 +562,7 @@ export function AcademyChallengeWorkspace({
         challenge.topicSlug,
         submittedAnswers,
         result,
-        { practiceMode }
+        { practiceMode: isReplayAtSubmit }
       );
       currentProgressRef.current = updated;
       onUpdateProgress(updated);
@@ -489,7 +574,7 @@ export function AcademyChallengeWorkspace({
       if (!isCurrentSubmitOp()) return;
       soundFX.error();
       const msg = err instanceof Error ? err.message : 'Unable to grade submission.';
-      setSubmitError(`${msg} Your answers were preserved and no attempt was recorded.`);
+      setSubmitError(`${msg} Your answers were preserved so you can retry anytime.`);
     } finally {
       if (isCurrentSubmitOp()) {
         submittingRef.current = false;
@@ -507,6 +592,9 @@ export function AcademyChallengeWorkspace({
       solutionOpIdRef.current === opId &&
       activeChallengeIdRef.current === targetChallengeId;
 
+    cancelPendingDraftFlush();
+    const snap = draftSnapshotRef.current;
+    const snapshotAnswers = { ...answersRef.current };
     soundFX.click();
     revealingSolutionRef.current = true;
     setRevealingSolution(true);
@@ -516,13 +604,27 @@ export function AcademyChallengeWorkspace({
       if (!isCurrentSolutionOp()) return;
       setUnlockedSolution(res.solutionBreakdown);
       setConfirmRevealSolution(false);
+      practiceModeRef.current = false;
+      setPracticeMode(false);
       const updated = applyAcademySolutionReveal(
-        currentProgressRef.current,
+        {
+          ...currentProgressRef.current,
+          draft: {
+            answers: snapshotAnswers,
+            notes: snap.notes,
+            bookmarkedEvidenceIds: snap.bookmarkedEvidenceIds,
+            markedLines: snap.markedLines,
+            updatedAt: new Date().toISOString(),
+          },
+        },
         challenge.challengeId,
         challenge.topicSlug
       );
       currentProgressRef.current = updated;
       onUpdateProgress(updated);
+      window.setTimeout(() => {
+        solutionSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      }, 100);
     } catch (err) {
       if (!isCurrentSolutionOp()) return;
       soundFX.error();
@@ -537,21 +639,52 @@ export function AcademyChallengeWorkspace({
 
   const handleStartPracticeAgain = () => {
     cancelPendingDraftFlush();
+    submitOpIdRef.current += 1;
+    hintOpIdRef.current += 1;
+    solutionOpIdRef.current += 1;
+    submittingRef.current = false;
+    revealingHintRef.current = false;
+    revealingSolutionRef.current = false;
+    setSubmitting(false);
+    setRevealingHint(false);
+    setRevealingSolution(false);
     soundFX.click();
+    practiceModeRef.current = true;
     setPracticeMode(true);
+    setIsReviewMode(false);
     setEvaluation(null);
+    setUnlockedSolution(null);
+    setConfirmRevealSolution(false);
     setModifiedAfterEvalIds([]);
+    skipNextDraftDebounceRef.current = true;
     answersRef.current = {};
     setAnswers({});
+    setNotes('');
+    setBookmarkedEvidenceIds([]);
+    setMarkedLines({});
+    practiceRevealedHintIndexesRef.current = [];
+    setPracticeRevealedHintIndexes([]);
+    setPracticeRevealedHints([]);
+    setActiveArtifactId(challenge?.evidence[0]?.id ?? null);
+    setEvidenceView('evidence');
+    setDraftSyncState('idle');
+    setSaveButtonState('idle');
     setSubmitError(null);
+    setHintError(null);
+    draftSnapshotRef.current = {
+      answers: {},
+      notes: '',
+      bookmarkedEvidenceIds: [],
+      markedLines: {},
+    };
     const now = new Date().toISOString();
     const updated: AcademyChallengeProgress = {
       ...currentProgressRef.current,
       draft: {
         answers: {},
-        notes: draftSnapshotRef.current.notes,
-        bookmarkedEvidenceIds: draftSnapshotRef.current.bookmarkedEvidenceIds,
-        markedLines: draftSnapshotRef.current.markedLines,
+        notes: '',
+        bookmarkedEvidenceIds: [],
+        markedLines: {},
         updatedAt: now,
       },
       lastPlayedAt: now,
@@ -559,6 +692,9 @@ export function AcademyChallengeWorkspace({
     };
     currentProgressRef.current = updated;
     onUpdateProgress(updated);
+    if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
   const handleToggleFavorite = () => {
@@ -609,7 +745,7 @@ export function AcademyChallengeWorkspace({
   );
 
   const isSolutionUnlocked = Boolean(
-    unlockedSolution || currentProgress.completed || currentProgress.solutionViewed
+    unlockedSolution || (!practiceMode && (currentProgress.completed || currentProgress.solutionViewed))
   );
 
   const renderFieldInput = (field: AcademyInvestigationField) => {
@@ -617,6 +753,7 @@ export function AcademyChallengeWorkspace({
     const stringVal = typeof val === 'string' ? val : '';
     const arrayVal = Array.isArray(val) ? val : [];
     const fieldEval = evaluation?.fieldResults.find((r) => r.fieldId === field.id);
+    const fieldDisabled = submitting || revealingSolution || isSolutionUnlocked || isReviewMode;
 
     return (
       <InvestigationTaskField
@@ -651,7 +788,9 @@ export function AcademyChallengeWorkspace({
               return (
                 <label
                   key={opt.id}
-                  className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                  className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                    fieldDisabled ? 'cursor-default opacity-80' : 'cursor-pointer'
+                  } ${
                     selected
                       ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-400 dark:border-sky-500/60 text-slate-900 dark:text-slate-100'
                       : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
@@ -661,6 +800,7 @@ export function AcademyChallengeWorkspace({
                     type="radio"
                     name={`academy-radio-${field.id}`}
                     value={opt.id}
+                    disabled={fieldDisabled}
                     checked={selected}
                     onChange={() => handleFieldChange(field.id, opt.id)}
                     className="mt-0.5 accent-sky-600 dark:accent-sky-400 shrink-0"
@@ -684,7 +824,9 @@ export function AcademyChallengeWorkspace({
               return (
                 <label
                   key={opt.id}
-                  className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
+                  className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                    fieldDisabled ? 'cursor-default opacity-80' : 'cursor-pointer'
+                  } ${
                     checked
                       ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-400 dark:border-sky-500/60 text-slate-900 dark:text-slate-100'
                       : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
@@ -692,6 +834,7 @@ export function AcademyChallengeWorkspace({
                 >
                   <input
                     type="checkbox"
+                    disabled={fieldDisabled}
                     checked={checked}
                     onChange={() => handleToggleMultiSelect(field.id, opt.id)}
                     className="mt-0.5 accent-sky-600 dark:accent-sky-400 shrink-0"
@@ -712,19 +855,21 @@ export function AcademyChallengeWorkspace({
           <textarea
             id={`academy-field-${field.id}`}
             rows={field.type === 'short_text' ? 3 : 2}
+            disabled={fieldDisabled}
             value={stringVal}
             onChange={(e) => handleFieldChange(field.id, e.target.value)}
             placeholder={field.placeholder ?? 'Enter your technical finding or command...'}
-            className="w-full px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-sky-500 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none resize-y"
+            className="w-full px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-sky-500 disabled:opacity-75 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none resize-y"
           />
         ) : (
           <input
             id={`academy-field-${field.id}`}
             type="text"
+            disabled={fieldDisabled}
             value={stringVal}
             onChange={(e) => handleFieldChange(field.id, e.target.value)}
             placeholder={field.placeholder ?? 'Enter exact value from artifacts...'}
-            className="w-full px-3 py-2 min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-sky-500 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none"
+            className="w-full px-3 py-2 min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-sky-500 disabled:opacity-75 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none"
           />
         )}
       </InvestigationTaskField>
@@ -762,10 +907,21 @@ export function AcademyChallengeWorkspace({
     );
   }
 
-  const hintsRevealedCount = currentProgress.revealedHintIndexes.length;
+  const activeRevealedHintIndexes = practiceMode
+    ? practiceRevealedHintIndexes
+    : currentProgress.revealedHintIndexes;
+  const activeRevealedHints = practiceMode
+    ? practiceRevealedHints
+    : currentProgress.revealedHints;
+  const hintsRevealedCount = activeRevealedHintIndexes.length;
   const isResubmit = Boolean(
-    (evaluation && !evaluation.correct) ||
-      (!evaluation && currentProgress.attemptsCount > 0 && !currentProgress.completed && !practiceMode)
+    !isSolutionUnlocked &&
+      !isReviewMode &&
+      ((evaluation && !evaluation.correct) ||
+        (!evaluation &&
+          (currentProgress.bestScorePercent > 0 || Boolean(currentProgress.latestAttempt)) &&
+          !currentProgress.completed &&
+          !practiceMode))
   );
 
   const headerMetaItems: ChallengeHeaderMetaItem[] = [
@@ -788,8 +944,8 @@ export function AcademyChallengeWorkspace({
           : 'default',
     },
     {
-      id: 'retries',
-      label: 'Untimed · Unlimited Retries',
+      id: 'mode',
+      label: 'Untimed',
       tone: 'default',
     },
   ];
@@ -824,23 +980,68 @@ export function AcademyChallengeWorkspace({
     : undefined;
 
   const statusBanner =
-    currentProgress.attemptsCount > 0 || currentProgress.completed ? (
+    isReviewMode && !practiceMode ? (
+      <div
+        role="status"
+        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 text-xs text-emerald-900 dark:text-emerald-100"
+      >
+        <span className="font-medium text-emerald-800 dark:text-emerald-200 inline-flex flex-wrap items-center gap-1.5">
+          <BookOpen className="w-3.5 h-3.5 shrink-0" />
+          <span>
+            Completed Investigation Review
+            {currentProgress.bestScorePercent > 0
+              ? ` · Best Score: ${currentProgress.bestScorePercent}%`
+              : ''}
+          </span>
+        </span>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            data-testid="academy-top-replay-challenge-btn"
+            onClick={handleStartPracticeAgain}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+            Replay Challenge
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              onBackToHub();
+            }}
+            className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md transition-colors whitespace-nowrap"
+          >
+            Back to Academy
+          </button>
+        </div>
+      </div>
+    ) : practiceMode ? (
+      <div
+        role="status"
+        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-lg bg-sky-50 dark:bg-sky-950/25 border border-sky-200 dark:border-sky-800/50 text-xs text-sky-900 dark:text-sky-100"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+          <span>
+            <strong className="text-sky-950 dark:text-sky-200">Challenge Replay Active:</strong>{' '}
+            Replaying scenario. Original best score and completion status remain preserved.
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            soundFX.click();
+            onBackToHub();
+          }}
+          className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold whitespace-nowrap"
+        >
+          Back to Academy
+        </button>
+      </div>
+    ) : currentProgress.bestScorePercent > 0 ? (
       <div className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800/90 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
         <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-          <span>
-            Attempts:{' '}
-            <strong className="text-slate-900 dark:text-slate-100">
-              {currentProgress.attemptsCount}
-            </strong>
-          </span>
-          {currentProgress.firstAttempt && (
-            <span>
-              First Attempt:{' '}
-              <strong className="text-slate-900 dark:text-slate-100">
-                {currentProgress.firstAttempt.scorePercent}%
-              </strong>
-            </span>
-          )}
           <span>
             Best Score:{' '}
             <strong className="text-emerald-700 dark:text-emerald-300">
@@ -848,22 +1049,6 @@ export function AcademyChallengeWorkspace({
             </strong>
           </span>
         </div>
-
-        {currentProgress.completed && !practiceMode && (
-          <button
-            type="button"
-            onClick={handleStartPracticeAgain}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-white dark:bg-slate-800 hover:bg-slate-100 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 rounded-lg transition-colors"
-          >
-            <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-            Replay Challenge
-          </button>
-        )}
-        {practiceMode && (
-          <span className="text-xs font-medium text-sky-700 dark:text-sky-300">
-            Challenge Replay Active — your best &amp; first attempt records remain preserved
-          </span>
-        )}
       </div>
     ) : null;
 
@@ -923,7 +1108,11 @@ export function AcademyChallengeWorkspace({
         data-workspace-split="evidence-tasks"
         className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:gap-6 lg:items-start"
       >
-        <div className="lg:col-span-7 min-w-0 lg:sticky lg:top-20">
+        <div
+          ref={leftPaneScrollRef}
+          data-testid="workspace-left-scroll-pane"
+          className="lg:col-span-7 min-w-0 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:overscroll-y-contain"
+        >
           <WorkspaceEvidenceTopologySection
             evidence={challenge.evidence}
             topology={challenge.topology}
@@ -946,7 +1135,12 @@ export function AcademyChallengeWorkspace({
         </div>
 
         {/* 5. Investigation Tasks, 6. Notes, 7. Submit Answer / Re-submit Answer */}
-        <form onSubmit={(e) => void handleSubmit(e)} className="lg:col-span-5 min-w-0 space-y-5">
+        <form
+          ref={rightPaneScrollRef}
+          data-testid="workspace-right-scroll-pane"
+          onSubmit={(e) => void handleSubmit(e)}
+          className="lg:col-span-5 min-w-0 space-y-5 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:overscroll-y-contain lg:pr-1"
+        >
           <InvestigationTasksSection subtitle="Passing score: 80%+ · Deterministic server validation">
             {challenge.investigationFields.map(renderFieldInput)}
           </InvestigationTasksSection>
@@ -954,30 +1148,47 @@ export function AcademyChallengeWorkspace({
           <InvestigationNotebookSection
             inputId="academy-notebook-input"
             value={notes}
-            onChange={setNotes}
+            onChange={(nextNotes) => {
+              setSaveButtonState('idle');
+              setNotes(nextNotes);
+            }}
             syncState={draftSyncState}
           />
 
           <SubmissionControlsSection
             isResubmit={isResubmit}
-            canSubmit={hasAnyAnswerInput}
+            canSubmit={!isSolutionUnlocked && !isReviewMode && hasAnyAnswerInput}
             isSubmitting={submitting}
             submittingLabel="Evaluating Answer..."
             submittingDetail="Validating your findings against deterministic scenario criteria."
             submitButtonType="submit"
             error={submitError}
-            onRetry={hasAnyAnswerInput ? () => void handleSubmit() : undefined}
-            helperText={
-              practiceMode
-                ? 'Challenge replay active — best score and first attempt remain preserved.'
-                : 'Unlimited attempts with instant deterministic validation.'
+            onRetry={
+              !isSolutionUnlocked && !isReviewMode && hasAnyAnswerInput
+                ? () => void handleSubmit()
+                : undefined
             }
-            showViewSolutionButton={!isSolutionUnlocked}
+            helperText={
+              isSolutionUnlocked || isReviewMode
+                ? 'Challenge review complete.'
+                : practiceMode
+                  ? 'Challenge replay active — original best score remains preserved.'
+                  : 'Instant deterministic validation against scenario criteria.'
+            }
+            showSaveButton={!isSolutionUnlocked && !isReviewMode}
+            canSave={!submitting && !revealingSolution}
+            saveState={saveButtonState}
+            onSave={handleSaveProgress}
+            showViewSolutionButton={!isSolutionUnlocked && !isReviewMode}
             canRevealSolution={!revealingSolution}
             isRevealingSolution={revealingSolution}
             viewSolutionLabel="View Solution"
             viewSolutionConfirmTitle="Reveal Official Solution?"
-            viewSolutionConfirmBody="Reviewing the solution unlocks the full technical walkthrough and marks this challenge as Completed with zero penalty. You can still practice or submit attempts anytime."
+            viewSolutionConfirmBody={
+              practiceMode
+                ? 'Revealing the solution ends this replay run and unlocks the full technical walkthrough. Your saved best score and completion record remain unchanged.'
+                : 'Reviewing the solution unlocks the full technical walkthrough and marks this challenge as Completed with zero penalty. You can replay this challenge anytime.'
+            }
             confirmViewSolutionOpen={confirmRevealSolution}
             onRequestViewSolution={() => {
               soundFX.click();
@@ -1000,7 +1211,6 @@ export function AcademyChallengeWorkspace({
           headline={evaluationHeadline}
           summary={evaluation.feedbackSummary}
           scorePercent={evaluation.scorePercent}
-          attemptSummary={`Attempt ${currentProgress.attemptsCount} · Unlimited retries`}
           strengths={evaluation.whatYouGotRight}
           gaps={evaluation.whatYouMissed}
         />
@@ -1008,41 +1218,63 @@ export function AcademyChallengeWorkspace({
 
       {/* 9. Solution & Analysis (when unlocked) */}
       {unlockedSolution && (
-        <SolutionAndAnalysisSection
-          analysis={buildAcademySolutionAnalysis(challenge, unlockedSolution)}
-          variant="standalone"
-          canonicalAnswers={canonicalAnswers}
-          onSelectEvidence={(artifactId) => handleJumpToArtifact({ artifactId })}
-        />
+        <div ref={solutionSectionRef}>
+          <SolutionAndAnalysisSection
+            analysis={buildAcademySolutionAnalysis(challenge, unlockedSolution)}
+            variant="standalone"
+            canonicalAnswers={canonicalAnswers}
+            onSelectEvidence={(artifactId) => handleJumpToArtifact({ artifactId })}
+          />
+        </div>
       )}
 
       {/* Post-Evaluation / Post-Solution Navigation */}
       {(evaluation || unlockedSolution) && (
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800/80">
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              onBackToHub();
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[40px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors"
-          >
-            <ArrowLeft className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
-            Back to Training Academy
-          </button>
-          {nextChallengeSummary && (
+        <div
+          data-testid="academy-post-solution-actions"
+          className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800/80"
+        >
+          <div>
+            {(currentProgress.completed || Boolean(unlockedSolution)) &&
+              !practiceMode &&
+              !isReviewMode && (
+                <button
+                  type="button"
+                  data-testid="academy-replay-challenge-btn"
+                  onClick={handleStartPracticeAgain}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                  Replay Challenge
+                </button>
+              )}
+          </div>
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={() => {
                 soundFX.click();
-                onOpenChallenge(nextChallengeSummary.challengeId);
+                onBackToHub();
               }}
-              className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 min-h-[42px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap"
             >
-              <span>Next: {nextChallengeSummary.title}</span>
-              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              <ArrowLeft className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" aria-hidden="true" />
+              Back to Training Academy
             </button>
-          )}
+            {nextChallengeSummary && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  onOpenChallenge(nextChallengeSummary.challengeId);
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+              >
+                <span>Next: {nextChallengeSummary.title}</span>
+                <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -1051,7 +1283,7 @@ export function AcademyChallengeWorkspace({
         hint={{
           hintsRevealed: hintsRevealedCount,
           hintsTotal: challenge.hintsTotal,
-          revealedHints: currentProgress.revealedHints,
+          revealedHints: activeRevealedHints,
           revealingHint,
           hintError,
           hintPenaltyNotice: 'Free learning guidance — revealing hints carries no score penalty.',
@@ -1081,7 +1313,6 @@ export function AcademyChallengeWorkspace({
             isCompleted={isSolutionUnlocked}
             solvedProof={{ academyCompleted: isSolutionUnlocked }}
             revealedHintsCount={hintsRevealedCount}
-            attemptsUsed={currentProgress.attemptsCount}
             notes={notes}
             answerDraft={effectiveAnswerDraftSummary}
             knownArtifactIds={challenge.evidence.map((ev) => ev.id)}

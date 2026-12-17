@@ -165,13 +165,13 @@ export function AcademyHubView({
 
           if (l) {
             const localIsAhead =
-              (!r && (l.status !== 'not_started' || l.favorite || l.attemptsCount > 0)) ||
+              (!r && (l.status !== 'not_started' || l.favorite || l.bestScorePercent > 0)) ||
               (r &&
                 ((l.completed && !r.completed) ||
-                  l.attemptsCount > r.attemptsCount ||
                   l.bestScorePercent > r.bestScorePercent ||
                   l.solutionViewed !== r.solutionViewed ||
                   l.favorite !== r.favorite ||
+                  (l.draft?.updatedAt || '') > (r.draft?.updatedAt || '') ||
                   (options?.pushLocalUnsynced && l.updatedAt > r.updatedAt)));
             if (localIsAhead) {
               unsyncedToPush.push({ ...combined, uid: targetUid });
@@ -421,7 +421,7 @@ export function AcademyHubView({
             Training Academy · Learn &amp; Master
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400">
-            {stats.total} Curated Investigation Labs across 10 Domains · Offline-Resilient · Unlimited Retries · Zero AI Quota Cost
+            {stats.total} Curated Investigation Labs across 10 Domains · Offline-Resilient · Untimed · Zero AI Quota Cost
           </p>
         </div>
 
@@ -829,7 +829,13 @@ export function AcademyHubView({
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 border border-sky-300 dark:border-sky-500/40 text-sky-800 dark:text-sky-200 rounded-lg transition-colors"
                         >
                           <span>
-                            {isCompleted ? 'Review / Practice' : isInProgress ? 'Resume' : 'Investigate'}
+                            {isCompleted
+                              ? prog?.draft?.practiceMode
+                                ? 'Resume Replay'
+                                : 'Review'
+                              : isInProgress
+                                ? 'Resume'
+                                : 'Investigate'}
                           </span>
                           <ArrowRight className="w-3.5 h-3.5" />
                         </button>

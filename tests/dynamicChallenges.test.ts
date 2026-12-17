@@ -278,11 +278,11 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       .send({ difficulty: 'Easy' });
     expect(gen.status).toBe(200);
     expect(gen.body.maxAttempts).toBe(3);
-    expect(gen.body.attemptsRemaining).toBe(3);
+    expect(gen.body.attemptsRemaining).toBe(0);
     const sid = gen.body.sessionId;
 
-    // Attempt 1: Partial -> constructive feedback, retry permitted, NO solution breakdown leaked
-    const a1 = await request(app)
+    // Partial submissions (even >3 times) allow unlimited retries with no attempts counting or solution leakage
+    let a1 = await request(app)
       .post(`/api/dynamic-challenges/${sid}/submit`)
       .set('Authorization', 'Bearer signed-in-token')
       .send({ answer: 'Port 53 UDP spike looks suspicious' });
@@ -294,15 +294,31 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     expect(a1.body.pointsAwarded).toBe(500);
     expect(a1.body.canRetry).toBe(true);
     expect(a1.body.completed).toBe(false);
-    expect(a1.body.attemptsUsed).toBe(1);
-    expect(a1.body.attemptsRemaining).toBe(2);
+    expect(a1.body.attemptsUsed).toBe(0);
+    expect(a1.body.attemptsRemaining).toBe(0);
     expect(a1.body.whatYouGotRight).toContain('Identified abnormal UDP port 53 volume');
     expect(a1.body.whatYouMissed).toContain('Missed TXT record payload structure in DNS Log');
     expect(a1.body.recommendedNextSteps).toContain('Inspect the DNS Log artifact for unusual record types.');
     expect(a1.body.solutionBreakdown).toBeNull();
     expect(JSON.stringify(a1.body)).not.toContain('PRIVATE_SOLUTION_DNS_TXT_EXFIL_BLOCK_EGRESS');
 
-    // Attempt 2: Correct -> only delta points awarded (900 - 500 = 400), full debrief unlocked
+    // Submit 3 more partial answers (4 total) -> still retryable and NOT terminated by a 3-attempt cap!
+    for (let i = 2; i <= 4; i++) {
+      attemptNum = 0; // keep mock returning partial evaluation
+      a1 = await request(app)
+        .post(`/api/dynamic-challenges/${sid}/submit`)
+        .set('Authorization', 'Bearer signed-in-token')
+        .send({ answer: `Port 53 UDP follow-up check #${i}` });
+      expect(a1.status).toBe(200);
+      expect(a1.body.canRetry).toBe(true);
+      expect(a1.body.completed).toBe(false);
+      expect(a1.body.attemptsUsed).toBe(0);
+      expect(a1.body.attemptsRemaining).toBe(0);
+      expect(a1.body.solutionBreakdown).toBeNull();
+    }
+
+    // Correct submission -> only delta points awarded (900 - 500 = 400), full debrief unlocked
+    attemptNum = 1; // next call becomes attemptNum === 2 in mock -> correct
     const a2 = await request(app)
       .post(`/api/dynamic-challenges/${sid}/submit`)
       .set('Authorization', 'Bearer signed-in-token')
@@ -323,7 +339,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       defensiveRecommendations: ['Force internal recursive resolver', 'Inspect DNS TXT volume anomalies'],
     });
 
-    // Attempt 3: Replay blocked with cached result & 0 extra points
+    // Post-solve duplicate submission blocked with cached result & 0 extra points
     const a3 = await request(app)
       .post(`/api/dynamic-challenges/${sid}/submit`)
       .set('Authorization', 'Bearer signed-in-token')

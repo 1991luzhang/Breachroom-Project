@@ -101,6 +101,7 @@ function normalizeDraft(rawDraft: unknown, fallbackNow: string): AcademyDraftSta
     markedLines,
     updatedAt:
       typeof d.updatedAt === 'string' && d.updatedAt ? d.updatedAt : fallbackNow,
+    ...(d.practiceMode === true ? { practiceMode: true } : {}),
   };
 }
 
@@ -196,6 +197,8 @@ export function normalizeAcademyChallengeProgress(
   const status: AcademyChallengeStatus = completed
     ? 'completed'
     : r.status === 'in_progress' ||
+        bestScorePercent > 0 ||
+        Boolean(latestAttempt) ||
         attemptsCount > 0 ||
         revealedHintIndexes.length > 0 ||
         hasMeaningfulDraftContent(draft)
@@ -384,11 +387,10 @@ export function applyAcademySubmissionResult(
       ? normalizeAcademyChallengeProgress(existing, challengeId, topicSlug)
       : null) ?? createEmptyAcademyProgress(challengeId, topicSlug);
   const now = result.evaluatedAt || new Date().toISOString();
-  const nextAttemptsCount = base.attemptsCount + 1;
   const practiceMode = Boolean(options?.practiceMode && base.completed);
 
   const snapshot: AcademyAttemptSnapshot = {
-    attemptNumber: nextAttemptsCount,
+    attemptNumber: 0,
     scorePercent: result.scorePercent,
     passed: result.correct,
     submittedAt: now,
@@ -396,7 +398,6 @@ export function applyAcademySubmissionResult(
     practiceMode,
   };
 
-  const firstAttempt = base.firstAttempt ?? snapshot;
   const bestAttempt = mergeAttemptPair(base.bestAttempt, snapshot, 'best');
   const bestScorePercent = Math.max(base.bestScorePercent, result.scorePercent);
 
@@ -408,15 +409,16 @@ export function applyAcademySubmissionResult(
     ...base,
     status,
     completed,
-    attemptsCount: nextAttemptsCount,
+    attemptsCount: base.attemptsCount,
     bestScorePercent,
-    firstAttempt,
+    firstAttempt: base.firstAttempt,
     bestAttempt,
     latestAttempt: snapshot,
     draft: {
       ...base.draft,
       answers: { ...answers },
       updatedAt: now,
+      ...(practiceMode && !result.correct ? { practiceMode: true } : { practiceMode: false }),
     },
     lastPlayedAt: now,
     firstCompletedAt,
@@ -470,6 +472,11 @@ export function applyAcademySolutionReveal(
     status: 'completed',
     completed: true,
     solutionViewed: true,
+    draft: {
+      ...base.draft,
+      practiceMode: false,
+      updatedAt: now,
+    },
     lastPlayedAt: now,
     firstCompletedAt: base.firstCompletedAt ?? now,
     updatedAt: now,

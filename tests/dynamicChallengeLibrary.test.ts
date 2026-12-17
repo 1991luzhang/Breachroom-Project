@@ -342,8 +342,8 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     expect(resumeRes.body.challenge.title).toBe(scenario.title);
     expect(resumeRes.body.challenge.hintsRevealed).toBe(1);
     expect(resumeRes.body.challenge.revealedHints).toEqual([scenario.hints[0]]);
-    expect(resumeRes.body.challenge.attemptsUsed).toBe(1);
-    expect(resumeRes.body.challenge.attemptsRemaining).toBe(2);
+    expect(resumeRes.body.challenge.attemptsUsed).toBe(0);
+    expect(resumeRes.body.challenge.attemptsRemaining).toBe(0);
     expect(resumeRes.body.challenge.expectedAnswer).toBeUndefined();
     expect(resumeRes.body.draftState).toMatchObject({
       answer: 'Updated work-in-progress diagnosis before logout',
@@ -757,5 +757,88 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     expect(page1.body.items).toHaveLength(1);
     expect(page1.body.totalPages).toBe(2);
     expect(page1.body.totalFiltered).toBe(2);
+  });
+
+  it('replays an owned guest session via POST /api/dynamic-challenges/:sessionId/replay with 0 Gemini calls, strict owner isolation, and 0 replay points', async () => {
+    const dataDir = createTempDir();
+    const scenario = makeGeneratedScenario(0);
+    const generateScenario = vi.fn(async () => scenario);
+    const evaluateSubmission = vi.fn(async () => makeCorrectEvaluation(scenario.rubric));
+    const config = loadServerConfig({
+      dataDir,
+      fallbackChallengePoolEnabled: false,
+    });
+    const { app } = await createApp({
+      config,
+      store: new LocalAtomicStore(config),
+      tokenVerifier: createTokenVerifier(),
+      gemini: { generateScenario, evaluateSubmission },
+      enableFrontendMiddleware: false,
+    });
+
+    const genRes = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('X-Forwarded-For', '198.51.100.10')
+      .send({ difficulty: 'Easy' });
+    expect(genRes.status).toBe(200);
+    const originalSessionId = genRes.body.sessionId;
+    expect(generateScenario).toHaveBeenCalledTimes(1);
+
+    // Reveal a hint and view solution on original session
+    const giveUpRes = await request(app)
+      .post(`/api/dynamic-challenges/${originalSessionId}/give-up`)
+      .set('X-Forwarded-For', '198.51.100.10')
+      .send({});
+    expect(giveUpRes.status).toBe(200);
+    expect(giveUpRes.body.gaveUp).toBe(true);
+
+    // Different guest cannot replay another guest's session
+    const crossGuestRes = await request(app)
+      .post(`/api/dynamic-challenges/${originalSessionId}/replay`)
+      .set('X-Forwarded-For', '198.51.100.99')
+      .send({});
+    expect(crossGuestRes.status).toBe(404);
+
+    // Signed-in user cannot replay a guest's session
+    const crossUserRes = await request(app)
+      .post(`/api/dynamic-challenges/${originalSessionId}/replay`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({});
+    expect(crossUserRes.status).toBe(404);
+
+    // Invalid UUID format rejected
+    const badIdRes = await request(app)
+      .post('/api/dynamic-challenges/not-a-uuid/replay')
+      .set('X-Forwarded-For', '198.51.100.10')
+      .send({});
+    expect(badIdRes.status).toBe(400);
+
+    // Original guest replays cleanly with 0 additional Gemini generation calls
+    const replayRes = await request(app)
+      .post(`/api/dynamic-challenges/${originalSessionId}/replay`)
+      .set('X-Forwarded-For', '198.51.100.10')
+      .send({});
+    expect(replayRes.status).toBe(200);
+    expect(generateScenario).toHaveBeenCalledTimes(1);
+    expect(replayRes.body.challenge.sessionId).not.toBe(originalSessionId);
+    expect(replayRes.body.challenge.isReplay).toBe(true);
+    expect(replayRes.body.challenge.unrankedPractice).toBe(true);
+    expect(replayRes.body.challenge.attemptsUsed).toBe(0);
+    expect(replayRes.body.challenge.hintsRevealed).toBe(0);
+    // Private grading fields must never leak
+    expect(replayRes.body.challenge.expectedAnswer).toBeUndefined();
+    expect(replayRes.body.challenge.rubric).toBeUndefined();
+
+    // Submitting on the replay session awards 0 official points
+    const replaySubmitRes = await request(app)
+      .post(`/api/dynamic-challenges/${replayRes.body.challenge.sessionId}/submit`)
+      .set('X-Forwarded-For', '198.51.100.10')
+      .send({
+        answer:
+          'Identified the TACACS+ fallback none misconfiguration and replaced it with local fallback.',
+      });
+    expect(replaySubmitRes.status).toBe(200);
+    expect(replaySubmitRes.body.isReplay).toBe(true);
+    expect(replaySubmitRes.body.pointsAwarded).toBe(0);
   });
 });

@@ -13,12 +13,22 @@ const LEGACY_STORAGE_KEY = 'breachroom_progress_v1';
 const LEGACY_ACTIVE_CAMPAIGN_KEY = 'breachroom_active_campaign_rooms_v1';
 const PROGRESS_STORAGE_PREFIX = 'breachroom_progress_v2:';
 const ACTIVE_CAMPAIGN_PREFIX = 'breachroom_active_campaign_rooms_v2:';
+const CAMPAIGN_ROOM_DRAFTS_PREFIX = 'breachroom_campaign_room_drafts_v1:';
 const GUEST_MIGRATION_CLAIMS_KEY = 'breachroom_guest_migration_claims_v1';
 
 export interface LocalActiveCampaignRoomState {
   roomId: number;
   hintsRevealed: number;
   attemptsUsed: number;
+  updatedAt: string;
+}
+
+export interface CampaignRoomSavedDraft {
+  roomId: number;
+  puzzleState: Record<string, unknown>;
+  isReplay: boolean;
+  hintsRevealed?: number;
+  attemptsUsed?: number;
   updatedAt: string;
 }
 
@@ -47,6 +57,10 @@ function getProgressStorageKey(uid?: string | null): string {
 
 function getActiveCampaignStorageKey(uid?: string | null): string {
   return `${ACTIVE_CAMPAIGN_PREFIX}${getStorageScope(uid)}`;
+}
+
+function getCampaignRoomDraftsStorageKey(uid?: string | null): string {
+  return `${CAMPAIGN_ROOM_DRAFTS_PREFIX}${getStorageScope(uid)}`;
 }
 
 function generatePlayerId(): string {
@@ -222,6 +236,7 @@ export function clearUserProgressCache(uid: string): void {
   try {
     window.localStorage.removeItem(getProgressStorageKey(uid));
     window.localStorage.removeItem(getActiveCampaignStorageKey(uid));
+    window.localStorage.removeItem(getCampaignRoomDraftsStorageKey(uid));
   } catch {
     // Ignore storage errors cleanly
   }
@@ -265,6 +280,7 @@ export function clearGuestCampaignProgress(): void {
     window.localStorage.setItem(getProgressStorageKey(null), JSON.stringify(cleared));
     window.localStorage.removeItem(LEGACY_STORAGE_KEY);
     window.localStorage.removeItem(getActiveCampaignStorageKey(null));
+    window.localStorage.removeItem(getCampaignRoomDraftsStorageKey(null));
     window.localStorage.removeItem(LEGACY_ACTIVE_CAMPAIGN_KEY);
   } catch {
     // Ignore storage errors cleanly
@@ -395,6 +411,112 @@ export function clearAllLocalActiveCampaignRoomStates(uid?: string | null): void
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.removeItem(getActiveCampaignStorageKey(uid));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadAllCampaignRoomDrafts(uid?: string | null): Record<number, CampaignRoomSavedDraft> {
+  if (typeof window === 'undefined' || !window.localStorage) return {};
+  try {
+    const raw = window.localStorage.getItem(getCampaignRoomDraftsStorageKey(uid));
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<number, CampaignRoomSavedDraft> = {};
+    for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
+      const roomId = Number(key);
+      if (!Number.isInteger(roomId) || roomId < 1 || roomId > 10) continue;
+      if (!val || typeof val !== 'object' || Array.isArray(val)) continue;
+      const rec = val as Partial<CampaignRoomSavedDraft>;
+      if (!rec.puzzleState || typeof rec.puzzleState !== 'object' || Array.isArray(rec.puzzleState)) {
+        continue;
+      }
+      out[roomId] = {
+        roomId,
+        puzzleState: rec.puzzleState as Record<string, unknown>,
+        isReplay: Boolean(rec.isReplay),
+        hintsRevealed:
+          typeof rec.hintsRevealed === 'number'
+            ? Math.max(0, Math.min(3, Math.floor(rec.hintsRevealed)))
+            : undefined,
+        attemptsUsed:
+          typeof rec.attemptsUsed === 'number'
+            ? Math.max(0, Math.min(3, Math.floor(rec.attemptsUsed)))
+            : undefined,
+        updatedAt:
+          typeof rec.updatedAt === 'string' && rec.updatedAt
+            ? rec.updatedAt
+            : new Date().toISOString(),
+      };
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function loadCampaignRoomDraft(
+  roomId: number,
+  uid?: string | null
+): CampaignRoomSavedDraft | null {
+  if (!Number.isInteger(roomId) || roomId < 1 || roomId > 10) return null;
+  const all = loadAllCampaignRoomDrafts(uid);
+  return all[roomId] ?? null;
+}
+
+export function saveCampaignRoomDraft(
+  roomId: number,
+  patch: {
+    puzzleState: Record<string, unknown>;
+    isReplay: boolean;
+    hintsRevealed?: number;
+    attemptsUsed?: number;
+  },
+  uid?: string | null
+): CampaignRoomSavedDraft {
+  const all = loadAllCampaignRoomDrafts(uid);
+  const nowIso = new Date().toISOString();
+  const next: CampaignRoomSavedDraft = {
+    roomId,
+    puzzleState: { ...patch.puzzleState },
+    isReplay: Boolean(patch.isReplay),
+    ...(typeof patch.hintsRevealed === 'number'
+      ? { hintsRevealed: Math.max(0, Math.min(3, Math.floor(patch.hintsRevealed))) }
+      : {}),
+    ...(typeof patch.attemptsUsed === 'number'
+      ? { attemptsUsed: Math.max(0, Math.min(3, Math.floor(patch.attemptsUsed))) }
+      : {}),
+    updatedAt: nowIso,
+  };
+  all[roomId] = next;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(getCampaignRoomDraftsStorageKey(uid), JSON.stringify(all));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+  return next;
+}
+
+export function clearCampaignRoomDraft(roomId: number, uid?: string | null): void {
+  const all = loadAllCampaignRoomDrafts(uid);
+  if (!(roomId in all)) return;
+  delete all[roomId];
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(getCampaignRoomDraftsStorageKey(uid), JSON.stringify(all));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+}
+
+export function clearAllCampaignRoomDrafts(uid?: string | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(getCampaignRoomDraftsStorageKey(uid));
   } catch {
     // Ignore storage errors
   }

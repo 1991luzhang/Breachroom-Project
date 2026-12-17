@@ -408,7 +408,7 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
     expect(submitB.body.correct).toBe(true);
     expect(submitB.body.hintsUsed).toBe(1);
     expect(submitB.body.hintPenalty).toBe(75);
-    expect(submitB.body.attemptsUsed).toBe(1);
+    expect(submitB.body.attemptsUsed).toBe(0);
     expect(typeof submitB.body.completionProof).toBe('string');
     expect(submitB.body.solutionBreakdown).toBeTruthy();
 
@@ -521,7 +521,7 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
     const res1 = await req1Promise;
 
     expect(res1.status).toBe(200);
-    expect(res1.body.attemptsUsed).toBe(1);
+    expect(res1.body.attemptsUsed).toBe(0);
     expect(res2.status).toBe(409);
   });
 

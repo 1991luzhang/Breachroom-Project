@@ -1,8 +1,10 @@
-import { useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { CheckCircle2, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { normalizeCampaignDomain } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
+import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
+import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
 interface EmailItem {
   id: string;
@@ -119,18 +121,61 @@ export function Room01Phishing({
   onMistake,
   onCaptureSolution,
   onVerifySolution,
+  saveProgressControl,
   viewSolutionControl,
+  readOnly = false,
+  initialSavedState = null,
+  onDraftChange,
+  attemptsRemaining,
+  maxAttempts = 3,
+  isReplay = false,
 }: Props) {
-  const [selectedId, setSelectedId] = useState<string>(EMAILS[0].id);
-  const [verdicts, setVerdicts] = useState<Record<string, 'safe' | 'phishing' | null>>({
-    'mail-1': null,
-    'mail-2': null,
-    'mail-3': null,
-    'mail-4': null,
+  const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
+  const [selectedId, setSelectedId] = useState<string>(() => {
+    const raw = initialSavedState?.selectedId;
+    return typeof raw === 'string' && EMAILS.some((m) => m.id === raw) ? raw : EMAILS[0].id;
   });
-  const [isolatedDomain, setIsolatedDomain] = useState<string>('');
-  const [isolatedSourceMailId, setIsolatedSourceMailId] = useState<string | null>(null);
-  const [extractedByMail, setExtractedByMail] = useState<Record<string, ExtractedDomainEntry>>({});
+  const [verdicts, setVerdicts] = useState<Record<string, 'safe' | 'phishing' | null>>(() => {
+    const raw =
+      initialSavedState?.verdicts && typeof initialSavedState.verdicts === 'object'
+        ? (initialSavedState.verdicts as Record<string, unknown>)
+        : {};
+    return {
+      'mail-1': raw['mail-1'] === 'safe' || raw['mail-1'] === 'phishing' ? raw['mail-1'] : null,
+      'mail-2': raw['mail-2'] === 'safe' || raw['mail-2'] === 'phishing' ? raw['mail-2'] : null,
+      'mail-3': raw['mail-3'] === 'safe' || raw['mail-3'] === 'phishing' ? raw['mail-3'] : null,
+      'mail-4': raw['mail-4'] === 'safe' || raw['mail-4'] === 'phishing' ? raw['mail-4'] : null,
+    };
+  });
+  const [isolatedDomain, setIsolatedDomain] = useState<string>(() =>
+    typeof initialSavedState?.isolatedDomain === 'string' ? initialSavedState.isolatedDomain : ''
+  );
+  const [isolatedSourceMailId, setIsolatedSourceMailId] = useState<string | null>(() => {
+    const raw = initialSavedState?.isolatedSourceMailId;
+    return typeof raw === 'string' && EMAILS.some((m) => m.id === raw) ? raw : null;
+  });
+  const [extractedByMail, setExtractedByMail] = useState<Record<string, ExtractedDomainEntry>>(() => {
+    const raw = initialSavedState?.extractedByMail;
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, ExtractedDomainEntry> = {};
+    for (const mail of EMAILS) {
+      const candidate = (raw as Record<string, unknown>)[mail.id];
+      if (
+        candidate &&
+        typeof candidate === 'object' &&
+        typeof (candidate as ExtractedDomainEntry).domain === 'string' &&
+        typeof (candidate as ExtractedDomainEntry).mailNumber === 'string'
+      ) {
+        out[mail.id] = {
+          mailId: mail.id,
+          mailNumber: (candidate as ExtractedDomainEntry).mailNumber,
+          domain: (candidate as ExtractedDomainEntry).domain,
+        };
+      }
+    }
+    return out;
+  });
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'error' | 'info'; text: string } | null>(null);
@@ -141,6 +186,16 @@ export function Room01Phishing({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
+  useEffect(() => {
+    onDraftChange?.({
+      selectedId,
+      verdicts,
+      isolatedDomain,
+      isolatedSourceMailId,
+      extractedByMail,
+    });
+  }, [selectedId, verdicts, isolatedDomain, isolatedSourceMailId, extractedByMail, onDraftChange]);
+
   const selectedIdx = Math.max(
     0,
     EMAILS.findIndex((m) => m.id === selectedId)
@@ -148,6 +203,7 @@ export function Room01Phishing({
   const selected = EMAILS[selectedIdx] ?? EMAILS[0];
 
   const handleVerdict = (mailId: string, verdict: 'safe' | 'phishing') => {
+    if (readOnly) return;
     soundFX.click();
     const next = { ...verdictsRef.current, [mailId]: verdict };
     verdictsRef.current = next;
@@ -156,6 +212,7 @@ export function Room01Phishing({
   };
 
   const handleSelectExtractedDomain = (entry: ExtractedDomainEntry) => {
+    if (readOnly) return;
     soundFX.click();
     const normalized = normalizeCampaignDomain(entry.domain);
     isolatedDomainRef.current = normalized;
@@ -168,6 +225,7 @@ export function Room01Phishing({
   };
 
   const handleInspectDomain = (mail: EmailItem, mailIndex: number) => {
+    if (readOnly) return;
     soundFX.click();
     const normalized = normalizeCampaignDomain(mail.linkHref);
     const mailNumber = `0${mailIndex + 1}`;
@@ -198,7 +256,7 @@ export function Room01Phishing({
   };
 
   const handleVerify = async () => {
-    if (submittingRef.current || submitting) return;
+    if (readOnly || submittingRef.current || submitting) return;
 
     const latestVerdicts = verdictsRef.current;
     const normalizedDomain = normalizeCampaignDomain(isolatedDomainRef.current);
@@ -239,6 +297,7 @@ export function Room01Phishing({
           setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
           return;
         }
+        setFeedback((prev) => (prev?.type === 'error' ? null : prev));
         onCaptureSolution?.(solution);
         soundFX.unlock();
         onSolve({ mistakes: mistakesRef.current });
@@ -294,6 +353,7 @@ export function Room01Phishing({
     }
 
     const payload: PuzzleSolvePayload = { mistakes: mistakesRef.current };
+    setFeedback((prev) => (prev?.type === 'error' ? null : prev));
     onCaptureSolution?.(solution);
     soundFX.unlock();
     onSolve(payload);
@@ -319,7 +379,11 @@ export function Room01Phishing({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
-        <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
+        <div
+          ref={leftPaneScrollRef}
+          data-testid="room-left-scroll-pane"
+          className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-x-hidden overflow-y-hidden lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Quarantined Inbox</span>
             <span className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
@@ -365,7 +429,11 @@ export function Room01Phishing({
           </div>
         </div>
 
-        <div className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-5 shadow-sm dark:shadow-none">
+        <div
+          ref={rightPaneScrollRef}
+          data-testid="room-right-scroll-pane"
+          className="lg:col-span-7 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col justify-between gap-5 lg:max-h-[calc(100vh-7rem)] lg:overflow-y-auto lg:overscroll-y-contain shadow-sm dark:shadow-none"
+        >
           <div className="space-y-4">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
               <div className="space-y-1 min-w-0">
@@ -379,22 +447,24 @@ export function Room01Phishing({
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => handleVerdict(selected.id, 'safe')}
-                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                     verdicts[selected.id] === 'safe'
                       ? 'bg-emerald-50 dark:bg-emerald-500/20 border-emerald-400 dark:border-emerald-500/60 text-emerald-700 dark:text-emerald-300'
-                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 enabled:hover:text-slate-950 dark:enabled:hover:text-white'
                   }`}
                 >
                   Mark Safe
                 </button>
                 <button
                   type="button"
+                  disabled={readOnly}
                   onClick={() => handleVerdict(selected.id, 'phishing')}
-                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`px-3 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                     verdicts[selected.id] === 'phishing'
                       ? 'bg-rose-50 dark:bg-rose-500/20 border-rose-400 dark:border-rose-500/60 text-rose-700 dark:text-rose-300'
-                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 enabled:hover:text-slate-950 dark:enabled:hover:text-white'
                   }`}
                 >
                   Flag Phishing
@@ -439,11 +509,12 @@ export function Room01Phishing({
               </div>
               <button
                 type="button"
+                disabled={readOnly}
                 onClick={() => handleInspectDomain(selected, selectedIdx)}
-                className={`px-3 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                className={`px-3 py-2 text-xs font-medium border rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:cursor-not-allowed ${
                   isCurrentEmailExtractedAsActive
                     ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
-                    : 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-900 dark:text-slate-100 border-slate-300 dark:border-slate-700'
+                    : 'bg-slate-100 dark:bg-slate-800 enabled:hover:bg-slate-200 dark:enabled:hover:bg-slate-700 text-slate-900 dark:text-slate-100 border-slate-300 dark:border-slate-700'
                 }`}
               >
                 Extract Domain IOC
@@ -465,11 +536,12 @@ export function Room01Phishing({
                     <button
                       key={entry.mailId}
                       type="button"
+                      disabled={readOnly}
                       onClick={() => handleSelectExtractedDomain(entry)}
-                      className={`px-2.5 py-1 rounded-md border font-mono transition-colors ${
+                      className={`px-2.5 py-1 rounded-md border font-mono transition-colors disabled:cursor-not-allowed ${
                         active
                           ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-400 dark:border-sky-500/60 text-sky-800 dark:text-sky-200'
-                          : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                          : 'bg-slate-50 dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-400 enabled:hover:text-slate-900 dark:enabled:hover:text-slate-200'
                       }`}
                     >
                       M{entry.mailNumber}: {entry.domain}
@@ -490,11 +562,12 @@ export function Room01Phishing({
                 )}
               </div>
               <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                {saveProgressControl}
                 <button
                   type="button"
                   onClick={handleVerify}
-                  disabled={submitting}
-                  className="inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  disabled={readOnly || submitting}
+                  className="inline-flex items-center justify-center min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 enabled:hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
                 >
                   {submitting ? 'Verifying...' : 'Verify & Unlock Door'}
                 </button>
@@ -505,22 +578,20 @@ export function Room01Phishing({
         </div>
       </div>
 
-      {feedback && (
-        <div
-          className={`flex items-center gap-2.5 p-3.5 rounded-lg border text-sm ${
-            feedback.type === 'error'
-              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200'
-              : 'bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-200'
-          }`}
-        >
-          {feedback.type === 'error' ? (
-            <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
-          ) : (
+      {feedback &&
+        (feedback.type === 'error' ? (
+          <CampaignEvaluationBanner
+            message={feedback.text}
+            attemptsRemaining={attemptsRemaining ?? Math.max(0, maxAttempts - mistakes)}
+            maxAttempts={maxAttempts}
+            isReplay={isReplay}
+          />
+        ) : (
+          <div className="flex items-center gap-2.5 p-3.5 rounded-lg border text-sm bg-sky-50 dark:bg-sky-950/40 border-sky-200 dark:border-sky-800/80 text-sky-800 dark:text-sky-200">
             <CheckCircle2 className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
-          )}
-          <span>{feedback.text}</span>
-        </div>
-      )}
+            <span>{feedback.text}</span>
+          </div>
+        ))}
     </div>
   );
 }
