@@ -807,29 +807,29 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     await page.getByRole('button', { name: 'Exit fullscreen view' }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
-    // 9. Live Ask Gemini with Attached Artifact Context
+    // 9. Live AI Assistant with Attached Artifact Context
     await page.getByRole('button', { name: 'Artifact actions' }).click();
-    await page.getByRole('menuitem', { name: 'Ask Gemini about artifact' }).click();
-    const tutorDrawer = page.getByRole('dialog', { name: 'Ask Gemini Cybersecurity Tutor' });
+    await page.getByRole('menuitem', { name: 'Ask AI Assistant about artifact' }).click();
+    const tutorDrawer = page.getByRole('dialog', { name: 'AI Assistant' });
     await expect(tutorDrawer).toBeVisible();
     await expect(tutorDrawer.getByText(/Focused:/i)).toBeVisible();
     await tutorDrawer.getByRole('button', { name: 'Remove attached evidence' }).click();
     await expect(tutorDrawer.getByText(/Focused:/i)).toHaveCount(0);
 
     if (!isMobile) {
-      await tutorDrawer.getByRole('button', { name: 'Close Ask Gemini' }).click();
+      await tutorDrawer.getByRole('button', { name: 'Close AI Assistant' }).click();
       await page.getByRole('button', { name: 'Artifact actions' }).click();
-      await page.getByRole('menuitem', { name: 'Ask Gemini about artifact' }).click();
+      await page.getByRole('menuitem', { name: 'Ask AI Assistant about artifact' }).click();
       await expect(tutorDrawer.getByText(/Focused:/i)).toBeVisible();
       await tutorDrawer
-        .getByLabel('Ask Gemini about this challenge')
+        .getByLabel('Message AI Assistant')
         .fill('In one short sentence, what type of telemetry is shown in this focused artifact?');
-      await tutorDrawer.getByRole('button', { name: 'Send question to Ask Gemini' }).click();
-      await expect(tutorDrawer.getByRole('button', { name: 'Copy tutor response' })).toBeVisible({
+      await tutorDrawer.getByRole('button', { name: 'Send message to AI Assistant' }).click();
+      await expect(tutorDrawer.getByRole('button', { name: 'Copy AI Assistant response' })).toBeVisible({
         timeout: 45_000,
       });
     }
-    await tutorDrawer.getByRole('button', { name: 'Close Ask Gemini' }).click();
+    await tutorDrawer.getByRole('button', { name: 'Close AI Assistant' }).click();
 
     // 10. Network Topology Tab (when scenario includes topology)
     const topologyTab = page.getByRole('tab', { name: /^Topology$/i });

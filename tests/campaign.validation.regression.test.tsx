@@ -513,7 +513,7 @@ describe('Training Academy Answer State, Normalization & Race Condition Regressi
     fireEvent.click(screen.getByRole('button', { name: /^Submit Answer$/i }));
 
     expect(
-      await screen.findByText(/Temporary grading outage\. Your answers were preserved and no attempt was recorded\./i)
+      await screen.findByText(/Temporary grading outage\. Your answers were preserved so you can retry anytime\./i)
     ).toBeInTheDocument();
     // No attempt recorded on server error
     expect(onUpdateProgress).not.toHaveBeenCalled();

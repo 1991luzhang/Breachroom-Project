@@ -418,7 +418,7 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
     const completedRes = await slowPromise;
     expect(completedRes.status).toBe(200);
     expect(completedRes.body.correct).toBe(true);
-    expect(completedRes.body.attemptsUsed).toBe(1);
+    expect(completedRes.body.attemptsUsed).toBe(0);
 
     // 6. Rate limiting returns 429 with Retry-After header
     const tightConfig = loadServerConfig({

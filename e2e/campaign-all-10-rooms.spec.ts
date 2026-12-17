@@ -165,39 +165,36 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
     await expect(page.getByText('-225 pts deduction')).toBeVisible();
     await expect(page.getByRole('button', { name: 'All Hints Shown' })).toBeDisabled();
 
-    // 4. Test Live Ask Gemini in Active Competitive Room (Conceptual Guidance Only)
-    await page.getByRole('button', { name: /Ask Gemini/i }).first().click();
-    const tutorDialog = page.getByRole('dialog', { name: 'Ask Gemini Cybersecurity Tutor' });
+    // 4. Test Live AI Assistant in Active Competitive Room
+    await page.getByRole('button', { name: /AI Assistant/i }).first().click();
+    const tutorDialog = page.getByRole('dialog', { name: 'AI Assistant' });
     await expect(tutorDialog).toBeVisible();
     await expect(
-      tutorDialog.getByText('Conceptual Guidance Only (Competitive Room)')
+      tutorDialog.getByText(/Context Active ·/i)
     ).toBeVisible();
 
     if (!isMobile) {
-      await tutorDialog.getByRole('button', { name: 'Open Ask Gemini fullscreen' }).click();
-      await tutorDialog.getByRole('button', { name: 'Exit Ask Gemini fullscreen' }).click();
+      await tutorDialog.getByRole('button', { name: 'Open AI Assistant fullscreen' }).click();
+      await tutorDialog.getByRole('button', { name: 'Exit AI Assistant fullscreen' }).click();
     }
 
-    // Send a live conceptual question on desktop project (tests real streaming end-to-end)
+    // Send a live question on desktop project (tests real streaming end-to-end)
     if (!isMobile) {
       await tutorDialog
-        .getByLabel('Ask Gemini about this challenge')
+        .getByLabel('Message AI Assistant')
         .fill('In one short sentence, what is SPF in email authentication?');
-      await tutorDialog.getByRole('button', { name: 'Send question to Ask Gemini' }).click();
+      await tutorDialog.getByRole('button', { name: 'Send message to AI Assistant' }).click();
       await expect(
-        tutorDialog.getByRole('button', { name: 'Copy tutor response' })
+        tutorDialog.getByRole('button', { name: 'Copy AI Assistant response' })
       ).toBeVisible({ timeout: 45_000 });
-      await tutorDialog.getByRole('button', { name: 'Copy tutor response' }).click();
+      await tutorDialog.getByRole('button', { name: 'Copy AI Assistant response' }).click();
 
-      // Test Clear conversation -> Cancel -> Confirm Clear
-      await tutorDialog.getByRole('button', { name: 'Clear Ask Gemini conversation' }).click();
-      await tutorDialog.getByRole('button', { name: 'Cancel' }).click();
-      await tutorDialog.getByRole('button', { name: 'Clear Ask Gemini conversation' }).click();
-      await tutorDialog.getByRole('button', { name: 'Confirm Clear' }).click();
+      // Test New Chat resets conversation back to empty state
+      await tutorDialog.getByRole('button', { name: 'New Chat' }).click();
       await expect(tutorDialog.getByText('Suggested Questions')).toBeVisible();
     }
 
-    await tutorDialog.getByRole('button', { name: 'Close Ask Gemini' }).click();
+    await tutorDialog.getByRole('button', { name: 'Close AI Assistant' }).click();
 
     // 5. Test Incomplete Guard (does NOT burn an attempt) followed by 3-Attempt Exhaustion Finalization
     await page.getByRole('button', { name: 'Verify & Unlock Door' }).click();
@@ -242,16 +239,16 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
       await expect(solutionRegion.getByRole('heading', { name: headingPattern })).toBeVisible();
     }
 
-    // Verify Ask Gemini switches to Post-Completion Debrief after room finalization
-    await page.getByRole('button', { name: /Ask Gemini/i }).first().click();
+    // Verify AI Assistant switches to Solution Unlocked context after room finalization
+    await page.getByRole('button', { name: /AI Assistant/i }).first().click();
     await expect(
       page
-        .getByRole('dialog', { name: 'Ask Gemini Cybersecurity Tutor' })
-        .getByText('Post-Completion Debrief', { exact: true })
+        .getByRole('dialog', { name: 'AI Assistant' })
+        .getByText(/Solution Unlocked/i)
     ).toBeVisible();
     await page
-      .getByRole('dialog', { name: 'Ask Gemini Cybersecurity Tutor' })
-      .getByRole('button', { name: 'Close Ask Gemini' })
+      .getByRole('dialog', { name: 'AI Assistant' })
+      .getByRole('button', { name: 'Close AI Assistant' })
       .click();
 
     // Test Educational Replay & replay solution toggles without mutating 0-pt official result

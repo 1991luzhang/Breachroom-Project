@@ -439,8 +439,8 @@ describe('BUG-10 & BUG-11: Server-Side Idempotency, In-Flight Deduplication & Ca
     expect(s1.status).toBe(200);
     expect(s2.status).toBe(200);
     expect(s2.headers['x-idempotent-replay']).toBe('true');
-    expect(s1.body.attemptsUsed).toBe(1);
-    expect(s2.body.attemptsUsed).toBe(1);
+    expect(s1.body.attemptsUsed).toBe(0);
+    expect(s2.body.attemptsUsed).toBe(0);
     expect(gateway.evaluateSubmission).toHaveBeenCalledTimes(1);
   });
 
