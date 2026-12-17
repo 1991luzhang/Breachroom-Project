@@ -131,17 +131,17 @@ describe('Dynamic Mode & Ask Gemini Quota Visibility UX', () => {
     expect(quotaIndicator).toHaveTextContent(/0\/3 left today/i);
     expect(quotaIndicator).toHaveTextContent(/8\/15 this month/i);
     expect(
-      screen.getByText(/Shared Ask Gemini allowance across Academy & Dynamic Mode/i)
+      screen.getByText(/Shared AI Assistant allowance across Breachroom/i)
     ).toBeInTheDocument();
 
     // Exhausted banner explains reset time & continued gameplay
     const banner = screen.getByTestId('tutor-quota-exhausted-banner');
-    expect(banner).toHaveTextContent(/Daily Ask Gemini limit reached \(3\/3 used today\)/i);
+    expect(banner).toHaveTextContent(/Daily AI Assistant limit reached \(3\/3 used today\)/i);
     expect(banner).toHaveTextContent(/conversation history remains readable/i);
 
     // Composer & submit button are disabled
-    expect(screen.getByLabelText('Ask Gemini about this challenge')).toBeDisabled();
-    expect(screen.getByRole('button', { name: 'Send question to Ask Gemini' })).toBeDisabled();
+    expect(screen.getByLabelText('Message AI Assistant')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Send message to AI Assistant' })).toBeDisabled();
 
     // Existing conversation history remains fully visible & readable
     expect(screen.getByText(/How does first-match firewall evaluation work\?/i)).toBeInTheDocument();

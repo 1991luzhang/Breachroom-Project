@@ -9,6 +9,7 @@ import {
   RotateCcw,
   Sparkles,
 } from 'lucide-react';
+import { useAiAssistantActionsOptional } from '../contexts/AiAssistantContext';
 import { useAuth } from '../contexts/AuthContext';
 import {
   DYNAMIC_DOMAIN_CATEGORIES,
@@ -28,6 +29,7 @@ import type {
   ReplayChallengeResponse,
   ResumeChallengeResponse,
   ReviewChallengeResponse,
+  SavedChallengeAttemptRecord,
   SavedChallengeLibraryQuery,
   SavedChallengeLibraryResponse,
   SavedChallengeSummary,
@@ -55,6 +57,7 @@ import {
   recordLocalDynamicStats,
   replayDynamicSession,
   replaySavedChallenge,
+  resolveSavedBestScorePercent,
   resumeSavedChallenge,
   revealDynamicChallengeHint,
   reviewSavedChallenge,
@@ -181,6 +184,8 @@ export function DynamicChallengeWorkspace({
   initialView,
   openLibraryNonce = 0,
 }: Props) {
+  const assistantActions = useAiAssistantActionsOptional();
+  const isGlobalHostActive = assistantActions.isGlobalHostActive;
   const { authReady = true, user, getFreshToken } = useAuth();
   const uidScope = user?.uid ?? null;
   const uidScopeRef = useRef<string | null>(uidScope);
@@ -769,20 +774,45 @@ export function DynamicChallengeWorkspace({
                   isCompleted: item.status === 'completed',
                 });
               } else {
+                const mergedBestScore = Math.max(existing.bestScore, item.bestScore);
+                const mergedBestScorePercent = Math.max(
+                  existing.bestScorePercent,
+                  item.bestScorePercent
+                );
+                const mergedStatus: 'unfinished' | 'completed' =
+                  existing.status === 'completed' || item.status === 'completed'
+                    ? 'completed'
+                    : 'unfinished';
                 const backendFresher =
                   (item.status === 'completed' && existing.status !== 'completed') ||
                   item.bestScore > existing.bestScore ||
                   item.bestScorePercent > existing.bestScorePercent;
-                if (backendFresher) {
+                const firestoreHasHigherScore =
+                  existing.bestScore > item.bestScore ||
+                  existing.bestScorePercent > item.bestScorePercent;
+                if (backendFresher || firestoreHasHigherScore) {
+                  const base = backendFresher ? item : existing;
                   byId.set(item.challengeId, {
-                    ...item,
+                    ...base,
+                    status: mergedStatus,
+                    solved: existing.solved || item.solved,
+                    gaveUp: existing.gaveUp || item.gaveUp,
+                    solutionUnlocked: existing.solutionUnlocked || item.solutionUnlocked,
+                    bestScore: mergedBestScore,
+                    bestScorePercent: mergedBestScorePercent,
+                    attemptsCount: Math.max(existing.attemptsCount, item.attemptsCount),
+                    hintsRevealed: Math.max(existing.hintsRevealed, item.hintsRevealed),
                     favorite: existing.favorite || item.favorite,
                     replayCount: Math.max(existing.replayCount, item.replayCount),
+                    hasDraft: existing.hasDraft || item.hasDraft,
+                    completedAt: existing.completedAt ?? item.completedAt,
                   });
-                  reconcileToFirestoreIds.push({
-                    id: item.challengeId,
-                    isCompleted: item.status === 'completed',
-                  });
+                  if (backendFresher) {
+                    reconcileToFirestoreIds.push({
+                      id: item.challengeId,
+                      isCompleted: mergedStatus === 'completed',
+                    });
+                  }
                 }
               }
             }
@@ -1043,26 +1073,49 @@ export function DynamicChallengeWorkspace({
       uidScopeRef.current === scopeAtStart &&
       user.emailVerified &&
       challenge?.challengeId &&
-      !isReviewMode &&
-      !challenge.isReplay
+      !isReviewMode
     ) {
       try {
-        await saveChallengeToFirestore(user, {
-          challenge,
-          draftState: {
-            answer,
-            answerFormat,
-            structuredReport,
-            notes,
-            bookmarkedEvidenceIds,
-            markedLines,
-          },
-          latestEvaluation: evaluation ?? null,
-          lastSubmittedAnswer: answer.trim() ? answer : null,
-          solutionBreakdown: evaluation?.solutionBreakdown ?? null,
-          attemptHistory,
-          completionProof: evaluation?.completionProof ?? null,
-        });
+        if (challenge.isReplay) {
+          const bestPct = Math.max(
+            evaluation && !evaluation.gaveUp ? evaluation.scorePercent ?? 0 : 0,
+            activeDraft.reviewEntry?.bestScorePercent ?? 0,
+            sessionBestPercentByKey[challenge.challengeId] ?? 0
+          );
+          const bestScore = activeDraft.reviewEntry?.bestScore ?? 0;
+          await saveChallengeToFirestore(user, {
+            challenge,
+            ...(activeDraft.reviewEntry
+              ? {
+                  summary: {
+                    ...activeDraft.reviewEntry,
+                    bestScore,
+                    bestScorePercent: bestPct,
+                    lastPlayedAt: new Date().toISOString(),
+                  },
+                }
+              : {}),
+            latestEvaluation: evaluation ?? null,
+            attemptHistory,
+          });
+        } else {
+          await saveChallengeToFirestore(user, {
+            challenge,
+            draftState: {
+              answer,
+              answerFormat,
+              structuredReport,
+              notes,
+              bookmarkedEvidenceIds,
+              markedLines,
+            },
+            latestEvaluation: evaluation ?? null,
+            lastSubmittedAnswer: answer.trim() ? answer : null,
+            solutionBreakdown: evaluation?.solutionBreakdown ?? null,
+            attemptHistory,
+            completionProof: evaluation?.completionProof ?? null,
+          });
+        }
       } catch (err) {
         failed = true;
         recordCloudSyncFailure(err, undefined, epoch, scopeAtStart);
@@ -2307,6 +2360,43 @@ export function DynamicChallengeWorkspace({
       if (isStale()) return;
       pendingSubmitKeyRef.current = null;
       setModifiedAfterEvalKeys([]);
+      const isReplaySubmission = Boolean(
+        challenge.isReplay ||
+          challenge.unrankedPractice ||
+          result.isReplay ||
+          result.unrankedPractice
+      );
+      const nowIso = new Date().toISOString();
+      const maxChallengeScore = result.maxScore ?? challenge.maxScore ?? 1000;
+      const resolvedEvalScore = !result.gaveUp ? Math.max(0, Math.round(result.score ?? 0)) : 0;
+      const resolvedEvalPct = !result.gaveUp
+        ? Math.min(
+            100,
+            Math.max(
+              0,
+              Math.round(
+                typeof result.scorePercent === 'number' && Number.isFinite(result.scorePercent)
+                  ? result.scorePercent
+                  : resolvedEvalScore > 0 && maxChallengeScore > 0
+                  ? (resolvedEvalScore / maxChallengeScore) * 100
+                  : 0
+              )
+            )
+          )
+        : 0;
+      const nextAttemptRecord: SavedChallengeAttemptRecord = {
+        attemptId: `local-att-${Date.now()}-${attemptHistory.length + 1}`,
+        challengeId: challenge.challengeId || expectedSessionId,
+        sessionId: result.sessionId || expectedSessionId,
+        uid: user?.uid ?? 'guest',
+        runMode: isReplaySubmission ? 'replay' : 'primary',
+        attemptNumber: attemptHistory.length + 1,
+        submittedAnswer: trimmed,
+        evaluation: result,
+        createdAt: nowIso,
+      };
+      const nextAttemptHistory = [...attemptHistory, nextAttemptRecord].slice(-50);
+
       setActiveDraft((prev) =>
         prev.challenge &&
         prev.challenge.sessionId === expectedSessionId &&
@@ -2316,22 +2406,19 @@ export function DynamicChallengeWorkspace({
               evaluation: result,
               reviewEntry:
                 prev.reviewEntry &&
-                !prev.challenge.isReplay &&
-                !prev.challenge.unrankedPractice &&
-                !result.isReplay &&
-                !result.unrankedPractice &&
                 !result.gaveUp &&
                 (!prev.challenge.challengeId ||
                   prev.reviewEntry.challengeId === prev.challenge.challengeId)
                   ? {
                       ...prev.reviewEntry,
-                      bestScore: Math.max(prev.reviewEntry.bestScore, result.score ?? 0),
+                      bestScore: Math.max(prev.reviewEntry.bestScore, resolvedEvalScore),
                       bestScorePercent: Math.max(
                         prev.reviewEntry.bestScorePercent,
-                        result.scorePercent ?? 0
+                        resolvedEvalPct
                       ),
                     }
                   : prev.reviewEntry,
+              attemptHistory: [...(prev.attemptHistory ?? []), nextAttemptRecord].slice(-50),
               challenge: {
                 ...prev.challenge,
                 sessionId: expectedSessionId,
@@ -2343,21 +2430,13 @@ export function DynamicChallengeWorkspace({
           : prev
       );
 
-      if (
-        !challenge.isReplay &&
-        !challenge.unrankedPractice &&
-        !result.isReplay &&
-        !result.unrankedPractice &&
-        !result.gaveUp &&
-        (result.scorePercent ?? 0) > 0
-      ) {
-        const pct = Math.min(100, Math.max(0, Math.round(result.scorePercent ?? 0)));
+      if (!result.gaveUp) {
         setSessionBestPercentByKey((prev) => {
           const next = { ...prev };
           if (challenge.challengeId) {
-            next[challenge.challengeId] = Math.max(next[challenge.challengeId] ?? 0, pct);
+            next[challenge.challengeId] = Math.max(next[challenge.challengeId] ?? 0, resolvedEvalPct);
           }
-          next[expectedSessionId] = Math.max(next[expectedSessionId] ?? 0, pct);
+          next[expectedSessionId] = Math.max(next[expectedSessionId] ?? 0, resolvedEvalPct);
           return next;
         });
       }
@@ -2371,15 +2450,16 @@ export function DynamicChallengeWorkspace({
         setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
       }
 
-      if (!scopeAtStart && !challenge.isReplay) {
+      if (!scopeAtStart) {
         recordGuestChallengeEvaluation(
           challenge.challengeId || expectedSessionId,
           trimmed,
           result
         );
-      } else if (user && user.emailVerified && challenge.challengeId && !challenge.isReplay) {
+      } else if (user && challenge.challengeId) {
         const targetId = challenge.challengeId;
         const cachedHydrationBefore = hydrationCacheRef.current.get(targetId);
+        const existingSummary = rawLibrarySummaries?.find((item) => item.challengeId === targetId);
         const updatedChallenge = {
           ...challenge,
           sessionId: expectedSessionId,
@@ -2393,24 +2473,44 @@ export function DynamicChallengeWorkspace({
         const completedNow = Boolean(
           result.completed || result.gaveUp || result.canRetry === false
         );
-        const nowIso = new Date().toISOString();
+        const nextBestScore = Math.max(
+          existingSummary?.bestScore ?? 0,
+          activeDraft.reviewEntry?.bestScore ?? 0,
+          cachedHydrationBefore?.clientSnapshot.bestScore ?? 0,
+          isReplaySubmission ? 0 : resolvedEvalScore
+        );
+        const nextBestScorePercent = Math.max(
+          existingSummary?.bestScorePercent ?? 0,
+          activeDraft.reviewEntry?.bestScorePercent ?? 0,
+          cachedHydrationBefore?.clientSnapshot.bestScorePercent ?? 0,
+          sessionBestPercentByKey[targetId] ?? 0,
+          resolvedEvalPct
+        );
+
         setRawLibrarySummaries((prev) =>
           prev
             ? prev.map((item) =>
                 item.challengeId === targetId
-                  ? {
-                      ...item,
-                      status: completedNow ? 'completed' : item.status,
-                      solved: item.solved || Boolean(result.correct),
-                      gaveUp: item.gaveUp || Boolean(result.gaveUp),
-                      solutionUnlocked:
-                        item.solutionUnlocked ||
-                        Boolean(completedNow && result.solutionBreakdown),
-                      bestScore: Math.max(item.bestScore, result.score ?? 0),
-                      bestScorePercent: Math.max(item.bestScorePercent, result.scorePercent ?? 0),
-                      lastPlayedAt: nowIso,
-                      completedAt: completedNow ? item.completedAt ?? nowIso : item.completedAt,
-                    }
+                  ? isReplaySubmission
+                    ? {
+                        ...item,
+                        bestScore: Math.max(item.bestScore, nextBestScore),
+                        bestScorePercent: Math.max(item.bestScorePercent, nextBestScorePercent),
+                        lastPlayedAt: nowIso,
+                      }
+                    : {
+                        ...item,
+                        status: completedNow ? 'completed' : item.status,
+                        solved: item.solved || Boolean(result.correct),
+                        gaveUp: item.gaveUp || Boolean(result.gaveUp),
+                        solutionUnlocked:
+                          item.solutionUnlocked ||
+                          Boolean(completedNow && result.solutionBreakdown),
+                        bestScore: Math.max(item.bestScore, nextBestScore),
+                        bestScorePercent: Math.max(item.bestScorePercent, nextBestScorePercent),
+                        lastPlayedAt: nowIso,
+                        completedAt: completedNow ? item.completedAt ?? nowIso : item.completedAt,
+                      }
                   : item
               )
             : prev
@@ -2419,41 +2519,103 @@ export function DynamicChallengeWorkspace({
         if (cachedHydration) {
           hydrationCacheRef.current.set(targetId, {
             ...cachedHydration,
-            completionProof: result.completionProof ?? cachedHydration.completionProof,
+            completionProof:
+              !isReplaySubmission && result.completionProof
+                ? result.completionProof
+                : cachedHydration.completionProof,
             clientSnapshot: {
               ...cachedHydration.clientSnapshot,
-              status: completedNow ? 'completed' : cachedHydration.clientSnapshot.status,
-              solved: cachedHydration.clientSnapshot.solved || Boolean(result.correct),
-              gaveUp: cachedHydration.clientSnapshot.gaveUp || Boolean(result.gaveUp),
+              status:
+                !isReplaySubmission && completedNow
+                  ? 'completed'
+                  : cachedHydration.clientSnapshot.status,
+              solved:
+                cachedHydration.clientSnapshot.solved ||
+                (!isReplaySubmission && Boolean(result.correct)),
+              gaveUp:
+                cachedHydration.clientSnapshot.gaveUp ||
+                (!isReplaySubmission && Boolean(result.gaveUp)),
               solutionUnlocked:
                 cachedHydration.clientSnapshot.solutionUnlocked ||
-                Boolean(completedNow && result.solutionBreakdown),
-              bestScore: Math.max(cachedHydration.clientSnapshot.bestScore, result.score ?? 0),
+                (!isReplaySubmission && Boolean(completedNow && result.solutionBreakdown)),
+              bestScore: Math.max(cachedHydration.clientSnapshot.bestScore, nextBestScore),
               bestScorePercent: Math.max(
                 cachedHydration.clientSnapshot.bestScorePercent,
-                result.scorePercent ?? 0
+                nextBestScorePercent
               ),
               lastPlayedAt: nowIso,
-              completedAt: completedNow
-                ? cachedHydration.clientSnapshot.completedAt ?? nowIso
-                : cachedHydration.clientSnapshot.completedAt,
-              latestEvaluation: result,
-              lastSubmittedAnswer: trimmed,
+              completedAt:
+                !isReplaySubmission && completedNow
+                  ? cachedHydration.clientSnapshot.completedAt ?? nowIso
+                  : cachedHydration.clientSnapshot.completedAt,
+              attemptHistory: nextAttemptHistory,
+              ...(!isReplaySubmission || !cachedHydration.clientSnapshot.latestEvaluation
+                ? { latestEvaluation: result, lastSubmittedAnswer: trimmed }
+                : {}),
             },
           });
         }
-        void runTrackedFirestoreWrite(
-          () =>
-            saveChallengeToFirestore(user, {
-              challenge: updatedChallenge,
-              latestEvaluation: result,
-              lastSubmittedAnswer: trimmed,
-              solutionBreakdown: result.solutionBreakdown ?? null,
-              completionProof: result.completionProof ?? null,
-            }),
-          epochAtStart,
-          scopeAtStart
-        );
+
+        const replaySummaryPatch: SavedChallengeSummary | undefined = isReplaySubmission
+          ? {
+              ...(existingSummary ??
+                activeDraft.reviewEntry ?? {
+                  challengeId: targetId,
+                  incidentId: challenge.incidentId ?? `INC-${targetId.slice(0, 6).toUpperCase()}`,
+                  title: challenge.title,
+                  domain: challenge.domain,
+                  difficulty: challenge.difficulty,
+                  severity: challenge.severity ?? 'High',
+                  environment: challenge.environment ?? 'Enterprise Production Network',
+                  maxScore: challenge.maxScore ?? 1000,
+                  source:
+                    challenge.isOfflinePractice || challenge.servedFromFallbackPool
+                      ? 'offline_practice'
+                      : 'live_generated',
+                  version: challenge.version ?? 1,
+                  generatedAt: challenge.generatedAt ?? nowIso,
+                  status: 'completed',
+                  solved: false,
+                  gaveUp: false,
+                  solutionUnlocked: false,
+                  bestScore: nextBestScore,
+                  bestScorePercent: nextBestScorePercent,
+                  attemptsCount: 0,
+                  maxAttempts: 3,
+                  replayCount: 0,
+                  hintsRevealed: challenge.hintsRevealed ?? 0,
+                  favorite: Boolean(favoriteOverrides[targetId]),
+                  lastPlayedAt: nowIso,
+                  completedAt: nowIso,
+                  hasDraft: false,
+                }),
+              status: 'completed',
+              bestScore: nextBestScore,
+              bestScorePercent: nextBestScorePercent,
+              lastPlayedAt: nowIso,
+            }
+          : undefined;
+
+        if (user.emailVerified) {
+          void runTrackedFirestoreWrite(
+            () =>
+              saveChallengeToFirestore(user, {
+                challenge: updatedChallenge,
+                ...(replaySummaryPatch ? { summary: replaySummaryPatch } : {}),
+                latestEvaluation: result,
+                ...(isReplaySubmission ? {} : { lastSubmittedAnswer: trimmed }),
+                ...(!isReplaySubmission
+                  ? {
+                      solutionBreakdown: result.solutionBreakdown ?? null,
+                      completionProof: result.completionProof ?? null,
+                    }
+                  : {}),
+                attemptHistory: nextAttemptHistory,
+              }),
+            epochAtStart,
+            scopeAtStart
+          );
+        }
       }
 
       if (result.dynamicStats) {
@@ -2987,10 +3149,27 @@ export function DynamicChallengeWorkspace({
         pendingGiveUpKeyRef.current = null;
         activeSessionIdRef.current = data.challenge.sessionId;
         setConfirmViewSolution(false);
+        const guestBestPct = resolveSavedBestScorePercent({
+          bestScorePercent: localRec.bestScorePercent,
+          bestScore: localRec.bestScore,
+          maxScore: localRec.challenge.maxScore ?? 1000,
+          latestEvaluation: localRec.latestEvaluation,
+          attemptHistory: localRec.attemptHistory,
+        });
+        if (guestBestPct > 0) {
+          setSessionBestPercentByKey((prev) => ({
+            ...prev,
+            [localRec.challengeId]: Math.max(prev[localRec.challengeId] ?? 0, guestBestPct),
+            [data.challenge.sessionId]: Math.max(prev[data.challenge.sessionId] ?? 0, guestBestPct),
+          }));
+        }
         setActiveDraft((prev) => ({
           ...prev,
           difficulty: data.challenge.difficulty,
-          challenge: data.challenge,
+          challenge: {
+            ...data.challenge,
+            challengeId: data.challenge.challengeId ?? localRec.challengeId,
+          },
           answer: replayDraft ? composeStructuredReport(replayReport) || replayDraft.answer : '',
           answerFormat: 'structured',
           structuredReport: replayReport,
@@ -3074,11 +3253,50 @@ export function DynamicChallengeWorkspace({
           scopeAtStart
         );
       }
+      const existingSummaryBest = rawLibrarySummaries?.find(
+        (item) => item.challengeId === challengeId
+      );
+      const cachedReplayHydration = hydrationCacheRef.current.get(challengeId)?.clientSnapshot;
+      const mergedReplayBestScore = Math.max(
+        data.entry.bestScore ?? 0,
+        existingSummaryBest?.bestScore ?? 0,
+        cachedReplayHydration?.bestScore ?? 0
+      );
+      const mergedReplayBestPercent = Math.max(
+        resolveSavedBestScorePercent(data.entry),
+        existingSummaryBest ? resolveSavedBestScorePercent(existingSummaryBest) : 0,
+        cachedReplayHydration
+          ? resolveSavedBestScorePercent({
+              bestScorePercent: cachedReplayHydration.bestScorePercent,
+              bestScore: cachedReplayHydration.bestScore,
+              maxScore: data.challenge.maxScore ?? 1000,
+              latestEvaluation: cachedReplayHydration.latestEvaluation,
+              attemptHistory: cachedReplayHydration.attemptHistory,
+            })
+          : 0,
+        sessionBestPercentByKey[challengeId] ?? 0
+      );
+      if (mergedReplayBestPercent > 0) {
+        setSessionBestPercentByKey((prev) => ({
+          ...prev,
+          [challengeId]: Math.max(prev[challengeId] ?? 0, mergedReplayBestPercent),
+          [data.challenge.sessionId]: Math.max(
+            prev[data.challenge.sessionId] ?? 0,
+            mergedReplayBestPercent
+          ),
+        }));
+      }
       setRawLibrarySummaries((prev) =>
         prev
           ? prev.map((item) =>
               item.challengeId === challengeId
-                ? { ...item, replayCount: data.entry.replayCount, lastPlayedAt: data.entry.lastPlayedAt }
+                ? {
+                    ...item,
+                    bestScore: Math.max(item.bestScore, mergedReplayBestScore),
+                    bestScorePercent: Math.max(item.bestScorePercent, mergedReplayBestPercent),
+                    replayCount: Math.max(item.replayCount, data.entry.replayCount),
+                    lastPlayedAt: data.entry.lastPlayedAt,
+                  }
                 : item
             )
           : prev
@@ -3095,7 +3313,11 @@ export function DynamicChallengeWorkspace({
         markedLines: replayDraft?.markedLines ?? {},
         evaluation: null,
         isReviewMode: false,
-        reviewEntry: data.entry,
+        reviewEntry: {
+          ...data.entry,
+          bestScore: mergedReplayBestScore,
+          bestScorePercent: mergedReplayBestPercent,
+        },
         attemptHistory: [],
       }));
       setActiveArtifactId(data.challenge.evidence[0]?.id ?? null);
@@ -3190,7 +3412,10 @@ export function DynamicChallengeWorkspace({
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
-        challenge: data.challenge,
+        challenge: {
+          ...data.challenge,
+          challengeId: data.challenge.challengeId ?? challenge.challengeId,
+        },
         answer: '',
         answerFormat: 'structured',
         structuredReport: { ...EMPTY_STRUCTURED_REPORT },
@@ -3602,6 +3827,10 @@ export function DynamicChallengeWorkspace({
   };
 
   const handleAskGeminiAboutEvidence = (evidenceItem: TutorSelectedEvidence) => {
+    if (isGlobalHostActive) {
+      assistantActions.openAssistantWithEvidence(evidenceItem);
+      return;
+    }
     setTutorSelectedEvidence(evidenceItem);
     openTutorDrawer();
   };
@@ -3616,7 +3845,11 @@ export function DynamicChallengeWorkspace({
     setActiveArtifactId(target.artifactId);
     setEvidenceView('evidence');
     if (isMobileViewport) {
-      setShowTutor(false);
+      if (isGlobalHostActive) {
+        assistantActions.setOpen(false);
+      } else {
+        setShowTutor(false);
+      }
     }
   };
 
@@ -3737,38 +3970,59 @@ export function DynamicChallengeWorkspace({
 
   const activeBestScorePercent = (() => {
     if (!challenge || !activeChallengeFavoriteKey) return 0;
-    const fromSummaries = challenge.challengeId
+    const summaryEntry = challenge.challengeId
       ? rawLibrarySummaries?.find((item) => item.challengeId === challenge.challengeId)
-          ?.bestScorePercent ?? 0
-      : 0;
+      : undefined;
+    const fromSummaries = summaryEntry ? resolveSavedBestScorePercent(summaryEntry) : 0;
     const fromReviewEntry =
       activeDraft.reviewEntry &&
       (!challenge.challengeId || activeDraft.reviewEntry.challengeId === challenge.challengeId)
-        ? activeDraft.reviewEntry.bestScorePercent ?? 0
+        ? resolveSavedBestScorePercent(activeDraft.reviewEntry)
         : 0;
-    const fromHydration = challenge.challengeId
-      ? hydrationCacheRef.current.get(challenge.challengeId)?.clientSnapshot?.bestScorePercent ?? 0
+    const hydratedSnap = challenge.challengeId
+      ? hydrationCacheRef.current.get(challenge.challengeId)?.clientSnapshot
+      : undefined;
+    const fromHydration = hydratedSnap
+      ? resolveSavedBestScorePercent({
+          bestScorePercent: hydratedSnap.bestScorePercent,
+          bestScore: hydratedSnap.bestScore,
+          maxScore: challenge.maxScore ?? 1000,
+          latestEvaluation: hydratedSnap.latestEvaluation,
+          attemptHistory: hydratedSnap.attemptHistory,
+        })
       : 0;
-    const fromGuest = !user
-      ? getGuestChallengeRecord(activeChallengeFavoriteKey)?.bestScorePercent ?? 0
+    const guestRec = !user ? getGuestChallengeRecord(activeChallengeFavoriteKey) : null;
+    const fromGuest = guestRec
+      ? resolveSavedBestScorePercent({
+          bestScorePercent: guestRec.bestScorePercent,
+          bestScore: guestRec.bestScore,
+          maxScore: guestRec.challenge.maxScore ?? challenge.maxScore ?? 1000,
+          latestEvaluation: guestRec.latestEvaluation,
+          attemptHistory: guestRec.attemptHistory,
+        })
       : 0;
+    const fromAttemptHistory = resolveSavedBestScorePercent({
+      attemptHistory,
+      maxScore: challenge.maxScore ?? 1000,
+    });
     const fromSessionByChallenge = challenge.challengeId
       ? sessionBestPercentByKey[challenge.challengeId] ?? 0
       : 0;
     const fromSessionById = sessionBestPercentByKey[challenge.sessionId] ?? 0;
     const fromCurrentEval =
-      !challenge.isReplay &&
-      !challenge.unrankedPractice &&
-      !evaluation?.isReplay &&
-      !evaluation?.unrankedPractice &&
-      !evaluation?.gaveUp
-        ? evaluation?.scorePercent ?? 0
+      evaluation && !evaluation.gaveUp
+        ? resolveSavedBestScorePercent({
+            bestScorePercent: evaluation.scorePercent ?? 0,
+            bestScore: evaluation.score ?? 0,
+            maxScore: evaluation.maxScore ?? challenge.maxScore ?? 1000,
+          })
         : 0;
     return Math.max(
       fromSummaries,
       fromReviewEntry,
       fromHydration,
       fromGuest,
+      fromAttemptHistory,
       fromSessionByChallenge,
       fromSessionById,
       fromCurrentEval
@@ -3791,6 +4045,7 @@ export function DynamicChallengeWorkspace({
             onClick={() => {
               soundFX.click();
               setActiveView('library');
+              void refreshLibrary();
             }}
             className="text-amber-800 dark:text-amber-300 hover:text-amber-950 dark:hover:text-amber-100 font-semibold whitespace-nowrap"
           >
@@ -3820,7 +4075,7 @@ export function DynamicChallengeWorkspace({
               {user && challenge.challengeId
                 ? 'Replaying saved scenario. Original best score remains preserved.'
                 : 'Replaying scenario. Original best score remains preserved.'}
-              {activeBestScorePercent > 0 ? ` · Best Score: ${activeBestScorePercent}%` : ''}
+              {` · Best Score: ${activeBestScorePercent}%`}
             </span>
           </span>
           <button
@@ -3828,6 +4083,7 @@ export function DynamicChallengeWorkspace({
             onClick={() => {
               soundFX.click();
               setActiveView('library');
+              void refreshLibrary();
             }}
             className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold whitespace-nowrap"
           >
@@ -3844,8 +4100,7 @@ export function DynamicChallengeWorkspace({
           <span className="font-medium text-emerald-800 dark:text-emerald-200 inline-flex flex-wrap items-center gap-1.5">
             <BookOpen className="w-3.5 h-3.5 shrink-0" />
             <span>
-              Completed Investigation Review (Archived — No AI Quota Used)
-              {activeBestScorePercent > 0 ? ` · Best Score: ${activeBestScorePercent}%` : ''}
+              Completed Investigation Review · Best Score: {activeBestScorePercent}%
             </span>
           </span>
           <div className="flex flex-wrap items-center gap-2 shrink-0">
@@ -3870,6 +4125,7 @@ export function DynamicChallengeWorkspace({
               onClick={() => {
                 soundFX.click();
                 setActiveView('library');
+                void refreshLibrary();
               }}
               className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md transition-colors whitespace-nowrap"
             >
@@ -3879,23 +4135,21 @@ export function DynamicChallengeWorkspace({
         </div>
       )}
 
-      {!isReviewMode &&
-        !(challenge.isReplay || challenge.unrankedPractice) &&
-        activeBestScorePercent > 0 && (
-          <div
-            data-testid="dynamic-best-score-banner"
-            className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800/90 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-          >
-            <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
-              <span>
-                Best Score:{' '}
-                <strong className="text-emerald-700 dark:text-emerald-300">
-                  {activeBestScorePercent}%
-                </strong>
-              </span>
-            </div>
+      {!isReviewMode && !(challenge.isReplay || challenge.unrankedPractice) && (
+        <div
+          data-testid="dynamic-best-score-banner"
+          className="bg-slate-50 dark:bg-slate-900/60 border border-slate-200 dark:border-slate-800/90 rounded-xl px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+        >
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 font-mono text-slate-600 dark:text-slate-300 tabular-nums">
+            <span>
+              Best Score:{' '}
+              <strong className="text-emerald-700 dark:text-emerald-300">
+                {activeBestScorePercent}%
+              </strong>
+            </span>
           </div>
-        )}
+        </div>
+      )}
 
       {(challenge.isOfflinePractice || challenge.servedFromFallbackPool) && (
         <div
@@ -3925,6 +4179,122 @@ export function DynamicChallengeWorkspace({
         ? `+${evaluation.pointsAwarded.toLocaleString()} pts earned`
         : null
     : null;
+
+  const dynamicKnownArtifactIds = useMemo(
+    () => (challenge ? challenge.evidence.map((ev) => ev.id) : []),
+    [challenge]
+  );
+  const dynamicValidSessionId =
+    challenge && isValidDynamicSessionId(challenge.sessionId) ? challenge.sessionId : undefined;
+  const dynamicSealedScenario = challenge
+    ? challenge.sealedScenario ??
+      (challenge.challengeId
+        ? hydrationCacheRef.current.get(challenge.challengeId)?.sealedScenario ?? null
+        : null)
+    : null;
+  const dynamicCompletionProof = challenge
+    ? evaluation?.completionProof ??
+      (challenge.challengeId
+        ? hydrationCacheRef.current.get(challenge.challengeId)?.completionProof ?? null
+        : null)
+    : null;
+  const dynamicClientSnapshot =
+    challenge && challenge.challengeId
+      ? hydrationCacheRef.current.get(challenge.challengeId)?.clientSnapshot
+      : undefined;
+  const dynamicHintPenaltyNotice = challenge
+    ? challenge.isReplay || challenge.unrankedPractice
+      ? 'Unranked Challenge Replay — revealing hints carries no official score penalty.'
+      : `Revealing a new hint deducts ${challenge.hintPenaltyPerHint ?? 75} pts from this challenge score.`
+    : '';
+  const dynamicCurrentDeductionNotice =
+    challenge &&
+    !(challenge.isReplay || challenge.unrankedPractice) &&
+    (challenge.hintsRevealed ?? 0) > 0
+      ? `Current deduction applied: -${
+          (challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)
+        } pts`
+      : null;
+
+  const dynamicCiteRef = useRef(handleCiteEvidenceFromTutor);
+  dynamicCiteRef.current = handleCiteEvidenceFromTutor;
+  const stableDynamicCiteHandler = useCallback((target: TutorCitationTarget) => {
+    dynamicCiteRef.current(target);
+  }, []);
+  const dynamicRevealHintRef = useRef<() => void>(() => {});
+  dynamicRevealHintRef.current = () => {
+    void handleRevealHint();
+  };
+
+  const dynamicAnswerDraft = useMemo(
+    () => composeStructuredReport(structuredReport),
+    [structuredReport]
+  );
+
+  useEffect(() => {
+    if (!isGlobalHostActive) return;
+    if (!isShowingActiveChallenge || !challenge) {
+      assistantActions.setChallengeContext('dynamic', null);
+      assistantActions.setHintConfig('dynamic', null);
+      return;
+    }
+    assistantActions.setChallengeContext('dynamic', {
+      contextIdentity: `dynamic:${challenge.challengeId || challenge.sessionId}:${uidScope ?? 'guest'}`,
+      challengeType: 'dynamic',
+      challengeTitle: challenge.title,
+      domain: challenge.domain,
+      difficulty: challenge.difficulty,
+      sessionId: dynamicValidSessionId,
+      challengeId: challenge.challengeId ?? undefined,
+      isCompleted,
+      sealedScenario: dynamicSealedScenario,
+      completionProof: dynamicCompletionProof,
+      clientSnapshot: dynamicClientSnapshot,
+      revealedHintsCount: challenge.hintsRevealed ?? 0,
+      notes,
+      answerDraft: dynamicAnswerDraft,
+      knownArtifactIds: dynamicKnownArtifactIds,
+      onCiteEvidence: stableDynamicCiteHandler,
+    });
+    assistantActions.setHintConfig('dynamic', {
+      hintsRevealed: challenge.hintsRevealed ?? 0,
+      hintsTotal: challenge.hintsTotal ?? 3,
+      revealedHints: challenge.revealedHints ?? [],
+      revealingHint,
+      revealDisabled: isCompleted,
+      hintError,
+      hintPenaltyNotice: dynamicHintPenaltyNotice,
+      currentDeductionNotice: dynamicCurrentDeductionNotice,
+      onRevealHint: () => dynamicRevealHintRef.current(),
+    });
+  }, [
+    isGlobalHostActive,
+    assistantActions,
+    isShowingActiveChallenge,
+    challenge,
+    uidScope,
+    dynamicValidSessionId,
+    isCompleted,
+    dynamicSealedScenario,
+    dynamicCompletionProof,
+    dynamicClientSnapshot,
+    notes,
+    dynamicAnswerDraft,
+    dynamicKnownArtifactIds,
+    stableDynamicCiteHandler,
+    revealingHint,
+    hintError,
+    dynamicHintPenaltyNotice,
+    dynamicCurrentDeductionNotice,
+  ]);
+
+  useEffect(() => {
+    if (!isGlobalHostActive) return;
+    return () => {
+      assistantActions.setChallengeContext('dynamic', null);
+      assistantActions.setHintConfig('dynamic', null);
+    };
+  }, [isGlobalHostActive, assistantActions]);
 
   const mappedRubricBreakdown = rubricBreakdown.map((item, idx) => {
     const style = getRubricAssessmentStyles(item.assessment);
@@ -4036,14 +4406,12 @@ export function DynamicChallengeWorkspace({
                         {(challenge.maxScore ?? 1000).toLocaleString()} pts
                       </span>
                     </div>
-                    {activeBestScorePercent > 0 && (
-                      <div className="flex justify-between gap-2">
-                        <span>Best Score</span>
-                        <span className="text-emerald-700 dark:text-emerald-300 font-semibold tabular-nums">
-                          {activeBestScorePercent}%
-                        </span>
-                      </div>
-                    )}
+                    <div className="flex justify-between gap-2">
+                      <span>Best Score</span>
+                      <span className="text-emerald-700 dark:text-emerald-300 font-semibold tabular-nums">
+                        {activeBestScorePercent}%
+                      </span>
+                    </div>
                   </div>
 
                   <button
@@ -4609,94 +4977,75 @@ export function DynamicChallengeWorkspace({
               </div>
             )}
 
-            {/* Persistent Floating Hint & Ask Gemini Controls */}
-            <FloatingWorkspaceActions
-              hint={{
-                hintsRevealed: challenge.hintsRevealed ?? 0,
-                hintsTotal: challenge.hintsTotal ?? 3,
-                revealedHints: challenge.revealedHints ?? [],
-                revealingHint,
-                revealDisabled: isCompleted,
-                hintError,
-                hintPenaltyNotice:
-                  challenge.isReplay || challenge.unrankedPractice
-                    ? 'Unranked Challenge Replay — revealing hints carries no official score penalty.'
-                    : `Revealing a new hint deducts ${challenge.hintPenaltyPerHint ?? 75} pts from this challenge score.`,
-                currentDeductionNotice:
-                  !(challenge.isReplay || challenge.unrankedPractice) &&
-                  (challenge.hintsRevealed ?? 0) > 0
-                    ? `Current deduction applied: -${
-                        (challenge.hintsRevealed ?? 0) * (challenge.hintPenaltyPerHint ?? 75)
-                      } pts`
-                    : null,
-                onRevealHint: () => void handleRevealHint(),
-              }}
-              askGemini={{
-                open: showTutor,
-                onClick: () => {
-                  soundFX.click();
-                  if (showTutor) {
-                    closeTutorDrawer();
-                  } else {
-                    openTutorDrawer();
-                  }
-                },
-              }}
-            />
-
-            {/* Single Ask Gemini Slide-Over Drawer (Desktop) / Fullscreen Chat (Mobile) */}
-            {(hasOpenedTutor || showTutor) && (
-              <Suspense fallback={null}>
-                <AskGeminiPanel
-                  key={`dynamic-tutor:${challenge.challengeId || challenge.sessionId}:${uidScope ?? 'guest'}`}
-                  open={showTutor}
-                  presentation="drawer"
-                  challengeType="dynamic"
-                  threadKey={buildDynamicTutorThreadKey(
-                    challenge.challengeId || challenge.sessionId
-                  )}
-                  challengeTitle={challenge.title}
-                  domain={challenge.domain}
-                  difficulty={challenge.difficulty}
-                  sessionId={
-                    isValidDynamicSessionId(challenge.sessionId) ? challenge.sessionId : undefined
-                  }
-                  challengeId={challenge.challengeId ?? undefined}
-                  isCompleted={isCompleted}
-                  sealedScenario={
-                    challenge.sealedScenario ??
-                    (challenge.challengeId
-                      ? hydrationCacheRef.current.get(challenge.challengeId)?.sealedScenario ?? null
-                      : null)
-                  }
-                  completionProof={
-                    evaluation?.completionProof ??
-                    (challenge.challengeId
-                      ? hydrationCacheRef.current.get(challenge.challengeId)?.completionProof ?? null
-                      : null)
-                  }
-                  clientSnapshot={
-                    challenge.challengeId
-                      ? hydrationCacheRef.current.get(challenge.challengeId)?.clientSnapshot
-                      : undefined
-                  }
-                  revealedHintsCount={challenge.hintsRevealed ?? 0}
-                  notes={notes}
-                  answerDraft={getEffectiveSubmissionAnswer()}
-                  knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
-                  selectedEvidence={tutorSelectedEvidence}
-                  onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
-                  onCiteEvidence={handleCiteEvidenceFromTutor}
-                  quota={entitlement?.tutorQuota}
-                  onQuotaUpdate={(nextQuota) =>
-                    setEntitlement((prev) =>
-                      prev ? { ...prev, tutorQuota: nextQuota } : prev
-                    )
-                  }
-                  onRequestSignIn={onRequestSignIn}
-                  onClose={closeTutorDrawer}
+            {/* Persistent Floating Hint & AI Assistant Controls (Standalone fallback when rendered without global provider) */}
+            {!isGlobalHostActive && (
+              <>
+                <FloatingWorkspaceActions
+                  hint={{
+                    hintsRevealed: challenge.hintsRevealed ?? 0,
+                    hintsTotal: challenge.hintsTotal ?? 3,
+                    revealedHints: challenge.revealedHints ?? [],
+                    revealingHint,
+                    revealDisabled: isCompleted,
+                    hintError,
+                    hintPenaltyNotice: dynamicHintPenaltyNotice,
+                    currentDeductionNotice: dynamicCurrentDeductionNotice,
+                    onRevealHint: () => void handleRevealHint(),
+                  }}
+                  askGemini={{
+                    open: showTutor,
+                    onClick: () => {
+                      soundFX.click();
+                      if (showTutor) {
+                        closeTutorDrawer();
+                      } else {
+                        openTutorDrawer();
+                      }
+                    },
+                    controlsId: 'ai-assistant-drawer',
+                    label: 'AI Assistant',
+                  }}
                 />
-              </Suspense>
+
+                {/* Single AI Assistant Slide-Over Drawer (Desktop) / Fullscreen Chat (Mobile) */}
+                {(hasOpenedTutor || showTutor) && (
+                  <Suspense fallback={null}>
+                    <AskGeminiPanel
+                      key={`dynamic-tutor:${challenge.challengeId || challenge.sessionId}:${uidScope ?? 'guest'}`}
+                      open={showTutor}
+                      presentation="drawer"
+                      challengeType="dynamic"
+                      threadKey={buildDynamicTutorThreadKey(
+                        challenge.challengeId || challenge.sessionId
+                      )}
+                      challengeTitle={challenge.title}
+                      domain={challenge.domain}
+                      difficulty={challenge.difficulty}
+                      sessionId={dynamicValidSessionId}
+                      challengeId={challenge.challengeId ?? undefined}
+                      isCompleted={isCompleted}
+                      sealedScenario={dynamicSealedScenario}
+                      completionProof={dynamicCompletionProof}
+                      clientSnapshot={dynamicClientSnapshot}
+                      revealedHintsCount={challenge.hintsRevealed ?? 0}
+                      notes={notes}
+                      answerDraft={getEffectiveSubmissionAnswer()}
+                      knownArtifactIds={dynamicKnownArtifactIds}
+                      selectedEvidence={tutorSelectedEvidence}
+                      onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
+                      onCiteEvidence={handleCiteEvidenceFromTutor}
+                      quota={entitlement?.tutorQuota}
+                      onQuotaUpdate={(nextQuota) =>
+                        setEntitlement((prev) =>
+                          prev ? { ...prev, tutorQuota: nextQuota } : prev
+                        )
+                      }
+                      onRequestSignIn={onRequestSignIn}
+                      onClose={closeTutorDrawer}
+                    />
+                  </Suspense>
+                )}
+              </>
             )}
           </div>
         )

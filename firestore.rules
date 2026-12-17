@@ -566,11 +566,13 @@ service cloud.firestore {
               'draftState', 'latestEvaluation', 'solutionBreakdown', 'attemptHistory',
               'sealedScenario', 'completionProof', 'updatedAt'
             ])) ||
-            // Action: Terminal-state-locked metadata updates & strict one-time backfill of sealedScenario/completionProof
+            // Action: Terminal-state-locked metadata updates, monotonic best score updates on replays, & strict one-time backfill of sealedScenario/completionProof
             (
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'favorite', 'replayCount', 'lastPlayedAt', 'sealedScenario', 'completionProof', 'updatedAt'
+                'favorite', 'replayCount', 'lastPlayedAt', 'bestScore', 'bestScorePercent', 'sealedScenario', 'completionProof', 'updatedAt'
               ])
+              && incoming().bestScore >= existing().bestScore
+              && (!('bestScorePercent' in existing()) || ('bestScorePercent' in incoming() && incoming().bestScorePercent >= existing().bestScorePercent))
               && (!('sealedScenario' in existing()) || existing().sealedScenario == null || existing().sealedScenario == '' || ('sealedScenario' in incoming() && incoming().sealedScenario == existing().sealedScenario))
               && (!('completionProof' in existing()) || existing().completionProof == null || existing().completionProof == '' || ('completionProof' in incoming() && incoming().completionProof == existing().completionProof))
             )

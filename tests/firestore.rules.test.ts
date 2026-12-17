@@ -65,7 +65,9 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toMatch(/match \/rooms\/\{roomId\}[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/);
     expect(rulesContent).toMatch(/match \/tutorThreads\/\{threadId\}[\s\S]*match \/messages\/\{messageId\}[\s\S]*allow update: if false;/);
     expect(rulesContent).toMatch(/match \/savedChallenges\/\{challengeId\}[\s\S]*isValidSavedChallenge\(incoming\(\), userId, challengeId\)[\s\S]*isValidSavedChallengeStaticFields\(incoming\(\)\)[\s\S]*existing\(\)\.status == 'unfinished'/);
-    expect(rulesContent).toContain("'favorite', 'replayCount', 'lastPlayedAt', 'sealedScenario', 'completionProof', 'updatedAt'");
+    expect(rulesContent).toContain("'favorite', 'replayCount', 'lastPlayedAt', 'bestScore', 'bestScorePercent', 'sealedScenario', 'completionProof', 'updatedAt'");
+    expect(rulesContent).toContain("incoming().bestScore >= existing().bestScore");
+    expect(rulesContent).toContain("(!('bestScorePercent' in existing()) || ('bestScorePercent' in incoming() && incoming().bestScorePercent >= existing().bestScorePercent))");
     expect(rulesContent).toContain("(!('sealedScenario' in existing()) || existing().sealedScenario == null || existing().sealedScenario == '' || ('sealedScenario' in incoming() && incoming().sealedScenario == existing().sealedScenario))");
     expect(rulesContent).toContain("(!('completionProof' in existing()) || existing().completionProof == null || existing().completionProof == '' || ('completionProof' in incoming() && incoming().completionProof == existing().completionProof))");
     // Guard against Firestore's hard 1,000-expression CEL limit on savedChallenges updates

@@ -3558,7 +3558,7 @@ export async function createApp(deps: AppDependencies = {}) {
           : null,
         lastSubmittedAnswer: entry.lastSubmittedAnswer,
         attemptHistory: attempts,
-        entry: summarizeSavedChallengeEntry(entry),
+        entry: summarizeSavedChallengeEntry(entry, attempts),
       });
     })
   );
@@ -3871,7 +3871,7 @@ export async function createApp(deps: AppDependencies = {}) {
         version: scenario.version,
         ...(sealedScenario ? { sealedScenario } : {}),
       },
-      entry: summarizeSavedChallengeEntry(entry),
+      entry: summarizeSavedChallengeEntry(entry, attempts),
       draftState: entry.draftState,
       latestEvaluation: entry.latestEvaluation
         ? {
@@ -4726,7 +4726,39 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
-  // Ask Gemini Context-Aware Cybersecurity Tutor (Dynamic Challenge + Campaign Rooms 1-10)
+  function formatTopologyForTutor(topology: {
+    summary?: string;
+    nodes?: Array<{ id: string; label: string; role?: string; zone?: string; ip?: string; status?: string }>;
+    links?: Array<{ from: string; to: string; label?: string }>;
+  } | null | undefined): string | null {
+    if (!topology) return null;
+    const parts: string[] = [];
+    if (topology.summary) {
+      parts.push(`Summary: ${sanitizeText(topology.summary, 280)}`);
+    }
+    if (topology.nodes && topology.nodes.length > 0) {
+      parts.push(
+        `Nodes: ${topology.nodes
+          .slice(0, 14)
+          .map((n) => {
+            const meta = [n.role, n.zone, n.ip, n.status].filter(Boolean).join(', ');
+            return `${n.label} [${n.id}]${meta ? ` (${meta})` : ''}`;
+          })
+          .join('; ')}`
+      );
+    }
+    if (topology.links && topology.links.length > 0) {
+      parts.push(
+        `Links: ${topology.links
+          .slice(0, 16)
+          .map((l) => `${l.from} -> ${l.to}${l.label ? ` (${l.label})` : ''}`)
+          .join('; ')}`
+      );
+    }
+    return parts.length > 0 ? parts.join('\n') : null;
+  }
+
+  // AI Assistant Context-Aware & General-Purpose Chat (Global + Dynamic + Campaign Rooms 1-10 + Academy)
   app.post(
     '/api/tutor/chat',
     optionalAuth,
@@ -4736,13 +4768,17 @@ export async function createApp(deps: AppDependencies = {}) {
 
       const challengeType = body.challengeType;
       if (
+        challengeType !== 'general' &&
         challengeType !== 'dynamic' &&
         challengeType !== 'campaign' &&
         challengeType !== 'academy'
       ) {
         res
           .status(400)
-          .json({ error: 'Invalid challengeType. Must be "dynamic", "campaign", or "academy".' });
+          .json({
+            error:
+              'Invalid challengeType. Must be "general", "dynamic", "campaign", or "academy".',
+          });
         return;
       }
 
@@ -4801,6 +4837,7 @@ export async function createApp(deps: AppDependencies = {}) {
       let severity: 'Low' | 'Medium' | 'High' | 'Critical' | undefined;
       let briefing = '';
       let objective = '';
+      let visibleQuestions: string[] = [];
       let evidence: TutorEvidenceArtifactContext[] = [];
       let topologySummary: string | null = null;
       let revealedHints: string[] = [];
@@ -4821,7 +4858,22 @@ export async function createApp(deps: AppDependencies = {}) {
       let postCompletionSteps: string[] | undefined;
       let postCompletionRecommendations: string[] | undefined;
 
-      if (challengeType === 'dynamic') {
+      if (challengeType === 'general') {
+        threadKey = 'global:assistant';
+        challengeTitle = 'AI Assistant';
+        domain = 'General';
+        difficulty = 'Easy';
+        briefing = '';
+        objective = '';
+        visibleQuestions = [];
+        evidence = [];
+        topologySummary = null;
+        revealedHints = [];
+        selectedEvidence = null;
+        playerNotes = '';
+        playerAnswerDraft = '';
+        isCompleted = false;
+      } else if (challengeType === 'dynamic') {
         const rawSessionId = sanitizeText(body.sessionId, 80);
         const sessionId =
           rawSessionId.startsWith('review-') ||
@@ -4919,6 +4971,7 @@ export async function createApp(deps: AppDependencies = {}) {
           severity = session.severity;
           briefing = session.briefing;
           objective = session.objective;
+          visibleQuestions = session.recommendedReportSections?.map((s) => `Report section: ${s}`) ?? [];
           evidence = session.evidence.map((e) => ({
             id: e.id,
             label: e.label,
@@ -4926,11 +4979,7 @@ export async function createApp(deps: AppDependencies = {}) {
             formatHint: e.formatHint,
             content: e.content,
           }));
-          topologySummary = session.topology?.summary
-            ? session.topology.summary
-            : session.topology?.nodes?.length
-              ? session.topology.nodes.map((n) => `${n.label} (${n.role ?? n.zone ?? n.id})`).join(' -> ')
-              : null;
+          topologySummary = formatTopologyForTutor(session.topology);
           const hintsCount = Math.min(3, Math.max(0, session.hintsRevealed ?? 0));
           revealedHints = session.hints.slice(0, hintsCount);
           const evalSource = session.cachedEvaluation ?? savedEntry?.latestEvaluation ?? null;
@@ -4968,6 +5017,8 @@ export async function createApp(deps: AppDependencies = {}) {
           severity = savedScenario.severity;
           briefing = savedScenario.briefing;
           objective = savedScenario.objective;
+          visibleQuestions =
+            savedScenario.recommendedReportSections?.map((s) => `Report section: ${s}`) ?? [];
           evidence = savedScenario.evidence.map((e) => ({
             id: e.id,
             label: e.label,
@@ -4975,11 +5026,7 @@ export async function createApp(deps: AppDependencies = {}) {
             formatHint: e.formatHint,
             content: e.content,
           }));
-          topologySummary = savedScenario.topology?.summary
-            ? savedScenario.topology.summary
-            : savedScenario.topology?.nodes?.length
-              ? savedScenario.topology.nodes.map((n) => `${n.label} (${n.role ?? n.zone ?? n.id})`).join(' -> ')
-              : null;
+          topologySummary = formatTopologyForTutor(savedScenario.topology);
           const hintsCount = Math.min(3, Math.max(0, savedEntry.hintsRevealed ?? 0));
           revealedHints = savedScenario.hints.slice(0, hintsCount);
           if (savedEntry.latestEvaluation) {
@@ -5035,6 +5082,12 @@ export async function createApp(deps: AppDependencies = {}) {
           severity = academyChallenge.severity;
           briefing = academyChallenge.briefing;
           objective = academyChallenge.objective;
+          visibleQuestions = academyChallenge.investigationFields.map((f) => {
+            const opts = f.options?.length
+              ? ` [Options: ${f.options.map((o) => `${o.id}: ${o.label}`).join('; ')}]`
+              : '';
+            return `${f.label}: ${f.prompt}${opts}`;
+          });
           evidence = academyChallenge.evidence.map((e) => ({
             id: e.id,
             label: e.label,
@@ -5042,13 +5095,7 @@ export async function createApp(deps: AppDependencies = {}) {
             formatHint: e.formatHint,
             content: e.content,
           }));
-          topologySummary = academyChallenge.topology?.summary
-            ? academyChallenge.topology.summary
-            : academyChallenge.topology?.nodes?.length
-              ? academyChallenge.topology.nodes
-                  .map((n) => `${n.label} (${n.role ?? n.zone ?? n.id})`)
-                  .join(' -> ')
-              : null;
+          topologySummary = formatTopologyForTutor(academyChallenge.topology);
           const hintsCountRaw = Number(
             clientProgress.revealedHintsCount ?? body.revealedHintsCount ?? 0
           );
@@ -5056,14 +5103,20 @@ export async function createApp(deps: AppDependencies = {}) {
             ? Math.min(3, Math.max(0, hintsCountRaw))
             : 0;
           revealedHints = academyChallenge.hints.slice(0, hintsCount);
-          privateExpectedAnswer = Object.values(
-            academyChallenge.solution.canonicalAnswersByField
-          )
-            .map((v) => (Array.isArray(v) ? v.join(', ') : v))
-            .join(' | ');
-          privateEvaluationCriteria = academyChallenge.investigationFields.map((f) => f.label);
+          privateExpectedAnswer = '';
+          privateEvaluationCriteria = [];
           if (isCompleted) {
-            postCompletionSolution = academyChallenge.solution.rootCause;
+            const canonicalSummary = academyChallenge.investigationFields
+              .map((field) => {
+                const val = academyChallenge.solution.canonicalAnswersByField[field.id];
+                const formatted = Array.isArray(val) ? val.join(', ') : val;
+                return formatted ? `${field.label}: ${formatted}` : null;
+              })
+              .filter(Boolean)
+              .join('\n');
+            postCompletionSolution = canonicalSummary
+              ? `${academyChallenge.solution.rootCause}\n\nVerified Answers:\n${canonicalSummary}`
+              : academyChallenge.solution.rootCause;
             postCompletionSteps = academyChallenge.solution.stepByStepWalkthrough;
             postCompletionRecommendations = academyChallenge.solution.remediationSteps;
           }
@@ -5092,32 +5145,22 @@ export async function createApp(deps: AppDependencies = {}) {
         challengeTitle = spec.title;
         domain = spec.domain;
         difficulty = spec.difficulty;
-        privateExpectedAnswer = spec.expectedSolution;
-        privateEvaluationCriteria = spec.remediationChecklist;
+        briefing = spec.briefing;
+        objective = spec.objective;
+        visibleQuestions = spec.visibleQuestions;
+        evidence = spec.visibleArtifacts;
+        topologySummary = spec.topologySummary;
+        const hintsCountRaw = Number(clientProgress.revealedHintsCount ?? body.revealedHintsCount ?? 0);
+        const hintsCount = Number.isInteger(hintsCountRaw)
+          ? Math.min(3, Math.max(0, hintsCountRaw))
+          : 0;
+        revealedHints = spec.hints.slice(0, hintsCount);
+        privateExpectedAnswer = '';
+        privateEvaluationCriteria = [];
 
         if (isCompleted) {
-          briefing = spec.briefing;
-          objective = spec.objective;
-          evidence = spec.visibleArtifacts;
-          topologySummary = spec.topologySummary;
-          const hintsCountRaw = Number(clientProgress.revealedHintsCount ?? body.revealedHintsCount ?? 0);
-          const hintsCount = Number.isInteger(hintsCountRaw)
-            ? Math.min(3, Math.max(0, hintsCountRaw))
-            : 0;
-          revealedHints = spec.hints.slice(0, hintsCount);
           postCompletionSolution = spec.expectedSolution;
           postCompletionRecommendations = spec.remediationChecklist;
-        } else {
-          // Active competitive Campaign room: restrict context strictly to domain-level concepts
-          // so room-specific artifacts, candidate drafts, and answers cannot be evaluated or leaked.
-          briefing = `Competitive Campaign domain: ${spec.domain}. General conceptual guidance only while the competitive room outcome is active.`;
-          objective = 'Provide general cybersecurity conceptual explanations without revealing or evaluating room-specific artifacts or answers.';
-          evidence = [];
-          topologySummary = null;
-          revealedHints = [];
-          selectedEvidence = null;
-          playerNotes = '';
-          playerAnswerDraft = '';
         }
         threadKey = `campaign:room-${roomId}`;
       }
@@ -5158,7 +5201,7 @@ export async function createApp(deps: AppDependencies = {}) {
           }
           if (begun.status === 'in_flight') {
             res.status(409).json({
-              error: 'Your previous Ask Gemini question is still being answered. Please wait a moment.',
+              error: 'Your previous AI Assistant message is still being answered. Please wait a moment.',
               errorCode: 'idempotent_in_flight',
               retryable: true,
             });
@@ -5187,7 +5230,7 @@ export async function createApp(deps: AppDependencies = {}) {
         metrics.rateLimitBlocked += 1;
         res.setHeader('Retry-After', String(rl.retryAfterSeconds));
         res.status(429).json({
-          error: `Ask Gemini rate limit exceeded. Wait ${rl.retryAfterSeconds}s before asking again.`,
+          error: `AI Assistant rate limit exceeded. Wait ${rl.retryAfterSeconds}s before asking again.`,
           errorCode: 'rate_limit_exceeded',
         });
         return;
@@ -5223,8 +5266,8 @@ export async function createApp(deps: AppDependencies = {}) {
           const scope = qRes.quotaScope ?? 'daily';
           const baseMessage =
             scope === 'monthly'
-              ? `Monthly Ask Gemini limit (${qRes.monthlyLimit}/month) reached.`
-              : `Daily Ask Gemini limit (${qRes.dailyLimit}/day) reached.`;
+              ? `Monthly AI Assistant limit (${qRes.monthlyLimit}/month) reached.`
+              : `Daily AI Assistant limit (${qRes.dailyLimit}/day) reached.`;
           res.status(429).json({
             error: actor.uid
               ? baseMessage
@@ -5293,7 +5336,7 @@ export async function createApp(deps: AppDependencies = {}) {
         releaseTutorIdempotency();
         await releaseTutorReservationIfUncommitted();
         res.status(503).json({
-          error: 'Ask Gemini tutor service is not available on this server.',
+          error: 'AI Assistant service is not available on this server.',
           errorCode: 'service_unavailable',
         });
         return;
@@ -5360,6 +5403,7 @@ export async function createApp(deps: AppDependencies = {}) {
             mode,
             briefing,
             objective,
+            visibleQuestions,
             evidence,
             topologySummary,
             revealedHints,
@@ -5545,22 +5589,22 @@ export async function createApp(deps: AppDependencies = {}) {
               ? upstream.message
               : upstream.category === 'provider_daily_quota'
                 ? challengeType === 'academy'
-                  ? `Ask Gemini has reached its daily AI model limit${
+                  ? `AI Assistant has reached its daily AI model limit${
                       resetWindow ? ` (estimated reset in ${resetWindow})` : ''
-                    }. Your question draft was preserved and no tutor quota was deducted — progressive hints, deterministic grading, and the official solution remain available.`
+                    }. Your question draft was preserved and no AI Assistant quota was deducted — progressive hints, deterministic grading, and the official solution remain available.`
                   : challengeType === 'campaign'
-                    ? `Ask Gemini has reached its daily AI model limit${
+                    ? `AI Assistant has reached its daily AI model limit${
                         resetWindow ? ` (estimated reset in ${resetWindow})` : ''
-                      }. Your question draft was preserved and no tutor quota was deducted — you can continue solving and submitting this Campaign room normally.`
-                    : `Ask Gemini has reached its daily AI model limit${
+                      }. Your question draft was preserved and no AI Assistant quota was deducted — you can continue solving and submitting this Campaign room normally.`
+                    : `AI Assistant has reached its daily AI model limit${
                         resetWindow ? ` (estimated reset in ${resetWindow})` : ''
-                      }. Your question draft was preserved and no tutor quota was deducted.`
+                      }. Your question draft was preserved and no AI Assistant quota was deducted.`
                 : upstream.category === 'provider_rpm_limit' ||
                     upstream.category === 'provider_token_limit'
-                  ? `Ask Gemini is temporarily busy${
+                  ? `AI Assistant is temporarily busy${
                       resetWindow ? ` (try again in ${resetWindow})` : ''
                     }. Your question draft was preserved — please wait a moment and try again.`
-                  : 'Ask Gemini is temporarily unavailable. Your question draft was preserved — please try again shortly.';
+                  : 'AI Assistant is temporarily unavailable. Your question draft was preserved — please try again shortly.';
 
         if (wantsStream && streamHeadersSent) {
           sendSseEvent('error', {

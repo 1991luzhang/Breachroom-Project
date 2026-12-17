@@ -576,7 +576,7 @@ export interface AccountEntitlement {
   currentPeriodEnd: string | null;
 }
 
-export type TutorChallengeType = 'dynamic' | 'campaign' | 'academy';
+export type TutorChallengeType = 'general' | 'dynamic' | 'campaign' | 'academy';
 export type TutorConversationMode = 'active_learning' | 'post_completion';
 
 export interface TutorSelectedEvidence {

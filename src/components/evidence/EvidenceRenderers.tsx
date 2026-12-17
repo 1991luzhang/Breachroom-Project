@@ -148,8 +148,8 @@ function LineActionButtons({
             soundFX.click();
             onAskAboutLine(lineNumber, rawText);
           }}
-          aria-label={`Ask Gemini about line ${lineNumber}`}
-          title={`Ask Gemini about line ${lineNumber}`}
+          aria-label={`Ask AI Assistant about line ${lineNumber}`}
+          title={`Ask AI Assistant about line ${lineNumber}`}
           className="p-1.5 rounded text-slate-400 dark:text-slate-500 hover:text-sky-700 dark:hover:text-sky-300 transition-colors"
         >
           <Bot className="w-3.5 h-3.5" />

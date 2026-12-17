@@ -7,6 +7,13 @@ import type { AcademyChallengePublic } from '../shared/academy';
 import { AcademyChallengeWorkspace } from '../src/components/AcademyChallengeWorkspace';
 import { DynamicChallengeLibrary } from '../src/components/DynamicChallengeLibrary';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
+import { resolveSavedBestScorePercent } from '../src/utils/dynamicChallenges';
+import {
+  getGuestChallengeRecord,
+  queryGuestChallengeLibrary,
+  recordGuestChallengeEvaluation,
+  saveGuestChallengeToLocalLibrary,
+} from '../src/utils/guestChallengeLibrary';
 import { Room01Phishing } from '../src/components/puzzles/Room01Phishing';
 import { Room02Hashing } from '../src/components/puzzles/Room02Hashing';
 import { Room03Firewall } from '../src/components/puzzles/Room03Firewall';
@@ -187,17 +194,57 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
     vi.restoreAllMocks();
   });
 
-  it('displays Best Score % on Dynamic Challenge Library cards for both Completed and Draft/Unfinished entries (even when bestScore points are 0)', () => {
+  it('displays Best Score % and green Completed status on Dynamic Challenge Library cards for Completed, Solved, and Draft/Unfinished entries', () => {
+    const completedViewedSolution = {
+      ...COMPLETED_SUMMARY,
+      challengeId: '33333333-3333-4333-8333-333333333333',
+      incidentId: 'INC-DYN-303',
+      title: 'OSPF Plaintext Authentication Exposure',
+      solved: false,
+      gaveUp: true,
+      bestScore: 0,
+      bestScorePercent: 45,
+    };
+
+    const completedZeroScore = {
+      ...COMPLETED_SUMMARY,
+      challengeId: '44444444-4444-4444-8444-444444444444',
+      incidentId: 'INC-DYN-304',
+      title: 'DAI Missing on Access VLAN',
+      solved: false,
+      gaveUp: true,
+      bestScore: 0,
+      bestScorePercent: 0,
+    };
+
+    const legacySolvedHundred = {
+      ...COMPLETED_SUMMARY,
+      challengeId: '55555555-5555-4555-8555-555555555555',
+      incidentId: 'INC-DYN-305',
+      title: 'Legacy Saved 1000pt Challenge Without bestScorePercent',
+      solved: true,
+      gaveUp: false,
+      maxScore: 1000,
+      bestScore: 1000,
+      bestScorePercent: 0,
+    };
+
     render(
       <DynamicChallengeLibrary
         authenticated={true}
         libraryData={{
-          items: [UNFINISHED_SUMMARY, COMPLETED_SUMMARY],
-          totalFiltered: 2,
+          items: [
+            UNFINISHED_SUMMARY,
+            COMPLETED_SUMMARY,
+            completedViewedSolution,
+            completedZeroScore,
+            legacySolvedHundred,
+          ],
+          totalFiltered: 5,
           page: 1,
           pageSize: 12,
           totalPages: 1,
-          summary: { total: 2, unfinished: 1, completed: 1, favorites: 1, limit: 100 },
+          summary: { total: 5, unfinished: 1, completed: 4, favorites: 1, limit: 100 },
         }}
         loading={false}
         error={null}
@@ -227,7 +274,16 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
     );
 
     expect(screen.getByText('Draft saved · Best 30%')).toBeInTheDocument();
-    expect(screen.getByText('Solved · Best 95%')).toBeInTheDocument();
+    const solvedText = screen.getByText('Solved · Best 95%');
+    const completedText = screen.getByText('Completed · Best 45%');
+    const zeroCompletedText = screen.getByText('Completed · Best 0%');
+    const legacySolvedText = screen.getByText('Solved · Best 100%');
+    expect(solvedText.parentElement?.className).toContain('text-emerald-700');
+    expect(solvedText.parentElement?.className).toContain('dark:text-emerald-400');
+    expect(completedText.parentElement?.className).toContain('text-emerald-700');
+    expect(completedText.parentElement?.className).toContain('dark:text-emerald-400');
+    expect(zeroCompletedText.parentElement?.className).toContain('text-emerald-700');
+    expect(legacySolvedText.parentElement?.className).toContain('text-emerald-700');
 
     // Also verify Best Score % in the card overflow menu
     fireEvent.click(
@@ -507,10 +563,11 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
     fireEvent.click(await screen.findByRole('button', { name: /^Review$/i }));
 
     expect(
-      await screen.findByText(
-        /Completed Investigation Review \(Archived — No AI Quota Used\) · Best Score: 95%/i
-      )
+      await screen.findByText(/^Completed Investigation Review · Best Score: 95%$/i)
     ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Archived — No AI Quota Used/i)
+    ).not.toBeInTheDocument();
 
     // Start Replay -> shows Best Score: 95% in replay banner
     fireEvent.click(screen.getByTestId('dynamic-top-replay-challenge-btn'));
@@ -657,5 +714,379 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
     expect(
       simHeading.compareDocumentPosition(testFlowBtn) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+  });
+
+  it('captures and displays monotonic Best Score across primary, view-solution, and replay attempts in guest storage and helper resolution', () => {
+    window.localStorage.clear();
+    const challengeId = '66666666-6666-4666-8666-666666666666';
+    saveGuestChallengeToLocalLibrary({
+      sessionId: 'sess-guest-all-attempts',
+      challengeId,
+      incidentId: 'INC-DYN-606',
+      title: 'Guest All-Attempt Best Score',
+      domain: 'Network Defense',
+      difficulty: 'Medium',
+      severity: 'High',
+      briefing: 'Briefing',
+      objective: 'Objective',
+      evidence: [],
+      hintsTotal: 3,
+      hintsRevealed: 0,
+      revealedHints: [],
+      hintPenaltyPerHint: 75,
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+      maxScore: 1000,
+    });
+
+    // 1. Primary partial attempt (55%) -> 55%
+    recordGuestChallengeEvaluation(challengeId, 'Primary answer 1', {
+      sessionId: 'sess-guest-all-attempts',
+      resultStatus: 'partially_correct',
+      correct: false,
+      scorePercent: 55,
+      score: 550,
+      pointsAwarded: 550,
+      maxScore: 1000,
+      hintsUsed: 0,
+      hintPenalty: 0,
+      feedback: 'Good start.',
+      keyPointsCovered: ['Root cause'],
+      keyPointsMissed: ['Remediation'],
+      canRetry: true,
+      completed: false,
+      alreadySubmitted: false,
+    });
+    expect(getGuestChallengeRecord(challengeId)?.bestScorePercent).toBe(55);
+
+    // 2. Primary lower attempt (30%) -> keeps 55%
+    recordGuestChallengeEvaluation(challengeId, 'Primary answer 2', {
+      sessionId: 'sess-guest-all-attempts',
+      resultStatus: 'incorrect',
+      correct: false,
+      scorePercent: 30,
+      score: 300,
+      pointsAwarded: 0,
+      maxScore: 1000,
+      hintsUsed: 0,
+      hintPenalty: 0,
+      feedback: 'Regressed.',
+      keyPointsCovered: [],
+      keyPointsMissed: ['All'],
+      canRetry: true,
+      completed: false,
+      alreadySubmitted: false,
+    });
+    expect(getGuestChallengeRecord(challengeId)?.bestScorePercent).toBe(55);
+
+    // 3. View Solution (gaveUp: true, 0%) -> marks completed while keeping 55%
+    recordGuestChallengeEvaluation(challengeId, 'Primary answer 2', {
+      sessionId: 'sess-guest-all-attempts',
+      resultStatus: 'incorrect',
+      correct: false,
+      scorePercent: 0,
+      score: 0,
+      pointsAwarded: 0,
+      maxScore: 1000,
+      hintsUsed: 0,
+      hintPenalty: 0,
+      feedback: 'Solution revealed.',
+      keyPointsCovered: [],
+      keyPointsMissed: [],
+      canRetry: false,
+      completed: true,
+      gaveUp: true,
+      solutionBreakdown: {
+        correctSolution: 'Block rogue prefix.',
+        stepByStepExplanation: ['Step 1'],
+        keyEvidence: ['Log 1'],
+        cybersecurityConcepts: ['BGP'],
+        defensiveRecommendations: ['RPKI'],
+      },
+      alreadySubmitted: false,
+    });
+    expect(getGuestChallengeRecord(challengeId)?.status).toBe('completed');
+    expect(getGuestChallengeRecord(challengeId)?.gaveUp).toBe(true);
+    expect(getGuestChallengeRecord(challengeId)?.bestScorePercent).toBe(55);
+
+    // 4. Unranked Replay higher attempt (92%) -> updates Best Score to 92% while preserving completed/gaveUp
+    recordGuestChallengeEvaluation(challengeId, 'Replay high answer', {
+      sessionId: 'sess-guest-replay-1',
+      resultStatus: 'partially_correct',
+      correct: false,
+      scorePercent: 92,
+      score: 920,
+      pointsAwarded: 0,
+      maxScore: 1000,
+      hintsUsed: 0,
+      hintPenalty: 0,
+      feedback: 'Almost complete.',
+      keyPointsCovered: ['Root cause', 'Containment'],
+      keyPointsMissed: ['Verification'],
+      canRetry: true,
+      completed: false,
+      gaveUp: false,
+      isReplay: true,
+      unrankedPractice: true,
+      alreadySubmitted: false,
+    });
+    expect(getGuestChallengeRecord(challengeId)?.bestScorePercent).toBe(92);
+    expect(getGuestChallengeRecord(challengeId)?.gaveUp).toBe(true);
+
+    // 5. Unranked Replay lower attempt (40%) -> retains Best Score 92%
+    recordGuestChallengeEvaluation(challengeId, 'Replay low answer', {
+      sessionId: 'sess-guest-replay-1',
+      resultStatus: 'incorrect',
+      correct: false,
+      scorePercent: 40,
+      score: 400,
+      pointsAwarded: 0,
+      maxScore: 1000,
+      hintsUsed: 0,
+      hintPenalty: 0,
+      feedback: 'Incomplete.',
+      keyPointsCovered: [],
+      keyPointsMissed: ['Containment'],
+      canRetry: true,
+      completed: false,
+      gaveUp: false,
+      isReplay: true,
+      unrankedPractice: true,
+      alreadySubmitted: false,
+    });
+    const finalGuestRec = getGuestChallengeRecord(challengeId);
+    expect(finalGuestRec?.bestScorePercent).toBe(92);
+    expect(finalGuestRec?.bestScore).toBe(550);
+    expect(queryGuestChallengeLibrary({ page: 1, pageSize: 10 }).items[0].bestScorePercent).toBe(92);
+    expect(
+      resolveSavedBestScorePercent({
+        bestScorePercent: 0,
+        attemptHistory: finalGuestRec?.attemptHistory,
+      })
+    ).toBe(92);
+  });
+
+  it('captures and displays improved Best Score after View Solution and Replay submissions in Dynamic Workspace and Library', async () => {
+    const viewSolChallengeId = '77777777-7777-4777-8777-777777777777';
+    let replaySubmitCount = 0;
+    let serverBestScore = 0;
+    let serverBestPercent = 0;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = (init?.method ?? 'GET').toUpperCase();
+
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: true,
+            tier: 'free',
+            status: 'active',
+            dailyUsed: 0,
+            dailyLimit: 5,
+            monthlyUsed: 0,
+            monthlyLimit: 30,
+            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+            currentPeriodEnd: null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/dynamic-challenges/stats')) {
+        return new Response(
+          JSON.stringify({
+            challengesAttempted: 1,
+            challengesSolved: 0,
+            totalPoints: 0,
+            averageScorePercent: 0,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/dynamic-challenges/library') && method === 'GET' && !url.includes('/review')) {
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                challengeId: viewSolChallengeId,
+                incidentId: 'INC-DYN-707',
+                title: 'Kubelet Anonymous Auth Exposure',
+                domain: 'Kubernetes & Containers',
+                difficulty: 'Medium',
+                severity: 'High',
+                environment: 'Prod EKS Cluster',
+                maxScore: 1000,
+                source: 'live_generated',
+                version: 1,
+                generatedAt: '2026-12-10T10:00:00.000Z',
+                status: 'completed',
+                solved: false,
+                gaveUp: true,
+                solutionUnlocked: true,
+                bestScore: serverBestScore,
+                bestScorePercent: serverBestPercent,
+                attemptsCount: 0,
+                maxAttempts: 3,
+                replayCount: 1,
+                hintsRevealed: 0,
+                favorite: false,
+                lastPlayedAt: '2026-12-10T10:05:00.000Z',
+                completedAt: '2026-12-10T10:05:00.000Z',
+                hasDraft: false,
+              },
+            ],
+            totalFiltered: 1,
+            page: 1,
+            pageSize: 12,
+            totalPages: 1,
+            summary: { total: 1, unfinished: 0, completed: 1, favorites: 0, limit: 100 },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes(`/api/dynamic-challenges/library/${viewSolChallengeId}/replay`) && method === 'POST') {
+        return new Response(
+          JSON.stringify({
+            challenge: {
+              sessionId: 'replay-sess-707',
+              challengeId: viewSolChallengeId,
+              incidentId: 'INC-DYN-707',
+              title: 'Kubelet Anonymous Auth Exposure',
+              domain: 'Kubernetes & Containers',
+              difficulty: 'Medium',
+              severity: 'High',
+              briefing: 'Kubelet port 10250 accepts unauthenticated exec requests.',
+              objective: 'Identify misconfiguration and remediation.',
+              evidence: [
+                {
+                  id: 'ev-707',
+                  label: 'Kubelet Config',
+                  category: 'Config',
+                  content: 'authentication:\n  anonymous:\n    enabled: true',
+                },
+              ],
+              hintsTotal: 3,
+              hintsRevealed: 0,
+              revealedHints: [],
+              hintPenaltyPerHint: 75,
+              expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+              maxScore: 1000,
+              attemptsUsed: 0,
+              maxAttempts: 3,
+              attemptsRemaining: 3,
+              isReplay: true,
+              unrankedPractice: true,
+              savedToLibrary: true,
+            },
+            entry: {
+              challengeId: viewSolChallengeId,
+              incidentId: 'INC-DYN-707',
+              title: 'Kubelet Anonymous Auth Exposure',
+              domain: 'Kubernetes & Containers',
+              difficulty: 'Medium',
+              severity: 'High',
+              environment: 'Prod EKS Cluster',
+              maxScore: 1000,
+              source: 'live_generated',
+              version: 1,
+              generatedAt: '2026-12-10T10:00:00.000Z',
+              status: 'completed',
+              solved: false,
+              gaveUp: true,
+              solutionUnlocked: true,
+              bestScore: serverBestScore,
+              bestScorePercent: serverBestPercent,
+              attemptsCount: 0,
+              maxAttempts: 3,
+              replayCount: 1,
+              hintsRevealed: 0,
+              favorite: false,
+              lastPlayedAt: '2026-12-10T10:05:00.000Z',
+              completedAt: '2026-12-10T10:05:00.000Z',
+              hasDraft: false,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/api/dynamic-challenges/replay-sess-707/submit') && method === 'POST') {
+        replaySubmitCount += 1;
+        const pct = replaySubmitCount === 1 ? 88 : 40;
+        const score = pct * 10;
+        serverBestScore = Math.max(serverBestScore, score);
+        serverBestPercent = Math.max(serverBestPercent, pct);
+        return new Response(
+          JSON.stringify({
+            sessionId: 'replay-sess-707',
+            resultStatus: pct >= 70 ? 'partial' : 'incorrect',
+            correct: false,
+            scorePercent: pct,
+            score,
+            pointsAwarded: 0,
+            maxScore: 1000,
+            hintsUsed: 0,
+            hintPenalty: 0,
+            feedback: `Replay attempt scored ${pct}%.`,
+            keyPointsCovered: ['Disabled anonymous auth'],
+            keyPointsMissed: ['Webhook authorization'],
+            canRetry: true,
+            completed: false,
+            gaveUp: false,
+            isReplay: true,
+            unrankedPractice: true,
+            alreadySubmitted: false,
+          }),
+          { status: 200 }
+        );
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    render(
+      <DynamicChallengeWorkspace
+        muted={true}
+        onToggleMute={vi.fn()}
+        onBackHome={vi.fn()}
+        onSwitchToCampaign={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    // Open Library -> previously completed via View Solution (Best 0%)
+    fireEvent.click(await screen.findByRole('button', { name: /Challenge Library/i }));
+    expect(await screen.findByText('Completed · Best 0%')).toBeInTheDocument();
+
+    // Open overflow menu -> Replay Challenge
+    fireEvent.click(
+      screen.getByRole('button', { name: 'More actions for Kubelet Anonymous Auth Exposure' })
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: /Replay Challenge/i }));
+
+    expect(await screen.findByText(/Unranked Challenge Replay:/i)).toBeInTheDocument();
+    expect(screen.getByText(/Best Score: 0%/i)).toBeInTheDocument();
+
+    // Fill structured root cause field and submit Replay scoring 88%
+    const rootCauseBox = screen.getByLabelText(/Root Cause/i);
+    fireEvent.change(rootCauseBox, {
+      target: { value: 'Anonymous authentication enabled on kubelet port 10250.' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Submit Answer$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Replay attempt scored 88%\./i)).toBeInTheDocument();
+      expect(screen.getByText(/Best Score: 88%/i)).toBeInTheDocument();
+    });
+
+    // Re-submit Replay scoring lower (40%) -> Best Score stays 88%
+    fireEvent.change(rootCauseBox, { target: { value: 'Incomplete answer' } });
+    fireEvent.click(screen.getByRole('button', { name: /^Re-submit Answer$/i }));
+
+    await waitFor(() => {
+      expect(screen.getByText(/Replay attempt scored 40%\./i)).toBeInTheDocument();
+    });
+    expect(screen.getByText(/Best Score: 88%/i)).toBeInTheDocument();
+
+    // Return to Challenge Library -> card now reflects Completed · Best 88%
+    fireEvent.click(screen.getByRole('button', { name: /^Back to Library$/i }));
+    expect(await screen.findByText('Completed · Best 88%')).toBeInTheDocument();
   });
 });

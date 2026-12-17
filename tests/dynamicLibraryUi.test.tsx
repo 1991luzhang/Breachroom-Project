@@ -386,8 +386,11 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
     fireEvent.click(screen.getByRole('menuitem', { name: /Challenge Library/i }));
     fireEvent.click(await screen.findByRole('button', { name: /^Review$/i }));
     expect(
-      await screen.findByText(/Completed Investigation Review \(Archived — No AI Quota Used\)/i)
+      await screen.findByText(/^Completed Investigation Review · Best Score: 95%$/i)
     ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/Archived — No AI Quota Used/i)
+    ).not.toBeInTheDocument();
     expect(
       screen.getByText(/Historical grading feedback loaded from archive/i)
     ).toBeInTheDocument();

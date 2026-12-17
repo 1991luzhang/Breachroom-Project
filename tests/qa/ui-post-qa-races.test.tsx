@@ -579,7 +579,7 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
       />
     );
 
-    const textarea = screen.getByLabelText('Ask Gemini about this challenge');
+    const textarea = screen.getByLabelText('Message AI Assistant');
     fireEvent.change(textarea, { target: { value: 'Question A' } });
     fireEvent.submit(textarea.closest('form')!);
 

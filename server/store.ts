@@ -1558,7 +1558,8 @@ function buildUserEntryId(uid: string, challengeId: string): string {
 }
 
 export function summarizeSavedChallengeEntry(
-  entry: UserSavedChallengeEntry
+  entry: UserSavedChallengeEntry,
+  attempts?: SavedChallengeAttemptRecord[]
 ): UserSavedChallengeSummary {
   const draft = entry.draftState && typeof entry.draftState === 'object' ? entry.draftState : null;
   const markedLinesCount =
@@ -1579,6 +1580,38 @@ export function summarizeSavedChallengeEntry(
         markedLinesCount > 0 ||
         structuredValues.some((v) => typeof v === 'string' && v.trim().length > 0))
   );
+  const maxScore = typeof entry.maxScore === 'number' && entry.maxScore > 0 ? entry.maxScore : 1000;
+  const bestScore = typeof entry.bestScore === 'number' ? entry.bestScore : 0;
+  const explicitBestPct =
+    typeof entry.bestScorePercent === 'number' && Number.isFinite(entry.bestScorePercent)
+      ? Math.min(100, Math.max(0, Math.round(entry.bestScorePercent)))
+      : 0;
+  const evalBestPct =
+    entry.latestEvaluation &&
+    !entry.latestEvaluation.gaveUp &&
+    typeof entry.latestEvaluation.scorePercent === 'number'
+      ? Math.min(100, Math.max(0, Math.round(entry.latestEvaluation.scorePercent)))
+      : 0;
+  let attemptsBestPct = 0;
+  if (Array.isArray(attempts)) {
+    for (const att of attempts) {
+      if (!att || att.evaluation?.gaveUp) continue;
+      if (typeof att.evaluation?.scorePercent === 'number' && Number.isFinite(att.evaluation.scorePercent)) {
+        attemptsBestPct = Math.max(
+          attemptsBestPct,
+          Math.min(100, Math.max(0, Math.round(att.evaluation.scorePercent)))
+        );
+      }
+    }
+  }
+  const directBestPct = Math.max(explicitBestPct, evalBestPct, attemptsBestPct);
+  const resolvedBestScorePercent =
+    directBestPct > 0
+      ? directBestPct
+      : bestScore > 0
+        ? Math.min(100, Math.max(0, Math.round((bestScore / maxScore) * 100)))
+        : 0;
+
   return {
     challengeId: entry.challengeId,
     incidentId: entry.incidentId ?? 'INC-001',
@@ -1587,7 +1620,7 @@ export function summarizeSavedChallengeEntry(
     difficulty: entry.difficulty ?? 'Medium',
     severity: entry.severity ?? 'Medium',
     environment: entry.environment ?? 'Enterprise Production Network',
-    maxScore: typeof entry.maxScore === 'number' ? entry.maxScore : 1000,
+    maxScore,
     source: entry.source ?? 'live_generated',
     version: typeof entry.version === 'number' ? entry.version : 1,
     generatedAt: entry.generatedAt || entry.lastPlayedAt || new Date().toISOString(),
@@ -1595,8 +1628,8 @@ export function summarizeSavedChallengeEntry(
     solved: Boolean(entry.solved),
     gaveUp: Boolean(entry.gaveUp),
     solutionUnlocked: Boolean(entry.solutionUnlocked),
-    bestScore: typeof entry.bestScore === 'number' ? entry.bestScore : 0,
-    bestScorePercent: typeof entry.bestScorePercent === 'number' ? entry.bestScorePercent : 0,
+    bestScore,
+    bestScorePercent: resolvedBestScorePercent,
     attemptsCount: typeof entry.attemptsCount === 'number' ? entry.attemptsCount : 0,
     maxAttempts: typeof entry.maxAttempts === 'number' ? entry.maxAttempts : 3,
     replayCount: typeof entry.replayCount === 'number' ? entry.replayCount : 0,
@@ -1687,7 +1720,7 @@ function filterAndPaginateSavedChallenges(
   const start = (page - 1) * pageSize;
 
   return {
-    items: sorted.slice(start, start + pageSize).map(summarizeSavedChallengeEntry),
+    items: sorted.slice(start, start + pageSize).map((entry) => summarizeSavedChallengeEntry(entry)),
     totalFiltered,
     page,
     pageSize,
@@ -2770,13 +2803,13 @@ export class LocalAtomicStore implements PersistenceStore {
       if (res.quotaScope === 'daily') {
         return {
           ...res,
-          reason: `Daily Ask Gemini tutor limit reached (${dailyLimit}/day).`,
+          reason: `Daily AI Assistant limit reached (${dailyLimit}/day).`,
         };
       }
       if (res.quotaScope === 'monthly') {
         return {
           ...res,
-          reason: `Monthly Ask Gemini tutor limit reached (${monthlyLimit}/month).`,
+          reason: `Monthly AI Assistant limit reached (${monthlyLimit}/month).`,
         };
       }
     }
@@ -2825,7 +2858,7 @@ export class LocalAtomicStore implements PersistenceStore {
         return {
           allowed: false,
           quotaScope: 'daily',
-          reason: `Daily Ask Gemini tutor limit reached (${dailyLimit}/day).`,
+          reason: `Daily AI Assistant limit reached (${dailyLimit}/day).`,
           dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
           monthlyUsed: monthlyUsed + activeMonthlyCount,
@@ -2837,7 +2870,7 @@ export class LocalAtomicStore implements PersistenceStore {
         return {
           allowed: false,
           quotaScope: 'monthly',
-          reason: `Monthly Ask Gemini tutor limit reached (${monthlyLimit}/month).`,
+          reason: `Monthly AI Assistant limit reached (${monthlyLimit}/month).`,
           dailyUsed: dailyUsed + activeDailyCount,
           dailyLimit,
           monthlyUsed: monthlyUsed + activeMonthlyCount,
@@ -3978,18 +4011,29 @@ export class LocalAtomicStore implements PersistenceStore {
 
       entry.lastPlayedAt = nowIso;
 
-      // Primary runs update canonical progress, ranked bestScore, and completion status.
-      // Replays strictly preserve original ranked scores and completion metadata.
+      // Best score tracks the monotonic highest score across all attempts (primary and replay),
+      // while replays strictly preserve original completion metadata, ranked points, and latestEvaluation.
+      if (!params.gaveUp) {
+        const evalScore =
+          typeof params.evaluation.score === 'number' && Number.isFinite(params.evaluation.score)
+            ? Math.max(0, Math.round(params.evaluation.score))
+            : 0;
+        const scorePercent =
+          typeof params.evaluation.scorePercent === 'number' && Number.isFinite(params.evaluation.scorePercent)
+            ? Math.min(100, Math.max(0, Math.round(params.evaluation.scorePercent)))
+            : evalScore > 0 && entry.maxScore > 0
+            ? Math.min(100, Math.max(0, Math.round((evalScore / entry.maxScore) * 100)))
+            : params.evaluation.correct
+            ? 100
+            : 0;
+        if (params.runMode === 'primary') {
+          entry.bestScore = Math.max(entry.bestScore, evalScore);
+        }
+        entry.bestScorePercent = Math.max(entry.bestScorePercent, scorePercent);
+      }
+
       if (params.runMode === 'primary') {
         if (!params.gaveUp) {
-          entry.bestScore = Math.max(entry.bestScore, params.evaluation.score);
-          const scorePercent =
-            typeof params.evaluation.scorePercent === 'number'
-              ? Math.min(100, Math.max(0, Math.round(params.evaluation.scorePercent)))
-              : params.evaluation.correct
-              ? 100
-              : 0;
-          entry.bestScorePercent = Math.max(entry.bestScorePercent, scorePercent);
           entry.lastSubmittedAnswer = params.submittedAnswer;
         }
         entry.latestEvaluation = { ...params.evaluation };
@@ -5810,10 +5854,10 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       );
       if (!res.allowed) {
         if (res.quotaScope === 'daily') {
-          return { ...res, reason: `Daily Ask Gemini tutor limit reached (${dailyLimit}/day).` };
+          return { ...res, reason: `Daily AI Assistant limit reached (${dailyLimit}/day).` };
         }
         if (res.quotaScope === 'monthly') {
-          return { ...res, reason: `Monthly Ask Gemini tutor limit reached (${monthlyLimit}/month).` };
+          return { ...res, reason: `Monthly AI Assistant limit reached (${monthlyLimit}/month).` };
         }
       }
       return res;
@@ -5853,7 +5897,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           return {
             allowed: false,
             quotaScope: 'daily',
-            reason: `Daily Ask Gemini tutor limit reached (${dailyLimit}/day).`,
+            reason: `Daily AI Assistant limit reached (${dailyLimit}/day).`,
             dailyUsed: dailyUsed + activeDailyCount,
             dailyLimit,
             monthlyUsed: monthlyUsed + activeMonthlyCount,
@@ -5864,7 +5908,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           return {
             allowed: false,
             quotaScope: 'monthly',
-            reason: `Monthly Ask Gemini tutor limit reached (${monthlyLimit}/month).`,
+            reason: `Monthly AI Assistant limit reached (${monthlyLimit}/month).`,
             dailyUsed: dailyUsed + activeDailyCount,
             dailyLimit,
             monthlyUsed: monthlyUsed + activeMonthlyCount,
@@ -7004,16 +7048,27 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           lastPlayedAt: nowIso,
         };
 
+        if (!params.gaveUp) {
+          const evalScore =
+            typeof params.evaluation.score === 'number' && Number.isFinite(params.evaluation.score)
+              ? Math.max(0, Math.round(params.evaluation.score))
+              : 0;
+          const scorePercent =
+            typeof params.evaluation.scorePercent === 'number' && Number.isFinite(params.evaluation.scorePercent)
+              ? Math.min(100, Math.max(0, Math.round(params.evaluation.scorePercent)))
+              : evalScore > 0 && entry.maxScore > 0
+              ? Math.min(100, Math.max(0, Math.round((evalScore / entry.maxScore) * 100)))
+              : params.evaluation.correct
+              ? 100
+              : 0;
+          if (params.runMode === 'primary') {
+            updates.bestScore = Math.max(entry.bestScore ?? 0, evalScore);
+          }
+          updates.bestScorePercent = Math.max(entry.bestScorePercent ?? 0, scorePercent);
+        }
+
         if (params.runMode === 'primary') {
           if (!params.gaveUp) {
-            updates.bestScore = Math.max(entry.bestScore ?? 0, params.evaluation.score);
-            const scorePercent =
-              typeof params.evaluation.scorePercent === 'number'
-                ? Math.min(100, Math.max(0, Math.round(params.evaluation.scorePercent)))
-                : params.evaluation.correct
-                ? 100
-                : 0;
-            updates.bestScorePercent = Math.max(entry.bestScorePercent ?? 0, scorePercent);
             updates.lastSubmittedAnswer = params.submittedAnswer;
           }
           updates.latestEvaluation = { ...params.evaluation };
@@ -7079,6 +7134,31 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         };
       }
       if (existing.status === 'ok' && existing.scenario && existing.entry) {
+        const nextBestScore = Math.max(existing.entry.bestScore ?? 0, params.entry.bestScore ?? 0);
+        const nextBestScorePercent = Math.max(
+          existing.entry.bestScorePercent ?? 0,
+          params.entry.bestScorePercent ?? 0
+        );
+        if (
+          nextBestScore > (existing.entry.bestScore ?? 0) ||
+          nextBestScorePercent > (existing.entry.bestScorePercent ?? 0)
+        ) {
+          const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+          await updateDocSafe(db.collection('userSavedChallenges').doc(entryId), {
+            bestScore: nextBestScore,
+            bestScorePercent: nextBestScorePercent,
+          });
+          return {
+            status: 'ok',
+            scenario: existing.scenario,
+            entry: {
+              ...existing.entry,
+              bestScore: nextBestScore,
+              bestScorePercent: nextBestScorePercent,
+            },
+            attempts: existing.attempts ?? [],
+          };
+        }
         return {
           status: 'ok',
           scenario: existing.scenario,

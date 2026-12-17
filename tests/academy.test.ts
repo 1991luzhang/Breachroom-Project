@@ -302,7 +302,8 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       });
     expect(debriefTutorRes.status).toBe(200);
     expect(debriefTutorRes.body.mode).toBe('post_completion');
-    expect(spies.tutorParams[1].postCompletionSolution).toBe(sample.solution.rootCause);
+    expect(spies.tutorParams[1].postCompletionSolution).toContain(sample.solution.rootCause);
+    expect(spies.tutorParams[1].postCompletionSolution).toContain('Verified Answers:');
     expect(spies.tutorParams[1].revealedHints).toHaveLength(2);
   });
 

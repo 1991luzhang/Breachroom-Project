@@ -183,17 +183,17 @@ describe('Ask Gemini Frontend Components & Integration', () => {
     );
 
     expect(screen.queryByText(/Locked in Ranked Timed Mode/i)).not.toBeInTheDocument();
-    expect(screen.getByText(/Guided Tutor \(No Spoilers\)/)).toBeInTheDocument();
+    expect(screen.getByText(/Context Active · ACL Lab/i)).toBeInTheDocument();
 
-    const textarea = screen.getByLabelText('Ask Gemini about this challenge') as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText('Message AI Assistant') as HTMLTextAreaElement;
     fireEvent.change(textarea, { target: { value: 'Why does line 1 shadow line 2?' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Send question to Ask Gemini' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send message to AI Assistant' }));
 
     // Pre-stream error preserves draft in composer & shows Retry
     await waitFor(() => {
       expect(screen.getByText('Upstream hiccup')).toBeInTheDocument();
     });
-    expect((screen.getByLabelText('Ask Gemini about this challenge') as HTMLTextAreaElement).value).toBe(
+    expect((screen.getByLabelText('Message AI Assistant') as HTMLTextAreaElement).value).toBe(
       'Why does line 1 shadow line 2?'
     );
 
@@ -206,19 +206,17 @@ describe('Ask Gemini Frontend Components & Integration', () => {
     expect(onCite).toHaveBeenCalledWith({ artifactId: 'ev-1', lineNumber: 2 });
 
     // Fullscreen modal + Escape close
-    fireEvent.click(screen.getByRole('button', { name: 'Open Ask Gemini fullscreen' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Open AI Assistant fullscreen' }));
     expect(screen.getByRole('dialog')).toBeInTheDocument();
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 
-    // Inline clear confirmation
-    fireEvent.click(screen.getByRole('button', { name: 'Clear Ask Gemini conversation' }));
-    expect(screen.getByText(/Clear all Ask Gemini messages/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Confirm Clear' }));
+    // Single-click New Chat control clears active conversation
+    fireEvent.click(screen.getByRole('button', { name: 'New Chat' }));
     expect(screen.queryByRole('button', { name: 'ev-1:L2' })).not.toBeInTheDocument();
   });
 
-  it('wires EvidenceExplorer per-line Ask Gemini and DynamicChallengeWorkspace cascade delete', async () => {
+  it('wires EvidenceExplorer per-line AI Assistant and DynamicChallengeWorkspace cascade delete', async () => {
     const challenge = makeMockDynamicChallenge();
     const onAskAbout = vi.fn();
     const scrollIntoViewMock = vi.fn();
@@ -238,7 +236,7 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       />
     );
 
-    const lineAskBtn = screen.getByRole('button', { name: 'Ask Gemini about line 1' });
+    const lineAskBtn = screen.getByRole('button', { name: 'Ask AI Assistant about line 1' });
     fireEvent.click(lineAskBtn);
     expect(onAskAbout).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -332,15 +330,15 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       />
     );
 
-    // Click line 1 Bot trigger -> mounts SINGLE AskGeminiPanel with focused chip
-    fireEvent.click(screen.getByRole('button', { name: 'Ask Gemini about line 1' }));
+    // Click line 1 Bot trigger -> mounts SINGLE AI Assistant drawer with focused chip
+    fireEvent.click(screen.getByRole('button', { name: 'Ask AI Assistant about line 1' }));
     await waitFor(() => {
-      expect(screen.getAllByLabelText('Ask Gemini Cybersecurity Tutor')).toHaveLength(1);
+      expect(screen.getAllByLabelText('AI Assistant')).toHaveLength(1);
     });
     expect(screen.getByText(/Focused: Firewall Policy \(Line 1\)/)).toBeInTheDocument();
   });
 
-  it('does not render Ask Gemini button or drawer in Campaign RoomWorkspace', () => {
+  it('renders AI Assistant button in Campaign RoomWorkspace without eagerly fetching entitlements on mount', () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
       new Response(
         JSON.stringify({
@@ -365,15 +363,15 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       />
     );
 
-    expect(screen.queryByRole('button', { name: /Ask Gemini/i })).not.toBeInTheDocument();
-    expect(screen.queryByLabelText('Ask Gemini Cybersecurity Tutor')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Open AI Assistant drawer' })).toBeInTheDocument();
+    expect(screen.queryByLabelText('AI Assistant')).not.toBeInTheDocument();
     expect(fetchSpy).not.toHaveBeenCalledWith(
       expect.stringContaining('/api/account/entitlements'),
       expect.anything()
     );
   });
 
-  it('omits Ask Gemini in Campaign Mode and renders standardized floating Ask Gemini button in Dynamic Challenge Mode on desktop and mobile', () => {
+  it('renders standardized floating AI Assistant button in both Campaign Mode and Dynamic Challenge Mode on desktop and mobile', () => {
     const challenge = makeMockDynamicChallenge();
     const draft: DynamicSessionDraft = {
       difficulty: 'Medium',
@@ -419,12 +417,13 @@ describe('Ask Gemini Frontend Components & Integration', () => {
           onOpenLeaderboard={vi.fn()}
         />
       );
-      expect(
-        document.body.querySelectorAll('button[data-ask-gemini-trigger]')
-      ).toHaveLength(0);
-      expect(
-        document.body.querySelector('button[aria-label*="Ask Gemini"]')
-      ).toBeNull();
+      const campaignPrimaryTriggers = document.body.querySelectorAll(
+        'button[data-ask-gemini-trigger="primary"]'
+      );
+      expect(campaignPrimaryTriggers).toHaveLength(1);
+      const campaignBtn = campaignPrimaryTriggers[0] as HTMLButtonElement;
+      expect(campaignBtn.textContent?.trim()).toBe('AI Assistant');
+      expect(campaignBtn.getAttribute('data-ask-gemini-floating')).toBe('true');
       campaignView.unmount();
 
       const dynamicView = render(
@@ -443,7 +442,7 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       expect(dynamicPrimaryTriggers).toHaveLength(1);
       const dynamicBtn = dynamicPrimaryTriggers[0] as HTMLButtonElement;
 
-      expect(dynamicBtn.textContent?.trim()).toBe('Ask Gemini');
+      expect(dynamicBtn.textContent?.trim()).toBe('AI Assistant');
       expect(dynamicBtn.getAttribute('data-ask-gemini-floating')).toBe('true');
       const floatingDock = dynamicBtn.closest('[data-floating-workspace-actions="true"]') as HTMLElement | null;
       expect(floatingDock).toBeTruthy();
@@ -462,7 +461,7 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       new Response(
         JSON.stringify({
           error:
-            'Ask Gemini has reached its daily AI model limit (estimated reset in ~15m). Your question draft was preserved and no tutor quota was deducted—progressive hints, deterministic grading, and the official solution walkthrough remain available.',
+            'AI Assistant has reached its daily AI model limit (estimated reset in ~15m). Your question draft was preserved and no tutor quota was deducted—progressive hints, deterministic grading, and the official solution walkthrough remain available.',
           errorCode: 'provider_daily_quota',
           retryable: false,
           retryAfterSeconds: 900,
@@ -487,11 +486,11 @@ describe('Ask Gemini Frontend Components & Integration', () => {
       />
     );
 
-    const textarea = screen.getByLabelText('Ask Gemini about this challenge') as HTMLTextAreaElement;
+    const textarea = screen.getByLabelText('Message AI Assistant') as HTMLTextAreaElement;
     fireEvent.change(textarea, {
       target: { value: 'How does Cisco-AVPair shell:priv-lvl=15 work?' },
     });
-    fireEvent.click(screen.getByRole('button', { name: 'Send question to Ask Gemini' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Send message to AI Assistant' }));
 
     const alert = await screen.findByRole('alert');
     expect(alert).toHaveTextContent(/daily AI model limit/i);
@@ -500,11 +499,11 @@ describe('Ask Gemini Frontend Components & Integration', () => {
 
     // Question draft remains intact in the composer so the learner never loses their input
     expect(
-      (screen.getByLabelText('Ask Gemini about this challenge') as HTMLTextAreaElement).value
+      (screen.getByLabelText('Message AI Assistant') as HTMLTextAreaElement).value
     ).toBe('How does Cisco-AVPair shell:priv-lvl=15 work?');
 
     // Learner can dismiss the notice cleanly
-    fireEvent.click(screen.getByRole('button', { name: 'Dismiss tutor notice' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss AI Assistant notice' }));
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

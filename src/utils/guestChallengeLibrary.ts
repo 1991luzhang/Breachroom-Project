@@ -7,6 +7,7 @@ import type {
   SavedChallengeSummary,
   SavedInvestigationDraft,
 } from '../types/game';
+import { resolveSavedBestScorePercent } from './dynamicChallenges';
 
 import {
   buildScenarioSignature,
@@ -192,7 +193,13 @@ function toSummary(rec: GuestSavedChallengeRecord): SavedChallengeSummary {
     gaveUp: rec.gaveUp,
     solutionUnlocked: rec.solutionUnlocked,
     bestScore: rec.bestScore,
-    bestScorePercent: rec.bestScorePercent,
+    bestScorePercent: resolveSavedBestScorePercent({
+      bestScorePercent: rec.bestScorePercent,
+      bestScore: rec.bestScore,
+      maxScore: rec.challenge.maxScore ?? 1000,
+      latestEvaluation: rec.latestEvaluation,
+      attemptHistory: rec.attemptHistory,
+    }),
     attemptsCount: rec.attemptsCount,
     maxAttempts: rec.maxAttempts,
     replayCount: rec.replayCount,
@@ -288,20 +295,56 @@ export function recordGuestChallengeEvaluation(
   const rec = records.find((r) => r.challengeId === challengeId);
   if (!rec) return;
   const nowIso = new Date().toISOString();
+  const isReplayAttempt = Boolean(evaluation.isReplay || evaluation.unrankedPractice);
+  const maxScore = rec.challenge.maxScore ?? evaluation.maxScore ?? 1000;
+  const resolvedScore =
+    typeof evaluation.score === 'number' && Number.isFinite(evaluation.score)
+      ? Math.max(0, Math.round(evaluation.score))
+      : 0;
+  const resolvedPercent =
+    typeof evaluation.scorePercent === 'number' && Number.isFinite(evaluation.scorePercent)
+      ? Math.min(100, Math.max(0, Math.round(evaluation.scorePercent)))
+      : resolvedScore > 0 && maxScore > 0
+      ? Math.min(100, Math.max(0, Math.round((resolvedScore / maxScore) * 100)))
+      : 0;
+
   rec.lastPlayedAt = nowIso;
-  if (!evaluation.gaveUp && !evaluation.isReplay && !evaluation.unrankedPractice) {
-    rec.bestScore = Math.max(rec.bestScore, evaluation.score ?? 0);
-    rec.bestScorePercent = Math.max(rec.bestScorePercent, evaluation.scorePercent ?? 0);
-    rec.lastSubmittedAnswer = submittedAnswer;
+  if (!evaluation.gaveUp) {
+    if (!isReplayAttempt) {
+      rec.bestScore = Math.max(rec.bestScore, resolvedScore);
+      rec.lastSubmittedAnswer = submittedAnswer;
+    }
+    rec.bestScorePercent = Math.max(rec.bestScorePercent, resolvedPercent);
   }
-  rec.latestEvaluation = evaluation;
-  if (evaluation.correct) rec.solved = true;
-  if (evaluation.gaveUp) rec.gaveUp = true;
-  if (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false) {
-    rec.status = 'completed';
-    rec.solutionUnlocked = Boolean(evaluation.solutionBreakdown);
-    rec.completedAt = rec.completedAt ?? nowIso;
-    recordGuestChallengeEncounter(rec.challenge, evaluation);
+
+  const prevHistory = Array.isArray(rec.attemptHistory) ? rec.attemptHistory : [];
+  rec.attemptHistory = [
+    ...prevHistory,
+    {
+      attemptId: `guest-att-${Date.now()}-${prevHistory.length + 1}`,
+      challengeId,
+      sessionId: evaluation.sessionId || rec.challenge.sessionId,
+      uid: 'guest',
+      runMode: (isReplayAttempt ? 'replay' : 'primary') as 'replay' | 'primary',
+      attemptNumber: prevHistory.length + 1,
+      submittedAnswer,
+      evaluation,
+      createdAt: nowIso,
+    },
+  ].slice(-50);
+
+  if (!isReplayAttempt || !rec.latestEvaluation) {
+    rec.latestEvaluation = evaluation;
+  }
+  if (!isReplayAttempt) {
+    if (evaluation.correct) rec.solved = true;
+    if (evaluation.gaveUp) rec.gaveUp = true;
+    if (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false) {
+      rec.status = 'completed';
+      rec.solutionUnlocked = Boolean(evaluation.solutionBreakdown);
+      rec.completedAt = rec.completedAt ?? nowIso;
+      recordGuestChallengeEncounter(rec.challenge, evaluation);
+    }
   }
   writeRecords(records);
 }

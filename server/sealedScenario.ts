@@ -668,10 +668,22 @@ export function sanitizeRehydrationSnapshot(params: {
     clampInt(obj.bestScore, 0, scenario.maxScore, 0),
     latestEvaluation?.score ?? 0
   );
-  const bestScorePercent = Math.max(
-    clampInt(obj.bestScorePercent, 0, 100, 0),
-    latestEvaluation?.scorePercent ?? 0
+  const maxAttemptScorePercent = attempts.reduce(
+    (maxPct, att) =>
+      att.runMode === 'replay' ? maxPct : Math.max(maxPct, att.evaluation?.scorePercent ?? 0),
+    0
   );
+  const directBestScorePercent = Math.max(
+    clampInt(obj.bestScorePercent, 0, 100, 0),
+    latestEvaluation?.scorePercent ?? 0,
+    maxAttemptScorePercent
+  );
+  const bestScorePercent =
+    directBestScorePercent > 0
+      ? directBestScorePercent
+      : bestScore > 0 && scenario.maxScore > 0
+        ? clampInt(Math.round((bestScore / scenario.maxScore) * 100), 0, 100, 0)
+        : 0;
 
   return {
     entry: {

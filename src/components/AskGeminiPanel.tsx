@@ -8,12 +8,12 @@ import {
   Copy,
   FileSearch,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   RefreshCw,
   RotateCcw,
   Send,
   Square,
-  Trash2,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
@@ -146,7 +146,6 @@ export function AskGeminiPanel({
   const [retryable, setRetryable] = useState(false);
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [lastSubmittedQuestion, setLastSubmittedQuestion] = useState<string | null>(null);
-  const [confirmClear, setConfirmClear] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
@@ -161,6 +160,8 @@ export function AskGeminiPanel({
   const isMountedRef = useRef(true);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const messagesRef = useRef<TutorMessageRecord[]>(messages);
+  messagesRef.current = messages;
   const getFreshTokenRef = useRef(getFreshToken);
   getFreshTokenRef.current = getFreshToken;
   const activeScopeKey = `${scopeUid ?? 'guest'}::${threadKey}`;
@@ -241,7 +242,7 @@ export function AskGeminiPanel({
         setCloudSyncError(
           err instanceof Error
             ? err.message
-            : 'Unable to sync Ask Gemini conversation with Cloud Firestore.'
+            : 'Unable to sync AI Assistant conversation with Cloud Firestore.'
         );
         pendingCloudRetryRef.current.push(async () => {
           await loadCloudThread(opUser, opThreadKey, opScopeUid, expectedScopeKey);
@@ -251,7 +252,7 @@ export function AskGeminiPanel({
     []
   );
 
-  // Load persisted thread when challenge, user, or open state changes
+  // Load persisted thread when threadKey, user, or open state changes
   useEffect(() => {
     if (isDrawer && !open) return;
 
@@ -267,7 +268,6 @@ export function AskGeminiPanel({
     setErrorCode(null);
     setRetryable(false);
     setErrorStatus(null);
-    setConfirmClear(false);
     setLastSubmittedQuestion(null);
     setCloudSyncStatus('idle');
     setCloudSyncError(null);
@@ -312,7 +312,7 @@ export function AskGeminiPanel({
         if (activeScopeKeyRef.current === scopeAtStart) {
           setCloudSyncStatus('error');
           setCloudSyncError(
-            err instanceof Error ? err.message : 'Unable to sync Ask Gemini conversation.'
+            err instanceof Error ? err.message : 'Unable to sync AI Assistant conversation.'
           );
         }
         return;
@@ -372,34 +372,34 @@ export function AskGeminiPanel({
     }
   }, [messages.length, streamingText]);
 
-  const activeMode: TutorConversationMode = isCompleted ? 'post_completion' : 'active_learning';
-
-  const isCompetitiveActiveCampaign = challengeType === 'campaign' && !isCompleted;
+  const isGeneralMode = challengeType === 'general';
+  const activeMode: TutorConversationMode =
+    !isGeneralMode && isCompleted ? 'post_completion' : 'active_learning';
 
   const starterPrompts = useMemo(() => {
-    if (isCompleted) {
+    if (isGeneralMode) {
       return [
-        `Walk me through the root cause in ${challengeTitle || 'this incident'}.`,
-        `Which evidence artifacts confirmed the root cause?`,
-        `What hardening controls prevent this issue in production?`,
-        `What SIEM or syslog alerts detect this pattern earlier?`,
+        'What is the difference between TCP and UDP?',
+        'How does TLS mutual authentication verify both endpoints?',
+        'What should I check first when a web service returns 502 errors?',
+        'Give me a quick overview of how CIDR subnet masks work.',
       ];
     }
-    if (isCompetitiveActiveCampaign) {
+    if (isCompleted) {
       return [
-        `Explain the core security concepts behind ${domain || 'this domain'}.`,
-        `How do defenders evaluate trade-offs in ${domain || 'this security domain'}?`,
-        `What industry standards or protocols govern ${domain || 'this control area'}?`,
-        `Explain common architectural pitfalls in ${domain || 'this domain'} conceptually.`,
+        `What is the root cause of ${challengeTitle || 'this incident'}?`,
+        'Explain the unlocked official solution step by step.',
+        'Which visible evidence artifacts confirm this finding?',
+        'What remediation steps prevent this issue in production?',
       ];
     }
     return [
-      `Explain the core security concepts in ${domain || 'this scenario'}.`,
-      `What should I examine first in the evidence?`,
-      `How do I interpret the log or config syntax shown here?`,
-      `Check my current investigation approach without spoiling the answer.`,
+      'Summarize the key details in the visible evidence and topology.',
+      'Walk through what the primary configuration or log artifact shows.',
+      `What core protocols or security concepts apply to ${domain || 'this scenario'}?`,
+      'Explain how the visible evidence relates to the investigation questions.',
     ];
-  }, [isCompleted, isCompetitiveActiveCampaign, domain, challengeTitle]);
+  }, [isGeneralMode, isCompleted, domain, challengeTitle]);
 
   const tutorDailyRemaining =
     localQuota && !localQuota.unlimited && localQuota.dailyLimit !== null
@@ -426,7 +426,6 @@ export function AskGeminiPanel({
     setErrorCode(null);
     setRetryable(false);
     setErrorStatus(null);
-    setConfirmClear(false);
     setLastSubmittedQuestion(trimmed);
     setInput('');
     setStreaming(true);
@@ -445,8 +444,8 @@ export function AskGeminiPanel({
       tutorOpIdRef.current === opId &&
       activeScopeKeyRef.current === scopeAtStart;
 
-    const evidenceSnapshot = selectedEvidence ? { ...selectedEvidence } : null;
-    const historySnapshot = messages.slice(-12).map((m) => ({
+    const evidenceSnapshot = !isGeneralMode && selectedEvidence ? { ...selectedEvidence } : null;
+    const historySnapshot = messagesRef.current.slice(-12).map((m) => ({
       role: m.role,
       text: m.text,
     }));
@@ -460,33 +459,40 @@ export function AskGeminiPanel({
       const validSessionId =
         sessionId && UUID_REGEX.test(sessionId.trim()) ? sessionId.trim() : undefined;
       const result = await streamTutorQuestion(
-        {
-          challengeType,
-          ...(challengeType === 'dynamic'
-            ? {
-                ...(validSessionId ? { sessionId: validSessionId } : {}),
-                ...(challengeId ? { challengeId } : {}),
-                ...(sealedScenario ? { sealedScenario } : {}),
-                ...(completionProof ? { completionProof } : {}),
-                ...(clientSnapshot ? { clientSnapshot } : {}),
-              }
-            : challengeType === 'academy'
-              ? {
-                  ...(challengeId ? { challengeId } : {}),
-                }
-              : { roomId }),
-          question: trimmed,
-          history: historySnapshot,
-          ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
-          clientProgress: {
-            ...(notes?.trim() ? { notes: notes.slice(0, 2000) } : {}),
-            ...(answerDraft?.trim() ? { answerDraft: answerDraft.slice(0, 2000) } : {}),
-            ...(typeof revealedHintsCount === 'number' ? { revealedHintsCount } : {}),
-            ...(typeof attemptsUsed === 'number' ? { attemptsUsed } : {}),
-            ...(isCompleted && solvedProof ? { solvedProof } : {}),
-          },
-          stream: true,
-        },
+        isGeneralMode
+          ? {
+              challengeType: 'general',
+              question: trimmed,
+              history: historySnapshot,
+              stream: true,
+            }
+          : {
+              challengeType,
+              ...(challengeType === 'dynamic'
+                ? {
+                    ...(validSessionId ? { sessionId: validSessionId } : {}),
+                    ...(challengeId ? { challengeId } : {}),
+                    ...(sealedScenario ? { sealedScenario } : {}),
+                    ...(completionProof ? { completionProof } : {}),
+                    ...(clientSnapshot ? { clientSnapshot } : {}),
+                  }
+                : challengeType === 'academy'
+                  ? {
+                      ...(challengeId ? { challengeId } : {}),
+                    }
+                  : { roomId }),
+              question: trimmed,
+              history: historySnapshot,
+              ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
+              clientProgress: {
+                ...(notes?.trim() ? { notes: notes.slice(0, 2000) } : {}),
+                ...(answerDraft?.trim() ? { answerDraft: answerDraft.slice(0, 2000) } : {}),
+                ...(typeof revealedHintsCount === 'number' ? { revealedHintsCount } : {}),
+                ...(typeof attemptsUsed === 'number' ? { attemptsUsed } : {}),
+                ...(isCompleted && solvedProof ? { solvedProof } : {}),
+              },
+              stream: true,
+            },
         {
           idToken: token,
           idempotencyKey: generateIdempotencyKey('tutor'),
@@ -535,7 +541,7 @@ export function AskGeminiPanel({
         ...(result.model ? { model: result.model } : {}),
       };
 
-      const nextMessages = [...messages, userMsg, assistantMsg];
+      const nextMessages = [...messagesRef.current, userMsg, assistantMsg];
       setMessages(nextMessages);
       saveLocalTutorThread(opThreadKey, nextMessages, opScopeUid);
 
@@ -547,8 +553,8 @@ export function AskGeminiPanel({
         const turnPayload = {
           threadKey: opThreadKey,
           challengeType,
-          challengeTitle,
-          domain,
+          challengeTitle: isGeneralMode ? 'AI Assistant' : challengeTitle,
+          domain: isGeneralMode ? 'general' : domain,
           mode: result.mode,
           userMessage: userMsg,
           assistantMessage: assistantMsg,
@@ -568,7 +574,7 @@ export function AskGeminiPanel({
             setCloudSyncError(
               syncErr instanceof Error
                 ? syncErr.message
-                : 'Unable to save Gemini Tutor turn to Cloud Firestore.'
+                : 'Unable to save AI Assistant turn to Cloud Firestore.'
             );
             pendingCloudRetryRef.current.push(async () => {
               await saveTutorTurnToFirestore(opUser, turnPayload);
@@ -601,7 +607,7 @@ export function AskGeminiPanel({
             createdAt: new Date().toISOString(),
             mode: activeMode,
           };
-          const nextMessages = [...messages, userMsg, partialAssistant];
+          const nextMessages = [...messagesRef.current, userMsg, partialAssistant];
           setMessages(nextMessages);
           saveLocalTutorThread(opThreadKey, nextMessages, opScopeUid);
         } else {
@@ -628,7 +634,7 @@ export function AskGeminiPanel({
             createdAt: new Date().toISOString(),
             mode: activeMode,
           };
-          const nextMessages = [...messages, userMsg, partialAssistant];
+          const nextMessages = [...messagesRef.current, userMsg, partialAssistant];
           setMessages(nextMessages);
           saveLocalTutorThread(opThreadKey, nextMessages, opScopeUid);
         } else {
@@ -649,7 +655,7 @@ export function AskGeminiPanel({
           setError(
             err instanceof Error
               ? err.message
-              : 'Ask Gemini is temporarily unavailable. Please try again.'
+              : 'AI Assistant is temporarily unavailable. Please try again.'
           );
           setErrorCode(null);
           setRetryable(true);
@@ -678,7 +684,7 @@ export function AskGeminiPanel({
     setStreamingText('');
   };
 
-  const handleConfirmClear = async () => {
+  const handleNewChat = async () => {
     if (streamingRef.current || streaming || clearing) return;
     tutorOpIdRef.current += 1;
     cloudLoadOpIdRef.current += 1;
@@ -688,9 +694,11 @@ export function AskGeminiPanel({
     const opUser = user;
     soundFX.click();
     setClearing(true);
-    setConfirmClear(false);
     setMessages([]);
     setError(null);
+    setErrorCode(null);
+    setRetryable(false);
+    setErrorStatus(null);
     setLastSubmittedQuestion(null);
     saveLocalTutorThread(opThreadKey, [], opScopeUid);
 
@@ -708,7 +716,7 @@ export function AskGeminiPanel({
           setCloudSyncError(
             clearErr instanceof Error
               ? clearErr.message
-              : 'Unable to clear cloud Ask Gemini history.'
+              : 'Unable to clear cloud AI Assistant history.'
           );
           pendingCloudRetryRef.current.push(async () => {
             await clearTutorThreadInFirestore(opUser, opThreadKey);
@@ -736,7 +744,7 @@ export function AskGeminiPanel({
 
   const quotaRemainingText = (() => {
     if (!localQuota) return null;
-    if (localQuota.unlimited) return 'Unlimited tutor';
+    if (localQuota.unlimited) return 'Unlimited AI Assistant';
     const parts: string[] = [];
     if (localQuota.dailyLimit !== null) {
       const remaining = Math.max(0, localQuota.dailyLimit - localQuota.dailyUsed);
@@ -753,10 +761,10 @@ export function AskGeminiPanel({
     if (!tutorQuotaExhausted || !localQuota) return null;
     if (tutorMonthlyDepleted) {
       const label = formatTutorResetTime(localQuota.monthlyResetAt, 'monthly');
-      return `Monthly Ask Gemini limit reached (${localQuota.monthlyUsed}/${localQuota.monthlyLimit ?? 0} used). Resets ${label ?? '1st of next month (00:00 UTC)'}. Your conversation history remains readable and gameplay continues normally.`;
+      return `Monthly AI Assistant limit reached (${localQuota.monthlyUsed}/${localQuota.monthlyLimit ?? 0} used). Resets ${label ?? '1st of next month (00:00 UTC)'}. Your conversation history remains readable and gameplay continues normally.`;
     }
     const label = formatTutorResetTime(localQuota.dailyResetAt, 'daily');
-    return `Daily Ask Gemini limit reached (${localQuota.dailyUsed}/${localQuota.dailyLimit ?? 0} used today). Resets ${label ?? '00:00 UTC'}. Your conversation history remains readable and gameplay continues normally.`;
+    return `Daily AI Assistant limit reached (${localQuota.dailyUsed}/${localQuota.dailyLimit ?? 0} used today). Resets ${label ?? '00:00 UTC'}. Your conversation history remains readable and gameplay continues normally.`;
   })();
 
   if (isDrawer && !shouldRender) {
@@ -780,7 +788,8 @@ export function AskGeminiPanel({
 
   const panelContent = (
     <section
-      aria-label="Ask Gemini Cybersecurity Tutor"
+      id={isDrawer ? 'ai-assistant-drawer' : undefined}
+      aria-label="AI Assistant"
       role={isFullscreen || isDrawer ? 'dialog' : 'region'}
       aria-modal={isFullscreen || isDrawer ? true : undefined}
       data-drawer-state={isDrawer ? (open && isEntered ? 'open' : open ? 'opening' : 'closing') : 'inline'}
@@ -792,22 +801,22 @@ export function AskGeminiPanel({
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-              Ask Gemini
+              AI Assistant
             </h2>
           </div>
           <p className="text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
             <span
               className={
-                isCompleted
+                !isGeneralMode && isCompleted
                   ? 'text-emerald-700 dark:text-emerald-300 font-medium'
                   : 'text-sky-700 dark:text-sky-300 font-medium'
               }
             >
-              {isCompleted
-                ? 'Post-Completion Debrief'
-                : isCompetitiveActiveCampaign
-                ? 'Conceptual Guidance Only (Competitive Room)'
-                : 'Guided Tutor (No Spoilers)'}
+              {isGeneralMode
+                ? 'General Assistant · No active challenge'
+                : isCompleted
+                  ? `Context: ${challengeTitle} · Solution Unlocked`
+                  : `Context: ${challengeTitle}`}
             </span>
             {quotaRemainingText && (
               <>
@@ -852,24 +861,23 @@ export function AskGeminiPanel({
           </p>
           {localQuota && !localQuota.unlimited && (
             <p className="text-[10px] text-slate-500 dark:text-slate-400">
-              Shared Ask Gemini allowance across Academy &amp; Dynamic Mode
+              Shared AI Assistant allowance across Breachroom
             </p>
           )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
-          {messages.length > 0 && !streaming && !confirmClear && (
+          {(messages.length > 0 || error) && !streaming && (
             <button
               type="button"
-              onClick={() => {
-                soundFX.click();
-                setConfirmClear(true);
-              }}
-              aria-label="Clear Ask Gemini conversation"
-              title="Clear conversation"
-              className="p-2 min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-rose-700 dark:hover:text-rose-300 transition-colors"
+              onClick={() => void handleNewChat()}
+              disabled={clearing}
+              aria-label="New Chat"
+              title="New Chat"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] text-xs font-medium rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-200 transition-colors disabled:opacity-50 whitespace-nowrap"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>New Chat</span>
             </button>
           )}
 
@@ -879,7 +887,7 @@ export function AskGeminiPanel({
               soundFX.click();
               setIsFullscreen((v) => !v);
             }}
-            aria-label={isFullscreen ? 'Exit Ask Gemini fullscreen' : 'Open Ask Gemini fullscreen'}
+            aria-label={isFullscreen ? 'Exit AI Assistant fullscreen' : 'Open AI Assistant fullscreen'}
             title={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
             className={`${isDrawer ? 'hidden lg:flex' : 'flex'} p-2 min-h-[36px] min-w-[36px] items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white transition-colors`}
           >
@@ -893,7 +901,7 @@ export function AskGeminiPanel({
                 soundFX.click();
                 onClose();
               }}
-              aria-label="Close Ask Gemini"
+              aria-label="Close AI Assistant"
               title="Close (Esc)"
               className="p-2 min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] flex items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white transition-colors"
             >
@@ -902,33 +910,6 @@ export function AskGeminiPanel({
           )}
         </div>
       </div>
-
-      {/* Inline Clear Confirmation (no window.confirm) */}
-      {confirmClear && (
-        <div
-          role="alert"
-          className="px-4 py-2.5 bg-rose-50 dark:bg-rose-950/35 border-b border-rose-200 dark:border-rose-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-900 dark:text-rose-100 shrink-0"
-        >
-          <span>Clear all Ask Gemini messages for this challenge?</span>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setConfirmClear(false)}
-              className="px-2.5 py-1 min-h-[32px] rounded-md bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 font-medium"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleConfirmClear()}
-              disabled={clearing}
-              className="px-2.5 py-1 min-h-[32px] rounded-md bg-rose-500 hover:bg-rose-400 text-slate-950 font-semibold"
-            >
-              Confirm Clear
-            </button>
-          </div>
-        </div>
-      )}
 
       {/* Cloud Sync Failure Notice with Retry */}
       {isVerifiedAccount && cloudSyncStatus === 'error' && cloudSyncError && (
@@ -959,18 +940,18 @@ export function AskGeminiPanel({
           <div className="space-y-4">
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/70 p-3.5 space-y-1.5 shadow-xs dark:shadow-none">
               <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                {isCompleted
-                  ? 'Post-Completion Debrief Ready'
-                  : isCompetitiveActiveCampaign
-                  ? 'Conceptual Reference (Competitive Integrity Active)'
-                  : 'Challenge-Aware Cybersecurity Tutor'}
+                {isGeneralMode
+                  ? 'Breachroom AI Assistant'
+                  : isCompleted
+                    ? `Context Active · ${challengeTitle} (Solution Unlocked)`
+                    : `Context Active · ${challengeTitle}`}
               </p>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                {isCompleted
-                  ? 'Ask about the root cause, missed indicators, remediation trade-offs, or hardening steps for this scenario.'
-                  : isCompetitiveActiveCampaign
-                  ? 'During an active Campaign room, Ask Gemini provides general conceptual cybersecurity explanations only and will not inspect room artifacts or reveal room-specific answers. Full debrief discussion unlocks once the room outcome is finalized.'
-                  : 'Ask about protocols, vendor syntax, log entries, or your current hypothesis. Challenge evidence and briefing context are already loaded—no copy-pasting needed.'}
+                {isGeneralMode
+                  ? 'Ask general questions on any topic, explore networking or security concepts, or open any challenge to ask directly about logs, firewall rules, configurations, and topology.'
+                  : isCompleted
+                    ? 'This challenge is completed and its official solution is unlocked. Ask about the visible evidence, root cause, official solution, or any unrelated topic.'
+                    : 'Ask directly about the visible configurations, firewall rules, logs, packet captures, topology, or questions on screen—or ask about any general topic.'}
               </p>
             </div>
 
@@ -1007,7 +988,7 @@ export function AskGeminiPanel({
             <div className="flex items-center justify-between gap-2 mb-1.5 text-[11px] text-slate-500 dark:text-slate-400">
               <div className="flex items-center gap-1.5 min-w-0">
                 <span className="font-semibold text-slate-800 dark:text-slate-200">
-                  {msg.role === 'user' ? 'You' : 'Gemini Tutor'}
+                  {msg.role === 'user' ? 'You' : 'AI Assistant'}
                 </span>
                 {msg.selectedEvidence && (
                   <>
@@ -1026,7 +1007,7 @@ export function AskGeminiPanel({
                 <button
                   type="button"
                   onClick={() => void handleCopyMessage(msg.id, msg.text)}
-                  aria-label="Copy tutor response"
+                  aria-label="Copy AI Assistant response"
                   className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
                 >
                   {copiedMsgId === msg.id ? (
@@ -1061,7 +1042,7 @@ export function AskGeminiPanel({
         {streaming && (
           <div className="rounded-lg p-3.5 border bg-white dark:bg-slate-900/90 border-sky-300 dark:border-sky-500/40 mr-1 space-y-2 shadow-xs dark:shadow-none">
             <div className="flex items-center justify-between gap-2 text-[11px] text-sky-700 dark:text-sky-300">
-              <span className="font-semibold">Gemini Tutor</span>
+              <span className="font-semibold">AI Assistant</span>
               <button
                 type="button"
                 onClick={handleStopStream}
@@ -1080,7 +1061,7 @@ export function AskGeminiPanel({
               />
             ) : (
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Reviewing scenario evidence and preparing guidance...
+                Thinking...
               </p>
             )}
           </div>
@@ -1144,7 +1125,7 @@ export function AskGeminiPanel({
                   setError(null);
                   setErrorCode(null);
                 }}
-                aria-label="Dismiss tutor notice"
+                aria-label="Dismiss AI Assistant notice"
                 className="p-1 rounded text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white transition-colors"
               >
                 <X className="w-3.5 h-3.5" />
@@ -1211,12 +1192,12 @@ export function AskGeminiPanel({
         className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-950/95 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0"
       >
         <div className="flex items-end gap-2">
-          <label htmlFor={`ask-gemini-input-${threadKey}`} className="sr-only">
-            Ask Gemini about this challenge
+          <label htmlFor={`ai-assistant-input-${threadKey}`} className="sr-only">
+            Message AI Assistant
           </label>
           <textarea
             ref={inputRef}
-            id={`ask-gemini-input-${threadKey}`}
+            id={`ai-assistant-input-${threadKey}`}
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}
@@ -1229,12 +1210,12 @@ export function AskGeminiPanel({
             disabled={streaming || tutorQuotaExhausted}
             placeholder={
               tutorQuotaExhausted
-                ? 'Ask Gemini limit reached — conversation history above remains readable.'
-                : isCompleted
-                  ? 'Ask about root cause, hardening, or debrief takeaways...'
-                  : isCompetitiveActiveCampaign
-                    ? 'Ask a general cybersecurity concept question...'
-                    : 'Ask about logs, configs, protocols, or your theory...'
+                ? 'AI Assistant limit reached — conversation history above remains readable.'
+                : isGeneralMode
+                  ? 'Ask a question about any topic...'
+                  : isCompleted
+                    ? 'Ask about the challenge, unlocked solution, or any topic...'
+                    : 'Ask about visible logs, configs, rules, or any topic...'
             }
             className="flex-1 min-w-0 px-3 py-2 bg-slate-50 dark:bg-slate-900 border border-slate-300 dark:border-slate-700/80 rounded-lg text-xs sm:text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-400 focus:border-sky-500 resize-none disabled:opacity-60"
           />
@@ -1251,11 +1232,11 @@ export function AskGeminiPanel({
             <button
               type="submit"
               disabled={!input.trim() || tutorQuotaExhausted}
-              aria-label="Send question to Ask Gemini"
+              aria-label="Send message to AI Assistant"
               className="inline-flex items-center justify-center gap-1.5 px-4 py-2 min-h-[44px] bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 text-xs font-semibold rounded-lg transition-colors shrink-0"
             >
               <Send className="w-3.5 h-3.5" />
-              Ask
+              Send
             </button>
           )}
         </div>

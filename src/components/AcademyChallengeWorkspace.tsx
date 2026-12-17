@@ -14,6 +14,7 @@ import {
   type AcademySolutionBreakdown,
   type AcademySubmitResponse,
 } from '../../shared/academy';
+import { useAiAssistantActionsOptional } from '../contexts/AiAssistantContext';
 import { useAuth } from '../contexts/AuthContext';
 import type {
   CloudSyncStatus,
@@ -93,6 +94,8 @@ export function AcademyChallengeWorkspace({
   onOpenChallenge,
   onRequestSignIn,
 }: AcademyChallengeWorkspaceProps) {
+  const assistantActions = useAiAssistantActionsOptional();
+  const isGlobalHostActive = assistantActions.isGlobalHostActive;
   const { user, getFreshToken } = useAuth();
   const scopeUid = user?.uid ?? null;
   const [tutorQuota, setTutorQuota] = useState<TutorQuotaSummary | null>(null);
@@ -181,7 +184,7 @@ export function AcademyChallengeWorkspace({
   const isMountedRef = useRef(true);
 
   useEffect(() => {
-    if (!showTutor) return;
+    if (isGlobalHostActive || !showTutor) return;
     setHasOpenedTutor(true);
     let cancelled = false;
     const controller = new AbortController();
@@ -748,6 +751,86 @@ export function AcademyChallengeWorkspace({
     unlockedSolution || (!practiceMode && (currentProgress.completed || currentProgress.solutionViewed))
   );
 
+  const academySolvedProof = useMemo(
+    () => ({ academyCompleted: isSolutionUnlocked }),
+    [isSolutionUnlocked]
+  );
+  const academyKnownArtifactIds = useMemo(
+    () => (challenge ? challenge.evidence.map((ev) => ev.id) : []),
+    [challenge]
+  );
+  const academyHintIndexes = practiceMode
+    ? practiceRevealedHintIndexes
+    : currentProgress.revealedHintIndexes;
+  const academyActiveHints = practiceMode
+    ? practiceRevealedHints
+    : currentProgress.revealedHints;
+  const academyHintsRevealedCount = academyHintIndexes.length;
+
+  const citeRef = useRef(handleJumpToArtifact);
+  citeRef.current = handleJumpToArtifact;
+  const stableCiteHandler = useCallback((target: TutorCitationTarget) => {
+    citeRef.current(target);
+  }, []);
+  const revealNextHintRef = useRef<() => void>(() => {});
+
+  useEffect(() => {
+    if (!isGlobalHostActive) return;
+    if (loading || !challenge) {
+      assistantActions.setChallengeContext('academy', null);
+      assistantActions.setHintConfig('academy', null);
+      return;
+    }
+    assistantActions.setChallengeContext('academy', {
+      contextIdentity: `academy:${challenge.challengeId}:${scopeUid ?? 'guest'}`,
+      challengeType: 'academy',
+      challengeTitle: challenge.title,
+      domain: challenge.topicTitle,
+      difficulty: challenge.difficulty,
+      challengeId: challenge.challengeId,
+      isCompleted: isSolutionUnlocked,
+      solvedProof: academySolvedProof,
+      revealedHintsCount: academyHintsRevealedCount,
+      notes,
+      answerDraft: effectiveAnswerDraftSummary,
+      knownArtifactIds: academyKnownArtifactIds,
+      onCiteEvidence: stableCiteHandler,
+    });
+    assistantActions.setHintConfig('academy', {
+      hintsRevealed: academyHintsRevealedCount,
+      hintsTotal: challenge.hintsTotal,
+      revealedHints: academyActiveHints,
+      revealingHint,
+      hintError,
+      hintPenaltyNotice: 'Free learning guidance — revealing hints carries no score penalty.',
+      onRevealHint: () => revealNextHintRef.current(),
+    });
+  }, [
+    isGlobalHostActive,
+    assistantActions,
+    loading,
+    challenge,
+    scopeUid,
+    isSolutionUnlocked,
+    academySolvedProof,
+    academyHintsRevealedCount,
+    notes,
+    effectiveAnswerDraftSummary,
+    academyKnownArtifactIds,
+    stableCiteHandler,
+    academyActiveHints,
+    revealingHint,
+    hintError,
+  ]);
+
+  useEffect(() => {
+    if (!isGlobalHostActive) return;
+    return () => {
+      assistantActions.setChallengeContext('academy', null);
+      assistantActions.setHintConfig('academy', null);
+    };
+  }, [isGlobalHostActive, assistantActions]);
+
   const renderFieldInput = (field: AcademyInvestigationField) => {
     const val = answers[field.id];
     const stringVal = typeof val === 'string' ? val : '';
@@ -874,6 +957,10 @@ export function AcademyChallengeWorkspace({
         )}
       </InvestigationTaskField>
     );
+  };
+
+  revealNextHintRef.current = () => {
+    void handleRevealNextHint();
   };
 
   if (loading) {
@@ -1125,8 +1212,12 @@ export function AcademyChallengeWorkspace({
             markedLines={markedLines}
             onToggleMarkLine={handleToggleMarkLine}
             onAskGeminiAboutEvidence={(ev) => {
-              setTutorSelectedEvidence(ev);
-              setShowTutor(true);
+              if (isGlobalHostActive) {
+                assistantActions.openAssistantWithEvidence(ev);
+              } else {
+                setTutorSelectedEvidence(ev);
+                setShowTutor(true);
+              }
             }}
             onInspectEvidenceFromTopology={(artifactId) => handleJumpToArtifact({ artifactId })}
             focusTarget={evidenceFocusTarget}
@@ -1278,53 +1369,59 @@ export function AcademyChallengeWorkspace({
         </div>
       )}
 
-      {/* Persistent Floating Hint & Ask Gemini Controls */}
-      <FloatingWorkspaceActions
-        hint={{
-          hintsRevealed: hintsRevealedCount,
-          hintsTotal: challenge.hintsTotal,
-          revealedHints: activeRevealedHints,
-          revealingHint,
-          hintError,
-          hintPenaltyNotice: 'Free learning guidance — revealing hints carries no score penalty.',
-          onRevealHint: () => void handleRevealNextHint(),
-        }}
-        askGemini={{
-          open: showTutor,
-          onClick: () => {
-            soundFX.click();
-            setShowTutor((prev) => !prev);
-          },
-        }}
-      />
-
-      {(hasOpenedTutor || showTutor) && (
-        <Suspense fallback={null}>
-          <AskGeminiPanel
-            key={`academy-tutor:${challenge.challengeId}:${scopeUid ?? 'guest'}`}
-            open={showTutor}
-            presentation="drawer"
-            challengeType="academy"
-            threadKey={buildAcademyTutorThreadKey(challenge.challengeId)}
-            challengeTitle={challenge.title}
-            domain={challenge.topicTitle}
-            difficulty={challenge.difficulty}
-            challengeId={challenge.challengeId}
-            isCompleted={isSolutionUnlocked}
-            solvedProof={{ academyCompleted: isSolutionUnlocked }}
-            revealedHintsCount={hintsRevealedCount}
-            notes={notes}
-            answerDraft={effectiveAnswerDraftSummary}
-            knownArtifactIds={challenge.evidence.map((ev) => ev.id)}
-            selectedEvidence={tutorSelectedEvidence}
-            onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
-            onCiteEvidence={handleJumpToArtifact}
-            quota={tutorQuota}
-            onQuotaUpdate={setTutorQuota}
-            onRequestSignIn={onRequestSignIn}
-            onClose={() => setShowTutor(false)}
+      {/* Persistent Floating Hint & AI Assistant Controls (Standalone fallback when rendered without global provider) */}
+      {!isGlobalHostActive && (
+        <>
+          <FloatingWorkspaceActions
+            hint={{
+              hintsRevealed: hintsRevealedCount,
+              hintsTotal: challenge.hintsTotal,
+              revealedHints: activeRevealedHints,
+              revealingHint,
+              hintError,
+              hintPenaltyNotice: 'Free learning guidance — revealing hints carries no score penalty.',
+              onRevealHint: () => void handleRevealNextHint(),
+            }}
+            askGemini={{
+              open: showTutor,
+              onClick: () => {
+                soundFX.click();
+                setShowTutor((prev) => !prev);
+              },
+              controlsId: 'ai-assistant-drawer',
+              label: 'AI Assistant',
+            }}
           />
-        </Suspense>
+
+          {(hasOpenedTutor || showTutor) && (
+            <Suspense fallback={null}>
+              <AskGeminiPanel
+                key={`academy-tutor:${challenge.challengeId}:${scopeUid ?? 'guest'}`}
+                open={showTutor}
+                presentation="drawer"
+                challengeType="academy"
+                threadKey={buildAcademyTutorThreadKey(challenge.challengeId)}
+                challengeTitle={challenge.title}
+                domain={challenge.topicTitle}
+                difficulty={challenge.difficulty}
+                challengeId={challenge.challengeId}
+                isCompleted={isSolutionUnlocked}
+                solvedProof={academySolvedProof}
+                revealedHintsCount={hintsRevealedCount}
+                notes={notes}
+                answerDraft={effectiveAnswerDraftSummary}
+                knownArtifactIds={academyKnownArtifactIds}
+                selectedEvidence={tutorSelectedEvidence}
+                onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}
+                onCiteEvidence={handleJumpToArtifact}
+                quota={tutorQuota}
+                onQuotaUpdate={setTutorQuota}
+                onRequestSignIn={onRequestSignIn}
+                onClose={() => setShowTutor(false)}
+              />
+            </Suspense>
+          )}
+        </>
       )}
     </div>
   );

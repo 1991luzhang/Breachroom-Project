@@ -706,4 +706,143 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
 
     warnSpy.mockRestore();
   });
+
+  it('updates bestScore and bestScorePercent monotonically on already-completed challenges during replay without regressing or overwriting completion fields', async () => {
+    const user = makeVerifiedUser('uid-replay-best');
+    mockAuthState.currentUser = user;
+
+    let storedDoc: Record<string, unknown> = {
+      uid: user.uid,
+      challengeId: 'ch-replay-best-1',
+      incidentId: 'INC-RB1',
+      title: 'Kubelet Exposure',
+      domain: 'Kubernetes & Containers',
+      difficulty: 'Medium',
+      severity: 'High',
+      environment: 'EKS Prod',
+      maxScore: 1000,
+      source: 'live_generated',
+      status: 'completed',
+      solved: false,
+      gaveUp: true,
+      solutionUnlocked: true,
+      bestScore: 0,
+      bestScorePercent: 0,
+      attemptsCount: 0,
+      maxAttempts: 3,
+      replayCount: 1,
+      hintsRevealed: 0,
+      favorite: false,
+      hasDraft: false,
+      generatedAt: '2026-12-14T10:00:00.000Z',
+      lastPlayedAt: '2026-12-14T10:05:00.000Z',
+      completedAt: '2026-12-14T10:05:00.000Z',
+      briefing: 'Briefing',
+      objective: 'Objective',
+      sealedScenario: 'brs1.original.seal',
+      completionProof: 'proof-original',
+    };
+
+    const txUpdates: Record<string, unknown>[] = [];
+    mockRunTransaction.mockImplementation(async (_db: unknown, cb: (tx: unknown) => Promise<unknown>) => {
+      return cb({
+        get: vi.fn(async () => ({
+          exists: () => true,
+          data: () => storedDoc,
+        })),
+        update: vi.fn((_ref: unknown, payload: Record<string, unknown>) => {
+          txUpdates.push(payload);
+          storedDoc = { ...storedDoc, ...payload };
+        }),
+        set: vi.fn(),
+      });
+    });
+
+    const baseChallenge = {
+      sessionId: 'replay-sess-rb1',
+      challengeId: 'ch-replay-best-1',
+      title: 'Kubelet Exposure',
+      domain: 'Kubernetes & Containers',
+      difficulty: 'Medium' as const,
+      briefing: 'Briefing',
+      objective: 'Objective',
+      evidence: [],
+      hintsTotal: 3,
+      hintsRevealed: 0,
+      revealedHints: [],
+      hintPenaltyPerHint: 75,
+      expiresAt: '2026-12-15T00:00:00.000Z',
+      maxScore: 1000,
+      isReplay: true,
+      unrankedPractice: true,
+    };
+
+    // 1. Replay scores 90% -> updates bestScorePercent while leaving ranked bestScore and terminal fields untouched
+    await saveChallengeToFirestore(user, {
+      challenge: baseChallenge,
+      latestEvaluation: {
+        sessionId: 'replay-sess-rb1',
+        alreadySubmitted: false,
+        resultStatus: 'partially_correct',
+        correct: false,
+        scorePercent: 90,
+        score: 900,
+        pointsAwarded: 0,
+        maxScore: 1000,
+        hintsUsed: 0,
+        hintPenalty: 0,
+        feedback: 'Great replay.',
+        keyPointsCovered: ['Anonymous auth'],
+        keyPointsMissed: ['Webhook'],
+        attemptsUsed: 0,
+        maxAttempts: 3,
+        attemptsRemaining: 0,
+        canRetry: true,
+        completed: false,
+        gaveUp: false,
+        isReplay: true,
+        unrankedPractice: true,
+      },
+    });
+
+    expect(txUpdates).toHaveLength(1);
+    expect(txUpdates[0].bestScore).toBeUndefined();
+    expect(txUpdates[0].bestScorePercent).toBe(90);
+    expect(txUpdates[0].status).toBeUndefined();
+    expect(txUpdates[0].solved).toBeUndefined();
+    expect(txUpdates[0].gaveUp).toBeUndefined();
+    expect(txUpdates[0].sealedScenario).toBeUndefined();
+    expect(txUpdates[0].completionProof).toBeUndefined();
+
+    // 2. Subsequent lower replay (40%) never lowers bestScorePercent
+    await saveChallengeToFirestore(user, {
+      challenge: baseChallenge,
+      latestEvaluation: {
+        sessionId: 'replay-sess-rb1',
+        alreadySubmitted: false,
+        resultStatus: 'incorrect',
+        correct: false,
+        scorePercent: 40,
+        score: 400,
+        pointsAwarded: 0,
+        maxScore: 1000,
+        hintsUsed: 0,
+        hintPenalty: 0,
+        feedback: 'Lower replay.',
+        keyPointsCovered: [],
+        keyPointsMissed: ['All'],
+        attemptsUsed: 0,
+        maxAttempts: 3,
+        attemptsRemaining: 0,
+        canRetry: true,
+        completed: false,
+        gaveUp: false,
+        isReplay: true,
+        unrankedPractice: true,
+      },
+    });
+
+    expect(storedDoc.bestScore).toBe(0);
+    expect(storedDoc.bestScorePercent).toBe(90);
+  });
 });

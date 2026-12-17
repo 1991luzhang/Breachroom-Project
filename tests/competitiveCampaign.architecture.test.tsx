@@ -372,10 +372,10 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
     });
   });
 
-  it('enforces Ask Gemini conceptual-only guardrails during active Campaign rooms and unlocks post_completion debrief once finalized', async () => {
+  it('provides player-visible Campaign context without hidden answers or unrevealed hints during active rooms, and unlocks solution debrief once finalized', async () => {
     const { app, capturedTutorParams } = await createTestServer();
 
-    // 1. Active unfinalized Room 1: Ask Gemini strips room artifacts, selectedEvidence, notes, and answer drafts
+    // 1. Active unfinalized Room 1: AI Assistant receives player-visible artifacts, questions, notes, and drafts while withholding hidden answers/unrevealed hints
     const activeRes = await request(app)
       .post('/api/tutor/chat')
       .set('Authorization', 'Bearer valid-token')
@@ -385,26 +385,31 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
         question: 'What is DMARC alignment in general?',
         history: [],
         stream: false,
-        selectedEvidence: { id: 'mail-1', label: 'Leaked Email', snippet: 'rnicrosoft-sso.com' },
-        playerNotes: 'My draft IOC list: rnicrosoft-sso.com',
-        playerAnswerDraft: 'mail-1 phishing',
+        selectedEvidence: { artifactId: 'mail-1', label: 'Leaked Email', excerpt: 'rnicrosoft-sso.com' },
+        clientProgress: {
+          notes: 'My draft IOC list: rnicrosoft-sso.com',
+          answerDraft: 'mail-1 phishing',
+        },
       });
     expect(activeRes.status).toBe(200);
     expect(capturedTutorParams).toHaveLength(1);
     const activeCall = capturedTutorParams[0];
     expect(activeCall.mode).toBe('active_learning');
     expect(activeCall.challengeType).toBe('campaign');
-    expect(activeCall.evidence).toEqual([]);
-    expect(activeCall.selectedEvidence).toBeNull();
-    expect(activeCall.playerNotes).toBeUndefined();
-    expect(activeCall.playerAnswerDraft).toBeUndefined();
+    expect(activeCall.evidence.length).toBeGreaterThan(0);
+    expect(activeCall.visibleQuestions?.length).toBeGreaterThan(0);
+    expect(activeCall.selectedEvidence?.artifactId).toBe('mail-1');
+    expect(activeCall.playerNotes).toBe('My draft IOC list: rnicrosoft-sso.com');
+    expect(activeCall.playerAnswerDraft).toBe('mail-1 phishing');
+    expect(activeCall.revealedHints).toEqual([]);
+    expect(activeCall.privateExpectedAnswer).toBe('');
+    expect(activeCall.privateEvaluationCriteria).toEqual([]);
     expect(activeCall.postCompletionSolution).toBeUndefined();
+    expect(activeCall.postCompletionRecommendations).toBeUndefined();
 
     const activePrompt = buildTutorSystemPrompt(activeCall);
-    expect(activePrompt).toContain(
-      'TUTOR MODE: COMPETITIVE CAMPAIGN — GENERAL CONCEPTUAL EXPLANATIONS ONLY.'
-    );
-    expect(activePrompt).toContain('Do NOT reveal, guess, classify, or confirm challenge-specific answers');
+    expect(activePrompt).toContain("You are Breachroom's general-purpose AI Assistant.");
+    expect(activePrompt).toContain('You are not a coach, tutor, evaluator, or hint generator.');
 
     // 2. Finalize Room 1 via View Solution forfeit (no solvedProof needed because server record is finalized)
     await request(app)
@@ -428,6 +433,7 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
     expect(postCall.mode).toBe('post_completion');
     expect(postCall.evidence.length).toBeGreaterThan(0);
     expect(postCall.postCompletionSolution).toBeTruthy();
+    expect(postCall.postCompletionRecommendations?.length).toBeGreaterThan(0);
   });
 
   it('enforces 3 attempts and View Solution confirmation in RoomWorkspace UI, unlocking Solution & Analysis, Next Room, and Educational Replay', async () => {

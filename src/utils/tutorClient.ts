@@ -151,7 +151,7 @@ export async function streamTutorQuestion(
         overallTimeoutMs: timeoutOptions?.overallTimeoutMs ?? 70_000,
         signal,
         timeoutMessage:
-          'Ask Gemini timed out while waiting for a response. Please try again.',
+          'AI Assistant timed out while waiting for a response. Please try again.',
       }
     );
   } catch (err) {
@@ -196,7 +196,7 @@ export async function streamTutorQuestion(
         if (isAbortError(err)) throw err;
       }
       throw new TutorClientError(
-        errData.error || 'Ask Gemini is temporarily unavailable. Please try again.',
+        errData.error || 'AI Assistant is temporarily unavailable. Please try again.',
         res.status,
         {
           errorCode: errData.errorCode,
@@ -232,7 +232,7 @@ export async function streamTutorQuestion(
         data = rawText.trim() ? (JSON.parse(rawText) as typeof data) : {};
       } catch {
         throw new TutorClientError(
-          'Received an incomplete response from Ask Gemini. Please try again.',
+          'Received an incomplete response from AI Assistant. Please try again.',
           502,
           { errorCode: 'malformed_json', retryable: true }
         );
@@ -240,7 +240,7 @@ export async function streamTutorQuestion(
       const replyText = data.reply || data.answer || data.text || '';
       if (!replyText) {
         throw new TutorClientError(
-          data.error || 'Ask Gemini returned an empty response. Please retry.',
+          data.error || 'AI Assistant returned an empty response. Please retry.',
           502,
           { retryable: true }
         );
@@ -350,7 +350,7 @@ export async function streamTutorQuestion(
         streamError = new TutorClientError(
           typeof parsed.error === 'string'
             ? parsed.error
-            : 'Ask Gemini is temporarily unavailable. Please try again.',
+            : 'AI Assistant is temporarily unavailable. Please try again.',
           typeof parsed.status === 'number' ? parsed.status : 502,
           {
             errorCode: typeof parsed.errorCode === 'string' ? parsed.errorCode : undefined,
@@ -423,7 +423,7 @@ export async function streamTutorQuestion(
     }
 
     throw new TutorClientError(
-      'Ask Gemini stream ended unexpectedly before returning an answer. Please retry.',
+      'AI Assistant stream ended unexpectedly before returning an answer. Please retry.',
       502,
       { retryable: true }
     );

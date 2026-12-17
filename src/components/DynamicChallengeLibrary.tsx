@@ -26,6 +26,7 @@ import type {
   SavedChallengeLibraryResponse,
   SavedChallengeSummary,
 } from '../types/game';
+import { resolveSavedBestScorePercent } from '../utils/dynamicChallenges';
 import {
   CloudSyncIndicator,
   EmptyStateCard,
@@ -242,7 +243,7 @@ export function DynamicChallengeLibrary({
             <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
             <span className="text-amber-700 dark:text-amber-300/90">{summary.unfinished} unfinished</span>
             <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-            <span className="text-emerald-700 dark:text-emerald-400/90">{summary.completed} completed</span>
+            <span className="text-emerald-700 dark:text-emerald-400">{summary.completed} completed</span>
             {summary.favorites > 0 && (
               <>
                 <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
@@ -482,6 +483,7 @@ export function DynamicChallengeLibrary({
             const isConfirmingDelete = confirmDeleteId === item.challengeId;
             const isMenuOpen = openMenuId === item.challengeId;
             const isCompleted = item.status === 'completed';
+            const bestScorePercent = resolveSavedBestScorePercent(item);
             const statusLabel = isCompleted
               ? item.solved
                 ? 'Solved'
@@ -520,9 +522,7 @@ export function DynamicChallengeLibrary({
                       <span
                         className={`inline-flex items-center gap-1 font-medium ${
                           isCompleted
-                            ? item.solved
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-sky-700 dark:text-sky-300'
+                            ? 'text-emerald-700 dark:text-emerald-400'
                             : 'text-amber-700 dark:text-amber-300'
                         }`}
                       >
@@ -532,8 +532,7 @@ export function DynamicChallengeLibrary({
                           <Clock className="w-3 h-3 shrink-0" />
                         )}
                         <span>
-                          {statusLabel}
-                          {item.bestScorePercent > 0 ? ` · Best ${item.bestScorePercent}%` : ''}
+                          {statusLabel} · Best {bestScorePercent}%
                         </span>
                       </span>
                       {item.bestScore > 0 && (
@@ -627,12 +626,14 @@ export function DynamicChallengeLibrary({
                         >
                           <div className="px-3 py-1.5 border-b border-slate-200 dark:border-slate-800 mb-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 space-y-0.5">
                             <div className="text-sky-700 dark:text-sky-400">{item.incidentId}</div>
-                            <div>
-                              {item.bestScorePercent > 0
-                                ? `Best Score: ${item.bestScorePercent}%`
-                                : isCompleted
-                                  ? 'Completed'
-                                  : 'In progress'}
+                            <div
+                              className={
+                                isCompleted || bestScorePercent > 0
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : undefined
+                              }
+                            >
+                              Best Score: {bestScorePercent}%
                             </div>
                           </div>
 

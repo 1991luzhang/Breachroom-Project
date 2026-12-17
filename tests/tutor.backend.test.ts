@@ -155,7 +155,9 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       question: 'What does this config mean?',
       history: [],
     });
-    expect(activePrompt).toContain('NEVER directly hand them the exact final answer');
+    expect(activePrompt).toContain("You are Breachroom's general-purpose AI Assistant.");
+    expect(activePrompt).toContain('You are not a coach, tutor, evaluator, or hint generator.');
+    expect(activePrompt).toContain('Do not claim access to information that has not been provided.');
 
     const userParts = buildTutorUserParts({
       challengeType: 'dynamic',
@@ -176,7 +178,7 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
     expect(combinedUserPrompt).not.toContain('Untrusted secret hint 2');
   });
 
-  it('scrubs leaked private expected criteria from streamed tutor output in active_learning mode', async () => {
+  it('excludes privateExpectedAnswer and privateEvaluationCriteria from model payloads while streaming direct reasoning from visible evidence', async () => {
     const logger = new StructuredLogger(true);
     const metrics = new MetricsRegistry();
     const config = loadServerConfig({
@@ -185,14 +187,17 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       geminiFallbackModelsTutor: [],
     });
 
+    let capturedModelRequest = '';
     const gateway = createGeminiGateway(config, logger, metrics, undefined, undefined, {
-      generateContentStreamOverride: (async () =>
-        (async function* () {
+      generateContentStreamOverride: (async (req: unknown) => {
+        capturedModelRequest = JSON.stringify(req);
+        return (async function* () {
           yield {
-            text: 'Focus on the port config and avoid SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT directly.',
+            text: 'Based on the visible port config, Gi1/0/14 lacks dhcp snooping trust.',
             usageMetadata: { totalTokenCount: 25 },
           };
-        })()) as NonNullable<Parameters<typeof createGeminiGateway>[5]>['generateContentStreamOverride'],
+        })();
+      }) as NonNullable<Parameters<typeof createGeminiGateway>[5]>['generateContentStreamOverride'],
     });
 
     let streamedText = '';
@@ -205,9 +210,16 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
         mode: 'active_learning',
         briefing: 'Brief',
         objective: 'Objective',
-        evidence: [],
-        revealedHints: [],
-        question: 'Explain the issue.',
+        evidence: [
+          {
+            id: 'ev-1',
+            label: 'Switch Config',
+            category: 'Config',
+            content: 'interface Gi1/0/14\n switchport mode access',
+          },
+        ],
+        revealedHints: ['Hint 1 visible'],
+        question: 'Explain the issue in the switch config.',
         history: [],
         privateExpectedAnswer: 'SECRET_EXPECTED_ANSWER_ENABLE_DHCP_SNOOPING_ON_UPLINK_ONLY',
         privateEvaluationCriteria: ['SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT'],
@@ -217,9 +229,10 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       }
     );
 
-    expect(streamedText).not.toContain('SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT');
-    expect(result.reply).not.toContain('SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT');
-    expect(result.reply).toContain('[protected evaluation criterion]');
+    expect(capturedModelRequest).not.toContain('SECRET_EXPECTED_ANSWER_ENABLE_DHCP_SNOOPING_ON_UPLINK_ONLY');
+    expect(capturedModelRequest).not.toContain('SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT');
+    expect(streamedText).toBe('Based on the visible port config, Gi1/0/14 lacks dhcp snooping trust.');
+    expect(result.reply).toBe('Based on the visible port config, Gi1/0/14 lacks dhcp snooping trust.');
   });
 
   it('streams SSE tutor answers, excludes private criteria while active, and unlocks post_completion debrief after completion', async () => {

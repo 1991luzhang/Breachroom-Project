@@ -793,7 +793,7 @@ export function EvidenceExplorer({
                       className="w-full text-left px-3.5 py-2.5 min-h-[40px] text-xs font-medium text-sky-700 dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2.5 border-t border-slate-200 dark:border-slate-800 mt-1 pt-2.5"
                     >
                       <Bot className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
-                      Ask Gemini about artifact
+                      Ask AI Assistant about artifact
                     </button>
                   )}
                 </div>

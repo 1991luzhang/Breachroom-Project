@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -13,16 +13,21 @@ import {
   Save,
   XCircle,
 } from 'lucide-react';
+import { useAiAssistantActionsOptional } from '../contexts/AiAssistantContext';
 import { useAuth } from '../contexts/AuthContext';
 import type {
   CampaignRoomOutcome,
   PuzzleSolvePayload,
   RoomCompletionRecord,
   RoomDefinition,
+  TutorQuotaSummary,
 } from '../types/game';
 import { isSolvedRoomCompletion } from '../utils/achievements';
+import { formatCampaignRoomDraftSummary } from '../utils/campaignAssistantContext';
+import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import { generateIdempotencyKey, isTimeoutError } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
+import { buildCampaignTutorThreadKey } from '../utils/tutorStorage';
 import {
   CampaignApiError,
   clearCampaignRoomDraft,
@@ -57,6 +62,10 @@ import { Room07JwtMfa } from './puzzles/Room07JwtMfa';
 import { Room08Ransomware } from './puzzles/Room08Ransomware';
 import { Room09CloudSsrf } from './puzzles/Room09CloudSsrf';
 import { Room10SupplyChain } from './puzzles/Room10SupplyChain';
+
+const AskGeminiPanel = lazy(() =>
+  import('./AskGeminiPanel').then((m) => ({ default: m.AskGeminiPanel }))
+);
 
 const MAX_ROOM_ATTEMPTS = 3;
 export const CAMPAIGN_HINT_DOUBLE_CLICK_GUARD_MS = 600;
@@ -118,6 +127,8 @@ export function RoomWorkspace({
   isRoomCompletedPreviously = false,
   onRequestSignIn,
 }: Props) {
+  const assistantActions = useAiAssistantActionsOptional();
+  const isGlobalHostActive = assistantActions.isGlobalHostActive;
   const { user, getFreshToken } = useAuth();
   const uidScope = user?.uid ?? null;
   const uidScopeRef = useRef<string | null>(uidScope);
@@ -146,6 +157,10 @@ export function RoomWorkspace({
   const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
   const [roomLockedOnServer, setRoomLockedOnServer] = useState(false);
   const [campaignSaveState, setCampaignSaveState] = useState<'idle' | 'saved'>('idle');
+  const [campaignDraftSummary, setCampaignDraftSummary] = useState('');
+  const [showStandaloneAssistant, setShowStandaloneAssistant] = useState(false);
+  const [hasOpenedStandaloneAssistant, setHasOpenedStandaloneAssistant] = useState(false);
+  const [standaloneQuota, setStandaloneQuota] = useState<TutorQuotaSummary | null>(null);
   const latestPuzzleDraftRef = useRef<Record<string, unknown>>({});
   const lastSavedSignatureRef = useRef<string | null>(null);
 
@@ -173,6 +188,31 @@ export function RoomWorkspace({
   const lockedOfficialRecordRef = useRef<
     Record<number, { bestScore: number; outcome: CampaignRoomOutcome; verified: boolean }>
   >({});
+
+  useEffect(() => {
+    if (isGlobalHostActive || !showStandaloneAssistant) return;
+    setHasOpenedStandaloneAssistant(true);
+    let cancelled = false;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const curUser = user;
+        const token =
+          curUser && curUser.emailVerified ? await getFreshTokenRef.current().catch(() => null) : null;
+        if (cancelled) return;
+        const ent = await fetchAccountEntitlements(token, controller.signal);
+        if (!cancelled && ent?.tutorQuota) {
+          setStandaloneQuota(ent.tutorQuota);
+        }
+      } catch {
+        // Non-blocking: Campaign workspace and AI Assistant remain usable if entitlement fetch fails.
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+    };
+  }, [isGlobalHostActive, showStandaloneAssistant, user]);
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -1038,20 +1078,25 @@ export function RoomWorkspace({
     setResetSeed((s) => s + 1);
   };
 
-  const handlePuzzleDraftChange = useCallback((draft: Record<string, unknown>) => {
-    latestPuzzleDraftRef.current = draft;
-    if (lastSavedSignatureRef.current !== null) {
-      try {
-        if (JSON.stringify(draft) !== lastSavedSignatureRef.current) {
+  const handlePuzzleDraftChange = useCallback(
+    (draft: Record<string, unknown>) => {
+      latestPuzzleDraftRef.current = draft;
+      const summary = formatCampaignRoomDraftSummary(room.id, draft);
+      setCampaignDraftSummary((prev) => (prev === summary ? prev : summary));
+      if (lastSavedSignatureRef.current !== null) {
+        try {
+          if (JSON.stringify(draft) !== lastSavedSignatureRef.current) {
+            lastSavedSignatureRef.current = null;
+            setCampaignSaveState('idle');
+          }
+        } catch {
           lastSavedSignatureRef.current = null;
           setCampaignSaveState('idle');
         }
-      } catch {
-        lastSavedSignatureRef.current = null;
-        setCampaignSaveState('idle');
       }
-    }
-  }, []);
+    },
+    [room.id]
+  );
 
   const handleSaveCampaignProgress = () => {
     if (finalizedSummary) return;
@@ -1169,6 +1214,89 @@ export function RoomWorkspace({
         return <Room10SupplyChain key={key} onSolve={handlePuzzleSolved} {...verifyProps} />;
     }
   };
+
+  const isAssistantSolutionUnlocked = Boolean(
+    finalizedSummary || hasPriorCompletion || completedInCurrentMountRef.current[room.id]
+  );
+  const campaignSolvedProof = useMemo(
+    () => (isAssistantSolutionUnlocked ? { campaignCompleted: true } : undefined),
+    [isAssistantSolutionUnlocked]
+  );
+
+  const revealedHintList = useMemo(
+    () => room.hints.slice(0, hintsRevealed),
+    [room.hints, hintsRevealed]
+  );
+  const hintPenaltyNotice =
+    isReplaySession || hasPriorCompletion
+      ? 'Educational Replay — revealing hints carries no official score penalty.'
+      : 'Revealing a new hint deducts 75 pts from this room score (minimum score floor: 250 pts).';
+  const currentDeductionNotice =
+    !isReplaySession && !hasPriorCompletion && hintsRevealed > 0
+      ? `Current deduction applied: -${hintsRevealed * 75} pts`
+      : null;
+
+  const revealHintRef = useRef<() => void>(() => {});
+  revealHintRef.current = handleRevealHint;
+
+  useEffect(() => {
+    if (!isGlobalHostActive) return;
+    if (roomLockedOnServer) {
+      assistantActions.setChallengeContext('campaign', null);
+      assistantActions.setHintConfig('campaign', null);
+      return;
+    }
+    assistantActions.setChallengeContext('campaign', {
+      contextIdentity: `campaign:room-${room.id}:${uidScope ?? 'guest'}`,
+      challengeType: 'campaign',
+      challengeTitle: `Room ${String(room.id).padStart(2, '0')} · ${room.title}`,
+      domain: room.domain,
+      difficulty: room.difficulty,
+      roomId: room.id,
+      isCompleted: isAssistantSolutionUnlocked,
+      solvedProof: campaignSolvedProof,
+      revealedHintsCount: hintsRevealed,
+      attemptsUsed,
+      answerDraft: campaignDraftSummary,
+    });
+    assistantActions.setHintConfig('campaign', {
+      hintsRevealed,
+      hintsTotal: 3,
+      revealedHints: revealedHintList,
+      revealCooldownActive: hintCooldownActive,
+      revealDisabled: Boolean(finalizedSummary),
+      hintPenaltyNotice,
+      currentDeductionNotice,
+      onRevealHint: () => revealHintRef.current(),
+    });
+  }, [
+    isGlobalHostActive,
+    assistantActions,
+    roomLockedOnServer,
+    room.id,
+    room.title,
+    room.domain,
+    room.difficulty,
+    uidScope,
+    isAssistantSolutionUnlocked,
+    campaignSolvedProof,
+    hintsRevealed,
+    attemptsUsed,
+    campaignDraftSummary,
+    revealedHintList,
+    hintCooldownActive,
+    finalizedSummary,
+    hintPenaltyNotice,
+    currentDeductionNotice,
+  ]);
+
+  useEffect(() => {
+    if (!isGlobalHostActive) return;
+    return () => {
+      assistantActions.setChallengeContext('campaign', null);
+      assistantActions.setHintConfig('campaign', null);
+    };
+  }, [isGlobalHostActive, assistantActions]);
 
   if (roomLockedOnServer) {
     return (
@@ -1639,25 +1767,58 @@ export function RoomWorkspace({
 
       </div>
 
-      {/* Persistent Floating Hint Control (Campaign Mode: Hint only, no Ask Gemini) */}
-      <FloatingWorkspaceActions
-        hint={{
-          hintsRevealed,
-          hintsTotal: 3,
-          revealedHints: room.hints.slice(0, hintsRevealed),
-          revealCooldownActive: hintCooldownActive,
-          revealDisabled: Boolean(finalizedSummary),
-          hintPenaltyNotice:
-            isReplaySession || hasPriorCompletion
-              ? 'Educational Replay — revealing hints carries no official score penalty.'
-              : 'Revealing a new hint deducts 75 pts from this room score (minimum score floor: 250 pts).',
-          currentDeductionNotice:
-            !isReplaySession && !hasPriorCompletion && hintsRevealed > 0
-              ? `Current deduction applied: -${hintsRevealed * 75} pts`
-              : null,
-          onRevealHint: handleRevealHint,
-        }}
-      />
+      {/* Persistent Floating Hint & AI Assistant Controls (Standalone fallback when rendered without global provider) */}
+      {!isGlobalHostActive && (
+        <>
+          <FloatingWorkspaceActions
+            hint={{
+              hintsRevealed,
+              hintsTotal: 3,
+              revealedHints: revealedHintList,
+              revealCooldownActive: hintCooldownActive,
+              revealDisabled: Boolean(finalizedSummary),
+              hintPenaltyNotice,
+              currentDeductionNotice,
+              onRevealHint: handleRevealHint,
+            }}
+            askGemini={{
+              open: showStandaloneAssistant,
+              onClick: () => {
+                soundFX.click();
+                setHasOpenedStandaloneAssistant(true);
+                setShowStandaloneAssistant((prev) => !prev);
+              },
+              controlsId: 'ai-assistant-drawer',
+              label: 'AI Assistant',
+            }}
+          />
+
+          {(hasOpenedStandaloneAssistant || showStandaloneAssistant) && (
+            <Suspense fallback={null}>
+              <AskGeminiPanel
+                key={`campaign-assistant:${room.id}:${uidScope ?? 'guest'}`}
+                open={showStandaloneAssistant}
+                presentation="drawer"
+                challengeType="campaign"
+                threadKey={buildCampaignTutorThreadKey(room.id)}
+                challengeTitle={`Room ${String(room.id).padStart(2, '0')} · ${room.title}`}
+                domain={room.domain}
+                difficulty={room.difficulty}
+                roomId={room.id}
+                isCompleted={isAssistantSolutionUnlocked}
+                solvedProof={campaignSolvedProof}
+                revealedHintsCount={hintsRevealed}
+                attemptsUsed={attemptsUsed}
+                answerDraft={campaignDraftSummary}
+                quota={standaloneQuota}
+                onQuotaUpdate={setStandaloneQuota}
+                onRequestSignIn={onRequestSignIn}
+                onClose={() => setShowStandaloneAssistant(false)}
+              />
+            </Suspense>
+          )}
+        </>
+      )}
     </div>
   );
 }

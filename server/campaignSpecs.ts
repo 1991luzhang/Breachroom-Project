@@ -566,6 +566,7 @@ export interface CampaignTutorSpec {
   briefing: string;
   objective: string;
   hints: [string, string, string];
+  visibleQuestions: string[];
   visibleArtifacts: CampaignTutorArtifactSpec[];
   topologySummary: string;
   expectedSolution: string;
@@ -586,6 +587,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'Compare the From domain, sending relay alignment, and embedded hyperlink carefully against genuine microsoft-sso.com.',
       'Only Message 02 (payroll direct deposit) passes SPF, DKIM, and DMARC alignment cleanly from acme-corp.com.',
       'Look closely at the characters in Message 01: "r" + "n" visually mimics "m" in rnicrosoft-sso.com.',
+    ],
+    visibleQuestions: [
+      'Classify each of the 4 messages (mail-1 through mail-4) as Safe or Phishing.',
+      'Isolate the lookalike SSO domain targeting microsoft-sso.com.',
     ],
     topologySummary: 'External Relays -> Secure Email Gateway -> Corporate Executive Mailboxes -> SSO Identity Provider',
     visibleArtifacts: [
@@ -672,6 +677,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'MD5 5f4dcc3b5aa765d61d8327deb882cf99 corresponds to the weak plaintext string "password".',
       'Enable unique per-user salts. Review SEC-STD-204: choose an OWASP-compliant Argon2id profile (e.g., >=19 MiB with t>=2, or >=46 MiB with t>=1, p>=1) OR bcrypt with organizational cost factor >= 12.',
     ],
+    visibleQuestions: [
+      'Recover the compromised shared plaintext password from the duplicate unsalted digests.',
+      'Select a compliant replacement password hashing algorithm, per-user salt toggle, and cost/memory parameters satisfying SEC-STD-204.',
+    ],
     topologySummary: 'Legacy Auth Service -> Unsalted MD5 User Credential Table -> Hardened KDF Migration Target',
     visibleArtifacts: [
       {
@@ -709,6 +718,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'Place specific ALLOW rules (Public Web HTTPS TCP/443 and Admin VPN SSH 10.8.0.0/24 -> 10.20.30.10/32 TCP/22) above broader DENY rules.',
       'Set Legacy Troubleshoot (0.0.0.0/0 TCP 22,23,3389) and Inbound SMB (TCP 445) to DENY, while keeping Public Web HTTPS and Admin VPN SSH set to ALLOW.',
     ],
+    visibleQuestions: [
+      'Reorder the edge firewall ACL rules (r-any, r-https, r-ssh-vpn, r-smb, r-catchall) and set each rule action to ALLOW or DENY.',
+      'Ensure required Web-DMZ HTTPS (TCP/443) and Admin VPN SSH (10.8.0.0/24 -> 10.20.30.10/32 TCP/22) pass while blocking unauthorized flows.',
+    ],
     topologySummary: 'Internet (0.0.0.0/0) & Admin VPN (10.8.0.0/24) -> Edge Firewall (First-Match ACL) -> Web-DMZ (10.20.10.0/24), Bastion (10.20.30.10/32), Internal Apps (10.20.40.0/24)',
     visibleArtifacts: [
       {
@@ -731,7 +744,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
         category: 'Traffic Matrix',
         formatHint: 'table',
         content: ROOM3_PROBES.map(
-          (p) => `${p.id}: ${p.srcIp} -> ${p.dstIp} ${p.protocol}/${p.port} (expected: ${p.expectedAction})`
+          (p) => `${p.id}: ${p.srcIp} -> ${p.dstIp} ${p.protocol}/${p.port}`
         ).join('\n'),
       },
     ],
@@ -754,6 +767,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'Compare the gateway MAC address advertised for 10.10.1.1 in Frame #2 (00:1a:2b:3c:4d:01) against later ARP and Ethernet destination MAC headers.',
       'Frame #5 advertises 10.10.1.1 at a different MAC (02:42:ac:11:99:02). Immediately afterward, Frame #6 sends an unencrypted HTTP POST (TCP/80) to that rogue MAC.',
       'Inspect the Layer 7 HTTP POST body in Frame #6 to recover the exact override_key formatted as GATE-XXXX.',
+    ],
+    visibleQuestions: [
+      'Flag the anomalous packet frame IDs in the VLAN-Finance PCAP stream.',
+      'Extract the exposed override key from the intercepted payload.',
     ],
     topologySummary: 'Workstation (10.10.1.42 / 00:50:56:aa:12:42) -> VLAN-Finance Switch (SPAN) -> Genuine Gateway (10.10.1.1 / 00:1a:2b:3c:4d:01) vs. Conflicting MAC (02:42:ac:11:99:02) -> Routed Server VLAN (10.10.2.0/24)',
     visibleArtifacts: [
@@ -795,6 +812,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'In Stage 2, both positional (?) and named (:username) parameter bindings isolate user data from SQL syntax—check that the implementation also keeps the status = \'active\' filter.',
       'Input allowlist regex is helpful defense-in-depth for username format rules, but parameterized queries are the primary defense against SQL injection.',
     ],
+    visibleQuestions: [
+      'Stage 1: Enter a username payload demonstrating an authentication bypass against the staging login query.',
+      'Stage 2: Select the parameterized SQL remediation option that preserves active-account filtering.',
+    ],
     topologySummary: 'Staging Login Form (username input only) -> String-Interpolated Auth Query Parser -> Isolated Sandbox Users Table (id=1 admin [locked], id=2 j.miller [active], id=3 s.patel [active], id=4 svc_audit [active])',
     visibleArtifacts: [
       {
@@ -834,6 +855,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'Capture B shows corroborating DNS poisoning: vault.corp.internal is an internal-only split-horizon zone (10.20.4.15), yet an unauthorized forwarder (198.51.100.53) injected external documentation IP 198.51.100.44 with TTL 30s and an untrusted external CA cert -> Quarantine Poisoned DNS.',
       'Capture C validates end-to-end against Acme Corp Internal Root CA v3, matching SAN, and validity window; copy at least the first 8 hex chars (7c4a8d09) from its 64-character SHA-256 fingerprint.',
     ],
+    visibleQuestions: [
+      'Assign the trust/response action for Capture A, Capture B, and Capture C.',
+      'Submit at least the first 8 hex characters of the trusted certificate SHA-256 fingerprint.',
+    ],
     topologySummary: 'Internal Workload -> Split-Horizon Internal DNS Resolver -> Gateway Samples (Capture A / B / C) -> vault.corp.internal (10.20.4.15)',
     visibleArtifacts: [
       {
@@ -867,6 +892,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'Decode each JWT and correlate signature verification status with IdP auth logs: sess-2 uses "alg": "none" with no cryptographic verification or IdP login event; sess-3 followed 14 denied MFA pushes from an external proxy.',
       'Keep sess-1 active—it has a cryptographically verified RS256 signature via JWKS, valid iss/aud/exp claims at 08:30 UTC, corporate VPN origin, and a FIDO2 hardware key assertion.',
       'Because multiple independent microservices verify IdP tokens via JWKS (RSA key idp-2026-rsa-01), enforce the asymmetric RS256 JWKS allowlist (not symmetric HS256), require phishing-resistant FIDO2/WebAuthn MFA, and enable refresh-token invalidation and credential rotation.',
+    ],
+    visibleQuestions: [
+      'Select only compromised active sessions (sess-1, sess-2, sess-3) for revocation.',
+      'Configure JWT algorithm verification policy, claim validation, MFA enforcement, and credential rotation controls.',
     ],
     topologySummary: 'Corporate SSO IdP (https://idp.acme-corp.internal, asymmetric JWKS kid idp-2026-rsa-01) -> Distributed Microservice API Gateway (aud: breachroom-api) -> Active Sessions (sess-1, sess-2, sess-3)',
     visibleArtifacts: [
@@ -962,6 +991,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'Web-DMZ shows routine nginx/logrotate maintenance and Backup-NAS runs read-only pull snapshots—neither has connections from JumpHost-02. Keep them online.',
       'On FileShare-01, vssadmin.exe deletes Volume Shadow Copies. Isolate compromised hosts immediately via EDR (preserving volatile memory/logs via management channel without delaying containment) and validate clean immutable backups before restoration.',
     ],
+    visibleQuestions: [
+      'Select only compromised hosts from the 6 monitored systems to isolate via EDR.',
+      'Identify the shadow-copy deletion binary and confirm forensic preservation and backup validation safeguards.',
+    ],
     topologySummary: '6 Monitored Hosts: Workstation-04 (ws04 / 10.20.12.44), JumpHost-02 (jump02 / 10.20.10.12), FileShare-01 (fs01 / 10.20.20.10), DC-Primary (dc01 / 10.20.1.5, standby DC-Secondary 10.20.1.6), Web-DMZ (webdmz / 172.16.1.20), Backup-NAS (backup / 10.20.99.5)',
     visibleArtifacts: [
       {
@@ -999,6 +1032,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'Enable SSRF egress controls blocking link-local, loopback, RFC 1918, IPv6 IMDS, redirects, and DNS rebinding via connected-socket IP validation, and enforce IMDSv2 (HttpTokens: required).',
       'IMDSv2 alone prevents headerless GET SSRF to EC2 metadata, NOT general SSRF to internal services—and it does NOT invalidate credentials that were already stolen!',
       'Temporary STS credentials cannot be individually deleted: attach an inline Deny on aws:TokenIssueTime to block authorization for all web-app-role sessions issued before containment, audit CloudTrail, and narrow IAM to s3:GetObject on corp-public-assets/*.',
+    ],
+    visibleQuestions: [
+      'Configure SSRF outbound egress controls, EC2 IMDS version policy, and compromised STS session containment.',
+      'Set least-privilege IAM action and S3 resource scope matching documented requirements.',
     ],
     topologySummary: 'URL Preview Microservice (/api/preview) -> EC2 Metadata Service (169.254.169.254) -> IAM Role Policy (web-app-role) & STS Session ASIA...LEAKED -> S3 Bucket (corp-public-assets/*)',
     visibleArtifacts: [
@@ -1057,6 +1094,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       'Compare the full 64-character SHA-256 digests against the signed reference manifest and check the approved runner pool (runner-prod-01..03): auth-helper-2.4.1.tgz has a mismatched digest starting 9f8e7d, an unapproved runner (ci-runner-ext-09), and a new postinstall hook.',
       'In the Runtime & DNS Telemetry tab, load the 28-character Base64 TXT subdomain (ZXhmaWwtdmF1bHQuYmFkYzIubmV0) into the decoder to recover exfil-vault.badc2.net.',
       'DNS sinkholing alone does NOT contain a supply-chain compromise—also enable full containment (quarantine artifact, rotate CI/CD & runtime credentials, and rebuild affected deployments from verified provenance).',
+    ],
+    visibleQuestions: [
+      'Identify the tampered build artifact and submit at least 6 hex characters of its observed SHA-256 checksum.',
+      'Recover the C2 exfiltration domain from the runtime DNS beacon and enable sinkhole, credential rotation, and trusted rebuild actions.',
     ],
     topologySummary: 'Approved Runner Pool (runner-prod-01..03: 10.30.1.11–13) & External Host (ci-runner-ext-09: 198.51.100.61) -> Internal Artifact Registry -> Production Deployments (auth-api-prod, billing-worker-prod) -> Pod Egress DNS Tap',
     visibleArtifacts: [

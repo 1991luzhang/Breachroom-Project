@@ -251,6 +251,76 @@ export const EMPTY_DYNAMIC_STATS: DynamicChallengeStats = {
   evaluatedSessionsCount: 0,
 };
 
+export interface BestScorePercentResolutionInput {
+  bestScorePercent?: number | null;
+  bestScore?: number | null;
+  maxScore?: number | null;
+  latestEvaluation?: {
+    scorePercent?: number | null;
+    gaveUp?: boolean | null;
+    isReplay?: boolean | null;
+    unrankedPractice?: boolean | null;
+  } | null;
+  attemptHistory?: Array<{
+    scorePercent?: number | null;
+    runMode?: string | null;
+    isReplay?: boolean | null;
+    evaluation?: {
+      scorePercent?: number | null;
+      gaveUp?: boolean | null;
+      isReplay?: boolean | null;
+      unrankedPractice?: boolean | null;
+    } | null;
+  }> | null;
+}
+
+export function resolveSavedBestScorePercent(input: BestScorePercentResolutionInput): number {
+  const clampPct = (val: unknown): number =>
+    typeof val === 'number' && Number.isFinite(val)
+      ? Math.min(100, Math.max(0, Math.round(val)))
+      : 0;
+
+  const explicitPct = clampPct(input.bestScorePercent);
+  const evalPct =
+    input.latestEvaluation && !input.latestEvaluation.gaveUp
+      ? clampPct(input.latestEvaluation.scorePercent)
+      : 0;
+
+  let historyPct = 0;
+  if (Array.isArray(input.attemptHistory)) {
+    for (const attempt of input.attemptHistory) {
+      if (!attempt || attempt.evaluation?.gaveUp) {
+        continue;
+      }
+      historyPct = Math.max(
+        historyPct,
+        clampPct(attempt.scorePercent),
+        clampPct(attempt.evaluation?.scorePercent)
+      );
+    }
+  }
+
+  const directBest = Math.max(explicitPct, evalPct, historyPct);
+  if (directBest > 0) {
+    return directBest;
+  }
+
+  const bestScore =
+    typeof input.bestScore === 'number' && Number.isFinite(input.bestScore)
+      ? Math.max(0, Math.round(input.bestScore))
+      : 0;
+  const maxScore =
+    typeof input.maxScore === 'number' && Number.isFinite(input.maxScore) && input.maxScore > 0
+      ? Math.round(input.maxScore)
+      : 1000;
+
+  if (bestScore > 0 && maxScore > 0) {
+    return Math.min(100, Math.max(0, Math.round((bestScore / maxScore) * 100)));
+  }
+
+  return 0;
+}
+
 const LEGACY_DYNAMIC_LEDGER_KEY = 'breachroom_dynamic_ledger_v1';
 const DYNAMIC_LEDGER_PREFIX = 'breachroom_dynamic_ledger_v2:';
 

@@ -94,7 +94,7 @@ function describeFirestoreResourcePath(path: string | null): string {
   if (path.includes('/private/deletedChallenges')) return 'deletion ledger';
   if (path.includes('/private/info')) return 'account profile';
   if (path.includes('/academyProgress')) return 'Training Academy progress';
-  if (path.includes('/tutorThreads')) return 'Ask Gemini history';
+  if (path.includes('/tutorThreads')) return 'AI Assistant history';
   if (path.includes('/progress/campaign') || path.includes('/rooms')) return 'Campaign progress';
   return 'cloud data';
 }
@@ -674,15 +674,18 @@ export async function loadTutorThreadFromFirestore(
       return { thread: null, messages: [] };
     }
     const data = snap.data() as Record<string, unknown>;
+    const resolvedThreadKey = typeof data.threadKey === 'string' ? data.threadKey : threadKey;
     thread = {
-      threadKey: typeof data.threadKey === 'string' ? data.threadKey : threadKey,
+      threadKey: resolvedThreadKey,
       challengeType:
-        data.challengeType === 'campaign'
-          ? 'campaign'
-          : data.challengeType === 'academy'
-            ? 'academy'
-            : 'dynamic',
-      challengeTitle: typeof data.challengeTitle === 'string' ? data.challengeTitle : 'Challenge',
+        resolvedThreadKey === 'global:assistant' || data.challengeType === 'general'
+          ? 'general'
+          : data.challengeType === 'campaign'
+            ? 'campaign'
+            : data.challengeType === 'academy'
+              ? 'academy'
+              : 'dynamic',
+      challengeTitle: typeof data.challengeTitle === 'string' ? data.challengeTitle : 'AI Assistant',
       domain: typeof data.domain === 'string' ? data.domain : '',
       lastMode: data.lastMode === 'post_completion' ? 'post_completion' : 'active_learning',
       messageCount: Number(data.messageCount ?? 0),
@@ -779,15 +782,18 @@ export async function saveTutorTurnToFirestore(
       const prevCount = existingData ? Number(existingData.messageCount ?? 0) : 0;
       const nextCount = Math.min(500, Math.max(0, prevCount) + 2);
 
-      const safeTitle = params.challengeTitle.trim().slice(0, 160) || 'Challenge';
+      const safeTitle = params.challengeTitle.trim().slice(0, 160) || 'AI Assistant';
       const safeDomain = params.domain.trim().slice(0, 120);
+      // Preserve compatibility with existing firestore.rules challengeType allow-list
+      const firestoreChallengeType =
+        params.challengeType === 'general' ? 'dynamic' : params.challengeType;
 
       const batch = writeBatch(db);
       if (!existingSnap.exists()) {
         batch.set(threadRef, {
           uid: user.uid,
           threadKey: params.threadKey.slice(0, 160),
-          challengeType: params.challengeType,
+          challengeType: firestoreChallengeType,
           challengeTitle: safeTitle,
           domain: safeDomain,
           messageCount: nextCount,
@@ -961,11 +967,55 @@ function clampInt(val: unknown, min: number, max: number, fallback: number): num
   return Math.min(max, Math.max(min, n));
 }
 
+function deriveDocBestScorePercent(
+  data: Record<string, unknown> | null | undefined,
+  maxScore: number,
+  bestScore: number
+): number {
+  if (!data) return 0;
+  const explicitPct = clampInt(data.bestScorePercent, 0, 100, 0);
+  const rawEval =
+    data.latestEvaluation && typeof data.latestEvaluation === 'object'
+      ? (data.latestEvaluation as Record<string, unknown>)
+      : null;
+  const evalPct =
+    rawEval && !rawEval.gaveUp
+      ? clampInt(rawEval.scorePercent, 0, 100, 0)
+      : 0;
+  let historyPct = 0;
+  if (Array.isArray(data.attemptHistory)) {
+    for (const rawAttempt of data.attemptHistory) {
+      if (!rawAttempt || typeof rawAttempt !== 'object') continue;
+      const att = rawAttempt as Record<string, unknown>;
+      const attEval =
+        att.evaluation && typeof att.evaluation === 'object'
+          ? (att.evaluation as Record<string, unknown>)
+          : null;
+      if (attEval?.gaveUp) {
+        continue;
+      }
+      historyPct = Math.max(
+        historyPct,
+        clampInt(att.scorePercent, 0, 100, 0),
+        clampInt(attEval?.scorePercent, 0, 100, 0)
+      );
+    }
+  }
+  const directBest = Math.max(explicitPct, evalPct, historyPct);
+  if (directBest > 0) return directBest;
+  if (bestScore > 0 && maxScore > 0) {
+    return clampInt(Math.round((bestScore / maxScore) * 100), 0, 100, 0);
+  }
+  return 0;
+}
+
 function docToSavedSummary(data: Record<string, unknown>, docId: string): SavedChallengeSummary {
   const challengeId = typeof data.challengeId === 'string' && data.challengeId ? data.challengeId : docId;
   const difficulty = normalizeDifficulty(data.difficulty);
   const severity = normalizeSeverity(data.severity);
   const status = data.status === 'completed' ? 'completed' : 'unfinished';
+  const maxScore = clampInt(data.maxScore, 250, 5000, 1000);
+  const bestScore = clampInt(data.bestScore, 0, 5000, 0);
   return {
     challengeId,
     incidentId:
@@ -980,7 +1030,7 @@ function docToSavedSummary(data: Record<string, unknown>, docId: string): SavedC
       typeof data.environment === 'string' && data.environment
         ? data.environment
         : 'Enterprise Production Network',
-    maxScore: clampInt(data.maxScore, 250, 5000, 1000),
+    maxScore,
     source: data.source === 'offline_practice' ? 'offline_practice' : 'live_generated',
     version: 1,
     generatedAt: typeof data.generatedAt === 'string' && data.generatedAt ? data.generatedAt : toIsoString(data.createdAt),
@@ -988,8 +1038,8 @@ function docToSavedSummary(data: Record<string, unknown>, docId: string): SavedC
     solved: Boolean(data.solved),
     gaveUp: Boolean(data.gaveUp),
     solutionUnlocked: Boolean(data.solutionUnlocked),
-    bestScore: clampInt(data.bestScore, 0, 5000, 0),
-    bestScorePercent: clampInt(data.bestScorePercent, 0, 100, 0),
+    bestScore,
+    bestScorePercent: deriveDocBestScorePercent(data, maxScore, bestScore),
     attemptsCount: clampInt(data.attemptsCount, 0, 20, 0),
     maxAttempts: clampInt(data.maxAttempts, 1, 10, 3),
     replayCount: clampInt(data.replayCount, 0, 500, 0),
@@ -1312,8 +1362,9 @@ export function mergeSavedChallengeDocMonotonically(
   const prevSolved = Boolean(existingData?.solved);
   const prevGaveUp = Boolean(existingData?.gaveUp);
   const prevSolutionUnlocked = Boolean(existingData?.solutionUnlocked);
+  const prevMaxScore = clampInt(existingData?.maxScore, 250, 5000, 1000);
   const prevBestScore = clampInt(existingData?.bestScore, 0, 5000, 0);
-  const prevBestPercent = clampInt(existingData?.bestScorePercent, 0, 100, 0);
+  const prevBestPercent = deriveDocBestScorePercent(existingData, prevMaxScore, prevBestScore);
   const prevAttempts = clampInt(existingData?.attemptsCount, 0, 20, 0);
   const prevHints = clampInt(existingData?.hintsRevealed, 0, 3, 0);
   const prevFavorite = Boolean(existingData?.favorite);
@@ -1553,6 +1604,8 @@ const SAVED_CHALLENGE_COMPLETED_ALLOWED_UPDATE_KEYS = new Set([
   'favorite',
   'replayCount',
   'lastPlayedAt',
+  'bestScore',
+  'bestScorePercent',
   'sealedScenario',
   'completionProof',
   'updatedAt',
@@ -1796,6 +1849,22 @@ function diagnoseSavedChallengeRuleFailure(params: {
       violations.push(`completed_disallowed_keys:${disallowed.slice(0, 3).join(',')}`);
     }
     if (
+      'bestScore' in payload &&
+      typeof existingData.bestScore === 'number' &&
+      typeof payload.bestScore === 'number' &&
+      payload.bestScore < existingData.bestScore
+    ) {
+      violations.push('bestScore_regression');
+    }
+    if (
+      'bestScorePercent' in payload &&
+      typeof existingData.bestScorePercent === 'number' &&
+      typeof payload.bestScorePercent === 'number' &&
+      payload.bestScorePercent < existingData.bestScorePercent
+    ) {
+      violations.push('bestScorePercent_regression');
+    }
+    if (
       'sealedScenario' in payload &&
       typeof existingData.sealedScenario === 'string' &&
       existingData.sealedScenario.length > 0 &&
@@ -1884,12 +1953,57 @@ export async function saveChallengeToFirestore(
       txDiag.existingData = existingData;
 
       if (existingData && existingData.status === 'completed') {
-        // Terminal State Locking: update only allowed metadata fields & strictly missing one-time seal/proof
+        // Terminal State Locking: update only allowed metadata fields, monotonic best scores, & strictly missing one-time seal/proof
         const prevReplay = clampInt(existingData.replayCount, 0, 500, 0);
         const nextReplay = Math.max(prevReplay, clampInt(s?.replayCount, 0, 500, prevReplay));
         const prevFavorite = Boolean(existingData.favorite);
         const hasFavoriteChange = typeof s?.favorite === 'boolean' && s.favorite !== prevFavorite;
         const hasReplayChange = nextReplay !== prevReplay;
+        const docMaxScore = clampInt(existingData.maxScore, 250, 5000, clampInt(ch.maxScore, 250, 5000, 1000));
+        const prevBestScore = clampInt(existingData.bestScore, 0, 5000, 0);
+        const hasExplicitBestPct =
+          typeof existingData.bestScorePercent === 'number' &&
+          Number.isInteger(existingData.bestScorePercent) &&
+          existingData.bestScorePercent >= 0 &&
+          existingData.bestScorePercent <= 100;
+        const rawExistingBestPct = hasExplicitBestPct ? (existingData.bestScorePercent as number) : 0;
+        const prevDerivedBestPct = deriveDocBestScorePercent(existingData, docMaxScore, prevBestScore);
+        const evalScore = evalObj && !evalObj.gaveUp ? clampInt(evalObj.score, 0, 5000, 0) : 0;
+        const evalPct =
+          evalObj && !evalObj.gaveUp
+            ? clampInt(
+                typeof evalObj.scorePercent === 'number' && Number.isFinite(evalObj.scorePercent)
+                  ? evalObj.scorePercent
+                  : evalScore > 0 && docMaxScore > 0
+                  ? Math.round((evalScore / docMaxScore) * 100)
+                  : 0,
+                0,
+                100,
+                0
+              )
+            : 0;
+        const historyBestPct = deriveDocBestScorePercent(
+          { attemptHistory: params.attemptHistory ?? [] },
+          docMaxScore,
+          0
+        );
+        const isReplayPayload = Boolean(evalObj?.isReplay || evalObj?.unrankedPractice || ch.isReplay);
+        const nextBestScore = Math.max(
+          prevBestScore,
+          clampInt(s?.bestScore, 0, 5000, 0),
+          isReplayPayload ? 0 : evalScore
+        );
+        const nextBestScorePercent = Math.max(
+          rawExistingBestPct,
+          prevDerivedBestPct,
+          clampInt(s?.bestScorePercent, 0, 100, 0),
+          evalPct,
+          historyBestPct
+        );
+        const hasBestScoreAdvance = nextBestScore > prevBestScore;
+        const hasBestScorePercentAdvance =
+          nextBestScorePercent > rawExistingBestPct ||
+          (!hasExplicitBestPct && nextBestScorePercent > 0);
         const needsSealedBackfill =
           Boolean(incomingSealed) &&
           (typeof existingData.sealedScenario !== 'string' || !existingData.sealedScenario.trim());
@@ -1900,6 +2014,8 @@ export async function saveChallengeToFirestore(
         const explicitLastPlayed =
           typeof s?.lastPlayedAt === 'string' && s.lastPlayedAt.trim()
             ? s.lastPlayedAt.trim().slice(0, 64)
+            : evalObj
+            ? nowIso.slice(0, 64)
             : '';
         const prevLastPlayed = typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
         const hasLastPlayedAdvance = Boolean(explicitLastPlayed && explicitLastPlayed > prevLastPlayed);
@@ -1907,6 +2023,8 @@ export async function saveChallengeToFirestore(
         if (
           !hasFavoriteChange &&
           !hasReplayChange &&
+          !hasBestScoreAdvance &&
+          !hasBestScorePercentAdvance &&
           !needsSealedBackfill &&
           !needsProofBackfill &&
           !hasLastPlayedAdvance
@@ -1919,6 +2037,8 @@ export async function saveChallengeToFirestore(
         const completedUpdate = {
           ...(hasFavoriteChange ? { favorite: s!.favorite } : {}),
           ...(hasReplayChange ? { replayCount: nextReplay } : {}),
+          ...(hasBestScoreAdvance ? { bestScore: nextBestScore } : {}),
+          ...(hasBestScorePercentAdvance ? { bestScorePercent: nextBestScorePercent } : {}),
           ...(hasLastPlayedAdvance ? { lastPlayedAt: explicitLastPlayed } : {}),
           ...(needsSealedBackfill ? { sealedScenario: incomingSealed } : {}),
           ...(needsProofBackfill ? { completionProof: incomingProof } : {}),
@@ -1935,13 +2055,34 @@ export async function saveChallengeToFirestore(
         .slice(0, 3)
         .map((h) => h.slice(0, 1000));
 
+      const docMaxScore = clampInt(s?.maxScore ?? ch.maxScore, 250, 5000, 1000);
+      const evalScore = evalObj && !evalObj.gaveUp ? clampInt(evalObj.score, 0, 5000, 0) : 0;
+      const evalScorePct =
+        evalObj && !evalObj.gaveUp
+          ? clampInt(
+              typeof evalObj.scorePercent === 'number' && Number.isFinite(evalObj.scorePercent)
+                ? evalObj.scorePercent
+                : evalScore > 0 && docMaxScore > 0
+                ? Math.round((evalScore / docMaxScore) * 100)
+                : 0,
+              0,
+              100,
+              0
+            )
+          : 0;
+      const historyBestPct = deriveDocBestScorePercent(
+        { attemptHistory: params.attemptHistory ?? [] },
+        docMaxScore,
+        0
+      );
+
       const merged = mergeSavedChallengeDocMonotonically(existingData, {
         status: incomingStatus,
         solved: Boolean(s?.solved ?? evalObj?.correct),
         gaveUp: Boolean(s?.gaveUp ?? evalObj?.gaveUp),
         solutionUnlocked: Boolean(s?.solutionUnlocked || rawSolution),
-        bestScore: Math.max(s?.bestScore ?? 0, evalObj?.score ?? 0),
-        bestScorePercent: Math.max(s?.bestScorePercent ?? 0, evalObj?.scorePercent ?? 0),
+        bestScore: Math.max(s?.bestScore ?? 0, evalScore),
+        bestScorePercent: Math.max(s?.bestScorePercent ?? 0, evalScorePct, historyBestPct),
         attemptsCount: s?.attemptsCount ?? ch.attemptsUsed ?? evalObj?.attemptsUsed ?? 0,
         replayCount: clampInt(s?.replayCount, 0, 500, 0),
         hintsRevealed: s?.hintsRevealed ?? ch.hintsRevealed ?? 0,

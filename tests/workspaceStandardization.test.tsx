@@ -748,21 +748,21 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
     expect(academyFloatingDock).toContainElement(academyFloatingHintBtn);
     expect(academyFloatingBtn).toBeTruthy();
     expect(academyFloatingDock).toContainElement(academyFloatingBtn);
-    expect(academyFloatingBtn?.textContent?.trim()).toBe('Ask Gemini');
+    expect(academyFloatingBtn?.textContent?.trim()).toBe('AI Assistant');
 
     fireEvent.click(academyFloatingBtn!);
-    expect(await screen.findByLabelText('Ask Gemini Cybersecurity Tutor')).toBeInTheDocument();
+    expect(await screen.findByLabelText('AI Assistant')).toBeInTheDocument();
     expect(academyFloatingDock?.getAttribute('data-ask-gemini-open')).toBe('true');
     expect(academyFloatingDock?.className).toContain('lg:right-[464px]');
     expect(academyFloatingBtn?.getAttribute('aria-expanded')).toBe('true');
     expect(document.body.querySelector('button[data-hint-floating="true"]')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close Ask Gemini' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Close AI Assistant' }));
     await waitFor(() => {
       expect(academyFloatingDock?.getAttribute('data-ask-gemini-open')).toBe('false');
     });
     academyView.unmount();
 
-    // 2. Dynamic floating dock with Hint (Campaign format) + Ask Gemini
+    // 2. Dynamic floating dock with Hint (Campaign format) + AI Assistant
     const dynamicChallenge = makeDynamicChallenge(SHARED_TOPOLOGY);
     const dynamicView = render(
       <DynamicChallengeWorkspace
@@ -801,10 +801,10 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
     expect(dynamicFloatingDock).toContainElement(dynamicFloatingHintBtn);
     expect(dynamicFloatingBtn).toBeTruthy();
     expect(dynamicFloatingDock).toContainElement(dynamicFloatingBtn);
-    expect(dynamicFloatingBtn?.textContent?.trim()).toBe('Ask Gemini');
+    expect(dynamicFloatingBtn?.textContent?.trim()).toBe('AI Assistant');
 
     fireEvent.click(dynamicFloatingBtn!);
-    expect(await screen.findByLabelText('Ask Gemini Cybersecurity Tutor')).toBeInTheDocument();
+    expect(await screen.findByLabelText('AI Assistant')).toBeInTheDocument();
     expect(dynamicFloatingDock?.getAttribute('data-ask-gemini-open')).toBe('true');
     expect(dynamicFloatingDock?.className).toContain('lg:right-[464px]');
     expect(dynamicFloatingBtn?.getAttribute('aria-expanded')).toBe('true');

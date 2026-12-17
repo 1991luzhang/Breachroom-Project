@@ -997,10 +997,11 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     expect(selected.selectedArtifactIds.length).toBeLessThanOrEqual(2);
     expect(selected.focusedArtifactIncluded).toBe(true);
     expect(selected.renderedArtifacts).toContain('L35:');
-    expect(selected.artifactIndex).toContain('[ev-8]');
+    expect(selected.artifactIndex).toContain('8. ev-8');
 
     const sysPrompt = buildTutorSystemPrompt(params);
-    expect(sysPrompt).toContain('NEVER directly hand them the exact final answer');
+    expect(sysPrompt).toContain("You are Breachroom's general-purpose AI Assistant.");
+    expect(sysPrompt).toContain('Do not claim access to information that has not been provided.');
 
     const parts = buildTutorUserParts(params);
     const serialized = sysPrompt + JSON.stringify(parts);

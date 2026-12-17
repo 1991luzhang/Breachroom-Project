@@ -229,13 +229,13 @@ export const FloatingWorkspaceActions: React.FC<FloatingWorkspaceActionsProps> =
             onClick={askGemini.onClick}
             data-ask-gemini-trigger="primary"
             data-ask-gemini-floating="true"
-            aria-label={askGemini.open ? 'Close Ask Gemini tutor' : 'Open Ask Gemini tutor'}
+            aria-label={askGemini.open ? 'Close AI Assistant drawer' : 'Open AI Assistant drawer'}
             aria-expanded={askGemini.open}
-            aria-controls={askGemini.controlsId ?? 'ask-gemini-drawer'}
+            aria-controls={askGemini.controlsId ?? 'ai-assistant-drawer'}
             className="inline-flex items-center justify-center gap-2 min-h-[44px] rounded-full border border-sky-500/40 dark:border-sky-400/40 bg-sky-600 hover:bg-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 font-semibold text-sm px-4 py-2.5 shadow-lg shadow-sky-900/20 dark:shadow-black/50 transition-colors focus:outline-none focus:ring-2 focus:ring-sky-500 focus:ring-offset-2 dark:focus:ring-offset-slate-950 whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>{askGemini.label ?? 'Ask Gemini'}</span>
+            <span>{askGemini.label ?? 'AI Assistant'}</span>
             {askGemini.remainingQuotaText && (
               <span className="text-xs font-medium opacity-85 tabular-nums hidden sm:inline">
                 ({askGemini.remainingQuotaText})

@@ -1088,5 +1088,112 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
       globalThis.fetch = origFetch;
     }
   });
+
+  it('captures monotonic bestScorePercent across primary, view-solution, and replay submissions in backend store while keeping replays unranked', async () => {
+    const dir = createTempDir();
+    const scenario = makeScenarioData(10);
+    const config = loadServerConfig({
+      dataDir: dir,
+      geminiApiKey: '',
+      fallbackChallengePoolEnabled: false,
+      quotaFreeDaily: 10,
+      quotaFreeMonthly: 50,
+    });
+    const store = new LocalAtomicStore(config);
+    let evalScorePercent = 45;
+    const { app } = await createApp({
+      config,
+      store,
+      tokenVerifier: createTokenVerifier(),
+      gemini: {
+        generateScenario: async () => scenario,
+        evaluateSubmission: async () => ({
+          resultStatus: (evalScorePercent >= 100 ? 'correct' : 'partially_correct') as 'correct' | 'partially_correct',
+          correct: evalScorePercent >= 100,
+          scorePercent: evalScorePercent,
+          feedback: `Evaluated at ${evalScorePercent}%.`,
+          whatYouGotRight: ['Evidence check'],
+          whatYouMissed: evalScorePercent >= 100 ? [] : ['Remediation'],
+          keyPointsCovered: ['Evidence check'],
+          keyPointsMissed: evalScorePercent >= 100 ? [] : ['Remediation'],
+          recommendedNextSteps: ['Review evidence'],
+          rubricBreakdown: (scenario.rubric ?? []).map((r) => ({
+            category: r.category,
+            scorePercent: evalScorePercent,
+            maxWeight: r.weight,
+            assessment: (evalScorePercent >= 80 ? 'strong' : 'partial') as 'strong' | 'partial',
+            rationale: 'Evaluated.',
+          })),
+          tokensUsed: 40,
+        }),
+      },
+      enableFrontendMiddleware: false,
+    });
+
+    const genRes = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer token-alice')
+      .send({ difficulty: 'Medium' });
+    expect(genRes.status).toBe(200);
+    const { challengeId, sessionId } = genRes.body as { challengeId: string; sessionId: string };
+
+    // 1. Primary partial attempt (45%)
+    evalScorePercent = 45;
+    const sub1 = await request(app)
+      .post(`/api/dynamic-challenges/${sessionId}/submit`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({ answer: 'Partial finding' });
+    expect(sub1.status).toBe(200);
+    expect(sub1.body.scorePercent).toBe(45);
+
+    // 2. View Solution (0%) -> completes challenge, preserves 45% best
+    const giveUpRes = await request(app)
+      .post(`/api/dynamic-challenges/${sessionId}/give-up`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({});
+    expect(giveUpRes.status).toBe(200);
+
+    // 3. Replay -> high score (90%), unranked (pointsAwarded: 0)
+    const replayRes = await request(app)
+      .post(`/api/dynamic-challenges/library/${challengeId}/replay`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({});
+    expect(replayRes.status).toBe(200);
+    const replaySessionId = replayRes.body.challenge.sessionId as string;
+
+    evalScorePercent = 90;
+    const replayHigh = await request(app)
+      .post(`/api/dynamic-challenges/${replaySessionId}/submit`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({ answer: 'Much better replay answer' });
+    expect(replayHigh.status).toBe(200);
+    expect(replayHigh.body.isReplay).toBe(true);
+    expect(replayHigh.body.unrankedPractice).toBe(true);
+    expect(replayHigh.body.pointsAwarded).toBe(0);
+    expect(replayHigh.body.dynamicStats.totalPoints).toBe(sub1.body.pointsAwarded);
+
+    // 4. Replay -> lower score (30%) retains 90% best
+    evalScorePercent = 30;
+    const replayLow = await request(app)
+      .post(`/api/dynamic-challenges/${replaySessionId}/submit`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({ answer: 'Weaker second replay answer' });
+    expect(replayLow.status).toBe(200);
+    expect(replayLow.body.pointsAwarded).toBe(0);
+
+    const libRes = await request(app)
+      .get('/api/dynamic-challenges/library')
+      .set('Authorization', 'Bearer token-alice');
+    expect(libRes.status).toBe(200);
+    expect(libRes.body.items[0].challengeId).toBe(challengeId);
+    expect(libRes.body.items[0].bestScorePercent).toBe(90);
+    expect(libRes.body.items[0].gaveUp).toBe(true);
+
+    const reviewRes = await request(app)
+      .get(`/api/dynamic-challenges/library/${challengeId}/review`)
+      .set('Authorization', 'Bearer token-alice');
+    expect(reviewRes.status).toBe(200);
+    expect(reviewRes.body.entry.bestScorePercent).toBe(90);
+  });
 });
 

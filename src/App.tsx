@@ -18,6 +18,7 @@ import { GlobalFooter } from './components/GlobalFooter';
 import { LandingPage } from './components/LandingPage';
 import type { RoomCompletionCallbackPayload } from './components/RoomWorkspace';
 import { LoadingStateCard, StatusBanner } from './components/workspace';
+import { AiAssistantProvider } from './contexts/AiAssistantContext';
 import { useAuth } from './contexts/AuthContext';
 import { useUiSettings } from './contexts/UiSettingsContext';
 import type { FeedbackContextInfo } from './utils/feedback';
@@ -735,6 +736,7 @@ export default function App() {
   }, [activeView]);
 
   return (
+    <AiAssistantProvider onRequestSignIn={openAuthModal}>
     <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800/80 transition-colors">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-15 flex items-center justify-between gap-4 sm:gap-8">
@@ -1165,11 +1167,7 @@ export default function App() {
           soundFX.click();
           openFeedbackModal('feature');
         }}
-        hasMobileBottomBar={Boolean(
-          activeRoom ||
-            activeAcademyChallenge ||
-            (activeView === 'dynamic' && dynamicDraft.challenge)
-        )}
+        hasMobileBottomBar={true}
       />
 
       {authModalOpen && (
@@ -1205,5 +1203,6 @@ export default function App() {
         </Suspense>
       )}
     </div>
+    </AiAssistantProvider>
   );
 }

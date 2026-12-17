@@ -205,7 +205,7 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
       for (const width of VIEWPORTS) {
         setViewportAndTheme(width, theme);
 
-        // 1. Campaign Mode: Hint only (NO Ask Gemini), portaled outside overflow/transform ancestors
+        // 1. Campaign Mode: Hint + AI Assistant side-by-side in bottom-right portal, portaled outside overflow/transform ancestors
         const campaignView = render(
           <div style={{ overflow: 'hidden', transform: 'translateZ(0)' }}>
             <AuthProvider>
@@ -225,11 +225,13 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
         );
 
         const campaignHintBtns = document.body.querySelectorAll('button[data-hint-floating="true"]');
+        const campaignAiBtns = document.body.querySelectorAll('button[data-ask-gemini-floating="true"]');
         expect(campaignHintBtns).toHaveLength(1);
+        expect(campaignAiBtns).toHaveLength(1);
         expect(campaignHintBtns[0].textContent?.trim()).toBe('Hint (0/3)');
+        expect(campaignAiBtns[0].textContent?.trim()).toBe('AI Assistant');
         expect(campaignHintBtns[0].className).toContain('min-h-[44px]');
         expect(campaignHintBtns[0].className).toContain('rounded-full');
-        expect(document.body.querySelectorAll('button[data-ask-gemini-trigger]')).toHaveLength(0);
         // Portaled into document.body (outside transformed/overflow container)
         expect(campaignView.container.querySelector('[data-floating-workspace-actions="true"]')).toBeNull();
         expect(document.body.querySelector('[data-floating-workspace-actions="true"]')?.className).toContain('fixed');
@@ -266,7 +268,7 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
         expect(academyHintBtns).toHaveLength(1);
         expect(academyGeminiBtns).toHaveLength(1);
         expect(academyHintBtns[0].textContent?.trim()).toBe('Hint (0/3)');
-        expect(academyGeminiBtns[0].textContent?.trim()).toBe('Ask Gemini');
+        expect(academyGeminiBtns[0].textContent?.trim()).toBe('AI Assistant');
         // Identical button dimensions & pill typography
         for (const btn of [academyHintBtns[0], academyGeminiBtns[0]]) {
           expect(btn.className).toContain('min-h-[44px]');
@@ -317,11 +319,11 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
         const dynHint = document.body.querySelector('button[data-hint-floating="true"]') as HTMLButtonElement;
         const dynGemini = document.body.querySelector('button[data-ask-gemini-floating="true"]') as HTMLButtonElement;
         expect(dynHint.textContent?.trim()).toBe('Hint (0/3)');
-        expect(dynGemini.textContent?.trim()).toBe('Ask Gemini');
+        expect(dynGemini.textContent?.trim()).toBe('AI Assistant');
 
-        // Open Ask Gemini -> Hint remains visible and dock shifts to avoid overlapping drawer/composer
+        // Open AI Assistant -> Hint remains visible and dock shifts to avoid overlapping drawer/composer
         fireEvent.click(dynGemini);
-        expect(await screen.findByLabelText('Ask Gemini Cybersecurity Tutor')).toBeInTheDocument();
+        expect(await screen.findByLabelText('AI Assistant')).toBeInTheDocument();
         expect(dynDock.getAttribute('data-ask-gemini-open')).toBe('true');
         expect(dynDock.className).toContain('lg:right-[464px]');
         expect(dynDock.className).toContain('bottom-[calc(max(1rem,env(safe-area-inset-bottom))+5.25rem)]');
@@ -544,7 +546,9 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
       expect(campHintBtns[0].className).toContain('text-sm');
       expect(campHintBtns[0].className).toContain('font-semibold');
       expect(campHintBtns[0].className).toContain('shadow-lg');
-      expect(document.body.querySelectorAll('button[data-ask-gemini-trigger]')).toHaveLength(0);
+      const campAiBtns = document.body.querySelectorAll('button[data-ask-gemini-trigger="primary"]');
+      expect(campAiBtns).toHaveLength(1);
+      expect(campAiBtns[0].textContent?.trim()).toBe('AI Assistant');
       expect(screen.queryByRole('region', { name: /Room actions bar/i })).not.toBeInTheDocument();
 
       // View Solution sits alongside primary button and appears AFTER the primary button in DOM order

@@ -9,6 +9,8 @@ interface StoredThreadEntry {
   messages: TutorMessageRecord[];
 }
 
+export const GLOBAL_ASSISTANT_THREAD_KEY = 'global:assistant';
+
 export function buildDynamicTutorThreadKey(id: string): string {
   return `dynamic:${id}`;
 }
