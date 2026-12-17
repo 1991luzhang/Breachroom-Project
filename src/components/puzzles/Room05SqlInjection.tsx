@@ -1,6 +1,10 @@
 import { useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Code2, Play, ShieldCheck } from 'lucide-react';
-import { isValidSimulatedSqlBypass } from '../../../shared/campaignNormalization';
+import { AlertTriangle, CheckCircle2, Code2, Database, Play, ShieldCheck } from 'lucide-react';
+import {
+  evaluateSimulatedSqlSandbox,
+  ROOM5_SANDBOX_USERS,
+  type Room5SandboxEvaluation,
+} from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -25,43 +29,14 @@ const PATCH_OPTIONS = [
     label: 'Implementation D',
     code: "db.query('SELECT id, role FROM users WHERE username = :username AND status = :status', { username, status: 'active' })",
   },
+  {
+    id: 'prepared_missing_status',
+    label: 'Implementation E',
+    code: "db.execute('SELECT id, role FROM users WHERE username = ?', [username])",
+  },
 ];
 
-const ACTIVE_SANDBOX_USERS = new Set(['admin', 'j.miller', 's.patel', 'svc_audit']);
-
-function evaluateSqlSandbox(rawInput: string): { bypassed: boolean; summary: string } {
-  const input = rawInput.slice(0, 200).trim();
-  if (!input.includes("'")) {
-    return { bypassed: false, summary: 'Input stayed inside the single-quoted SQL string literal.' };
-  }
-  const quoteIdx = input.indexOf("'");
-  const beforeQuote = input.slice(0, quoteIdx).trim().toLowerCase();
-  const afterQuote = input.slice(quoteIdx + 1).trim();
-  if (!afterQuote) {
-    return { bypassed: false, summary: 'Closing quote caused a SQL syntax error without altering query logic.' };
-  }
-
-  if (isValidSimulatedSqlBypass(input)) {
-    if (ACTIVE_SANDBOX_USERS.has(beforeQuote) && /^(--|#|\/\*)/.test(afterQuote)) {
-      return {
-        bypassed: true,
-        summary: `Comment truncation bypassed the trailing AND status = 'active' check for account "${beforeQuote}".`,
-      };
-    }
-    if (/^union\s+(all\s+)?select\s+/i.test(afterQuote)) {
-      return {
-        bypassed: true,
-        summary: 'UNION SELECT appended a synthetic result row to the authentication query.',
-      };
-    }
-    return {
-      bypassed: true,
-      summary: 'Boolean OR tautology forced the WHERE predicate to evaluate TRUE and returned privileged rows.',
-    };
-  }
-
-  return { bypassed: false, summary: 'SQL parser rejected or returned zero rows for this input.' };
-}
+const ORDINARY_TEST_INPUTS = ['j.miller', 's.patel', 'admin', 'guest'] as const;
 
 interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
@@ -75,7 +50,8 @@ export function Room05SqlInjection({
   viewSolutionControl,
 }: Props) {
   const [stage, setStage] = useState<'exploit' | 'patch'>('exploit');
-  const [payloadInput, setPayloadInput] = useState("' OR '1'='1");
+  const [payloadInput, setPayloadInput] = useState("' AND '1'='1");
+  const [lastRunResult, setLastRunResult] = useState<Room5SandboxEvaluation | null>(null);
   const [exploitConfirmed, setExploitConfirmed] = useState(false);
   const [selectedPatch, setSelectedPatch] = useState<string>('concat');
   const [strictValidation, setStrictValidation] = useState(false);
@@ -86,22 +62,23 @@ export function Room05SqlInjection({
   const mistakesRef = useRef(mistakes);
   const submittingRef = useRef(false);
 
-  const evalResult = evaluateSqlSandbox(payloadInput);
-
   const testVulnerableQuery = () => {
-    if (evalResult.bypassed) {
+    const result = evaluateSimulatedSqlSandbox(payloadInput);
+    setLastRunResult(result);
+
+    if (result.bypassed) {
       soundFX.click();
       setExploitConfirmed(true);
       setStage('patch');
       setFeedback({
         type: 'info',
-        text: `Injection confirmed: ${evalResult.summary} Now select and deploy the remediation query implementation.`,
+        text: `Authentication bypass confirmed: ${result.summary} Now select and deploy a safe query implementation that preserves active-account authentication.`,
       });
     } else {
       soundFX.error();
       setFeedback({
         type: 'error',
-        text: `${evalResult.summary} Try a tautology (' OR '1'='1, ' OR TRUE --, ' OR 2>1 --) or comment bypass (admin' --).`,
+        text: result.summary,
       });
     }
   };
@@ -141,6 +118,18 @@ export function Room05SqlInjection({
       return;
     }
 
+    if (selectedPatch === 'prepared_missing_status') {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setFeedback({
+        type: 'error',
+        text: 'That implementation binds parameters safely, but omits the required account-status filter from the original authentication query—allowing locked accounts to sign in.',
+      });
+      return;
+    }
+
     if (selectedPatch !== 'prepared' && selectedPatch !== 'named_params') {
       soundFX.error();
       mistakesRef.current += 1;
@@ -148,7 +137,7 @@ export function Room05SqlInjection({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'That implementation still mixes untrusted input with SQL syntax. Choose an implementation that binds user input strictly as parameters.',
+        text: 'That implementation still interpolates or naively manipulates untrusted input inside SQL text rather than binding parameters strictly as data.',
       });
       return;
     }
@@ -158,11 +147,13 @@ export function Room05SqlInjection({
     onSolve({ mistakes: mistakesRef.current });
   };
 
+  const isHighlightedBypass = Boolean(lastRunResult?.bypassed && lastRunResult.interpolatedSql === `SELECT id, role FROM users WHERE username = '${payloadInput}' AND status = 'active';`);
+
   return (
     <div className="space-y-6">
       <div className="flex items-center gap-2 text-xs">
         <span className={stage === 'exploit' ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-emerald-700 dark:text-emerald-400 font-semibold'}>
-          Stage 1: Reproduce Injection {exploitConfirmed ? '(Verified)' : ''}
+          Stage 1: Reproduce Auth Bypass {exploitConfirmed ? '(Verified)' : ''}
         </span>
         <span className="text-slate-400 dark:text-slate-600">/</span>
         <span className={stage === 'patch' ? 'text-sky-700 dark:text-sky-300 font-semibold' : 'text-slate-500 dark:text-slate-400'}>
@@ -181,38 +172,111 @@ export function Room05SqlInjection({
           </span>
         </div>
 
-        <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-4 font-mono text-xs leading-relaxed text-slate-800 dark:text-slate-200">
-          <span className="text-sky-700 dark:text-sky-400 font-semibold">SELECT</span> id, role <span className="text-sky-700 dark:text-sky-400 font-semibold">FROM</span> users{' '}
-          <span className="text-sky-700 dark:text-sky-400 font-semibold">WHERE</span> username ={' '}
-          <span className={evalResult.bypassed && stage === 'exploit' ? 'text-rose-700 dark:text-rose-400 bg-rose-100 dark:bg-rose-950/50 px-1 rounded' : 'text-emerald-700 dark:text-emerald-300'}>
-            &apos;{payloadInput}&apos;
-          </span>{' '}
-          <span className="text-sky-700 dark:text-sky-400 font-semibold">AND</span> status = &apos;active&apos;;
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+          <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            <p className="font-semibold text-slate-800 dark:text-slate-200">
+              Staging Login Microservice Behavior
+            </p>
+            <p>
+              The server hardcodes the SQL query below and interpolates only your <code className="font-mono text-slate-900 dark:text-slate-200">username</code> form input inside single quotes. You cannot edit the SQL template directly.
+            </p>
+            <p>
+              <strong className="text-slate-800 dark:text-slate-200">Auth Decision:</strong> If the query returns at least one row, the microservice immediately mints an authenticated session for the <strong className="text-slate-800 dark:text-slate-200">first returned <code className="font-mono">(id, role)</code> row</strong>. If 0 rows are returned, login is denied. Locked accounts must never authenticate.
+            </p>
+          </div>
+
+          <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <Database className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+              <span>Staging <code className="font-mono">users</code> Table</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left font-mono text-[11px]">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-1 pr-2">id</th>
+                    <th className="py-1 pr-2">username</th>
+                    <th className="py-1 pr-2">role</th>
+                    <th className="py-1">status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70 text-slate-800 dark:text-slate-200">
+                  {ROOM5_SANDBOX_USERS.map((u) => (
+                    <tr key={u.id}>
+                      <td className="py-1 pr-2 text-slate-500">{u.id}</td>
+                      <td className="py-1 pr-2">{u.username}</td>
+                      <td className="py-1 pr-2">{u.role}</td>
+                      <td className="py-1">
+                        <span
+                          className={
+                            u.status === 'active'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : 'text-rose-700 dark:text-rose-400 font-semibold'
+                          }
+                        >
+                          {u.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
+            <span>Server-Side Query Preview (read-only template · highlighted value = username input)</span>
+          </div>
+          <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-4 font-mono text-xs leading-relaxed text-slate-800 dark:text-slate-200 break-all">
+            <span className="text-sky-700 dark:text-sky-400 font-semibold">SELECT</span> id, role <span className="text-sky-700 dark:text-sky-400 font-semibold">FROM</span> users{' '}
+            <span className="text-sky-700 dark:text-sky-400 font-semibold">WHERE</span> username = &apos;
+            <span
+              className={
+                isHighlightedBypass && stage === 'exploit'
+                  ? 'text-rose-700 dark:text-rose-400 bg-rose-100 dark:bg-rose-950/50 px-1 rounded'
+                  : 'text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/50 px-1 rounded'
+              }
+            >
+              {payloadInput}
+            </span>
+            &apos; <span className="text-sky-700 dark:text-sky-400 font-semibold">AND</span> status = &apos;active&apos;;
+          </div>
         </div>
 
         {stage === 'exploit' ? (
           <div className="space-y-3">
-            <div className="flex flex-col sm:flex-row gap-3">
-              <input
-                type="text"
-                value={payloadInput}
-                onChange={(e) => setPayloadInput(e.target.value)}
-                placeholder="Enter SQLi test string..."
-                className="flex-1 px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
-              />
-              <button
-                type="button"
-                onClick={testVulnerableQuery}
-                className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            <div className="space-y-1.5">
+              <label
+                htmlFor="sqli-username-input"
+                className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
               >
-                <Play className="w-4 h-4" />
-                Execute Sandbox Query
-              </button>
-              {viewSolutionControl}
+                Login Form Input: <code className="font-mono text-sky-700 dark:text-sky-300">username</code>
+              </label>
+              <div className="flex flex-col sm:flex-row gap-3">
+                <input
+                  id="sqli-username-input"
+                  type="text"
+                  value={payloadInput}
+                  onChange={(e) => setPayloadInput(e.target.value)}
+                  placeholder="Enter username input..."
+                  className="flex-1 px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
+                />
+                <button
+                  type="button"
+                  onClick={testVulnerableQuery}
+                  className="inline-flex items-center justify-center gap-2 min-h-[44px] px-4 py-2.5 text-sm font-semibold bg-amber-500 hover:bg-amber-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Play className="w-4 h-4" />
+                  Execute Sandbox Query
+                </button>
+                {viewSolutionControl}
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-600 dark:text-slate-400">Sample test inputs:</span>
-              {['j.miller', "' OR '1'='1", "' OR 1=1 --", "admin' --", "' OR TRUE --"].map((preset) => (
+              <span className="text-slate-600 dark:text-slate-400">Baseline test usernames:</span>
+              {ORDINARY_TEST_INPUTS.map((preset) => (
                 <button
                   key={preset}
                   type="button"
@@ -230,7 +294,7 @@ export function Room05SqlInjection({
         ) : (
           <div className="space-y-4 pt-2">
             <p className="text-xs text-slate-700 dark:text-slate-300">
-              <strong className="text-slate-900 dark:text-slate-100">Primary Control:</strong> Select one query implementation below so <code className="text-amber-700 dark:text-amber-300 font-semibold">{payloadInput}</code> is bound strictly as literal data, never parsed as SQL syntax:
+              <strong className="text-slate-900 dark:text-slate-100">Primary Control &amp; Functional Integrity:</strong> Select one query implementation below that both binds <code className="text-amber-700 dark:text-amber-300 font-semibold">{payloadInput}</code> strictly as literal data (never parsed as SQL syntax) and preserves the intended active-account authentication filter (<code className="font-mono text-slate-900 dark:text-slate-200">status = &apos;active&apos;</code>):
             </p>
             <div className="space-y-2.5">
               {PATCH_OPTIONS.map((opt) => (
@@ -290,6 +354,60 @@ export function Room05SqlInjection({
               </button>
               {viewSolutionControl}
             </div>
+          </div>
+        )}
+
+        {lastRunResult && (
+          <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Simulated Query Execution Result
+              </span>
+              <span
+                className={`text-xs font-mono font-semibold ${
+                  lastRunResult.outcome === 'bypassed'
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : lastRunResult.outcome === 'normal_login'
+                      ? 'text-sky-700 dark:text-sky-300'
+                      : 'text-rose-700 dark:text-rose-400'
+                }`}
+              >
+                {lastRunResult.outcome === 'bypassed'
+                  ? `Auth Bypass · Session Issued (id=${lastRunResult.authenticatedAs?.id}, role=${lastRunResult.authenticatedAs?.role})`
+                  : lastRunResult.outcome === 'normal_login'
+                    ? `Normal Login (No Bypass) · ${lastRunResult.authenticatedAs?.username}`
+                    : lastRunResult.outcome === 'syntax_error'
+                      ? 'SQL Parser Error · Login Denied'
+                      : '0 Rows Returned · Login Denied'}
+              </span>
+            </div>
+
+            {lastRunResult.rows.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left font-mono text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <th className="py-1 pr-3">id</th>
+                      <th className="py-1 pr-3">role</th>
+                      <th className="py-1">record context</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70 text-slate-800 dark:text-slate-200">
+                    {lastRunResult.rows.map((row, idx) => (
+                      <tr key={`${String(row.id)}-${row.role}-${idx}`}>
+                        <td className="py-1 pr-3">{String(row.id)}</td>
+                        <td className="py-1 pr-3">{row.role}</td>
+                        <td className="py-1 text-slate-500 dark:text-slate-400">
+                          {row.synthetic
+                            ? 'synthetic UNION row'
+                            : `${row.username ?? 'unknown'} (${row.status ?? 'unknown'})${idx === 0 ? ' ← session issued' : ''}`}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
       </div>

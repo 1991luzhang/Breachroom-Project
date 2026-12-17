@@ -368,10 +368,18 @@ export function verifyCampaignRoomSolution(
       if (!isValidSimulatedSqlBypass(exploit)) {
         return { valid: false, reason: 'SQL injection reproduction payload did not bypass the simulated login query.' };
       }
+      if (sol.selectedPatch === 'prepared_missing_status') {
+        return {
+          valid: false,
+          reason:
+            'Selected implementation binds parameters safely, but omits the required account-status filter from the original authentication query—allowing locked accounts to sign in.',
+        };
+      }
       if (sol.selectedPatch !== 'prepared' && sol.selectedPatch !== 'named_params') {
         return {
           valid: false,
-          reason: 'Selected implementation still mixes user input with SQL syntax; select an implementation that binds query parameters strictly as data.',
+          reason:
+            'Selected implementation still interpolates or naively manipulates untrusted input inside SQL text rather than binding parameters strictly as data.',
         };
       }
       return { valid: true };

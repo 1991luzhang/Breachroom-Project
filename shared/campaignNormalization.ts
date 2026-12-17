@@ -153,54 +153,776 @@ export function matchesFirewallRule(def: Room3RuleDef, probe: Room3Probe): boole
 }
 
 // ============================================================================
-// Shared Room 05 Simulated SQL Injection Bypass Evaluator
+// Shared Room 05 Simulated SQL Injection Sandbox & Bypass Evaluator
 // ============================================================================
 
-const ACTIVE_SANDBOX_USERS = new Set(['admin', 'j.miller', 's.patel', 'svc_audit']);
+export interface Room5SandboxUser {
+  id: number;
+  username: string;
+  role: string;
+  status: 'active' | 'locked';
+}
 
-export function isValidSimulatedSqlBypass(rawInput: string): boolean {
-  const input = rawInput.replace(INVISIBLE_CHARS_RE, '').slice(0, 200).trim();
-  if (!input.includes("'")) return false;
+export interface Room5QueryRow {
+  id: string | number;
+  role: string;
+  username?: string;
+  status?: string;
+  synthetic?: boolean;
+}
 
-  const quoteIdx = input.indexOf("'");
-  const beforeQuote = input.slice(0, quoteIdx).trim().toLowerCase();
-  const afterQuote = input.slice(quoteIdx + 1).trim();
-  if (!afterQuote) return false;
+export type Room5SandboxOutcome =
+  | 'bypassed'
+  | 'normal_login'
+  | 'denied'
+  | 'syntax_error';
 
-  // 1. Comment-based bypass targeting an active account (e.g. admin'-- , admin' -- , admin'# , admin'/*)
-  if (ACTIVE_SANDBOX_USERS.has(beforeQuote) && /^(--|#|\/\*)/.test(afterQuote)) {
-    return true;
+export interface Room5SandboxEvaluation {
+  bypassed: boolean;
+  outcome: Room5SandboxOutcome;
+  technique?: 'comment_truncation' | 'boolean_tautology' | 'union_injection' | 'precedence_bypass';
+  interpolatedSql: string;
+  rows: Room5QueryRow[];
+  authenticatedAs: { id: string | number; role: string; username?: string } | null;
+  summary: string;
+}
+
+export const ROOM5_SANDBOX_USERS: readonly Room5SandboxUser[] = [
+  { id: 1, username: 'admin', role: 'admin', status: 'locked' },
+  { id: 2, username: 'j.miller', role: 'analyst', status: 'active' },
+  { id: 3, username: 's.patel', role: 'engineer', status: 'active' },
+  { id: 4, username: 'svc_audit', role: 'auditor', status: 'active' },
+];
+
+type SqlTokenType =
+  | 'IDENT'
+  | 'KEYWORD'
+  | 'STRING'
+  | 'NUMBER'
+  | 'OP'
+  | 'LPAREN'
+  | 'RPAREN'
+  | 'COMMA'
+  | 'SEMI'
+  | 'EOF';
+
+interface SqlToken {
+  type: SqlTokenType;
+  value: string;
+}
+
+const SQL_KEYWORDS = new Set([
+  'AND',
+  'OR',
+  'NOT',
+  'TRUE',
+  'FALSE',
+  'NULL',
+  'IS',
+  'UNION',
+  'ALL',
+  'SELECT',
+  'FROM',
+  'WHERE',
+  'LIMIT',
+  'ORDER',
+  'BY',
+  'ASC',
+  'DESC',
+]);
+
+const VALID_USER_COLUMNS = new Set(['id', 'username', 'role', 'status']);
+
+function tokenizeSqlFragment(
+  sql: string
+): { tokens: SqlToken[]; hasComment: boolean } | { error: string } {
+  const tokens: SqlToken[] = [];
+  let hasComment = false;
+  let i = 0;
+
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+
+    // Single-line SQL comments: -- or #
+    if ((ch === '-' && sql[i + 1] === '-') || ch === '#') {
+      hasComment = true;
+      const nl = sql.indexOf('\n', i);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+
+    // Block comment: /* ... */
+    if (ch === '/' && sql[i + 1] === '*') {
+      hasComment = true;
+      const closeIdx = sql.indexOf('*/', i + 2);
+      if (closeIdx === -1) {
+        return { error: 'SQL syntax error: unterminated block comment (/*).' };
+      }
+      i = closeIdx + 2;
+      continue;
+    }
+
+    // Single-quoted SQL string literal ('' escapes a literal quote)
+    if (ch === "'") {
+      i++;
+      let value = '';
+      let closed = false;
+      while (i < sql.length) {
+        if (sql[i] === "'") {
+          if (sql[i + 1] === "'") {
+            value += "'";
+            i += 2;
+            continue;
+          }
+          closed = true;
+          i++;
+          break;
+        }
+        value += sql[i];
+        i++;
+      }
+      if (!closed) {
+        return { error: 'SQL syntax error: unterminated single-quoted string literal.' };
+      }
+      tokens.push({ type: 'STRING', value });
+      continue;
+    }
+
+    // Numeric literal
+    if (/\d/.test(ch)) {
+      let start = i;
+      while (i < sql.length && /\d/.test(sql[i])) i++;
+      if (sql[i] === '.' && /\d/.test(sql[i + 1] ?? '')) {
+        i++;
+        while (i < sql.length && /\d/.test(sql[i])) i++;
+      }
+      tokens.push({ type: 'NUMBER', value: sql.slice(start, i) });
+      continue;
+    }
+
+    // Two-character operators
+    const two = sql.slice(i, i + 2);
+    if (two === '!=' || two === '<>' || two === '<=' || two === '>=' || two === '||') {
+      tokens.push({ type: 'OP', value: two });
+      i += 2;
+      continue;
+    }
+
+    // Single-character operators and punctuation
+    if (ch === '=' || ch === '<' || ch === '>' || ch === '-') {
+      tokens.push({ type: 'OP', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === '(') {
+      tokens.push({ type: 'LPAREN', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === ')') {
+      tokens.push({ type: 'RPAREN', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === ',') {
+      tokens.push({ type: 'COMMA', value: ch });
+      i++;
+      continue;
+    }
+    if (ch === ';') {
+      tokens.push({ type: 'SEMI', value: ch });
+      i++;
+      continue;
+    }
+
+    // Identifiers & keywords
+    if (/[A-Za-z_]/.test(ch)) {
+      let start = i;
+      while (i < sql.length && /[A-Za-z0-9_]/.test(sql[i])) i++;
+      const word = sql.slice(start, i);
+      const upper = word.toUpperCase();
+      if (SQL_KEYWORDS.has(upper)) {
+        tokens.push({ type: 'KEYWORD', value: upper });
+      } else {
+        tokens.push({ type: 'IDENT', value: word });
+      }
+      continue;
+    }
+
+    return { error: `SQL syntax error: unexpected token "${ch}".` };
   }
 
-  // 2. Boolean OR tautology after closing quote
-  const orMatch = /^(?:or|\|\|)\s+(.+)$/i.exec(afterQuote);
-  if (orMatch) {
-    const expr = orMatch[1].replace(/(--|#|\/\*).*$/, '').trim();
-    if (/^true\b/i.test(expr)) return true;
-    if (/^1\b/.test(expr) && !/^1\s*=\s*0/i.test(expr)) return true;
-    if (/^not\s+false\b/i.test(expr)) return true;
+  tokens.push({ type: 'EOF', value: '' });
+  return { tokens, hasComment };
+}
 
-    const strEq = /^'([^']*)'\s*=\s*'([^']*)'?/.exec(expr);
-    if (strEq && strEq[1] === strEq[2]) return true;
+type SqlScalar = string | number | boolean | null;
 
-    const numCmp = /^(-?\d+)\s*(=|!=|<>|>|<|>=|<=)\s*(-?\d+)/.exec(expr);
-    if (numCmp) {
-      const a = Number(numCmp[1]);
-      const op = numCmp[2];
-      const b = Number(numCmp[3]);
-      if (op === '=' && a === b) return true;
-      if ((op === '!=' || op === '<>') && a !== b) return true;
-      if (op === '>' && a > b) return true;
-      if (op === '<' && a < b) return true;
-      if (op === '>=' && a >= b) return true;
-      if (op === '<=' && a <= b) return true;
+type SqlExpr =
+  | { kind: 'literal'; value: SqlScalar }
+  | { kind: 'column'; name: 'id' | 'username' | 'role' | 'status' }
+  | { kind: 'not'; expr: SqlExpr }
+  | { kind: 'logical'; op: 'AND' | 'OR'; left: SqlExpr; right: SqlExpr }
+  | { kind: 'compare'; op: '=' | '!=' | '<>' | '<' | '>' | '<=' | '>='; left: SqlExpr; right: SqlExpr }
+  | { kind: 'is'; expr: SqlExpr; negated: boolean; target: 'NULL' | 'TRUE' | 'FALSE' };
+
+interface ParsedUnionBranch {
+  all: boolean;
+  items: SqlExpr[];
+  fromTable: string | null;
+  whereExpr: SqlExpr | null;
+}
+
+interface ParsedQueryTail {
+  whereExpr: SqlExpr;
+  orderBy: { key: 'id' | 'role' | 'username' | 'status' | 1 | 2; dir: 'ASC' | 'DESC' } | null;
+  limit: number | null;
+  unions: ParsedUnionBranch[];
+}
+
+class SqlParseError extends Error {}
+
+function parseSqlQueryTail(tokens: SqlToken[]): ParsedQueryTail {
+  let pos = 0;
+
+  const peek = (): SqlToken => tokens[pos] ?? { type: 'EOF', value: '' };
+  const consume = (): SqlToken => tokens[pos++] ?? { type: 'EOF', value: '' };
+  const matchKeyword = (kw: string): boolean => {
+    const t = peek();
+    if (t.type === 'KEYWORD' && t.value === kw) {
+      pos++;
+      return true;
+    }
+    return false;
+  };
+
+  function parseOr(): SqlExpr {
+    let left = parseAnd();
+    while (
+      (peek().type === 'KEYWORD' && peek().value === 'OR') ||
+      (peek().type === 'OP' && peek().value === '||')
+    ) {
+      consume();
+      const right = parseAnd();
+      left = { kind: 'logical', op: 'OR', left, right };
+    }
+    return left;
+  }
+
+  function parseAnd(): SqlExpr {
+    let left = parseNot();
+    while (matchKeyword('AND')) {
+      const right = parseNot();
+      left = { kind: 'logical', op: 'AND', left, right };
+    }
+    return left;
+  }
+
+  function parseNot(): SqlExpr {
+    if (matchKeyword('NOT')) {
+      return { kind: 'not', expr: parseNot() };
+    }
+    return parseComparison();
+  }
+
+  function parseComparison(): SqlExpr {
+    const left = parsePrimary();
+    const next = peek();
+
+    if (
+      next.type === 'OP' &&
+      (next.value === '=' ||
+        next.value === '!=' ||
+        next.value === '<>' ||
+        next.value === '<' ||
+        next.value === '>' ||
+        next.value === '<=' ||
+        next.value === '>=')
+    ) {
+      const op = consume().value as '=' | '!=' | '<>' | '<' | '>' | '<=' | '>=';
+      const right = parsePrimary();
+      return { kind: 'compare', op, left, right };
+    }
+
+    if (matchKeyword('IS')) {
+      const negated = matchKeyword('NOT');
+      const targetTok = consume();
+      if (
+        targetTok.type !== 'KEYWORD' ||
+        (targetTok.value !== 'NULL' && targetTok.value !== 'TRUE' && targetTok.value !== 'FALSE')
+      ) {
+        throw new SqlParseError('SQL syntax error: expected NULL, TRUE, or FALSE after IS.');
+      }
+      return { kind: 'is', expr: left, negated, target: targetTok.value };
+    }
+
+    return left;
+  }
+
+  function parsePrimary(): SqlExpr {
+    const t = peek();
+
+    if (t.type === 'LPAREN') {
+      consume();
+      const inner = parseOr();
+      if (peek().type !== 'RPAREN') {
+        throw new SqlParseError('SQL syntax error: missing closing parenthesis ")".');
+      }
+      consume();
+      return inner;
+    }
+
+    if (t.type === 'STRING') {
+      consume();
+      return { kind: 'literal', value: t.value };
+    }
+
+    if (t.type === 'NUMBER') {
+      consume();
+      return { kind: 'literal', value: Number(t.value) };
+    }
+
+    if (t.type === 'OP' && t.value === '-') {
+      consume();
+      const num = consume();
+      if (num.type !== 'NUMBER') {
+        throw new SqlParseError('SQL syntax error: expected number after unary "-".');
+      }
+      return { kind: 'literal', value: -Number(num.value) };
+    }
+
+    if (t.type === 'KEYWORD') {
+      if (t.value === 'TRUE') {
+        consume();
+        return { kind: 'literal', value: true };
+      }
+      if (t.value === 'FALSE') {
+        consume();
+        return { kind: 'literal', value: false };
+      }
+      if (t.value === 'NULL') {
+        consume();
+        return { kind: 'literal', value: null };
+      }
+    }
+
+    if (t.type === 'IDENT') {
+      consume();
+      const lower = t.value.toLowerCase();
+      if (!VALID_USER_COLUMNS.has(lower)) {
+        throw new SqlParseError(`SQL error: unknown column "${t.value}".`);
+      }
+      return { kind: 'column', name: lower as 'id' | 'username' | 'role' | 'status' };
+    }
+
+    throw new SqlParseError(
+      t.type === 'EOF'
+        ? 'SQL syntax error: unexpected end of expression.'
+        : `SQL syntax error: unexpected token "${t.value}".`
+    );
+  }
+
+  const whereExpr = parseOr();
+
+  let orderBy: ParsedQueryTail['orderBy'] = null;
+  let limit: number | null = null;
+  const unions: ParsedUnionBranch[] = [];
+
+  while (matchKeyword('UNION')) {
+    const all = matchKeyword('ALL');
+    if (!matchKeyword('SELECT')) {
+      throw new SqlParseError('SQL syntax error: expected SELECT after UNION.');
+    }
+    const items: SqlExpr[] = [parsePrimary()];
+    while (peek().type === 'COMMA') {
+      consume();
+      items.push(parsePrimary());
+    }
+    if (items.length !== 2) {
+      throw new SqlParseError(
+        `SQL error: UNION SELECT column count mismatch — expected 2 columns (id, role), got ${items.length}.`
+      );
+    }
+
+    let fromTable: string | null = null;
+    let unionWhere: SqlExpr | null = null;
+    if (matchKeyword('FROM')) {
+      const tbl = consume();
+      if (tbl.type !== 'IDENT') {
+        throw new SqlParseError('SQL syntax error: expected table name after FROM.');
+      }
+      if (tbl.value.toLowerCase() !== 'users') {
+        throw new SqlParseError(`SQL error: table "${tbl.value}" does not exist.`);
+      }
+      fromTable = 'users';
+      if (matchKeyword('WHERE')) {
+        unionWhere = parseOr();
+      }
+    }
+
+    unions.push({ all, items, fromTable, whereExpr: unionWhere });
+  }
+
+  if (matchKeyword('ORDER')) {
+    if (!matchKeyword('BY')) {
+      throw new SqlParseError('SQL syntax error: expected BY after ORDER.');
+    }
+    const keyTok = consume();
+    let key: 'id' | 'role' | 'username' | 'status' | 1 | 2;
+    if (keyTok.type === 'NUMBER' && (keyTok.value === '1' || keyTok.value === '2')) {
+      key = Number(keyTok.value) as 1 | 2;
+    } else if (keyTok.type === 'IDENT' && VALID_USER_COLUMNS.has(keyTok.value.toLowerCase())) {
+      key = keyTok.value.toLowerCase() as 'id' | 'role' | 'username' | 'status';
+    } else {
+      throw new SqlParseError(`SQL error: invalid ORDER BY target "${keyTok.value}".`);
+    }
+    let dir: 'ASC' | 'DESC' = 'ASC';
+    if (matchKeyword('DESC')) dir = 'DESC';
+    else matchKeyword('ASC');
+    orderBy = { key, dir };
+  }
+
+  if (matchKeyword('LIMIT')) {
+    const limTok = consume();
+    if (limTok.type !== 'NUMBER' || !Number.isInteger(Number(limTok.value)) || Number(limTok.value) < 0) {
+      throw new SqlParseError('SQL syntax error: LIMIT requires a non-negative integer.');
+    }
+    limit = Number(limTok.value);
+  }
+
+  if (peek().type === 'SEMI') {
+    consume();
+    if (peek().type !== 'EOF') {
+      throw new SqlParseError('SQL error: stacked / multi-statement queries are not permitted.');
     }
   }
 
-  // 3. UNION SELECT injection after closing quote
-  if (/^union\s+(all\s+)?select\s+/i.test(afterQuote)) {
-    return true;
+  if (peek().type !== 'EOF') {
+    throw new SqlParseError(`SQL syntax error: unexpected token "${peek().value}".`);
   }
 
+  return { whereExpr, orderBy, limit, unions };
+}
+
+function toSqlBoolean(val: SqlScalar): boolean {
+  if (typeof val === 'boolean') return val;
+  if (typeof val === 'number') return val !== 0;
   return false;
 }
+
+function compareSqlValues(
+  op: '=' | '!=' | '<>' | '<' | '>' | '<=' | '>=',
+  left: SqlScalar,
+  right: SqlScalar
+): boolean {
+  if (left === null || right === null) return false;
+
+  let a: string | number | boolean = left;
+  let b: string | number | boolean = right;
+
+  if (typeof a === 'number' && typeof b === 'string' && /^-?\d+(?:\.\d+)?$/.test(b.trim())) {
+    b = Number(b.trim());
+  } else if (typeof b === 'number' && typeof a === 'string' && /^-?\d+(?:\.\d+)?$/.test(a.trim())) {
+    a = Number(a.trim());
+  }
+
+  if (typeof a !== typeof b) {
+    return op === '!=' || op === '<>';
+  }
+
+  switch (op) {
+    case '=':
+      return a === b;
+    case '!=':
+    case '<>':
+      return a !== b;
+    case '<':
+      return a < b;
+    case '>':
+      return a > b;
+    case '<=':
+      return a <= b;
+    case '>=':
+      return a >= b;
+  }
+}
+
+function evalSqlExpr(expr: SqlExpr, row: Room5SandboxUser | null): SqlScalar {
+  switch (expr.kind) {
+    case 'literal':
+      return expr.value;
+    case 'column':
+      if (!row) {
+        throw new SqlParseError(`SQL error: column "${expr.name}" requires a FROM users clause.`);
+      }
+      return row[expr.name];
+    case 'not':
+      return !toSqlBoolean(evalSqlExpr(expr.expr, row));
+    case 'logical': {
+      const l = toSqlBoolean(evalSqlExpr(expr.left, row));
+      if (expr.op === 'AND') return l && toSqlBoolean(evalSqlExpr(expr.right, row));
+      return l || toSqlBoolean(evalSqlExpr(expr.right, row));
+    }
+    case 'compare':
+      return compareSqlValues(expr.op, evalSqlExpr(expr.left, row), evalSqlExpr(expr.right, row));
+    case 'is': {
+      const val = evalSqlExpr(expr.expr, row);
+      let matched = false;
+      if (expr.target === 'NULL') matched = val === null;
+      else if (expr.target === 'TRUE') matched = toSqlBoolean(val) === true;
+      else if (expr.target === 'FALSE') matched = val !== null && toSqlBoolean(val) === false;
+      return expr.negated ? !matched : matched;
+    }
+  }
+}
+
+function hasStatusEqualityInExpr(expr: SqlExpr): boolean {
+  if (expr.kind === 'compare') {
+    const isStatusCol =
+      (expr.left.kind === 'column' && expr.left.name === 'status') ||
+      (expr.right.kind === 'column' && expr.right.name === 'status');
+    return isStatusCol;
+  }
+  if (expr.kind === 'logical') {
+    return hasStatusEqualityInExpr(expr.left) || hasStatusEqualityInExpr(expr.right);
+  }
+  if (expr.kind === 'not' || expr.kind === 'is') {
+    return hasStatusEqualityInExpr(expr.expr);
+  }
+  return false;
+}
+
+export function evaluateSimulatedSqlSandbox(rawInput: string): Room5SandboxEvaluation {
+  const input = rawInput.replace(INVISIBLE_CHARS_RE, '').slice(0, 200);
+  const interpolatedSql = `SELECT id, role FROM users WHERE username = '${input}' AND status = 'active';`;
+
+  // Fast path for non-injected input (no single quote breakout)
+  if (!input.includes("'")) {
+    const matched = ROOM5_SANDBOX_USERS.filter(
+      (u) => u.username === input && u.status === 'active'
+    );
+    if (matched.length > 0) {
+      const user = matched[0];
+      return {
+        bypassed: false,
+        outcome: 'normal_login',
+        interpolatedSql,
+        rows: [
+          {
+            id: user.id,
+            role: user.role,
+            username: user.username,
+            status: user.status,
+          },
+        ],
+        authenticatedAs: { id: user.id, role: user.role, username: user.username },
+        summary: `Input stayed inside the single-quoted literal and matched active user "${user.username}" normally — no SQL injection occurred.`,
+      };
+    }
+
+    const lockedMatch = ROOM5_SANDBOX_USERS.find((u) => u.username === input && u.status !== 'active');
+    return {
+      bypassed: false,
+      outcome: 'denied',
+      interpolatedSql,
+      rows: [],
+      authenticatedAs: null,
+      summary: lockedMatch
+        ? `0 rows returned: account "${lockedMatch.username}" has status = '${lockedMatch.status}', so AND status = 'active' denied login.`
+        : '0 rows returned: input stayed inside the single-quoted literal and matched no active user. Login denied.',
+    };
+  }
+
+  const quoteIdx = input.indexOf("'");
+  const preQuoteUsername = input.slice(0, quoteIdx);
+  const sqlAfterWhere = `username = '${input}' AND status = 'active'`;
+
+  const lexed = tokenizeSqlFragment(sqlAfterWhere);
+  if ('error' in lexed) {
+    return {
+      bypassed: false,
+      outcome: 'syntax_error',
+      interpolatedSql,
+      rows: [],
+      authenticatedAs: null,
+      summary: lexed.error,
+    };
+  }
+
+  let parsed: ParsedQueryTail;
+  try {
+    parsed = parseSqlQueryTail(lexed.tokens);
+  } catch (err) {
+    return {
+      bypassed: false,
+      outcome: 'syntax_error',
+      interpolatedSql,
+      rows: [],
+      authenticatedAs: null,
+      summary: err instanceof Error ? err.message : 'SQL syntax error while parsing query.',
+    };
+  }
+
+  let resultRows: Room5QueryRow[] = [];
+  try {
+    for (const user of ROOM5_SANDBOX_USERS) {
+      if (toSqlBoolean(evalSqlExpr(parsed.whereExpr, user))) {
+        resultRows.push({
+          id: user.id,
+          role: user.role,
+          username: user.username,
+          status: user.status,
+        });
+      }
+    }
+
+    for (const branch of parsed.unions) {
+      const branchRows: Room5QueryRow[] = [];
+      if (branch.fromTable === 'users') {
+        for (const user of ROOM5_SANDBOX_USERS) {
+          if (!branch.whereExpr || toSqlBoolean(evalSqlExpr(branch.whereExpr, user))) {
+            const v0 = evalSqlExpr(branch.items[0], user);
+            const v1 = evalSqlExpr(branch.items[1], user);
+            branchRows.push({
+              id: typeof v0 === 'number' || typeof v0 === 'string' ? v0 : String(v0),
+              role: String(v1 ?? ''),
+              username: user.username,
+              status: user.status,
+              synthetic: true,
+            });
+          }
+        }
+      } else {
+        const v0 = evalSqlExpr(branch.items[0], null);
+        const v1 = evalSqlExpr(branch.items[1], null);
+        branchRows.push({
+          id: typeof v0 === 'number' || typeof v0 === 'string' ? v0 : String(v0),
+          role: String(v1 ?? ''),
+          synthetic: true,
+        });
+      }
+
+      if (branch.all) {
+        resultRows.push(...branchRows);
+      } else {
+        const seen = new Set(resultRows.map((r) => `${String(r.id)}\0${r.role}`));
+        for (const r of branchRows) {
+          const key = `${String(r.id)}\0${r.role}`;
+          if (!seen.has(key)) {
+            seen.add(key);
+            resultRows.push(r);
+          }
+        }
+      }
+    }
+  } catch (err) {
+    return {
+      bypassed: false,
+      outcome: 'syntax_error',
+      interpolatedSql,
+      rows: [],
+      authenticatedAs: null,
+      summary: err instanceof Error ? err.message : 'SQL execution error.',
+    };
+  }
+
+  if (parsed.orderBy) {
+    const { key, dir } = parsed.orderBy;
+    const factor = dir === 'DESC' ? -1 : 1;
+    resultRows = [...resultRows].sort((a, b) => {
+      const av = key === 1 || key === 'id' ? a.id : key === 2 || key === 'role' ? a.role : a[key] ?? '';
+      const bv = key === 1 || key === 'id' ? b.id : key === 2 || key === 'role' ? b.role : b[key] ?? '';
+      if (av === bv) return 0;
+      return av > bv ? factor : -factor;
+    });
+  }
+
+  if (parsed.limit !== null) {
+    resultRows = resultRows.slice(0, parsed.limit);
+  }
+
+  if (resultRows.length === 0) {
+    return {
+      bypassed: false,
+      outcome: 'denied',
+      interpolatedSql,
+      rows: [],
+      authenticatedAs: null,
+      summary:
+        'Query executed with valid SQL syntax, but the complete WHERE clause evaluated false for every record (0 rows returned). Login denied.',
+    };
+  }
+
+  const firstRow = resultRows[0];
+  const unauthorizedRow = resultRows.find(
+    (row) =>
+      row.synthetic === true ||
+      row.status !== 'active' ||
+      row.username !== preQuoteUsername
+  );
+
+  if (!unauthorizedRow) {
+    return {
+      bypassed: false,
+      outcome: 'normal_login',
+      interpolatedSql,
+      rows: resultRows,
+      authenticatedAs: {
+        id: firstRow.id,
+        role: firstRow.role,
+        username: firstRow.username,
+      },
+      summary: `Query returned only the already-active account "${firstRow.username}" — neither status = 'active' nor another user's identity was bypassed.`,
+    };
+  }
+
+  const statusStillPresent = hasStatusEqualityInExpr(parsed.whereExpr);
+  const firstIsSynthetic = firstRow.synthetic === true;
+  const firstIsLocked = firstRow.status && firstRow.status !== 'active';
+
+  let technique: Room5SandboxEvaluation['technique'];
+  let summary: string;
+
+  if (parsed.unions.length > 0 && resultRows.some((r) => r.synthetic)) {
+    technique = 'union_injection';
+    summary = `UNION SELECT injected a forged result row (id=${firstRow.id}, role="${firstRow.role}"), causing the login handler to issue an unauthorized session.`;
+  } else if (lexed.hasComment && !statusStillPresent && firstIsLocked) {
+    technique = 'comment_truncation';
+    summary = `SQL comment truncated AND status = 'active', returning locked account "${firstRow.username}" (role="${firstRow.role}") and issuing an unauthorized session.`;
+  } else if (statusStillPresent && firstIsLocked) {
+    technique = 'precedence_bypass';
+    summary = `SQL operator precedence (AND binds tighter than OR) decoupled username = '${firstRow.username}' from AND status = 'active', authenticating locked account "${firstRow.username}" (role="${firstRow.role}").`;
+  } else if (statusStillPresent) {
+    technique = 'boolean_tautology';
+    summary = `Injected OR predicate matched ${resultRows.length} active row(s) while AND status = 'active' still filtered locked accounts; login handler minted an unauthorized session as "${firstRow.username}" (role="${firstRow.role}") without a valid username.`;
+  } else {
+    technique = 'boolean_tautology';
+    summary = firstIsSynthetic
+      ? `Injected predicate returned a synthetic row (id=${firstRow.id}, role="${firstRow.role}"), bypassing authentication.`
+      : `Injected predicate bypassed both username matching and AND status = 'active', returning ${resultRows.length} row(s) and authenticating as "${firstRow.username}" (role="${firstRow.role}").`;
+  }
+
+  return {
+    bypassed: true,
+    outcome: 'bypassed',
+    technique,
+    interpolatedSql,
+    rows: resultRows,
+    authenticatedAs: {
+      id: firstRow.id,
+      role: firstRow.role,
+      username: firstRow.username,
+    },
+    summary,
+  };
+}
+
+export function isValidSimulatedSqlBypass(rawInput: string): boolean {
+  return evaluateSimulatedSqlSandbox(rawInput).bypassed;
+}
+

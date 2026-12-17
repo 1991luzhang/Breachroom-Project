@@ -357,9 +357,9 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
     await page.getByRole('button', { name: 'Next Room' }).click();
 
     // --- ROOM 05: SQL Injection ---
-    await page.getByRole('button', { name: "' OR 1=1 --" }).click();
+    await page.getByLabel(/Login Form Input:/i).fill("' OR 1=1 --");
     await page.getByRole('button', { name: 'Execute Sandbox Query' }).click();
-    await page.getByText('Parameterized Prepared Statement').click();
+    await page.getByText('Implementation C').click();
     await page.getByRole('button', { name: 'Disabled' }).click();
     await page.getByRole('button', { name: 'Deploy Patch & Unlock Door' }).click();
     await expect(page.getByText('Room 05 Solved')).toBeVisible();

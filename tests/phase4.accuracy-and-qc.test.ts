@@ -181,7 +181,7 @@ describe('Phase 4.1 — All 10 Campaign Room Technical Accuracy Validators', () 
       }).valid
     ).toBe(true);
 
-    // Rejects WAF-only or weak string escaping
+    // Rejects WAF-only, weak string escaping, and parameterized query missing status = 'active'
     expect(
       verifyCampaignRoomSolution(5, {
         exploitPayload: "' OR 1=1 --",
@@ -189,6 +189,53 @@ describe('Phase 4.1 — All 10 Campaign Room Technical Accuracy Validators', () 
         strictValidation: true,
       }).valid
     ).toBe(false);
+    expect(
+      verifyCampaignRoomSolution(5, {
+        exploitPayload: "' OR 1=1 --",
+        selectedPatch: 'prepared_missing_status',
+        strictValidation: true,
+      }).valid
+    ).toBe(false);
+
+    // Rejects syntactically invalid SQL, negated tautologies, mismatched UNION columns, and non-bypassing inputs
+    const invalidOrNonBypassPayloads = [
+      "' AND '1'='1",
+      "' OR 1=1",
+      "' OR TRUE",
+      "' OR 2>1",
+      "' OR '1'='1'",
+      "' OR 1=2 --",
+      "' OR 1=1 AND 1=0 --",
+      "' OR TRUE AND FALSE --",
+      "' OR '1'='1' AND '1'='2",
+      "' OR '1'='1' AND status = 'disabled",
+      "' UNION SELECT 1 --",
+      "' UNION SELECT 1, 2, 3 --",
+      "' UNION SELECT 1, 2",
+      "j.miller",
+      "j.miller' AND '1'='1",
+      "admin",
+      "admin' AND '1'='1",
+    ];
+    for (const payload of invalidOrNonBypassPayloads) {
+      expect(
+        verifyCampaignRoomSolution(5, {
+          exploitPayload: payload,
+          selectedPatch: 'prepared',
+          strictValidation: true,
+        }).valid,
+        `Payload "${payload}" must NOT be classified as a valid SQLi auth bypass`
+      ).toBe(false);
+    }
+
+    // Operator precedence: admin' OR '1'='0 decouples username='admin' from AND status='active' (AND > OR)
+    expect(
+      verifyCampaignRoomSolution(5, {
+        exploitPayload: "admin' OR '1'='0",
+        selectedPatch: 'prepared',
+        strictValidation: true,
+      }).valid
+    ).toBe(true);
   });
 
   it('Room 06: validates 64-hex SHA-256 pin prefix and full digest while rejecting invalid hex', () => {

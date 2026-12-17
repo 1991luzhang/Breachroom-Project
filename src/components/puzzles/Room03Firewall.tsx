@@ -161,25 +161,11 @@ export function Room03Firewall({
   return (
     <div className="space-y-6">
       <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
-        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Edge Stateful Firewall Policy (Top-Down First Match)</h3>
-            <p className="text-xs text-slate-600 dark:text-slate-400">
-              Reorder specificity and toggle ALLOW / DENY. Any valid policy passing all legitimate &amp; unauthorized traffic checks is accepted.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={runSimulation}
-              disabled={submitting}
-              className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Play className="w-4 h-4" />
-              {submitting ? 'Verifying...' : 'Test Traffic Flow'}
-            </button>
-            {viewSolutionControl}
-          </div>
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+          <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Edge Stateful Firewall Policy (Top-Down First Match)</h3>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Reorder specificity and toggle ALLOW / DENY. Any valid policy passing all legitimate &amp; unauthorized traffic checks is accepted.
+          </p>
         </div>
 
         <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -253,6 +239,19 @@ export function Room03Firewall({
         <p>
           This perimeter appliance is <strong className="text-slate-800 dark:text-slate-300">stateful</strong>: once an inbound TCP/443 or TCP/22 session is allowed, return packets to the client&apos;s ephemeral port are permitted automatically via the session state table. On a <strong className="text-slate-800 dark:text-slate-300">stateless router ACL</strong> (e.g., Cisco IOS extended ACL or AWS NACL), you would also need an explicit outbound/return rule matching ephemeral TCP ports (1024–65535) or the <code className="text-slate-800 dark:text-slate-300">established</code> flag.
         </p>
+      </div>
+
+      <div className="flex flex-wrap items-center justify-end gap-2.5">
+        <button
+          type="button"
+          onClick={runSimulation}
+          disabled={submitting}
+          className="inline-flex items-center justify-center gap-2 min-h-[44px] px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+        >
+          <Play className="w-4 h-4" />
+          {submitting ? 'Verifying...' : 'Test Traffic Flow'}
+        </button>
+        {viewSolutionControl}
       </div>
 
       {results && (

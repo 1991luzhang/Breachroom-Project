@@ -116,34 +116,56 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
   });
 
-  it('solves Room 05 (SQL Injection) cleanly with Implementation C and Implementation D without disclosing correctness in option labels', () => {
+  it('solves Room 05 (SQL Injection) cleanly with Implementation C and Implementation D without spoiler presets, solution leaks, or correctness tags', () => {
     const onSolve = vi.fn();
     const onMistake = vi.fn();
     const { rerender } = render(<Room05SqlInjection onSolve={onSolve} onMistake={onMistake} />);
 
-    fireEvent.click(screen.getByRole('button', { name: "' OR 1=1 --" }));
+    // Spoiler presets must be removed; only ordinary baseline usernames remain
+    expect(screen.queryByRole('button', { name: "' OR 1=1 --" })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: "' OR '1'='1" })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: "admin' --" })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'j.miller' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'admin' })).toBeInTheDocument();
+
+    // Default starter input (' AND '1'='1) must not bypass and must not leak valid payloads in error feedback
+    fireEvent.click(screen.getByRole('button', { name: 'Execute Sandbox Query' }));
+    expect(screen.queryByText('Implementation A')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Try a tautology|' OR '1'='1|' OR TRUE --|admin' --/i)).not.toBeInTheDocument();
+
+    // Enter a valid bypass payload manually into the username input
+    const usernameInput = screen.getByLabelText(/Login Form Input:/i);
+    fireEvent.change(usernameInput, { target: { value: "' OR 1=1 --" } });
     fireEvent.click(screen.getByRole('button', { name: 'Execute Sandbox Query' }));
 
     expect(screen.getByText('Implementation A')).toBeInTheDocument();
     expect(screen.getByText('Implementation B')).toBeInTheDocument();
     expect(screen.getByText('Implementation C')).toBeInTheDocument();
     expect(screen.getByText('Implementation D')).toBeInTheDocument();
+    expect(screen.getByText('Implementation E')).toBeInTheDocument();
     expect(screen.queryByText(/Vulnerable|Bypassable|Parameterized Prepared Statement|Named Bound Parameters/i)).not.toBeInTheDocument();
 
+    // Rejects naive escaping (Implementation B)
     fireEvent.click(screen.getByText('Implementation B'));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
     expect(onSolve).not.toHaveBeenCalled();
     expect(onMistake).toHaveBeenCalledTimes(1);
 
+    // Rejects parameterized query missing status = 'active' filter (Implementation E)
+    fireEvent.click(screen.getByText('Implementation E'));
+    fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
+    expect(onSolve).not.toHaveBeenCalled();
+    expect(onMistake).toHaveBeenCalledTimes(2);
+
     fireEvent.click(screen.getByText('Implementation C'));
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 1 });
+    expect(onSolve).toHaveBeenCalledWith({ mistakes: 2 });
 
     // Also verify Implementation D (named_params) solves cleanly with 0 mistakes
     const onSolveD = vi.fn();
     rerender(<Room05SqlInjection key="room5-d" onSolve={onSolveD} />);
-    fireEvent.click(screen.getByRole('button', { name: "' OR 1=1 --" }));
+    fireEvent.change(screen.getByLabelText(/Login Form Input:/i), { target: { value: "admin' --" } });
     fireEvent.click(screen.getByRole('button', { name: 'Execute Sandbox Query' }));
     fireEvent.click(screen.getByText('Implementation D'));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
