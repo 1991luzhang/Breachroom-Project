@@ -262,7 +262,7 @@ export function Room01Phishing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'One or more email classifications are inaccurate. Corroborate sender and Reply-To headers, authentication results, sending infrastructure, and embedded link domains against the corporate baseline.',
+        text: 'One or more email classifications are incorrect.',
       });
       return;
     }
@@ -275,7 +275,7 @@ export function Room01Phishing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'No domain IOC has been extracted yet. Inspect the quarantined messages and use "Extract Domain IOC" to capture the active corporate SSO spoofing domain.',
+        text: 'No domain IOC has been extracted yet.',
       });
       return;
     }
@@ -288,7 +288,7 @@ export function Room01Phishing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: `The selected domain "${normalizedDomain}" does not match the active corporate SSO spoofing domain. Review sender headers, subjects, and link targets across the inbox.`,
+        text: `The selected domain "${normalizedDomain}" is incorrect.`,
       });
       return;
     }

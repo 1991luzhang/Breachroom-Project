@@ -200,9 +200,7 @@ export function Room08Ransomware({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        'No hosts have been isolated yet. Inspect each host’s process tree and network flows to isolate compromised systems while preserving unaffected services.'
-      );
+      setErrorMsg('No hosts have been isolated yet.');
       return;
     }
 
@@ -215,9 +213,7 @@ export function Room08Ransomware({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        'Host isolation selection is incomplete or includes an unaffected system. Correlate process chains, timestamps, and network peers across every host before isolating.'
-      );
+      setErrorMsg('The host isolation selection is incomplete or incorrect.');
       return;
     }
 
@@ -226,9 +222,7 @@ export function Room08Ransomware({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        'Identify the Windows utility executing shadow-copy deletion in the host telemetry before executing containment.'
-      );
+      setErrorMsg('No shadow-copy deletion utility has been selected yet.');
       return;
     }
 
@@ -237,7 +231,7 @@ export function Room08Ransomware({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('The selected utility does not match the shadow-copy deletion binary observed in the host process telemetry.');
+      setErrorMsg('The selected shadow-copy deletion utility is incorrect.');
       return;
     }
 
@@ -246,7 +240,7 @@ export function Room08Ransomware({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Confirm both containment/forensic preservation safeguards and clean snapshot validation before executing containment.');
+      setErrorMsg('The selected operational response safeguards are incomplete.');
       return;
     }
 

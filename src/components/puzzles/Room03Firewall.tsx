@@ -130,6 +130,7 @@ export function Room03Firewall({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
+      setServerError('The firewall policy failed one or more traffic simulation checks.');
       return;
     }
 

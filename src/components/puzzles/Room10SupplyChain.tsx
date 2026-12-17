@@ -146,7 +146,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('No compromised build artifact has been selected yet. Compare the artifact SHA-256 digests, provenance logs, and lifecycle scripts in the SBOM tab.');
+      setErrorMsg('No build artifact has been selected yet.');
       return;
     }
 
@@ -155,7 +155,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('The selected artifact does not match the compromised package. Corroborate SHA-256 digest mismatches against the signed reference manifest alongside runner provenance and lifecycle scripts.');
+      setErrorMsg('The selected build artifact is incorrect.');
       return;
     }
 
@@ -164,7 +164,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Enter at least the first 6 hex characters (or full 64-hex digest) of the tampered build artifact’s observed SHA-256 checksum.');
+      setErrorMsg('No artifact SHA-256 checksum prefix has been entered yet.');
       return;
     }
 
@@ -173,7 +173,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('The submitted SHA-256 prefix does not match the tampered build artifact’s observed checksum. Enter at least the first 6 hex characters (or full 64-hex digest).');
+      setErrorMsg('The submitted artifact SHA-256 checksum prefix is incorrect.');
       return;
     }
 
@@ -182,7 +182,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Enter the decoded C2 exfiltration domain recovered from Runtime & DNS Telemetry.');
+      setErrorMsg('No C2 exfiltration domain has been entered yet.');
       return;
     }
 
@@ -191,7 +191,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(`"${cleanDomain}" does not match the decoded C2 domain. Inspect Runtime & DNS Telemetry and decode the suspicious query label.`);
+      setErrorMsg(`The submitted C2 domain "${cleanDomain}" is incorrect.`);
       return;
     }
 
@@ -200,9 +200,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        'DNS sinkholing alone does not contain a supply-chain compromise. Enable egress sinkholing, rotate compromised pipeline and runtime credentials, and schedule trusted rebuilds of affected deployments.'
-      );
+      setErrorMsg('The selected containment measures do not fully address the compromise.');
       return;
     }
 

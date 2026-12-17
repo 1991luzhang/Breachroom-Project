@@ -223,19 +223,19 @@ export function verifyCampaignRoomSolution(
         v['mail-3'] === 'phishing' &&
         v['mail-4'] === 'phishing';
       if (!validClassification) {
-        return { valid: false, reason: 'One or more email classifications are inaccurate. Corroborate sender and Reply-To headers, authentication results, sending infrastructure, and embedded link domains against the corporate baseline.' };
+        return { valid: false, reason: 'One or more email classifications are incorrect.' };
       }
       const domain = normalizeCampaignDomain(sol.isolatedDomain);
       if (!domain) {
         return {
           valid: false,
-          reason: 'No domain IOC has been extracted yet. Inspect the quarantined messages and use "Extract Domain IOC" to capture the active corporate SSO spoofing domain.',
+          reason: 'No domain IOC has been extracted yet.',
         };
       }
       if (domain !== 'rnicrosoft-sso.com') {
         return {
           valid: false,
-          reason: `The selected domain "${domain}" does not match the active corporate SSO spoofing domain. Review sender headers, subjects, and link targets across the inbox.`,
+          reason: `The selected domain "${domain}" is incorrect.`,
         };
       }
       return { valid: true };
@@ -246,17 +246,17 @@ export function verifyCampaignRoomSolution(
       if (!pw) {
         return {
           valid: false,
-          reason: 'Enter the shared plaintext password recovered from the duplicate unsalted digests before rotating credentials.',
+          reason: 'No shared password has been entered yet.',
         };
       }
       if (pw !== 'password') {
-        return { valid: false, reason: 'The submitted shared password does not match the plaintext recovered from the duplicate unsalted digests in the leaked table.' };
+        return { valid: false, reason: 'The submitted shared password is incorrect.' };
       }
       if (sol.algorithm !== 'argon2id' && sol.algorithm !== 'bcrypt') {
-        return { valid: false, reason: 'The selected algorithm is a fast general-purpose hash unsuitable for password storage. Review SEC-STD-204 and choose a dedicated password KDF.' };
+        return { valid: false, reason: 'The selected password hashing algorithm does not meet policy requirements.' };
       }
       if (sol.perUserSalt !== true) {
-        return { valid: false, reason: 'Unique per-user cryptographic salting must be enabled so identical passwords never produce identical digests.' };
+        return { valid: false, reason: 'The salt configuration does not meet policy requirements.' };
       }
 
       if (sol.algorithm === 'bcrypt') {
@@ -264,7 +264,7 @@ export function verifyCampaignRoomSolution(
         if (!Number.isInteger(bcryptCost) || bcryptCost < 12 || bcryptCost > 18) {
           return {
             valid: false,
-            reason: 'The configured bcrypt logarithmic cost factor does not meet Acme Corp SEC-STD-204 policy requirements.',
+            reason: 'The configured bcrypt cost factor does not meet policy requirements.',
           };
         }
         return { valid: true };
@@ -277,8 +277,7 @@ export function verifyCampaignRoomSolution(
       if (!Number.isFinite(memMiB) || !Number.isFinite(iterations) || !Number.isFinite(parallelism)) {
         return {
           valid: false,
-          reason:
-            'Argon2id requires independent memory cost (MiB), iteration count, and parallelism parameters (not a bcrypt cost factor).',
+          reason: 'The Argon2id parameters are incomplete or invalid.',
         };
       }
       const meetsOwaspProfile =
@@ -289,15 +288,14 @@ export function verifyCampaignRoomSolution(
       if (memMiB < 9 || memMiB > 1024 || !meetsOwaspProfile) {
         return {
           valid: false,
-          reason:
-            'The configured Argon2id memory or iteration parameters do not meet SEC-STD-204 requirements.',
+          reason: 'The configured Argon2id parameters do not meet policy requirements.',
         };
       }
       if (!Number.isInteger(iterations) || iterations < 1 || iterations > 20) {
-        return { valid: false, reason: 'Argon2id iteration count must be an integer between 1 and 20.' };
+        return { valid: false, reason: 'The Argon2id iteration count is invalid.' };
       }
       if (!Number.isInteger(parallelism) || parallelism < 1 || parallelism > 16) {
-        return { valid: false, reason: 'Argon2id parallelism must be an integer between 1 and 16.' };
+        return { valid: false, reason: 'The Argon2id parallelism value is invalid.' };
       }
       return { valid: true };
     }
@@ -332,7 +330,7 @@ export function verifyCampaignRoomSolution(
       if (!allPass) {
         return {
           valid: false,
-          reason: 'Firewall ACL ordering or actions failed traffic simulation checks (check CIDR, protocol, port, and rule order).',
+          reason: 'The firewall policy failed one or more traffic simulation checks.',
         };
       }
       return { valid: true };
@@ -343,21 +341,21 @@ export function verifyCampaignRoomSolution(
       if (flaggedArr.length === 0) {
         return {
           valid: false,
-          reason: 'No packet frames have been flagged yet. Inspect the capture stream and flag all frames involved in the anomaly.',
+          reason: 'No packet frames have been flagged yet.',
         };
       }
       if (!hasExactNumberSet(sol.flaggedFrameIds, [5, 6])) {
-        return { valid: false, reason: 'The flagged frame selection is incomplete or inaccurate. Correlate Layer 2 MAC bindings, timestamps, and exposed payloads across the capture.' };
+        return { valid: false, reason: 'The flagged frame selection is incomplete or incorrect.' };
       }
       const key = normalizeOverrideKey(sol.overrideKey);
       if (!key) {
         return {
           valid: false,
-          reason: 'Enter the exposed override key recovered from the capture before submitting.',
+          reason: 'No override key has been entered yet.',
         };
       }
       if (key !== 'GATE-7492') {
-        return { valid: false, reason: 'The submitted override key does not match the value exposed in the capture. Inspect the unencrypted traffic payloads carefully.' };
+        return { valid: false, reason: 'The submitted override key is incorrect.' };
       }
       return { valid: true };
     }
@@ -365,23 +363,21 @@ export function verifyCampaignRoomSolution(
     case 5: {
       const exploit = typeof sol.exploitPayload === 'string' ? sol.exploitPayload.slice(0, 200) : '';
       if (!exploit.trim()) {
-        return { valid: false, reason: 'A SQL injection reproduction payload is required before deploying the patch.' };
+        return { valid: false, reason: 'A verified Stage 1 payload is required before submitting.' };
       }
       if (!isValidSimulatedSqlBypass(exploit)) {
-        return { valid: false, reason: 'The submitted input did not produce an authentication bypass against the simulated login query.' };
+        return { valid: false, reason: 'The submitted input did not produce an authentication bypass.' };
       }
       if (sol.selectedPatch === 'prepared_missing_status') {
         return {
           valid: false,
-          reason:
-            'That implementation binds parameters safely, but alters the intended authentication query filter and permits unauthorized account states.',
+          reason: 'The selected query implementation does not satisfy the required authentication behavior.',
         };
       }
       if (sol.selectedPatch !== 'prepared' && sol.selectedPatch !== 'named_params') {
         return {
           valid: false,
-          reason:
-            'That implementation does not safely isolate untrusted input from SQL syntax. Review how each option separates query structure from data.',
+          reason: 'The selected query implementation does not adequately remediate the vulnerability.',
         };
       }
       return { valid: true };
@@ -394,19 +390,19 @@ export function verifyCampaignRoomSolution(
       }
       const a = actions as Record<string, unknown>;
       if (a.A !== 'reject_cert' || a.B !== 'quarantine_dns' || a.C !== 'pin_trust') {
-        return { valid: false, reason: 'One or more capture response actions are incorrect. Correlate split-horizon DNS policy, resolver logs, SAN match, validity, and issuer trust chains.' };
+        return { valid: false, reason: 'One or more capture response actions are incorrect.' };
       }
       const cleanPin = normalizeHexFingerprint(sol.pinPrefix);
       if (!cleanPin) {
         return {
           valid: false,
-          reason: 'Enter the SHA-256 certificate fingerprint prefix from the trusted certificate before verifying.',
+          reason: 'No SHA-256 certificate fingerprint prefix has been entered yet.',
         };
       }
       if (cleanPin.length < 8) {
         return {
           valid: false,
-          reason: 'SHA-256 certificate fingerprint prefix is too short (enter at least 8 hex characters from the trusted certificate).',
+          reason: 'The submitted SHA-256 certificate fingerprint prefix is too short.',
         };
       }
       if (
@@ -414,7 +410,7 @@ export function verifyCampaignRoomSolution(
         !/^[0-9a-f]+$/.test(cleanPin) ||
         !ROOM6_TRUSTED_SHA256.startsWith(cleanPin)
       ) {
-        return { valid: false, reason: 'The submitted SHA-256 certificate fingerprint prefix does not match the trusted certificate (provide 8–64 hex chars of the verified capture).' };
+        return { valid: false, reason: 'The submitted SHA-256 certificate fingerprint prefix is incorrect.' };
       }
       return { valid: true };
     }
@@ -422,36 +418,36 @@ export function verifyCampaignRoomSolution(
     case 7: {
       const revokedArr = Array.isArray(sol.revokedIds) ? sol.revokedIds : [];
       if (revokedArr.length === 0) {
-        return { valid: false, reason: 'No active sessions have been revoked yet. Correlate JWT headers, signature verification status, claims, and IdP authentication logs to identify compromised sessions.' };
+        return { valid: false, reason: 'No active sessions have been revoked yet.' };
       }
       if (!hasExactStringSet(sol.revokedIds, ['sess-2', 'sess-3'])) {
-        return { valid: false, reason: 'The revoked session selection is incomplete or includes an unaffected session. Correlate cryptographic verification status, token claims, and IdP authentication logs across all sessions.' };
+        return { valid: false, reason: 'The revoked session selection is incomplete or incorrect.' };
       }
       if (sol.jwtPolicy === 'strict_hs256') {
         return {
           valid: false,
-          reason: 'A symmetric HMAC allowlist is incompatible with this multi-service IdP/JWKS trust architecture, because distributing a shared signing secret allows any verifying service to mint tokens.',
+          reason: 'The selected JWT signature verification policy is incompatible with this environment.',
         };
       }
       if (sol.jwtPolicy !== 'strict_rs256_es256') {
         return {
           valid: false,
-          reason: 'Trusting the token header "alg" permits unsigned tokens and algorithm-confusion attacks. Pin an explicit server-side algorithm allowlist compatible with the IdP architecture.',
+          reason: 'The selected JWT signature verification policy is insecure.',
         };
       }
       if (sol.validateClaims !== true) {
-        return { valid: false, reason: 'JWT claim validation (iss, aud, exp, jti) must be explicitly enforced.' };
+        return { valid: false, reason: 'The JWT claim validation setting is insufficient.' };
       }
       if (sol.mfaPolicy !== 'fido2_webauthn') {
         return {
           valid: false,
-          reason: 'The selected MFA control does not resist push fatigue and adversary-in-the-middle phishing proxies. Select a phishing-resistant enterprise MFA policy.',
+          reason: 'The selected enterprise MFA policy is insufficient.',
         };
       }
       if (sol.rotateCredentials !== true) {
         return {
           valid: false,
-          reason: 'Refresh-token invalidation and credential rotation for compromised accounts must be explicitly enabled.',
+          reason: 'The session and credential containment configuration is incomplete.',
         };
       }
       return { valid: true };
@@ -462,25 +458,25 @@ export function verifyCampaignRoomSolution(
       if (isolatedArr.length === 0) {
         return {
           valid: false,
-          reason: 'No hosts have been isolated yet. Inspect each host’s process tree and network flows to isolate compromised systems while preserving unaffected services.',
+          reason: 'No hosts have been isolated yet.',
         };
       }
       if (!hasExactStringSet(sol.isolatedIds, ['ws04', 'jump02', 'fs01', 'dc01'])) {
         return {
           valid: false,
-          reason: 'Host isolation selection is incomplete or includes an unaffected system. Correlate process chains, timestamps, and network peers across every host before isolating.',
+          reason: 'The host isolation selection is incomplete or incorrect.',
         };
       }
       if (!sol.shadowCmd) {
-        return { valid: false, reason: 'Identify the Windows utility executing shadow-copy deletion in the host telemetry before executing containment.' };
+        return { valid: false, reason: 'No shadow-copy deletion utility has been selected yet.' };
       }
       if (sol.shadowCmd !== 'vssadmin') {
-        return { valid: false, reason: 'The selected utility does not match the shadow-copy deletion binary observed in the host process telemetry.' };
+        return { valid: false, reason: 'The selected shadow-copy deletion utility is incorrect.' };
       }
       if (sol.preserveEvidence !== true || sol.validateBackups !== true) {
         return {
           valid: false,
-          reason: 'Confirm both containment/forensic preservation safeguards and clean snapshot validation before executing containment.',
+          reason: 'The selected operational response safeguards are incomplete.',
         };
       }
       return { valid: true };
@@ -488,19 +484,19 @@ export function verifyCampaignRoomSolution(
 
     case 9: {
       if (sol.blockLinkLocal !== true) {
-        return { valid: false, reason: 'Outbound URL fetching still lacks comprehensive egress validation against internal, loopback, link-local, redirect, and DNS-rebinding targets.' };
+        return { valid: false, reason: 'The outbound SSRF egress configuration is insufficient.' };
       }
       if (sol.imdsVersion !== 'v2') {
-        return { valid: false, reason: 'The compute instance metadata endpoint still permits unauthenticated headerless GET requests. Harden the instance metadata configuration.' };
+        return { valid: false, reason: 'The instance metadata configuration is insecure.' };
       }
       if (sol.revokeCompromisedCreds !== true) {
         return {
           valid: false,
-          reason: 'Preventive metadata hardening stops future credential theft, but previously issued temporary role credentials remain valid until expiration unless active sessions are revoked.',
+          reason: 'Active credential containment is incomplete.',
         };
       }
       if (sol.iamAction !== 's3_get' || sol.iamResource !== 'specific_bucket') {
-        return { valid: false, reason: 'The IAM role policy remains overly permissive relative to the application’s documented S3 access requirements. Apply least privilege to both Action and Resource.' };
+        return { valid: false, reason: 'The IAM role policy is overly permissive.' };
       }
       return { valid: true };
     }
@@ -508,14 +504,14 @@ export function verifyCampaignRoomSolution(
     case 10: {
       const selectedArtifact = typeof sol.selectedArtifact === 'string' ? sol.selectedArtifact.trim() : '';
       if (!selectedArtifact) {
-        return { valid: false, reason: 'No compromised build artifact has been selected yet. Compare the artifact SHA-256 digests, provenance logs, and lifecycle scripts in the SBOM tab.' };
+        return { valid: false, reason: 'No build artifact has been selected yet.' };
       }
       if (selectedArtifact !== 'auth-helper-2.4.1.tgz') {
-        return { valid: false, reason: 'The selected artifact does not match the compromised package. Corroborate SHA-256 digest mismatches against the signed reference manifest alongside runner provenance and lifecycle scripts.' };
+        return { valid: false, reason: 'The selected build artifact is incorrect.' };
       }
       const hashPrefix = normalizeHexFingerprint(sol.hashPrefix);
       if (!hashPrefix) {
-        return { valid: false, reason: 'Enter at least the first 6 hex characters (or full 64-hex digest) of the tampered build artifact’s observed SHA-256 checksum.' };
+        return { valid: false, reason: 'No artifact SHA-256 checksum prefix has been entered yet.' };
       }
       const hashMatches =
         hashPrefix.length >= 6 &&
@@ -523,22 +519,23 @@ export function verifyCampaignRoomSolution(
         /^[0-9a-f]+$/.test(hashPrefix) &&
         ROOM10_TAMPERED_SHA256.startsWith(hashPrefix);
       if (!hashMatches) {
-        return { valid: false, reason: 'The submitted SHA-256 prefix does not match the tampered build artifact’s observed checksum. Enter at least the first 6 hex characters (or full 64-hex digest).' };
+        return { valid: false, reason: 'The submitted artifact SHA-256 checksum prefix is incorrect.' };
       }
       const c2Domain = normalizeCampaignDomain(sol.c2Domain);
       if (!c2Domain) {
-        return { valid: false, reason: 'Enter the decoded C2 exfiltration domain recovered from Runtime & DNS Telemetry.' };
+        return { valid: false, reason: 'No C2 exfiltration domain has been entered yet.' };
       }
       if (c2Domain !== 'exfil-vault.badc2.net') {
-        return { valid: false, reason: `"${c2Domain}" does not match the decoded C2 domain. Inspect Runtime & DNS Telemetry and decode the suspicious query label.` };
+        return { valid: false, reason: `The submitted C2 domain "${c2Domain}" is incorrect.` };
       }
-      if (sol.sinkholeEnabled !== true) {
-        return { valid: false, reason: 'Enable the DNS sinkhole for the recovered C2 exfiltration domain before sealing the vault.' };
-      }
-      if (sol.rotatePipelineSecrets !== true || sol.rebuildAffectedDeployments !== true) {
+      if (
+        sol.sinkholeEnabled !== true ||
+        sol.rotatePipelineSecrets !== true ||
+        sol.rebuildAffectedDeployments !== true
+      ) {
         return {
           valid: false,
-          reason: 'DNS sinkholing alone does not contain a supply-chain compromise. Enable egress sinkholing, rotate compromised pipeline and runtime credentials, and schedule trusted rebuilds of affected deployments.',
+          reason: 'The selected containment measures do not fully address the compromise.',
         };
       }
       return { valid: true };

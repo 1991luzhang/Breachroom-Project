@@ -110,7 +110,7 @@ export function Room06DnsTls({
     const allAssigned = CAPTURES.every((c) => latestActions[c.id] !== null);
     if (!allAssigned) {
       soundFX.error();
-      setErrorMsg('Assign a response action (Quarantine DNS, Reject Cert, or Pin & Trust) to all 3 captures.');
+      setErrorMsg('Assign a response action to all 3 captures before verifying.');
       return;
     }
 
@@ -149,7 +149,7 @@ export function Room06DnsTls({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Correlate split-horizon DNS policy, resolver anomaly logs, SAN match, validity, and issuer trust chain for each capture.');
+      setErrorMsg('One or more capture response actions are incorrect.');
       return;
     }
 
@@ -158,7 +158,7 @@ export function Room06DnsTls({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Enter the SHA-256 certificate fingerprint prefix from the trusted certificate before verifying.');
+      setErrorMsg('No SHA-256 certificate fingerprint prefix has been entered yet.');
       return;
     }
 
@@ -167,7 +167,7 @@ export function Room06DnsTls({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('SHA-256 certificate fingerprint prefix is too short (enter at least 8 hex characters from the trusted certificate).');
+      setErrorMsg('The submitted SHA-256 certificate fingerprint prefix is too short.');
       return;
     }
 
@@ -176,7 +176,7 @@ export function Room06DnsTls({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('The submitted SHA-256 certificate fingerprint prefix does not match the trusted certificate. Enter at least the first 8 hex characters (or full 64-hex digest) of the verified capture.');
+      setErrorMsg('The submitted SHA-256 certificate fingerprint prefix is incorrect.');
       return;
     }
 

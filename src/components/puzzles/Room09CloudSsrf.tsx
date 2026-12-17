@@ -61,7 +61,7 @@ export function Room09CloudSsrf({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Outbound URL fetching still lacks comprehensive egress validation against internal, loopback, link-local, redirect, and DNS-rebinding targets.');
+      setErrorMsg('The outbound SSRF egress configuration is insufficient.');
       return;
     }
 
@@ -70,7 +70,7 @@ export function Room09CloudSsrf({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('The compute instance metadata endpoint still permits unauthenticated headerless GET requests. Harden the instance metadata configuration.');
+      setErrorMsg('The instance metadata configuration is insecure.');
       return;
     }
 
@@ -79,9 +79,7 @@ export function Room09CloudSsrf({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        'Preventive metadata hardening stops future credential theft, but previously issued temporary role credentials remain valid until expiration unless active sessions are revoked.'
-      );
+      setErrorMsg('Active credential containment is incomplete.');
       return;
     }
 
@@ -90,7 +88,7 @@ export function Room09CloudSsrf({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('The IAM role policy remains overly permissive relative to the application’s documented S3 access requirements. Apply least privilege to both Action and Resource.');
+      setErrorMsg('The IAM role policy is overly permissive.');
       return;
     }
 

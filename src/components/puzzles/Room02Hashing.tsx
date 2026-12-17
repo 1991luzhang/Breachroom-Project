@@ -141,7 +141,7 @@ export function Room02Hashing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'Enter the shared plaintext password recovered from the duplicate unsalted digests before rotating credentials.',
+        text: 'No shared password has been entered yet.',
       });
       return;
     }
@@ -153,7 +153,7 @@ export function Room02Hashing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'The submitted shared password does not match the plaintext recovered from the duplicate unsalted digests in the leaked table.',
+        text: 'The submitted shared password is incorrect.',
       });
       return;
     }
@@ -165,7 +165,7 @@ export function Room02Hashing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'The selected algorithm is a fast general-purpose hash unsuitable for password storage. Review SEC-STD-204 and choose a dedicated password KDF.',
+        text: 'The selected password hashing algorithm does not meet policy requirements.',
       });
       return;
     }
@@ -177,7 +177,7 @@ export function Room02Hashing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'Unique per-user cryptographic salting must be enabled so identical passwords never produce identical digests.',
+        text: 'The salt configuration does not meet policy requirements.',
       });
       return;
     }
@@ -189,7 +189,7 @@ export function Room02Hashing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'The configured bcrypt cost factor does not meet Acme Corp SEC-STD-204 policy requirements.',
+        text: 'The configured bcrypt cost factor does not meet policy requirements.',
       });
       return;
     }
@@ -207,7 +207,7 @@ export function Room02Hashing({
         onMistake?.();
         setFeedback({
           type: 'error',
-          text: 'The configured Argon2id memory, iteration, or parallelism parameters do not meet SEC-STD-204 requirements.',
+          text: 'The configured Argon2id parameters do not meet policy requirements.',
         });
         return;
       }

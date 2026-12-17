@@ -177,7 +177,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('No active sessions have been revoked yet. Correlate JWT headers, signature verification status, claims, and IdP authentication logs to identify compromised sessions.');
+      setErrorMsg('No active sessions have been revoked yet.');
       return;
     }
 
@@ -190,7 +190,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('The revoked session selection is incomplete or includes an unaffected session. Correlate cryptographic verification status, token claims, and IdP authentication logs across all sessions.');
+      setErrorMsg('The revoked session selection is incomplete or incorrect.');
       return;
     }
 
@@ -199,7 +199,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Trusting the token header "alg" permits unsigned tokens and algorithm-confusion attacks. Pin an explicit server-side algorithm allowlist compatible with the IdP architecture.');
+      setErrorMsg('The selected JWT signature verification policy is insecure.');
       return;
     }
 
@@ -208,7 +208,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('A symmetric HMAC allowlist is incompatible with this multi-service IdP/JWKS trust architecture, because distributing a shared signing secret allows any verifying service to mint tokens.');
+      setErrorMsg('The selected JWT signature verification policy is incompatible with this environment.');
       return;
     }
 
@@ -217,7 +217,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Enable strict claim validation (iss, aud, exp, jti) alongside cryptographic signature verification.');
+      setErrorMsg('The JWT claim validation setting is insufficient.');
       return;
     }
 
@@ -226,11 +226,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        mfaPolicy === 'number_match'
-          ? 'Number-matching push reduces accidental push-fatigue approvals, but still allows credentials and approval prompts to be relayed through adversary-in-the-middle phishing proxies. Select a phishing-resistant enterprise MFA control.'
-          : 'Simple push approval does not resist push-fatigue flooding or adversary-in-the-middle phishing. Select a stronger phishing-resistant enterprise MFA control.'
-      );
+      setErrorMsg('The selected enterprise MFA policy is insufficient.');
       return;
     }
 
@@ -239,7 +235,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Revoking access tokens alone is insufficient when account credentials and refresh tokens may be compromised. Enable refresh-token invalidation and credential rotation.');
+      setErrorMsg('The session and credential containment configuration is incomplete.');
       return;
     }
 

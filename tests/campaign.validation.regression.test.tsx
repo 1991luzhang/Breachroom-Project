@@ -118,7 +118,7 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
       isolatedDomain: 'paypa1-verify.org',
     });
     expect(wrongBackend.valid).toBe(false);
-    expect(wrongBackend.reason).toMatch(/selected domain "paypa1-verify\.org" does not match the active corporate SSO spoofing domain/i);
+    expect(wrongBackend.reason).toBe('The selected domain "paypa1-verify.org" is incorrect.');
     expect(wrongBackend.reason).not.toMatch(/Message 01|Email #1|rnicrosoft/i);
 
     // Reproduce UI flow: classify all 4 emails without extracting any domain -> missing extraction message
@@ -142,7 +142,7 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
     expect(
-      screen.getByText(/selected domain "paypa1-verify\.org" does not match the active corporate SSO spoofing domain/i)
+      screen.getByText('The selected domain "paypa1-verify.org" is incorrect.')
     ).toBeInTheDocument();
 
     // Now extract from Message 01 -> switch to rnicrosoft-sso.com and solve cleanly
@@ -298,15 +298,15 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
   });
 
   it('distinguishes missing vs incorrect inputs across all other Campaign rooms on backend', () => {
-    expect(verifyCampaignRoomSolution(2, { duplicatePassword: '', algorithm: 'argon2id', perUserSalt: true }).reason).toMatch(/Enter the shared plaintext password/i);
-    expect(verifyCampaignRoomSolution(4, { flaggedFrameIds: [], overrideKey: '' }).reason).toMatch(/No packet frames have been flagged/i);
-    expect(verifyCampaignRoomSolution(4, { flaggedFrameIds: [5, 6], overrideKey: '' }).reason).toMatch(/Enter the exposed override key/i);
-    expect(verifyCampaignRoomSolution(6, { actions: { A: 'reject_cert', B: 'quarantine_dns', C: 'pin_trust' }, pinPrefix: '' }).reason).toMatch(/Enter the SHA-256 certificate fingerprint/i);
-    expect(verifyCampaignRoomSolution(6, { actions: { A: 'reject_cert', B: 'quarantine_dns', C: 'pin_trust' }, pinPrefix: '7c4a' }).reason).toMatch(/too short/i);
-    expect(verifyCampaignRoomSolution(7, { revokedIds: [] }).reason).toMatch(/No active sessions have been revoked/i);
-    expect(verifyCampaignRoomSolution(8, { isolatedIds: [] }).reason).toMatch(/No hosts have been isolated/i);
-    expect(verifyCampaignRoomSolution(8, { isolatedIds: ['ws04', 'jump02', 'fs01', 'dc01'], shadowCmd: '' }).reason).toMatch(/Identify the Windows utility executing shadow-copy deletion/i);
-    expect(verifyCampaignRoomSolution(10, { selectedArtifact: '' }).reason).toMatch(/No compromised build artifact/i);
+    expect(verifyCampaignRoomSolution(2, { duplicatePassword: '', algorithm: 'argon2id', perUserSalt: true }).reason).toBe('No shared password has been entered yet.');
+    expect(verifyCampaignRoomSolution(4, { flaggedFrameIds: [], overrideKey: '' }).reason).toBe('No packet frames have been flagged yet.');
+    expect(verifyCampaignRoomSolution(4, { flaggedFrameIds: [5, 6], overrideKey: '' }).reason).toBe('No override key has been entered yet.');
+    expect(verifyCampaignRoomSolution(6, { actions: { A: 'reject_cert', B: 'quarantine_dns', C: 'pin_trust' }, pinPrefix: '' }).reason).toBe('No SHA-256 certificate fingerprint prefix has been entered yet.');
+    expect(verifyCampaignRoomSolution(6, { actions: { A: 'reject_cert', B: 'quarantine_dns', C: 'pin_trust' }, pinPrefix: '7c4a' }).reason).toBe('The submitted SHA-256 certificate fingerprint prefix is too short.');
+    expect(verifyCampaignRoomSolution(7, { revokedIds: [] }).reason).toBe('No active sessions have been revoked yet.');
+    expect(verifyCampaignRoomSolution(8, { isolatedIds: [] }).reason).toBe('No hosts have been isolated yet.');
+    expect(verifyCampaignRoomSolution(8, { isolatedIds: ['ws04', 'jump02', 'fs01', 'dc01'], shadowCmd: '' }).reason).toBe('No shadow-copy deletion utility has been selected yet.');
+    expect(verifyCampaignRoomSolution(10, { selectedArtifact: '' }).reason).toBe('No build artifact has been selected yet.');
   });
 });
 

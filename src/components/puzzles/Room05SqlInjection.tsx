@@ -125,7 +125,7 @@ export function Room05SqlInjection({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'That implementation binds parameters safely, but alters the intended authentication query filter and permits unauthorized account states.',
+        text: 'The selected query implementation does not satisfy the required authentication behavior.',
       });
       return;
     }
@@ -137,7 +137,7 @@ export function Room05SqlInjection({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'That implementation does not safely isolate untrusted input from SQL syntax. Review how each option separates query structure from data.',
+        text: 'The selected query implementation does not adequately remediate the vulnerability.',
       });
       return;
     }

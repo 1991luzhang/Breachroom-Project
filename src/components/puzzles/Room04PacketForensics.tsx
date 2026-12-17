@@ -191,9 +191,7 @@ export function Room04PacketForensics({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        'No packet frames have been flagged yet. Inspect the capture stream and flag all frames involved in the anomaly.'
-      );
+      setErrorMsg('No packet frames have been flagged yet.');
       return;
     }
 
@@ -206,9 +204,7 @@ export function Room04PacketForensics({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        'The flagged frame selection is incomplete or inaccurate. Correlate Layer 2 MAC bindings, timestamps, and exposed payloads across the capture.'
-      );
+      setErrorMsg('The flagged frame selection is incomplete or incorrect.');
       return;
     }
 
@@ -217,9 +213,7 @@ export function Room04PacketForensics({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(
-        'Enter the exposed override key recovered from the capture before submitting.'
-      );
+      setErrorMsg('No override key has been entered yet.');
       return;
     }
 
@@ -228,7 +222,7 @@ export function Room04PacketForensics({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('The submitted override key does not match the value exposed in the capture. Inspect the unencrypted traffic payloads carefully.');
+      setErrorMsg('The submitted override key is incorrect.');
       return;
     }
 
