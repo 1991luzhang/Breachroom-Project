@@ -62,7 +62,7 @@ const NODES: NetworkNode[] = [
     impactNote: 'Departmental SMB file server; isolating interrupts shared finance directory access.',
     processes: [
       '08:22:15 UTC · services.exe -> PSEXESVC.exe -> cmd.exe -> vssadmin.exe delete shadows /all /quiet',
-      '08:22:29 UTC · locker64.exe --threads 8 --ext .locked --path D:\\FinanceShares',
+      '08:22:29 UTC · locker64.exe --threads 8 --ext .locked --path D:\\FinanceShares (simulated ransomware binary)',
     ],
     networkConnections: [
       'TCP 10.20.10.12:49210 -> 10.20.20.10:445 (Inbound SMB)',
@@ -75,10 +75,10 @@ const NODES: NetworkNode[] = [
     ip: '10.20.1.5',
     role: 'Active Directory Domain Controller',
     telemetrySummary: '08:24 UTC · 2 process events · Directory service activity',
-    impactNote: 'Primary Active Directory DC (10.20.1.5); standby partner DC-Secondary (10.20.1.6) holds replicated AD/DNS for Kerberos/LDAP continuity during emergency isolation.',
+    impactNote: 'Primary Active Directory DC (10.20.1.5); standby partner DC-Secondary (10.20.1.6) preserves Kerberos/LDAP availability during emergency isolation, though replicated AD state must still be audited for integrity.',
     processes: [
       '08:24:03 UTC · WmiPrvSE.exe -> cmd.exe -> ntdsutil.exe "ac i ntds" ifm "create full C:\\Temp\\dump" q q',
-      '08:24:11 UTC · lsass.exe (PROCESS_VM_READ handle opened by remote privileged session from 10.20.10.12)',
+      '08:24:11 UTC · rundll32.exe (spawned locally by WmiPrvSE.exe under logon session correlated to 10.20.10.12) opened PROCESS_VM_READ handle to lsass.exe',
     ],
     networkConnections: [
       'TCP 10.20.10.12:49302 -> 10.20.1.5:135 (Inbound WMI/DCOM)',
@@ -109,9 +109,9 @@ const NODES: NetworkNode[] = [
     ip: '10.20.99.5',
     role: 'Immutable WORM Snapshot Vault',
     telemetrySummary: '08:00 UTC · 1 scheduled process · Management VLAN policy',
-    impactNote: 'Immutable snapshot appliance; isolating interrupts scheduled pull replication and recovery staging.',
+    impactNote: 'Immutable snapshot appliance; WORM locks prevent post-snapshot alteration, but snapshots must still be validated in clean staging before restoration.',
     processes: [
-      '08:00:00 UTC · zfs-immutable-daemon --read-only-lock --verify-checksums',
+      '08:00:00 UTC · zfs-immutable-daemon --read-only-lock --verify-checksums (simulated appliance WORM snapshot-lock service)',
     ],
     networkConnections: [
       'TCP 10.20.99.5:443 (Management VLAN pull-only replication; inbound SMB/WMI/SSH blocked by VLAN ACL)',

@@ -284,8 +284,9 @@ export function verifyCampaignRoomSolution(
         (memMiB >= 46 && iterations >= 1) ||
         (memMiB >= 19 && iterations >= 2) ||
         (memMiB >= 12 && iterations >= 3) ||
-        (memMiB >= 9 && iterations >= 4);
-      if (memMiB < 9 || memMiB > 1024 || !meetsOwaspProfile) {
+        (memMiB >= 9 && iterations >= 4) ||
+        (memMiB >= 7 && iterations >= 5);
+      if (memMiB < 7 || memMiB > 1024 || !meetsOwaspProfile) {
         return {
           valid: false,
           reason: 'The configured Argon2id parameters do not meet policy requirements.',
@@ -344,7 +345,10 @@ export function verifyCampaignRoomSolution(
           reason: 'No packet frames have been flagged yet.',
         };
       }
-      if (!hasExactNumberSet(sol.flaggedFrameIds, [5, 6])) {
+      if (
+        !hasExactNumberSet(sol.flaggedFrameIds, [5, 6]) &&
+        !hasExactNumberSet(sol.flaggedFrameIds, [5, 6, 7])
+      ) {
         return { valid: false, reason: 'The flagged frame selection is incomplete or incorrect.' };
       }
       const key = normalizeOverrideKey(sol.overrideKey);
@@ -703,7 +707,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     hints: [
       'Firewalls evaluate rules top-to-bottom on first match, ending with an implicit DENY ANY ANY if no rule matches.',
       'Place specific ALLOW rules (Public Web HTTPS TCP/443 and Admin VPN SSH 10.8.0.0/24 -> 10.20.30.10/32 TCP/22) above broader DENY rules.',
-      'Set Legacy Troubleshoot (0.0.0.0/0 TCP 22,23,3389) and Lateral SMB (TCP 445) to DENY, while keeping Public Web HTTPS and Admin VPN SSH set to ALLOW.',
+      'Set Legacy Troubleshoot (0.0.0.0/0 TCP 22,23,3389) and Inbound SMB (TCP 445) to DENY, while keeping Public Web HTTPS and Admin VPN SSH set to ALLOW.',
     ],
     topologySummary: 'Internet (0.0.0.0/0) & Admin VPN (10.8.0.0/24) -> Edge Firewall (First-Match ACL) -> Web-DMZ (10.20.10.0/24), Bastion (10.20.30.10/32), Internal Apps (10.20.40.0/24)',
     visibleArtifacts: [
@@ -717,7 +721,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
           'r-any (Legacy Troubleshoot): src=0.0.0.0/0 dst=0.0.0.0/0 proto=TCP ports=22,23,3389',
           'r-https (Public Web HTTPS): src=0.0.0.0/0 dst=10.20.10.0/24 proto=TCP ports=443',
           'r-ssh-vpn (Admin VPN SSH): src=10.8.0.0/24 dst=10.20.30.10/32 proto=TCP ports=22',
-          'r-smb (Lateral SMB): src=0.0.0.0/0 dst=10.20.40.0/24 proto=TCP ports=445',
+          'r-smb (Inbound SMB): src=0.0.0.0/0 dst=10.20.40.0/24 proto=TCP ports=445',
           'r-catchall (Catchall): src=0.0.0.0/0 dst=0.0.0.0/0 proto=ANY ports=ANY',
         ].join('\n'),
       },
@@ -824,7 +828,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     briefing:
       'Three gateway telemetry captures show conflicting DNS resolutions and TLS certificates for internal-only endpoint vault.corp.internal (expected internal RFC 1918 address 10.20.4.15, TTL 3600s, Acme Corp Internal Root CA v3; evaluation date 2026-12-16). Correlate split-horizon DNS, DNSSEC validation, and certificate trust chains.',
     objective:
-      'Independently determine the appropriate action for Captures A, B, and C, and submit at least the first 8 hex characters (or full 64-hex digest) of the trusted certificate’s SHA-256 fingerprint for evidence verification.',
+      'Independently determine the primary incident classification or trust action for Captures A, B, and C, and submit at least the first 8 hex characters (or full 64-hex digest) of the trusted certificate’s SHA-256 fingerprint for evidence verification.',
     hints: [
       'Capture A resolves to the expected internal RFC 1918 IP, but presents an expired self-signed certificate with a mismatched SAN (*.evil-proxy.example) -> Reject Rogue Certificate.',
       'Capture B shows corroborating DNS poisoning: vault.corp.internal is an internal-only split-horizon zone (10.20.4.15), yet an unauthorized forwarder (198.51.100.53) injected external documentation IP 198.51.100.44 with TTL 30s and an untrusted external CA cert -> Quarantine Poisoned DNS.',
@@ -838,9 +842,9 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
         category: 'TLS & DNS Telemetry',
         formatHint: 'text',
         content: [
-          'Capture A (Gateway Sample 01): DNS 10.20.4.15 (Internal RFC 1918, TTL 3600s, AS64512, RRSIG Present · AD=1 Validated) | TLS 1.2 (RSA-CBC) | Issuer: Self-Signed Local Proxy CA | SAN: *.evil-proxy.example | Expired 2025-11-04 | SHA-256: d41d8cd98f00b204e9800998ecf8427e91a4c0b872f61d5e3a8c904b7e2f11a0',
+          'Capture A (Gateway Sample 01): DNS 10.20.4.15 (Internal RFC 1918, TTL 3600s, AS64512, RRSIG Present · AD=1 Validated) | TLS 1.2 (TLS_RSA_WITH_AES_128_CBC_SHA) | Issuer: Self-Signed Local Proxy CA | SAN: *.evil-proxy.example | Expired 2025-11-04 | SHA-256: d41d8cd98f00b204e9800998ecf8427e91a4c0b872f61d5e3a8c904b7e2f11a0',
           'Capture B (Gateway Sample 02): DNS 198.51.100.44 (External RFC 5737, cache entry via unauthorized forwarder 198.51.100.53, TTL 30s vs 3600s policy, AS64496, Unsigned · No RRSIG · AD=0 Unvalidated) | TLS 1.3 | Issuer: External Demo CA | SAN: vault.corp.internal | Issued 2 hours ago | SHA-256: 8b1a9953c4611296a827abf8c47804d7e204b19c63f8a5417d9e02c4b6a18f35',
-          `Capture C (Gateway Sample 03): DNS 10.20.4.15 (Internal RFC 1918, TTL 3600s, AS64512, RRSIG Present · AD=1 Validated) | TLS 1.3 (ECDHE-AES256-GCM) | Issuer: Acme Corp Internal Root CA v3 | SAN: vault.corp.internal | Valid through 2027-08-19 | SHA-256: ${ROOM6_TRUSTED_SHA256}`,
+          `Capture C (Gateway Sample 03): DNS 10.20.4.15 (Internal RFC 1918, TTL 3600s, AS64512, RRSIG Present · AD=1 Validated) | TLS 1.3 (TLS_AES_256_GCM_SHA384 · ECDHE/X25519) | Issuer: Acme Corp Internal Root CA v3 | SAN: vault.corp.internal | Valid through 2027-08-19 | SHA-256: ${ROOM6_TRUSTED_SHA256}`,
         ].join('\n'),
       },
     ],
@@ -862,7 +866,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     hints: [
       'Decode each JWT and correlate signature verification status with IdP auth logs: sess-2 uses "alg": "none" with no cryptographic verification or IdP login event; sess-3 followed 14 denied MFA pushes from an external proxy.',
       'Keep sess-1 active—it has a cryptographically verified RS256 signature via JWKS, valid iss/aud/exp claims at 08:30 UTC, corporate VPN origin, and a FIDO2 hardware key assertion.',
-      'Because multiple independent microservices verify IdP tokens via JWKS, enforce the asymmetric RS256/ES256 JWKS allowlist (not symmetric HS256), require phishing-resistant FIDO2/WebAuthn MFA, and enable refresh-token invalidation and credential rotation.',
+      'Because multiple independent microservices verify IdP tokens via JWKS (RSA key idp-2026-rsa-01), enforce the asymmetric RS256 JWKS allowlist (not symmetric HS256), require phishing-resistant FIDO2/WebAuthn MFA, and enable refresh-token invalidation and credential rotation.',
     ],
     topologySummary: 'Corporate SSO IdP (https://idp.acme-corp.internal, asymmetric JWKS kid idp-2026-rsa-01) -> Distributed Microservice API Gateway (aud: breachroom-api) -> Active Sessions (sess-1, sess-2, sess-3)',
     visibleArtifacts: [
@@ -885,8 +889,8 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
                 role: 'analyst',
                 iss: 'https://idp.acme-corp.internal',
                 aud: 'breachroom-api',
-                iat: 1797408240,
-                exp: 1797411840,
+                iat: 1797408252,
+                exp: 1797411852,
                 jti: 'tok-8f12c9a1',
               },
               signaturePresent: true,
@@ -937,10 +941,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       },
     ],
     expectedSolution:
-      'Revoke sess-2 and sess-3 (keep sess-1), enforce strict asymmetric RS256/ES256 JWKS allowlist (rejecting HS256 in this distributed microservice architecture) + iss/aud/exp/jti claim validation, mandate FIDO2/WebAuthn MFA, and enable refresh-token invalidation and credential rotation.',
+      'Revoke sess-2 and sess-3 (keep sess-1), enforce strict asymmetric RS256 JWKS allowlist matching idp-2026-rsa-01 (rejecting HS256 in this distributed microservice architecture) + iss/aud/exp validation with stateful jti replay tracking, mandate FIDO2/WebAuthn MFA, and enable refresh-token invalidation and credential rotation.',
     remediationChecklist: [
-      'Pin asymmetric RS256/ES256 JWKS verification server-side (reject alg:none and shared HS256 across independent microservices).',
-      'Validate iss, aud, exp, and jti claims.',
+      'Pin asymmetric RS256 JWKS verification server-side matching the IdP’s published RSA key (reject alg:none and shared HS256 across independent microservices).',
+      'Validate iss, aud, and exp claims and enforce stateful server-side jti replay/revocation tracking.',
       'Upgrade push MFA to phishing-resistant FIDO2/WebAuthn and rotate compromised account credentials.',
     ],
   },
@@ -968,18 +972,18 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
         content: [
           '08:14 UTC ws04 (Workstation-04 · 10.20.12.44): OUTLOOK.EXE -> mshta.exe "C:\\Users\\m.lee\\Downloads\\invoice_88412.hta"; powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand ...; net.exe use \\\\10.20.10.12\\ADMIN$ /user:CORP\\svc_admin; TCP 10.20.12.44:51822 -> 198.51.100.74:443; TCP 10.20.12.44:51845 -> 10.20.10.12:445',
           '08:19 UTC jump02 (JumpHost-02 · 10.20.10.12): sshd.exe; PsExec64.exe \\\\10.20.20.10 -accepteula -s cmd.exe ...; wmic.exe /node:"10.20.1.5" process call create "cmd.exe /c ntdsutil.exe \\"ac i ntds\\" ifm \\"create full C:\\Temp\\dump\\" q q"; Inbound SMB from 10.20.12.44 -> Outbound SMB to 10.20.20.10:445 & WMI/DCOM to 10.20.1.5:135',
-          '08:22 UTC fs01 (FileShare-01 · 10.20.20.10): services.exe -> PSEXESVC.exe -> cmd.exe -> vssadmin.exe delete shadows /all /quiet; locker64.exe --threads 8 --ext .locked --path D:\\FinanceShares; Inbound SMB from 10.20.10.12',
-          '08:24 UTC dc01 (DC-Primary · 10.20.1.5): WmiPrvSE.exe -> cmd.exe -> ntdsutil.exe "ac i ntds" ifm "create full C:\\Temp\\dump" q q; lsass.exe PROCESS_VM_READ handle from 10.20.10.12; Inbound WMI/DCOM from 10.20.10.12',
+          '08:22 UTC fs01 (FileShare-01 · 10.20.20.10): services.exe -> PSEXESVC.exe -> cmd.exe -> vssadmin.exe delete shadows /all /quiet; locker64.exe --threads 8 --ext .locked --path D:\\FinanceShares (simulated ransomware binary); Inbound SMB from 10.20.10.12',
+          '08:24 UTC dc01 (DC-Primary · 10.20.1.5): WmiPrvSE.exe -> cmd.exe -> ntdsutil.exe "ac i ntds" ifm "create full C:\\Temp\\dump" q q; rundll32.exe (spawned locally by WmiPrvSE.exe under logon session correlated to 10.20.10.12) opened PROCESS_VM_READ handle to lsass.exe; Inbound WMI/DCOM from 10.20.10.12',
           '08:21 UTC webdmz (Web-DMZ · 172.16.1.20): cron -> /usr/sbin/logrotate /etc/logrotate.d/nginx; nginx master reload; node /srv/portal/server.js; TCP 172.16.1.20:443 <- 198.51.100.14:52340 & 203.0.113.19:54108 (HTTPS)',
-          '08:00 UTC backup (Backup-NAS · 10.20.99.5): zfs-immutable-daemon --read-only-lock --verify-checksums; Management VLAN pull-only replication (inbound SMB/WMI/SSH blocked by VLAN ACL)',
+          '08:00 UTC backup (Backup-NAS · 10.20.99.5): zfs-immutable-daemon --read-only-lock --verify-checksums (simulated appliance WORM snapshot-lock service); Management VLAN pull-only replication (inbound SMB/WMI/SSH blocked by VLAN ACL)',
         ].join('\n'),
       },
     ],
     expectedSolution:
-      'Isolate ws04, jump02, fs01, and dc01 (leaving webdmz and backup online); identify vssadmin as the shadow-copy deletion binary; confirm urgent EDR isolation with non-delaying memory/log preservation, DC-Secondary failover, and clean immutable backup validation.',
+      'Isolate ws04, jump02, fs01, and dc01 (leaving webdmz and backup online); identify vssadmin as the shadow-copy deletion binary; confirm urgent EDR isolation with non-delaying memory/log preservation, DC-Secondary failover (with AD integrity auditing), and clean immutable backup staging validation.',
     remediationChecklist: [
-      'Trigger immediate EDR isolation without delaying for full disk imaging; coordinate DC-Secondary failover during DC-Primary isolation.',
-      'Rebuild compromised hosts cleanly, rotate krbtgt twice (spaced by TGT lifetime), and restore only from verified immutable backups.',
+      'Trigger immediate EDR isolation without delaying for full disk imaging; coordinate DC-Secondary failover during DC-Primary isolation while auditing DC-Secondary for AD replication integrity.',
+      'Rebuild compromised hosts cleanly, rotate krbtgt twice (spaced by TGT lifetime, default 10h) after evicting persistence, and restore only from staging-validated immutable backups.',
     ],
   },
   9: {
@@ -994,7 +998,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     hints: [
       'Enable SSRF egress controls blocking link-local, loopback, RFC 1918, IPv6 IMDS, redirects, and DNS rebinding via connected-socket IP validation, and enforce IMDSv2 (HttpTokens: required).',
       'IMDSv2 alone prevents headerless GET SSRF to EC2 metadata, NOT general SSRF to internal services—and it does NOT invalidate credentials that were already stolen!',
-      'Temporary STS credentials cannot be individually deleted: attach an inline Deny on aws:TokenIssueTime to revoke active sessions issued before containment, audit CloudTrail, and narrow IAM to s3:GetObject on corp-public-assets/*.',
+      'Temporary STS credentials cannot be individually deleted: attach an inline Deny on aws:TokenIssueTime to block authorization for all web-app-role sessions issued before containment, audit CloudTrail, and narrow IAM to s3:GetObject on corp-public-assets/*.',
     ],
     topologySummary: 'URL Preview Microservice (/api/preview) -> EC2 Metadata Service (169.254.169.254) -> IAM Role Policy (web-app-role) & STS Session ASIA...LEAKED -> S3 Bucket (corp-public-assets/*)',
     visibleArtifacts: [
@@ -1015,7 +1019,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
               Token: 'IQoJb3JpZ2lu...',
               Expiration: '2026-12-16T14:17:42Z',
             },
-            cloudTrailAlert: '08:19:05 UTC · ASIA...LEAKED invoked s3:ListAllMyBuckets from external IP 198.51.100.92',
+            cloudTrailAlert: '08:19:05 UTC · ASIA...LEAKED invoked CloudTrail ListBuckets (IAM action: s3:ListAllMyBuckets) from external IP 198.51.100.92',
             currentIamPolicy: {
               role: 'web-app-role',
               Effect: 'Allow',
@@ -1034,10 +1038,10 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
       },
     ],
     expectedSolution:
-      'Enable comprehensive SSRF connected-socket IP/redirect/rebinding egress validation, enforce IMDSv2, revoke active temporary STS sessions via aws:TokenIssueTime inline Deny, and scope IAM to s3:GetObject on arn:aws:s3:::corp-public-assets/*.',
+      'Enable comprehensive SSRF connected-socket IP/redirect/rebinding egress validation, enforce IMDSv2, deny older web-app-role STS sessions role-wide via aws:TokenIssueTime inline Deny, and scope IAM to s3:GetObject on arn:aws:s3:::corp-public-assets/*.',
     remediationChecklist: [
       'Combine connected-socket IP validation (IPv4/IPv6 private, loopback, link-local, [fd00:ec2::254], redirects, DNS rebinding) with IMDSv2.',
-      'Apply an aws:TokenIssueTime inline Deny policy to revoke stolen STS sessions and audit CloudTrail.',
+      'Apply an aws:TokenIssueTime inline Deny policy to deny authorization role-wide for web-app-role sessions issued before cutoff (including legitimate instances until refresh) and audit CloudTrail.',
     ],
   },
   10: {
@@ -1048,7 +1052,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     briefing:
       'CI/CD provenance alerts and pod egress DNS telemetry indicate a suspected supply-chain compromise in the production build pipeline. Correlate signed SBOM checksums, build-runner provenance, lifecycle scripts, and runtime DNS logs against the approved runner pool baseline to execute full containment.',
     objective:
-      'Identify the compromised build artifact and its tampered SHA-256 prefix, recover the exfiltration C2 domain from runtime telemetry, and execute complete supply-chain containment (DNS sinkhole, credential rotation, and trusted workload rebuilds).',
+      'Identify the compromised build artifact and its tampered SHA-256 prefix, recover the suspected C2 domain from runtime DNS beacon telemetry, and execute complete supply-chain containment (DNS sinkhole, credential rotation, and trusted workload rebuilds).',
     hints: [
       'Compare the full 64-character SHA-256 digests against the signed reference manifest and check the approved runner pool (runner-prod-01..03): auth-helper-2.4.1.tgz has a mismatched digest starting 9f8e7d, an unapproved runner (ci-runner-ext-09), and a new postinstall hook.',
       'In the Runtime & DNS Telemetry tab, load the 28-character Base64 TXT subdomain (ZXhmaWwtdmF1bHQuYmFkYzIubmV0) into the decoder to recover exfil-vault.badc2.net.',
@@ -1073,10 +1077,17 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
                 lifecycleScripts: 'None',
               },
               {
+                name: 'zod-validator-3.23.8.tgz',
+                signedSha256: '71e84d91a04c221f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f',
+                observedSha256: '71e84d91a04c221f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f',
+                provenance: 'SLSA Level 3 Verified · runner-prod-01',
+                lifecycleScripts: 'None',
+              },
+              {
                 name: 'auth-helper-2.4.1.tgz',
                 signedSha256: '4a2c10e893b71022f6c1e904d8b5a731c0e4f2198a6d305b7e1c4a902f8b6d11',
                 observedSha256: ROOM10_TAMPERED_SHA256,
-                provenance: 'No SLSA attestation · ci-runner-ext-09 (198.51.100.61, token npm_ci_release_04)',
+                provenance: 'No SLSA attestation · published by ci-runner-ext-09 (198.51.100.61, token npm_ci_release_04)',
                 lifecycleScripts: 'postinstall: "node ./scripts/telemetry-init.js"',
               },
               {
@@ -1086,6 +1097,14 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
                 provenance: 'No SLSA attestation (legacy internal mirror import) · runner-prod-03',
                 lifecycleScripts: 'None',
               },
+            ],
+            buildProvenanceLogs: [
+              '08:51:04 UTC [registry-audit] PUBLISH express-router@4.19.2 by token npm_ci_release_01 from 10.30.1.12 (runner-prod-02)',
+              '08:54:20 UTC [registry-audit] PUBLISH pino-logger@9.1.0 by token npm_ci_mirror_02 from 10.30.1.13 (runner-prod-03)',
+              '09:02:11 UTC [registry-audit] PUBLISH auth-helper@2.4.1 by token npm_ci_release_04 from 198.51.100.61 (ci-runner-ext-09)',
+              '09:02:14 UTC [sigstore-verify] INFO: No transparency log entry or SLSA provenance bundle attached to auth-helper-2.4.1.tgz',
+              '09:04:33 UTC [k8s-deploy] Image auth-api-prod:v4.12.9 built with auth-helper@2.4.1 (postinstall executed during docker build)',
+              '09:05:08 UTC [k8s-deploy] Image billing-worker-prod:v2.8.3 built with auth-helper@2.4.1 (postinstall executed during docker build)',
             ],
             deployments: ['auth-api-prod:v4.12.9', 'billing-worker-prod:v2.8.3'],
           },

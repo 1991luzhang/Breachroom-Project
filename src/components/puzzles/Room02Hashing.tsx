@@ -199,7 +199,8 @@ export function Room02Hashing({
         (argon2MemoryMiB >= 46 && argon2Iterations >= 1) ||
         (argon2MemoryMiB >= 19 && argon2Iterations >= 2) ||
         (argon2MemoryMiB >= 12 && argon2Iterations >= 3) ||
-        (argon2MemoryMiB >= 9 && argon2Iterations >= 4);
+        (argon2MemoryMiB >= 9 && argon2Iterations >= 4) ||
+        (argon2MemoryMiB >= 7 && argon2Iterations >= 5);
       if (!meetsBaseline || argon2Parallelism < 1) {
         soundFX.error();
         mistakesRef.current += 1;
@@ -225,7 +226,7 @@ export function Room02Hashing({
           Policy Evidence · Acme Corp Password Storage Standard (SEC-STD-204)
         </p>
         <p>
-          <strong className="text-slate-800 dark:text-slate-300">Universal Security Guidance (OWASP):</strong> Store passwords with a dedicated password KDF and a unique per-user cryptographic salt (≥128-bit CSPRNG). OWASP interactive minimums for Argon2id include <code className="font-mono text-slate-800 dark:text-slate-200">m≥46 MiB, t≥1</code>; <code className="font-mono text-slate-800 dark:text-slate-200">m≥19 MiB, t≥2</code>; <code className="font-mono text-slate-800 dark:text-slate-200">m≥12 MiB, t≥3</code>; or <code className="font-mono text-slate-800 dark:text-slate-200">m≥9 MiB, t≥4</code> (<code className="font-mono text-slate-800 dark:text-slate-200">p≥1</code>), and a general floor of cost 10 for bcrypt.
+          <strong className="text-slate-800 dark:text-slate-300">Universal Security Guidance (OWASP):</strong> Store passwords with a dedicated password KDF and a unique per-user cryptographic salt (≥128-bit CSPRNG). OWASP interactive minimums for Argon2id include <code className="font-mono text-slate-800 dark:text-slate-200">m≥46 MiB, t≥1</code>; <code className="font-mono text-slate-800 dark:text-slate-200">m≥19 MiB, t≥2</code>; <code className="font-mono text-slate-800 dark:text-slate-200">m≥12 MiB, t≥3</code>; <code className="font-mono text-slate-800 dark:text-slate-200">m≥9 MiB, t≥4</code>; or <code className="font-mono text-slate-800 dark:text-slate-200">m≥7 MiB, t≥5</code> (OWASP baseline <code className="font-mono text-slate-800 dark:text-slate-200">p=1</code>; policy permits <code className="font-mono text-slate-800 dark:text-slate-200">p≥1</code>), and a general floor of cost 10 for bcrypt.
         </p>
         <p>
           <strong className="text-slate-800 dark:text-slate-300">Organizational Policy (SEC-STD-204):</strong> Acme Corp requires either an OWASP-compliant Argon2id profile or, for legacy-compatible services, bcrypt with a logarithmic cost factor of at least <code className="font-mono text-slate-800 dark:text-slate-200">12</code> (stricter than OWASP&apos;s general floor). General-purpose fast hashes (MD5, SHA-256) are prohibited.
@@ -290,7 +291,7 @@ export function Room02Hashing({
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">1. Compromised Shared Password</h3>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            Compare the stored digests across accounts. When two accounts share an identical unsalted digest, it indicates <strong className="text-slate-800 dark:text-slate-200">password reuse (duplicate digests)</strong> rather than a cryptographic hash collision (two different inputs producing the same digest). Run lookup checks and enter the reused plaintext password to revoke it.
+            Compare the stored digests across accounts. When two accounts share an identical unsalted digest, those <strong className="text-slate-800 dark:text-slate-200">duplicate digests</strong> strongly suggest password reuse rather than a cryptographic hash collision, and candidate verification confirms the shared plaintext. Run lookup checks and enter the verified reused plaintext password to revoke it.
           </p>
           <input
             type="text"
@@ -306,7 +307,7 @@ export function Room02Hashing({
               <strong className="text-slate-800 dark:text-slate-300">Password hashing vs. encryption:</strong> Password hashing is one-way (irreversible); encryption is two-way and unsuitable for password storage because key compromise exposes every password.
             </p>
             <p>
-              <strong className="text-slate-800 dark:text-slate-300">Duplicate digests vs. collisions:</strong> Two identical unsalted digests reveal identical underlying plaintexts (password reuse). A cryptographic collision occurs only when two <em>distinct</em> inputs hash to the same digest.
+              <strong className="text-slate-800 dark:text-slate-300">Duplicate digests vs. collisions:</strong> Identical unsalted digests (duplicate digests) strongly suggest password reuse in practice, though because MD5 is broken for collision resistance, candidate verification is what confirms verified password reuse. A cryptographic collision occurs only when two <em>distinct</em> inputs hash to the same digest.
             </p>
             <p>
               <strong className="text-slate-800 dark:text-slate-300">KDF trade-offs:</strong> Argon2id tunes memory, iterations, and lanes independently to resist GPU/ASIC cracking; bcrypt uses a logarithmic CPU work factor (<code className="text-slate-800 dark:text-slate-300">2^cost</code> rounds) with lower RAM cost but silently truncates inputs beyond 72 bytes.

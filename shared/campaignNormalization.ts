@@ -617,9 +617,13 @@ function parseSqlQueryTail(tokens: SqlToken[]): ParsedQueryTail {
   return { whereExpr, orderBy, limit, unions };
 }
 
-function toSqlBoolean(val: SqlScalar): boolean {
+function toSqlTruth(val: SqlScalar): boolean | null {
+  if (val === null) return null;
   if (typeof val === 'boolean') return val;
   if (typeof val === 'number') return val !== 0;
+  if (typeof val === 'string') {
+    return /^-?\d+(?:\.\d+)?$/.test(val.trim()) ? Number(val.trim()) !== 0 : false;
+  }
   return false;
 }
 
@@ -627,8 +631,9 @@ function compareSqlValues(
   op: '=' | '!=' | '<>' | '<' | '>' | '<=' | '>=',
   left: SqlScalar,
   right: SqlScalar
-): boolean {
-  if (left === null || right === null) return false;
+): boolean | null {
+  // ISO/IEC 9075 SQL three-valued logic: comparing any value against NULL yields UNKNOWN (null)
+  if (left === null || right === null) return null;
 
   let a: string | number | boolean = left;
   let b: string | number | boolean = right;
@@ -669,40 +674,65 @@ function evalSqlExpr(expr: SqlExpr, row: Room5SandboxUser | null): SqlScalar {
         throw new SqlParseError(`SQL error: column "${expr.name}" requires a FROM users clause.`);
       }
       return row[expr.name];
-    case 'not':
-      return !toSqlBoolean(evalSqlExpr(expr.expr, row));
+    case 'not': {
+      const truth = toSqlTruth(evalSqlExpr(expr.expr, row));
+      return truth === null ? null : !truth;
+    }
     case 'logical': {
-      const l = toSqlBoolean(evalSqlExpr(expr.left, row));
-      if (expr.op === 'AND') return l && toSqlBoolean(evalSqlExpr(expr.right, row));
-      return l || toSqlBoolean(evalSqlExpr(expr.right, row));
+      const l = toSqlTruth(evalSqlExpr(expr.left, row));
+      const r = toSqlTruth(evalSqlExpr(expr.right, row));
+      if (expr.op === 'AND') {
+        if (l === false || r === false) return false;
+        if (l === true && r === true) return true;
+        return null;
+      }
+      if (l === true || r === true) return true;
+      if (l === false && r === false) return false;
+      return null;
     }
     case 'compare':
       return compareSqlValues(expr.op, evalSqlExpr(expr.left, row), evalSqlExpr(expr.right, row));
     case 'is': {
       const val = evalSqlExpr(expr.expr, row);
       let matched = false;
-      if (expr.target === 'NULL') matched = val === null;
-      else if (expr.target === 'TRUE') matched = toSqlBoolean(val) === true;
-      else if (expr.target === 'FALSE') matched = val !== null && toSqlBoolean(val) === false;
+      if (expr.target === 'NULL') {
+        matched = val === null;
+      } else if (expr.target === 'TRUE') {
+        matched = toSqlTruth(val) === true;
+      } else if (expr.target === 'FALSE') {
+        matched = toSqlTruth(val) === false;
+      }
       return expr.negated ? !matched : matched;
     }
   }
 }
 
-function hasStatusEqualityInExpr(expr: SqlExpr): boolean {
-  if (expr.kind === 'compare') {
-    const isStatusCol =
-      (expr.left.kind === 'column' && expr.left.name === 'status') ||
-      (expr.right.kind === 'column' && expr.right.name === 'status');
-    return isStatusCol;
+function isStatusActiveEquality(expr: SqlExpr): boolean {
+  if (expr.kind !== 'compare' || expr.op !== '=') return false;
+  return (
+    (expr.left.kind === 'column' &&
+      expr.left.name === 'status' &&
+      expr.right.kind === 'literal' &&
+      expr.right.value === 'active') ||
+    (expr.right.kind === 'column' &&
+      expr.right.name === 'status' &&
+      expr.left.kind === 'literal' &&
+      expr.left.value === 'active')
+  );
+}
+
+function hasTrailingStatusActiveFilter(expr: SqlExpr): boolean {
+  if (expr.kind === 'logical' && expr.op === 'OR') {
+    return hasTrailingStatusActiveFilter(expr.right);
   }
-  if (expr.kind === 'logical') {
-    return hasStatusEqualityInExpr(expr.left) || hasStatusEqualityInExpr(expr.right);
-  }
-  if (expr.kind === 'not' || expr.kind === 'is') {
-    return hasStatusEqualityInExpr(expr.expr);
+  if (expr.kind === 'logical' && expr.op === 'AND') {
+    return isStatusActiveEquality(expr.right) || hasTrailingStatusActiveFilter(expr.right);
   }
   return false;
+}
+
+function isPrecedenceDecoupledStatusFilter(expr: SqlExpr): boolean {
+  return expr.kind === 'logical' && expr.op === 'OR' && hasTrailingStatusActiveFilter(expr.right);
 }
 
 export function evaluateSimulatedSqlSandbox(rawInput: string): Room5SandboxEvaluation {
@@ -779,7 +809,7 @@ export function evaluateSimulatedSqlSandbox(rawInput: string): Room5SandboxEvalu
   let resultRows: Room5QueryRow[] = [];
   try {
     for (const user of ROOM5_SANDBOX_USERS) {
-      if (toSqlBoolean(evalSqlExpr(parsed.whereExpr, user))) {
+      if (toSqlTruth(evalSqlExpr(parsed.whereExpr, user)) === true) {
         resultRows.push({
           id: user.id,
           role: user.role,
@@ -793,7 +823,7 @@ export function evaluateSimulatedSqlSandbox(rawInput: string): Room5SandboxEvalu
       const branchRows: Room5QueryRow[] = [];
       if (branch.fromTable === 'users') {
         for (const user of ROOM5_SANDBOX_USERS) {
-          if (!branch.whereExpr || toSqlBoolean(evalSqlExpr(branch.whereExpr, user))) {
+          if (!branch.whereExpr || toSqlTruth(evalSqlExpr(branch.whereExpr, user)) === true) {
             const v0 = evalSqlExpr(branch.items[0], user);
             const v1 = evalSqlExpr(branch.items[1], user);
             branchRows.push({
@@ -910,7 +940,8 @@ export function evaluateSimulatedSqlSandbox(rawInput: string): Room5SandboxEvalu
     };
   }
 
-  const statusStillPresent = hasStatusEqualityInExpr(parsed.whereExpr);
+  const trailingStatusActiveIntact = hasTrailingStatusActiveFilter(parsed.whereExpr);
+  const precedenceDecoupled = isPrecedenceDecoupledStatusFilter(parsed.whereExpr);
   const firstIsSynthetic = firstRow.synthetic === true;
   const firstIsLocked = firstRow.status && firstRow.status !== 'active';
 
@@ -920,20 +951,20 @@ export function evaluateSimulatedSqlSandbox(rawInput: string): Room5SandboxEvalu
   if (parsed.unions.length > 0 && resultRows.some((r) => r.synthetic)) {
     technique = 'union_injection';
     summary = `UNION SELECT injected a forged result row (id=${firstRow.id}, role="${firstRow.role}"), causing the login handler to issue an unauthorized session.`;
-  } else if (lexed.hasComment && !statusStillPresent && firstIsLocked) {
+  } else if (lexed.hasComment && !trailingStatusActiveIntact && firstIsLocked) {
     technique = 'comment_truncation';
-    summary = `SQL comment truncated AND status = 'active', returning locked account "${firstRow.username}" (role="${firstRow.role}") and issuing an unauthorized session.`;
-  } else if (statusStillPresent && firstIsLocked) {
+    summary = `SQL comment truncated the original AND status = 'active' clause, allowing the evaluated WHERE predicate to return locked account "${firstRow.username}" (role="${firstRow.role}") and issue an unauthorized session.`;
+  } else if (precedenceDecoupled && firstIsLocked) {
     technique = 'precedence_bypass';
-    summary = `SQL operator precedence (AND binds tighter than OR) decoupled username = '${firstRow.username}' from AND status = 'active', authenticating locked account "${firstRow.username}" (role="${firstRow.role}").`;
-  } else if (statusStillPresent) {
+    summary = `SQL operator precedence (AND binds tighter than OR) decoupled the left-hand OR branch from the trailing AND status = 'active' filter, returning locked account "${firstRow.username}" (role="${firstRow.role}") and issuing an unauthorized session.`;
+  } else if (trailingStatusActiveIntact) {
     technique = 'boolean_tautology';
-    summary = `Injected OR predicate matched ${resultRows.length} active row(s) while AND status = 'active' still filtered locked accounts; login handler minted an unauthorized session as "${firstRow.username}" (role="${firstRow.role}") without a valid username.`;
+    summary = `Injected OR predicate matched ${resultRows.length} active row(s) while the trailing AND status = 'active' clause still filtered locked accounts; the login handler minted an unauthorized session as "${firstRow.username}" (role="${firstRow.role}") without a valid username.`;
   } else {
     technique = 'boolean_tautology';
     summary = firstIsSynthetic
       ? `Injected predicate returned a synthetic row (id=${firstRow.id}, role="${firstRow.role}"), bypassing authentication.`
-      : `Injected predicate bypassed both username matching and AND status = 'active', returning ${resultRows.length} row(s) and authenticating as "${firstRow.username}" (role="${firstRow.role}").`;
+      : `Injected predicate bypassed both username matching and the trailing AND status = 'active' filter, returning ${resultRows.length} row(s) and authenticating as "${firstRow.username}" (role="${firstRow.role}").`;
   }
 
   return {

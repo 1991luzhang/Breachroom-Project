@@ -195,9 +195,11 @@ export function Room04PacketForensics({
       return;
     }
 
-    const expectedIds = FRAMES.filter((f) => f.isMalicious).map((f) => f.id);
-    const matchesFlags =
-      latestFlagged.length === expectedIds.length && expectedIds.every((id) => latestFlagged.includes(id));
+    const sortedFlagged = [...latestFlagged].sort((a, b) => a - b);
+    const isPrimaryOnly = sortedFlagged.length === 2 && sortedFlagged[0] === 5 && sortedFlagged[1] === 6;
+    const isPrimaryWithCorroborating =
+      sortedFlagged.length === 3 && sortedFlagged[0] === 5 && sortedFlagged[1] === 6 && sortedFlagged[2] === 7;
+    const matchesFlags = isPrimaryOnly || isPrimaryWithCorroborating;
 
     if (!matchesFlags) {
       soundFX.error();
@@ -316,7 +318,7 @@ export function Room04PacketForensics({
             </div>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pt-1">
-            Forensic discipline: An unsolicited ARP reply alone can occur legitimately during VRRP/HSRP failover or interface migration—corroborate it against the switch inventory and subsequent traffic redirection. Distinguish <strong className="text-slate-800 dark:text-slate-300">observed wire evidence</strong> (unexpected Layer 2 destination MACs and cleartext payloads) from <strong className="text-slate-800 dark:text-slate-300">inferred attacker activity</strong> (on-path interception or credential harvesting).
+            Forensic discipline: An unsolicited ARP reply alone can occur legitimately during VRRP/HSRP failover or interface migration—corroborate it against the switch inventory and subsequent traffic redirection. ARP spoofing operates at Layer 2 (changing only the next-hop Ethernet destination MAC while preserving the Layer 3 destination IP) and does not independently downgrade HTTPS to HTTP. Distinguish <strong className="text-slate-800 dark:text-slate-300">observed wire evidence</strong> (unexpected Layer 2 destination MACs and cleartext payloads) from <strong className="text-slate-800 dark:text-slate-300">inferred attacker activity</strong> (on-path interception or credential harvesting).
           </p>
         </div>
 
@@ -324,7 +326,7 @@ export function Room04PacketForensics({
           <div className="space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Submit Forensic Findings</h3>
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Flag all anomalous frames above (select all that apply) and enter the exposed <code className="text-slate-800 dark:text-slate-200">override_key</code>.
+              Flag the primary incident frames (and optionally any subsequent redirected frame corroborating persistent ARP poisoning), then enter the exposed <code className="text-slate-800 dark:text-slate-200">override_key</code>.
             </p>
             <div>
               <label htmlFor="override-key-input" className="block text-xs text-slate-700 dark:text-slate-300 mb-1.5">

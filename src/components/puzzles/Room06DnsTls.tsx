@@ -32,7 +32,7 @@ const CAPTURES: TunnelCapture[] = [
     resolverNote: 'Resolved by internal authoritative split-horizon zone (TTL 3600s)',
     asn: 'AS64512 · Corp Internal',
     dnssec: 'RRSIG Present · AD=1 Validated',
-    tlsVersion: 'TLS 1.2 (RSA-CBC)',
+    tlsVersion: 'TLS 1.2 (TLS_RSA_WITH_AES_128_CBC_SHA)',
     issuer: 'Self-Signed Local Proxy CA (not in internal trust store)',
     san: '*.evil-proxy.example',
     validity: 'Expired 2025-11-04',
@@ -60,7 +60,7 @@ const CAPTURES: TunnelCapture[] = [
     resolverNote: 'Resolved by internal authoritative split-horizon zone (TTL 3600s)',
     asn: 'AS64512 · Corp Internal',
     dnssec: 'RRSIG Present · AD=1 Validated',
-    tlsVersion: 'TLS 1.3 (ECDHE-AES256-GCM)',
+    tlsVersion: 'TLS 1.3 (TLS_AES_256_GCM_SHA384 · ECDHE/X25519)',
     issuer: 'Acme Corp Internal Root CA v3',
     san: 'vault.corp.internal',
     validity: 'Valid through 2027-08-19',
@@ -288,9 +288,9 @@ export function Room06DnsTls({
       </div>
 
       <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1">
-        <p className="font-semibold text-slate-800 dark:text-slate-200">DNSSEC Validation, PKI Chain Verification &amp; Evidence Identification</p>
+        <p className="font-semibold text-slate-800 dark:text-slate-200">DNSSEC Validation, PKI Chain Verification &amp; Primary Classification</p>
         <p>
-          Standard TLS trust relies on <strong className="text-slate-800 dark:text-slate-300">certificate chain validation</strong>, exact <strong className="text-slate-800 dark:text-slate-300">SAN/hostname verification</strong>, and <strong className="text-slate-800 dark:text-slate-300">validity period checks</strong>. Unsigned DNS or an external IP address alone is not proof of DNS poisoning—corroborate split-horizon DNS policy, forwarder/cache provenance, and DNSSEC validation status (<code className="font-mono text-slate-800 dark:text-slate-200">RRSIG</code> signing vs. resolver <code className="font-mono text-slate-800 dark:text-slate-200">AD=1</code> validation). Entering a SHA-256 prefix below is an <strong className="text-slate-800 dark:text-slate-300">evidence-identification exercise</strong> to confirm which certificate you validated, not a production certificate-pinning mechanism.
+          Standard TLS trust relies on <strong className="text-slate-800 dark:text-slate-300">certificate chain validation</strong>, exact <strong className="text-slate-800 dark:text-slate-300">SAN/hostname verification</strong>, and <strong className="text-slate-800 dark:text-slate-300">validity period checks</strong>. Unsigned DNS or an external IP address alone is not proof of DNS poisoning—corroborate split-horizon DNS policy, forwarder/cache provenance, and DNSSEC validation status (<code className="font-mono text-slate-800 dark:text-slate-200">RRSIG</code> signing vs. resolver <code className="font-mono text-slate-800 dark:text-slate-200">AD=1</code> validation). Where multiple defensive responses could apply (such as rejecting an untrusted external certificate that resulted from a poisoned DNS redirect), select the <strong className="text-slate-800 dark:text-slate-300">primary incident classification</strong> for each capture. Entering a SHA-256 prefix below (&quot;Pin &amp; Trust&quot;) is an <strong className="text-slate-800 dark:text-slate-300">evidence-identification exercise</strong> to confirm which certificate you validated, not a production certificate-pinning mechanism.
         </p>
       </div>
 

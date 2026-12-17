@@ -183,6 +183,9 @@ export function Room05SqlInjection({
             <p>
               <strong className="text-slate-800 dark:text-slate-200">Auth Decision &amp; Ordering:</strong> If the query returns at least one row, the handler mints a session for the <strong className="text-slate-800 dark:text-slate-200">first returned <code className="font-mono">(id, role)</code> row</strong>; 0 rows denies login. Standard SQL does not guarantee row order without <code className="font-mono">ORDER BY</code>; for reproducibility, this isolated simulator scans <code className="font-mono">users</code> in ascending <code className="font-mono">id</code> order unless <code className="font-mono">ORDER BY</code> is specified. Returning extra rows while still authenticating as the active user you typed is <strong className="text-slate-800 dark:text-slate-200">unauthorized record retrieval</strong>, not an authentication bypass.
             </p>
+            <p>
+              <strong className="text-slate-800 dark:text-slate-200">Simulated SQL Dialect Subset:</strong> Models a SQLite-like single-statement <code className="font-mono">SELECT</code> subset with standard three-valued <code className="font-mono">NULL</code>/<code className="font-mono">UNKNOWN</code> logic, <code className="font-mono">AND</code>/<code className="font-mono">OR</code>/<code className="font-mono">NOT</code> precedence, <code className="font-mono">IS [NOT] NULL/TRUE/FALSE</code>, <code className="font-mono">UNION [ALL] SELECT</code>, <code className="font-mono">ORDER BY</code>, <code className="font-mono">LIMIT</code>, and <code className="font-mono">--</code> / <code className="font-mono">#</code> / <code className="font-mono">/* */</code> comments.
+            </p>
           </div>
 
           <div className="lg:col-span-5 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2">

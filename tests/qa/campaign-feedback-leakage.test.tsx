@@ -603,7 +603,7 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         const revokeBtns = screen.getAllByRole('button', { name: 'Revoke' });
         fireEvent.click(revokeBtns[1]); // sess-2
         fireEvent.click(revokeBtns[2]); // sess-3
-        fireEvent.click(screen.getByRole('button', { name: /Strict RS256 \/ ES256 JWKS Allowlist/i }));
+        fireEvent.click(screen.getByRole('button', { name: /Strict RS256 JWKS Allowlist/i }));
         fireEvent.click(screen.getByRole('button', { name: 'Apply Identity Lockdown' }));
       };
 

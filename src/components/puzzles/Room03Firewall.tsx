@@ -24,7 +24,7 @@ const INITIAL_RULES: FirewallRule[] = [
   { id: 'r-any', label: 'Legacy Troubleshoot Rule', srcCidr: '0.0.0.0/0', dstCidr: '0.0.0.0/0', dstLabel: 'Any', protocol: 'TCP', port: '22,23,3389', action: 'ALLOW' },
   { id: 'r-https', label: 'Public Web HTTPS', srcCidr: '0.0.0.0/0', dstCidr: '10.20.10.0/24', dstLabel: 'Web-DMZ', protocol: 'TCP', port: '443', action: 'ALLOW' },
   { id: 'r-ssh-vpn', label: 'Admin VPN SSH', srcCidr: '10.8.0.0/24', dstCidr: '10.20.30.10/32', dstLabel: 'Bastion', protocol: 'TCP', port: '22', action: 'ALLOW' },
-  { id: 'r-smb', label: 'Lateral SMB', srcCidr: '0.0.0.0/0', dstCidr: '10.20.40.0/24', dstLabel: 'Internal', protocol: 'TCP', port: '445', action: 'ALLOW' },
+  { id: 'r-smb', label: 'Inbound SMB', srcCidr: '0.0.0.0/0', dstCidr: '10.20.40.0/24', dstLabel: 'Internal', protocol: 'TCP', port: '445', action: 'ALLOW' },
   { id: 'r-catchall', label: 'Default Catch-All', srcCidr: '0.0.0.0/0', dstCidr: '0.0.0.0/0', dstLabel: 'Any', protocol: 'ANY', port: 'ANY', action: 'DENY' },
 ];
 

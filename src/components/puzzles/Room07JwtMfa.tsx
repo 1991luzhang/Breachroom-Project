@@ -30,8 +30,24 @@ interface SessionItem {
   isMalicious: boolean;
 }
 
+// Synthetic 2048-bit RSA test public JWK for offline RS256 fixture verification (non-production)
+export const ROOM7_SYNTHETIC_JWKS_PUBLIC_JWK = {
+  kty: 'RSA',
+  kid: 'idp-2026-rsa-01',
+  use: 'sig',
+  alg: 'RS256',
+  n: '14QMHe_UNkYkQv9God2An1QHGvO__3w1kSJpTrdKzSjueifBzexlT7cMR9dBqxXW3_0E67MT1mLSkqS7UTjzFo7o776UJ-0lSGahG73vEsmtfYexkdn7xi6qIjh1XiU2KQmvKiFp91ZdjT0kzu35V761kSixgQ3n0Ogy5KcefhNpxi6i_YgM4yRWaAL8LZQ7E56bsdjZ9jV1yBt64HBbscphPA2ue6i9CjTxE8CXJ4-n_fAJC2yEXvy2VDqjACdXh5rbxnA-FB7bMgE0xL9yW-06JD0AkgP_jjxG9oTwwPgpAvONC0-x2IS_ruEjuxkUipJ_03zLLQIyYapzoBV3zw',
+  e: 'AQAB',
+} as const;
+
+const SESS1_RS256_SIG =
+  'rgU7d9ZAuVLeco41KI_6-DLWncaaX04IL12XptzNVb0XMKdC0Qle2IooHl_RMAn9RH7_HJU3naS50DA-LHFbBt9Cudi_RCI1xb96rBV2beHFzr-OVdTjbdyzBZ0Ig0aNdfFviuZfIe168sm7Kew8NoZttsvBzQIS-hlUCNvxpIVRHQ-RR2ZutFszfTzCeIarFx5cfhLpEj6UkPMMM7nFMCiNf4ndq_Jtp_AfbKYKnFDzEit25Ow65tRtdAjeukzAcsbY_MuK_bqWgylJuIAYSoogrP4egv3MOVwvQCeIEzzGcgp7k_KltL314Nt90RebamOMRjR_vh8WFoeCl02KMg';
+
+const SESS3_RS256_SIG =
+  'nl8qdKmfB2NCKkpRVLoIwBTep5ibAXNd87oZ7Fo-x8leCWCf3TMe-G2Xx2h69RX-i4271UKXgNJCiRQw55Su_meF2pxsjrjBVq5UGCfTjjUj2q7vlKaIClV5hFjRoVpEiJ8JOxhTQJ2I0x2P3LoOcefLsd5Gs89vj_vyb4dtSUlTB0DYs_x-ijBKYphHOs9Qa5N2GjlloyTJMKy5bPHmd5wBI0rM8_5o_IkOv60P2bgz60K7hCaK_dMiMaqqEI9qNcG5AsbOEmyNROx8WFD9wj97zTgbE77GaTQnuHkEk2-I-KWRTrUS-w5VAMKdT8MQ5_ozLM0nNbp_0_Q_AjI3BA';
+
 // Reference evaluation timestamp: 2026-12-16T08:30:00Z (Unix epoch 1797409800)
-const SESSIONS: SessionItem[] = [
+export const SESSIONS: SessionItem[] = [
   {
     id: 'sess-1',
     user: 'm.okafor@acme-corp.com',
@@ -44,10 +60,10 @@ const SESSIONS: SessionItem[] = [
       role: 'analyst',
       iss: 'https://idp.acme-corp.internal',
       aud: 'breachroom-api',
-      iat: 1797408240,
-      exp: 1797411840,
+      iat: 1797408252,
+      exp: 1797411852,
       jti: 'tok-8f12c9a1',
-    })}.k8f2Qm9xLp3vR7tW`,
+    })}.${SESS1_RS256_SIG}`,
     isMalicious: false,
   },
   {
@@ -83,7 +99,7 @@ const SESSIONS: SessionItem[] = [
       iat: 1797390720,
       exp: 1797412320,
       jti: 'tok-9e44a7c2',
-    })}.p9N4vZ2cX1mQ8wL`,
+    })}.${SESS3_RS256_SIG}`,
     isMalicious: true,
   },
 ];
@@ -404,7 +420,7 @@ export function Room07JwtMfa({
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400'
                 }`}
               >
-                Strict RS256 / ES256 JWKS Allowlist
+                Strict RS256 JWKS Allowlist (Matches IdP RSA Key)
               </button>
               <button
                 type="button"
@@ -475,8 +491,8 @@ export function Room07JwtMfa({
         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
           <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg">
             <div>
-              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Enforce Claim Validation (iss, aud, exp, jti)</p>
-              <p className="text-xs text-slate-600 dark:text-slate-400">Reject expired, wrong-audience, or replayed tokens</p>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Enforce Claim Validation (iss, aud, exp) &amp; Stateful jti Tracking</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400">Reject expired or wrong-audience tokens, and track jti server-side to block replay</p>
             </div>
             <button
               type="button"

@@ -200,7 +200,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(revokeButtons[1]);
     fireEvent.click(revokeButtons[2]);
 
-    fireEvent.click(screen.getByRole('button', { name: /Strict RS256 \/ ES256 JWKS Allowlist/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Strict RS256 JWKS Allowlist/ }));
     fireEvent.click(screen.getByRole('button', { name: /FIDO2 \/ WebAuthn Hardware Keys/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply Identity Lockdown' }));

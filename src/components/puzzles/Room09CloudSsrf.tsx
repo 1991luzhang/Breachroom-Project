@@ -107,7 +107,7 @@ export function Room09CloudSsrf({
           <strong className="text-slate-800 dark:text-slate-300">Required Functionality:</strong> <code className="font-mono text-slate-900 dark:text-slate-200">/api/preview</code> must continue fetching public user-supplied web URLs for link previews and reading static media objects from <code className="font-mono text-slate-900 dark:text-slate-200">arn:aws:s3:::corp-public-assets/*</code> via <code className="font-mono text-slate-900 dark:text-slate-200">s3:GetObject</code> only.
         </p>
         <p>
-          <strong className="text-slate-800 dark:text-slate-300">Observed CloudTrail Alert (08:19:05 UTC):</strong> Temporary role key <code className="font-mono text-slate-900 dark:text-slate-200">ASIA...LEAKED</code> (issued at <code className="font-mono text-slate-900 dark:text-slate-200">08:17:42 UTC</code> to <code className="font-mono text-slate-900 dark:text-slate-200">web-app-role</code>) invoked <code className="font-mono text-slate-900 dark:text-slate-200">s3:ListAllMyBuckets</code> from external IP <code className="font-mono text-slate-900 dark:text-slate-200">198.51.100.92</code>. All controls below are evaluated in a simulated policy sandbox—no live AWS changes are made.
+          <strong className="text-slate-800 dark:text-slate-300">Observed CloudTrail Alert (08:19:05 UTC):</strong> Temporary role key <code className="font-mono text-slate-900 dark:text-slate-200">ASIA...LEAKED</code> (issued at <code className="font-mono text-slate-900 dark:text-slate-200">08:17:42 UTC</code> to <code className="font-mono text-slate-900 dark:text-slate-200">web-app-role</code>) invoked CloudTrail <code className="font-mono text-slate-900 dark:text-slate-200">ListBuckets</code> (IAM action: <code className="font-mono text-slate-900 dark:text-slate-200">s3:ListAllMyBuckets</code>) from external IP <code className="font-mono text-slate-900 dark:text-slate-200">198.51.100.92</code>. All controls below are evaluated in a simulated policy sandbox—no live AWS changes are made.
         </p>
       </div>
 
@@ -192,7 +192,7 @@ export function Room09CloudSsrf({
               <div>
                 <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Revoke Active Temporary STS Sessions &amp; Audit CloudTrail</p>
                 <p className="text-xs font-mono text-slate-600 dark:text-slate-400">
-                  Temporary STS credentials cannot be individually deleted; attach an inline Deny with DateLessThan on aws:TokenIssueTime to invalidate active role sessions &amp; review S3 CloudTrail logs
+                  Temporary STS credentials cannot be individually deleted; attach an inline Deny with DateLessThan on aws:TokenIssueTime to deny authorization for all web-app-role sessions issued before the cutoff (including legitimate instances until they refresh credentials) &amp; review S3 CloudTrail logs
                 </p>
               </div>
               <button
