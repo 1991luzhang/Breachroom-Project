@@ -29,21 +29,23 @@ const ARTIFACTS = [
     name: 'auth-helper-2.4.1.tgz',
     signedHash: '4a2c10e893b71022f6c1e904d8b5a731c0e4f2198a6d305b7e1c4a902f8b6d11',
     actualHash: TAMPERED_FULL_SHA256,
-    slsaStatus: 'MISSING ATTESTATION · published by ci-runner-ext-09',
+    slsaStatus: 'No SLSA attestation · published by ci-runner-ext-09',
     lifecycleScripts: 'postinstall: "node ./scripts/telemetry-init.js"',
   },
   {
     name: 'pino-logger-9.1.0.tgz',
     signedHash: 'c502fa1938bc441a7f8e9d0c1b2a3f4e5d6c7b8a90123456789abcdef0123456',
     actualHash: 'c502fa1938bc441a7f8e9d0c1b2a3f4e5d6c7b8a90123456789abcdef0123456',
-    slsaStatus: 'SLSA Level 3 Verified · runner-prod-03',
+    slsaStatus: 'No SLSA attestation (legacy internal mirror import) · runner-prod-03',
     lifecycleScripts: 'None',
   },
 ];
 
 const BUILD_PROVENANCE_LOGS = [
-  '09:02:11 UTC [registry-audit] PUBLISH auth-helper@2.4.1 by token npm_ci_release_04 from 198.51.100.61 (ci-runner-ext-09 — NOT in approved runner pool)',
-  '09:02:14 UTC [sigstore-verify] WARN: No transparency log entry or SLSA provenance bundle attached to auth-helper-2.4.1.tgz',
+  '08:51:04 UTC [registry-audit] PUBLISH express-router@4.19.2 by token npm_ci_release_01 from 10.30.1.12 (runner-prod-02)',
+  '08:54:20 UTC [registry-audit] PUBLISH pino-logger@9.1.0 by token npm_ci_mirror_02 from 10.30.1.13 (runner-prod-03)',
+  '09:02:11 UTC [registry-audit] PUBLISH auth-helper@2.4.1 by token npm_ci_release_04 from 198.51.100.61 (ci-runner-ext-09)',
+  '09:02:14 UTC [sigstore-verify] INFO: No transparency log entry or SLSA provenance bundle attached to auth-helper-2.4.1.tgz',
   '09:04:33 UTC [k8s-deploy] Image auth-api-prod:v4.12.9 built with auth-helper@2.4.1 (postinstall executed during docker build)',
   '09:05:08 UTC [k8s-deploy] Image billing-worker-prod:v2.8.3 built with auth-helper@2.4.1 (postinstall executed during docker build)',
 ];
@@ -144,7 +146,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Stage 1 failed: No compromised build artifact has been selected yet. Select the tampered tarball from the SBOM.');
+      setErrorMsg('No compromised build artifact has been selected yet. Compare the artifact SHA-256 digests, provenance logs, and lifecycle scripts in the SBOM tab.');
       return;
     }
 
@@ -153,7 +155,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Stage 1 failed: Select the CI/CD artifact whose 64-hex SHA-256 differs from the signed SBOM manifest and lacks SLSA provenance.');
+      setErrorMsg('The selected artifact does not match the compromised package. Corroborate SHA-256 digest mismatches against the signed reference manifest alongside runner provenance and lifecycle scripts.');
       return;
     }
 
@@ -162,7 +164,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Enter at least the first 6 hex characters (or full 64-hex digest) of the tampered auth-helper-2.4.1.tgz SHA-256 checksum.');
+      setErrorMsg('Enter at least the first 6 hex characters (or full 64-hex digest) of the tampered build artifact’s observed SHA-256 checksum.');
       return;
     }
 
@@ -171,7 +173,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Tampered artifact SHA-256 prefix is incorrect. Enter at least the first 6 hex characters (or full 64-hex digest) of auth-helper-2.4.1.tgz.');
+      setErrorMsg('The submitted SHA-256 prefix does not match the tampered build artifact’s observed checksum. Enter at least the first 6 hex characters (or full 64-hex digest).');
       return;
     }
 
@@ -180,7 +182,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Stage 2 failed: Enter the decoded C2 exfiltration domain from Runtime & DNS Telemetry.');
+      setErrorMsg('Enter the decoded C2 exfiltration domain recovered from Runtime & DNS Telemetry.');
       return;
     }
 
@@ -189,7 +191,7 @@ export function Room10SupplyChain({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg(`Stage 2 failed: "${cleanDomain}" is not the decoded C2 domain. Inspect Runtime & DNS Telemetry and decode the Base64 beacon subdomain.`);
+      setErrorMsg(`"${cleanDomain}" does not match the decoded C2 domain. Inspect Runtime & DNS Telemetry and decode the suspicious query label.`);
       return;
     }
 
@@ -199,7 +201,7 @@ export function Room10SupplyChain({
       setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
-        'DNS sinkholing alone does NOT contain a supply-chain compromise. Enable the DNS sinkhole, rotate CI/CD & runtime credentials, AND rebuild affected deployments from verified provenance.'
+        'DNS sinkholing alone does not contain a supply-chain compromise. Enable egress sinkholing, rotate compromised pipeline and runtime credentials, and schedule trusted rebuilds of affected deployments.'
       );
       return;
     }
@@ -211,6 +213,15 @@ export function Room10SupplyChain({
 
   return (
     <div className="space-y-6">
+      <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1.5">
+        <p className="font-semibold text-slate-800 dark:text-slate-200">
+          Approved CI/CD Runner Pool &amp; Trusted Reference Manifest Baseline
+        </p>
+        <p>
+          Authorized build runners: <code className="font-mono text-slate-900 dark:text-slate-200">runner-prod-01 (10.30.1.11)</code>, <code className="font-mono text-slate-900 dark:text-slate-200">runner-prod-02 (10.30.1.12)</code>, <code className="font-mono text-slate-900 dark:text-slate-200">runner-prod-03 (10.30.1.13)</code>. Interpret build artifact checksums against the signed trusted release SBOM manifest; missing SLSA attestation alone (such as legacy internal mirror imports) is not definitive proof of compromise without corroborating integrity, runner, or runtime evidence.
+        </p>
+      </div>
+
       <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">Supply-Chain Evidence Artifacts</span>
@@ -243,7 +254,7 @@ export function Room10SupplyChain({
           {evidenceTab === 'sbom' && (
             <div className="space-y-3">
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Compare full 64-character (256-bit) SHA-256 digests and lifecycle scripts against the signed lockfile. Click the tampered package to flag it for quarantine.
+                Compare observed 64-character (256-bit) SHA-256 digests, build provenance, and lifecycle scripts against the signed trusted release manifest. Click the compromised package to flag it for quarantine.
               </p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {ARTIFACTS.map((art) => {
@@ -304,7 +315,7 @@ export function Room10SupplyChain({
           {evidenceTab === 'telemetry' && (
             <div className="space-y-3">
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                Production cluster egress DNS queries. Load the suspicious Base64 subdomain into the decoder below to recover the C2 endpoint.
+                Production cluster pod egress DNS queries. Load any suspicious encoded label into the decoder below to inspect its payload.
               </p>
               <div className="space-y-2">
                 {DNS_QUERIES.map((q) => (
@@ -328,6 +339,9 @@ export function Room10SupplyChain({
                   </div>
                 ))}
               </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                DNS protocol note: Standard DNS labels are capped at 63 octets and are case-insensitive per RFC 1035 (production DNS tunneling usually uses Base32 or hex to survive resolver case-folding). This 28-character alphanumeric Base64 label was captured verbatim at the pod egress tap before downstream resolver case normalization.
+              </p>
             </div>
           )}
         </div>
@@ -430,7 +444,7 @@ export function Room10SupplyChain({
               <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg">
                 <div>
                   <span className="text-xs text-slate-800 dark:text-slate-200 font-medium block">2. Quarantine Artifact &amp; Rotate CI/CD + Runtime Secrets</span>
-                  <span className="text-xs text-slate-600 dark:text-slate-400">Revoke npm_ci_release_04, registry keys, and production pod secrets</span>
+                  <span className="text-xs text-slate-600 dark:text-slate-400">Revoke compromised publish tokens, registry keys, and exposed workload secrets</span>
                 </div>
                 <button
                   type="button"
@@ -451,7 +465,7 @@ export function Room10SupplyChain({
               <div className="flex items-center justify-between gap-3 p-3 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg">
                 <div>
                   <span className="text-xs text-slate-800 dark:text-slate-200 font-medium block">3. Trusted Rebuild of Affected Deployments</span>
-                  <span className="text-xs text-slate-600 dark:text-slate-400">Rebuild auth-api-prod &amp; billing-worker-prod from verified SLSA provenance</span>
+                  <span className="text-xs text-slate-600 dark:text-slate-400">Rebuild impacted workloads from clean, verified build provenance</span>
                 </div>
                 <button
                   type="button"

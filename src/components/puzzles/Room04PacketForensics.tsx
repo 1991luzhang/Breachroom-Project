@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Network } from 'lucide-react';
+import { AlertTriangle, Network } from 'lucide-react';
 import { normalizeOverrideKey } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
@@ -30,7 +30,7 @@ const FRAMES: PacketFrame[] = [
     summary: 'Standard query 0x4b12 A internal-api.acme.internal',
     layer2: 'Ethernet II · Src 00:50:56:aa:12:42 → Dst 00:1a:2b:3c:4d:01 (EtherType 0x0800)',
     layer3: 'IPv4 10.10.1.42 → 10.10.2.10 · TTL 64 · Proto 17 (UDP)',
-    layer4: 'UDP SrcPort 54112 → DstPort 53 · Len 46',
+    layer4: 'UDP SrcPort 54112 → DstPort 53 · Len 52',
     layer7Payload: 'DNS Standard Query (QR=0, RD=1): IN A internal-api.acme.internal (TxID 0x4b12)',
     isMalicious: false,
   },
@@ -43,9 +43,9 @@ const FRAMES: PacketFrame[] = [
     portsAndFlags: 'Opcode 2 (Reply)',
     summary: '10.10.1.1 is at 00:1a:2b:3c:4d:01',
     layer2: 'Ethernet II · Src 00:1a:2b:3c:4d:01 → Dst 00:50:56:aa:12:42 (EtherType 0x0806)',
-    layer3: 'ARP Reply (Opcode 2) · Sender IP 10.10.1.1 → Target IP 10.10.1.42',
-    layer4: 'N/A (Layer 2 Address Resolution)',
-    layer7Payload: 'Sender MAC 00:1a:2b:3c:4d:01 · Sender IP 10.10.1.1 (Core-SW-SVI10 inventory baseline)',
+    layer3: 'N/A — ARP Frame (EtherType 0x0806, no IPv4 header) · Sender IP 10.10.1.1 → Target IP 10.10.1.42',
+    layer4: 'N/A (ARP has no Transport Layer header)',
+    layer7Payload: 'N/A (No Layer 7 payload) — ARP Data: Opcode 2 (Reply), Sender MAC 00:1a:2b:3c:4d:01, Sender IP 10.10.1.1 (matches Core-SW-SVI10 inventory)',
     isMalicious: false,
   },
   {
@@ -85,9 +85,9 @@ const FRAMES: PacketFrame[] = [
     portsAndFlags: 'Opcode 2 (Reply)',
     summary: '10.10.1.1 is at 02:42:ac:11:99:02 (unsolicited)',
     layer2: 'Ethernet II · Src 02:42:ac:11:99:02 → Dst 00:50:56:aa:12:42 (EtherType 0x0806)',
-    layer3: 'ARP Reply (Opcode 2) · Sender IP 10.10.1.1 → Target IP 10.10.1.42',
-    layer4: 'N/A (Layer 2 Address Resolution)',
-    layer7Payload: 'Sender MAC 02:42:ac:11:99:02 · Sender IP 10.10.1.1 · No preceding ARP Request observed',
+    layer3: 'N/A — ARP Frame (EtherType 0x0806, no IPv4 header) · Sender IP 10.10.1.1 → Target IP 10.10.1.42',
+    layer4: 'N/A (ARP has no Transport Layer header)',
+    layer7Payload: 'N/A (No Layer 7 payload) — ARP Data: Opcode 2 (Reply), Sender MAC 02:42:ac:11:99:02, Sender IP 10.10.1.1 (no preceding ARP Request observed)',
     isMalicious: true,
   },
   {
@@ -192,7 +192,7 @@ export function Room04PacketForensics({
       setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
-        'No packet frames have been flagged yet. Flag both the conflicting gratuitous ARP reply (#5) and the subsequent cleartext HTTP leak (#6).'
+        'No packet frames have been flagged yet. Inspect the capture stream and flag all frames involved in the anomaly.'
       );
       return;
     }
@@ -207,7 +207,7 @@ export function Room04PacketForensics({
       setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
-        'Correlate Layer 2 MAC bindings across frames: flag the conflicting gratuitous ARP reply and the subsequent cleartext HTTP credential frame routed to that MAC.'
+        'The flagged frame selection is incomplete or inaccurate. Correlate Layer 2 MAC bindings, timestamps, and exposed payloads across the capture.'
       );
       return;
     }
@@ -218,7 +218,7 @@ export function Room04PacketForensics({
       setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
-        'Both anomalous frames are flagged, but the leaked override key has not been entered yet.'
+        'Enter the exposed override key recovered from the capture before submitting.'
       );
       return;
     }
@@ -228,7 +228,7 @@ export function Room04PacketForensics({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Incorrect override key. Inspect the Layer 7 HTTP POST body in the redirected cleartext frame.');
+      setErrorMsg('The submitted override key does not match the value exposed in the capture. Inspect the unencrypted traffic payloads carefully.');
       return;
     }
 
@@ -244,7 +244,7 @@ export function Room04PacketForensics({
           <div>
             <span className="text-sm font-semibold text-slate-800 dark:text-slate-200">Captured PCAP Stream (VLAN-Finance · 10.10.1.0/24)</span>
             <p className="text-xs text-slate-600 dark:text-slate-400">
-              Switch baseline: Default Gateway <code className="text-slate-800 dark:text-slate-300">10.10.1.1</code> · Inspect headers to correlate anomalies.
+              Switch baseline: <code className="text-slate-800 dark:text-slate-300">Core-SW-SVI10 (10.10.1.1) → 00:1a:2b:3c:4d:01</code> · No scheduled HSRP/VRRP failover or gateway maintenance window.
             </p>
           </div>
           <span className="text-xs font-mono text-slate-500 dark:text-slate-400 tabular-nums">{flagged.length} frames flagged</span>
@@ -322,7 +322,7 @@ export function Room04PacketForensics({
             </div>
           </div>
           <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed pt-1">
-            Forensic discipline: Distinguish <strong className="text-slate-800 dark:text-slate-300">observed evidence</strong> (such as unexpected Layer 2 address mappings or unencrypted payloads) from <strong className="text-slate-800 dark:text-slate-300">inferred behavior</strong> (such as on-path traffic interception).
+            Forensic discipline: An unsolicited ARP reply alone can occur legitimately during VRRP/HSRP failover or interface migration—corroborate it against the switch inventory and subsequent traffic redirection. Distinguish <strong className="text-slate-800 dark:text-slate-300">observed wire evidence</strong> (unexpected Layer 2 destination MACs and cleartext payloads) from <strong className="text-slate-800 dark:text-slate-300">inferred attacker activity</strong> (on-path interception or credential harvesting).
           </p>
         </div>
 
@@ -368,12 +368,6 @@ export function Room04PacketForensics({
         </div>
       )}
 
-      {!errorMsg && flagged.length === 2 && (
-        <div className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
-          <CheckCircle2 className="w-4 h-4" />
-          <span>2 frames selected. Enter the leaked key and submit to verify.</span>
-        </div>
-      )}
     </div>
   );
 }

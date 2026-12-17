@@ -219,8 +219,8 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(isolateButtons[3]);
 
     fireEvent.click(screen.getByRole('button', { name: 'vssadmin.exe' }));
-    fireEvent.click(screen.getByRole('button', { name: /Preserve volatile memory/ }));
-    fireEvent.click(screen.getByRole('button', { name: /Verify clean immutable Backup-NAS/ }));
+    fireEvent.click(screen.getByRole('button', { name: /preserve volatile memory\/logs/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Verify clean immutable snapshots/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Execute Network Containment (4 hosts)' }));
     expect(onSolve).toHaveBeenCalledWith({ mistakes: 0, firstTryBonus: true });
   });

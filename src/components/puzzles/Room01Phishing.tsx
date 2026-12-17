@@ -32,8 +32,8 @@ const EMAILS: EmailItem[] = [
     senderAddress: 'support@rnicrosoft-sso.com',
     replyTo: 'helpdesk-relay@rnicrosoft-sso.com',
     returnPath: '<bounce-841@rnicrosoft-sso.com>',
-    sendingIp: '198.51.100.77 (unlisted relay — not in domain SPF record)',
-    authNote: 'SPF failed because the sending IP is unauthorized; From domain also uses "r"+"n" lookalike.',
+    sendingIp: '198.51.100.77 (not listed in sender domain SPF record)',
+    authNote: 'Observed: sending IP failed SPF for From domain; DKIM absent; From and link domains differ from corporate SSO baseline.',
     subject: 'Action Required: Corporate SSO Password Expiring in 2 Hours',
     receivedAt: '08:14 UTC',
     spf: 'FAIL',
@@ -52,8 +52,8 @@ const EMAILS: EmailItem[] = [
     senderAddress: 'payroll@acme-corp.com',
     replyTo: 'payroll@acme-corp.com',
     returnPath: '<bounces+2941@acme-corp.com>',
-    sendingIp: '192.0.2.25 (authorized acme-corp.com MTA)',
-    authNote: 'SPF, DKIM signature (d=acme-corp.com), and DMARC alignment all pass.',
+    sendingIp: '192.0.2.25 (within 192.0.2.0/24 MTA range)',
+    authNote: 'Observed: SPF, DKIM (d=acme-corp.com), and DMARC alignment pass; link target matches internal corporate HR portal.',
     subject: 'Q4 Direct Deposit Statement Available',
     receivedAt: '07:50 UTC',
     spf: 'PASS',
@@ -70,8 +70,8 @@ const EMAILS: EmailItem[] = [
     senderAddress: 'billing@acme-invoices.co',
     replyTo: 'urgent-wire@proton-relay.example',
     returnPath: '<mailer@bulk-smtp-49.example>',
-    sendingIp: '203.0.113.49 (bulk relay outside sender domain)',
-    authNote: 'Return-Path domain does not align with From header; DKIM signature failed verification.',
+    sendingIp: '203.0.113.49 (external bulk relay)',
+    authNote: 'Observed: Return-Path and Reply-To domains diverge from From header; DKIM verification failed; link hosts an HTML remittance form.',
     subject: 'OVERDUE: Final Wire Notice Invoice #88412',
     receivedAt: '08:02 UTC',
     spf: 'SOFTFAIL',
@@ -88,8 +88,8 @@ const EMAILS: EmailItem[] = [
     senderAddress: 'alerts@paypa1-verify.org',
     replyTo: 'alerts@paypa1-verify.org',
     returnPath: '<noreply@vps-192-node.example>',
-    sendingIp: '203.0.113.192 (unverified VPS)',
-    authNote: 'Return-Path misaligned with From header; numeral "1" replaces "l" in domain.',
+    sendingIp: '203.0.113.192 (unlisted VPS host)',
+    authNote: 'Observed: Return-Path does not align with From header; SPF failed; body requests card and PIN entry on an external domain.',
     subject: 'Unrecognized Login Attempt From Unknown Device',
     receivedAt: '08:19 UTC',
     spf: 'FAIL',
@@ -262,7 +262,7 @@ export function Room01Phishing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'One or more email classifications are inaccurate. Check SPF/DKIM/DMARC alignment, sending IP, and domain spelling.',
+        text: 'One or more email classifications are inaccurate. Corroborate sender and Reply-To headers, authentication results, sending infrastructure, and embedded link domains against the corporate baseline.',
       });
       return;
     }
@@ -275,7 +275,7 @@ export function Room01Phishing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'All lures are flagged, but no domain IOC has been extracted yet. Open Message 01 and click "Extract Domain IOC" to capture the active SSO lookalike domain.',
+        text: 'No domain IOC has been extracted yet. Inspect the quarantined messages and use "Extract Domain IOC" to capture the active corporate SSO spoofing domain.',
       });
       return;
     }
@@ -288,7 +288,7 @@ export function Room01Phishing({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: `All lures are flagged, but the selected domain "${normalizedDomain}" is not the active SSO lookalike domain from Email #1. Select or extract the domain from Message 01.`,
+        text: `The selected domain "${normalizedDomain}" does not match the active corporate SSO spoofing domain. Review sender headers, subjects, and link targets across the inbox.`,
       });
       return;
     }
@@ -309,6 +309,15 @@ export function Room01Phishing({
 
   return (
     <div className="space-y-6">
+      <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1.5">
+        <p className="font-semibold text-slate-800 dark:text-slate-200">
+          Corporate Mail &amp; Identity Baseline (Reference Inventory)
+        </p>
+        <p>
+          Primary corporate domain: <code className="font-mono text-slate-900 dark:text-slate-200">acme-corp.com</code> · Authorized outbound MTA subnet: <code className="font-mono text-slate-900 dark:text-slate-200">192.0.2.0/24</code> · Internal HR portal: <code className="font-mono text-slate-900 dark:text-slate-200">portal.acme-corp.com</code> · Corporate SSO portal domain: <code className="font-mono text-slate-900 dark:text-slate-200">microsoft-sso.com</code>.
+        </p>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
@@ -442,7 +451,7 @@ export function Room01Phishing({
             </div>
 
             <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              Analyst note: SPF checks whether the sending IP is authorized for the Return-Path domain; DMARC verifies alignment with the visible From header. Always inspect both authentication telemetry and lookalike domain spelling.
+              Analyst note: Passing SPF, DKIM, and DMARC checks proves alignment with the sending domain only—not that a message is benign, since an adversary can authenticate a newly registered lookalike domain or abuse a compromised mailbox. Distinguish <strong className="text-slate-800 dark:text-slate-300">observed facts</strong> (headers, auth results, link destinations) from <strong className="text-slate-800 dark:text-slate-300">inferred attacker intent</strong>, and corroborate multiple signals before classifying.
             </p>
           </div>
 

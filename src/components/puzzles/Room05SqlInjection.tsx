@@ -125,7 +125,7 @@ export function Room05SqlInjection({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'That implementation binds parameters safely, but omits the required account-status filter from the original authentication query—allowing locked accounts to sign in.',
+        text: 'That implementation binds parameters safely, but alters the intended authentication query filter and permits unauthorized account states.',
       });
       return;
     }
@@ -137,7 +137,7 @@ export function Room05SqlInjection({
       onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'That implementation still interpolates or naively manipulates untrusted input inside SQL text rather than binding parameters strictly as data.',
+        text: 'That implementation does not safely isolate untrusted input from SQL syntax. Review how each option separates query structure from data.',
       });
       return;
     }
@@ -175,13 +175,13 @@ export function Room05SqlInjection({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
           <div className="lg:col-span-7 bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-1.5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             <p className="font-semibold text-slate-800 dark:text-slate-200">
-              Staging Login Microservice Behavior
+              Isolated Staging Login Handler (Simulated Assumptions)
             </p>
             <p>
-              The server hardcodes the SQL query below and interpolates only your <code className="font-mono text-slate-900 dark:text-slate-200">username</code> form input inside single quotes. You cannot edit the SQL template directly.
+              The server hardcodes the SQL query below and interpolates only your <code className="font-mono text-slate-900 dark:text-slate-200">username</code> form input inside single quotes. You cannot edit the SQL template directly. (Username lookup alone is not secure production authentication; password verification is omitted here solely to isolate the SQL injection mechanism.)
             </p>
             <p>
-              <strong className="text-slate-800 dark:text-slate-200">Auth Decision:</strong> If the query returns at least one row, the microservice immediately mints an authenticated session for the <strong className="text-slate-800 dark:text-slate-200">first returned <code className="font-mono">(id, role)</code> row</strong>. If 0 rows are returned, login is denied. Locked accounts must never authenticate.
+              <strong className="text-slate-800 dark:text-slate-200">Auth Decision &amp; Ordering:</strong> If the query returns at least one row, the handler mints a session for the <strong className="text-slate-800 dark:text-slate-200">first returned <code className="font-mono">(id, role)</code> row</strong>; 0 rows denies login. Standard SQL does not guarantee row order without <code className="font-mono">ORDER BY</code>; for reproducibility, this isolated simulator scans <code className="font-mono">users</code> in ascending <code className="font-mono">id</code> order unless <code className="font-mono">ORDER BY</code> is specified. Returning extra rows while still authenticating as the active user you typed is <strong className="text-slate-800 dark:text-slate-200">unauthorized record retrieval</strong>, not an authentication bypass.
             </p>
           </div>
 
@@ -294,7 +294,7 @@ export function Room05SqlInjection({
         ) : (
           <div className="space-y-4 pt-2">
             <p className="text-xs text-slate-700 dark:text-slate-300">
-              <strong className="text-slate-900 dark:text-slate-100">Primary Control &amp; Functional Integrity:</strong> Select one query implementation below that both binds <code className="text-amber-700 dark:text-amber-300 font-semibold">{payloadInput}</code> strictly as literal data (never parsed as SQL syntax) and preserves the intended active-account authentication filter (<code className="font-mono text-slate-900 dark:text-slate-200">status = &apos;active&apos;</code>):
+              <strong className="text-slate-900 dark:text-slate-100">Primary Control &amp; Functional Integrity:</strong> The staging database driver supports both positional (<code className="font-mono">?</code>) and named (<code className="font-mono">:param</code>) parameter bindings. Select a query implementation below that binds <code className="text-amber-700 dark:text-amber-300 font-semibold">{payloadInput}</code> strictly as data and preserves the intended active-account authentication logic:
             </p>
             <div className="space-y-2.5">
               {PATCH_OPTIONS.map((opt) => (
@@ -367,18 +367,22 @@ export function Room05SqlInjection({
                 className={`text-xs font-mono font-semibold ${
                   lastRunResult.outcome === 'bypassed'
                     ? 'text-emerald-700 dark:text-emerald-400'
-                    : lastRunResult.outcome === 'normal_login'
-                      ? 'text-sky-700 dark:text-sky-300'
-                      : 'text-rose-700 dark:text-rose-400'
+                    : lastRunResult.outcome === 'unauthorized_retrieval'
+                      ? 'text-amber-700 dark:text-amber-300'
+                      : lastRunResult.outcome === 'normal_login'
+                        ? 'text-sky-700 dark:text-sky-300'
+                        : 'text-rose-700 dark:text-rose-400'
                 }`}
               >
                 {lastRunResult.outcome === 'bypassed'
                   ? `Auth Bypass · Session Issued (id=${lastRunResult.authenticatedAs?.id}, role=${lastRunResult.authenticatedAs?.role})`
-                  : lastRunResult.outcome === 'normal_login'
-                    ? `Normal Login (No Bypass) · ${lastRunResult.authenticatedAs?.username}`
-                    : lastRunResult.outcome === 'syntax_error'
-                      ? 'SQL Parser Error · Login Denied'
-                      : '0 Rows Returned · Login Denied'}
+                  : lastRunResult.outcome === 'unauthorized_retrieval'
+                    ? `Unauthorized Record Retrieval (No Auth Bypass) · First Row Remains ${lastRunResult.authenticatedAs?.username}`
+                    : lastRunResult.outcome === 'normal_login'
+                      ? `Normal Login (No Bypass) · ${lastRunResult.authenticatedAs?.username}`
+                      : lastRunResult.outcome === 'syntax_error'
+                        ? 'SQL Parser Error · Login Denied'
+                        : '0 Rows Returned · Login Denied'}
               </span>
             </div>
 

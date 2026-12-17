@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { AlertTriangle, Cpu, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, Cpu, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -22,14 +22,15 @@ const NODES: NetworkNode[] = [
     ip: '10.20.12.44',
     role: 'Finance Workstation',
     telemetrySummary: '08:14 UTC · 3 process events · 2 outbound connections',
-    impactNote: 'Low business impact if isolated; single user endpoint.',
+    impactNote: 'Single-user finance endpoint; isolating pauses local workstation tasks.',
     processes: [
-      '08:14:02 UTC · outlook.exe -> mshta.exe C:\\Users\\m.lee\\Downloads\\invoice_88412.hta',
-      '08:14:11 UTC · powershell.exe -NoP -W Hidden -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0...',
+      '08:14:02 UTC · OUTLOOK.EXE -> mshta.exe "C:\\Users\\m.lee\\Downloads\\invoice_88412.hta"',
+      '08:14:11 UTC · powershell.exe -NoProfile -WindowStyle Hidden -EncodedCommand SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0...',
+      '08:18:52 UTC · net.exe use \\\\10.20.10.12\\ADMIN$ /user:CORP\\svc_admin',
     ],
     networkConnections: [
       'TCP 10.20.12.44:51822 -> 198.51.100.74:443 (ESTABLISHED)',
-      'TCP 10.20.12.44:51845 -> 10.20.10.12:445 (SMB auth as svc_admin)',
+      'TCP 10.20.12.44:51845 -> 10.20.10.12:445 (SMB auth as CORP\\svc_admin)',
     ],
     compromised: true,
   },
@@ -38,12 +39,12 @@ const NODES: NetworkNode[] = [
     hostname: 'JumpHost-02',
     ip: '10.20.10.12',
     role: 'Admin Bastion Host',
-    telemetrySummary: '08:19 UTC · 3 process events · 3 lateral connections',
-    impactNote: 'Moderate impact; pauses administrative remote sessions.',
+    telemetrySummary: '08:19 UTC · 3 process events · 3 network flows',
+    impactNote: 'Administrative bastion host; isolating interrupts interactive remote administration.',
     processes: [
-      '08:19:04 UTC · sshd.exe (baseline admin daemon)',
-      '08:19:41 UTC · psexec.exe \\\\10.20.20.10 -s cmd.exe',
-      '08:21:18 UTC · wmic.exe /node:10.20.1.5 process call create "cmd /c ntdsutil..."',
+      '08:19:04 UTC · sshd.exe (listening on TCP/22)',
+      '08:19:41 UTC · PsExec64.exe \\\\10.20.20.10 -accepteula -s cmd.exe /c "vssadmin.exe delete shadows /all /quiet & C:\\ProgramData\\locker64.exe"',
+      '08:21:18 UTC · wmic.exe /node:"10.20.1.5" process call create "cmd.exe /c ntdsutil.exe \\"ac i ntds\\" ifm \\"create full C:\\Temp\\dump\\" q q"',
     ],
     networkConnections: [
       'TCP 10.20.12.44:51845 -> 10.20.10.12:445 (Inbound SMB)',
@@ -58,9 +59,9 @@ const NODES: NetworkNode[] = [
     ip: '10.20.20.10',
     role: 'Enterprise SMB Storage',
     telemetrySummary: '08:22 UTC · 2 process events · High disk I/O spike',
-    impactNote: 'High department impact; prevents encryption spreading across SMB shares.',
+    impactNote: 'Departmental SMB file server; isolating interrupts shared finance directory access.',
     processes: [
-      '08:22:15 UTC · services.exe -> PSEXESVC.exe -> vssadmin.exe delete shadows /all /quiet',
+      '08:22:15 UTC · services.exe -> PSEXESVC.exe -> cmd.exe -> vssadmin.exe delete shadows /all /quiet',
       '08:22:29 UTC · locker64.exe --threads 8 --ext .locked --path D:\\FinanceShares',
     ],
     networkConnections: [
@@ -74,10 +75,10 @@ const NODES: NetworkNode[] = [
     ip: '10.20.1.5',
     role: 'Active Directory Domain Controller',
     telemetrySummary: '08:24 UTC · 2 process events · Directory service activity',
-    impactNote: 'Critical infrastructure trade-off: isolating disrupts Kerberos/LDAP unless DC-Secondary handles failover; plan krbtgt double-reset.',
+    impactNote: 'Primary Active Directory DC (10.20.1.5); standby partner DC-Secondary (10.20.1.6) holds replicated AD/DNS for Kerberos/LDAP continuity during emergency isolation.',
     processes: [
-      '08:24:03 UTC · wmiprvse.exe -> cmd.exe -> ntdsutil.exe "ac i ntds" "ifm" "create full C:\\Temp\\dump"',
-      '08:24:11 UTC · lsass.exe (PROCESS_VM_READ handle opened by remote session from 10.20.10.12)',
+      '08:24:03 UTC · WmiPrvSE.exe -> cmd.exe -> ntdsutil.exe "ac i ntds" ifm "create full C:\\Temp\\dump" q q',
+      '08:24:11 UTC · lsass.exe (PROCESS_VM_READ handle opened by remote privileged session from 10.20.10.12)',
     ],
     networkConnections: [
       'TCP 10.20.10.12:49302 -> 10.20.1.5:135 (Inbound WMI/DCOM)',
@@ -90,15 +91,15 @@ const NODES: NetworkNode[] = [
     ip: '172.16.1.20',
     role: 'Public Customer Portal',
     telemetrySummary: '08:21 UTC · 3 process events · Scheduled reload alert',
-    impactNote: 'Revenue-critical public portal — do not isolate unless compromise is confirmed.',
+    impactNote: 'Public customer web portal; isolating interrupts external customer HTTPS availability.',
     processes: [
       '08:21:00 UTC · cron -> /usr/sbin/logrotate /etc/logrotate.d/nginx',
       '08:21:02 UTC · nginx: master process reload (PID 1042, user www-data)',
-      '08:21:05 UTC · node /srv/portal/server.js (healthy worker uptime 14d)',
+      '08:21:05 UTC · node /srv/portal/server.js (worker uptime 14d)',
     ],
     networkConnections: [
-      'TCP 172.16.1.20:443 <- 198.51.100.14:52340 (Normal customer HTTPS)',
-      'No inbound connections from 10.20.12.44 or 10.20.10.12',
+      'TCP 172.16.1.20:443 <- 198.51.100.14:52340 (ESTABLISHED · HTTPS)',
+      'TCP 172.16.1.20:443 <- 203.0.113.19:54108 (ESTABLISHED · HTTPS)',
     ],
     compromised: false,
   },
@@ -107,13 +108,13 @@ const NODES: NetworkNode[] = [
     hostname: 'Backup-NAS',
     ip: '10.20.99.5',
     role: 'Immutable WORM Snapshot Vault',
-    telemetrySummary: '08:00 UTC · 1 scheduled process · Pull-only replication',
-    impactNote: 'Essential recovery anchor — keep online and protected for validated restoration.',
+    telemetrySummary: '08:00 UTC · 1 scheduled process · Management VLAN policy',
+    impactNote: 'Immutable snapshot appliance; isolating interrupts scheduled pull replication and recovery staging.',
     processes: [
       '08:00:00 UTC · zfs-immutable-daemon --read-only-lock --verify-checksums',
     ],
     networkConnections: [
-      'Inbound SMB/WMI/SSH disabled by management VLAN firewall; pull-only replication',
+      'TCP 10.20.99.5:443 (Management VLAN pull-only replication; inbound SMB/WMI/SSH blocked by VLAN ACL)',
     ],
     compromised: false,
   },
@@ -200,7 +201,7 @@ export function Room08Ransomware({
       setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
-        'No hosts have been isolated yet. Isolate all 4 compromised hosts while keeping Web-DMZ and Backup-NAS online.'
+        'No hosts have been isolated yet. Inspect each host’s process tree and network flows to isolate compromised systems while preserving unaffected services.'
       );
       return;
     }
@@ -215,7 +216,7 @@ export function Room08Ransomware({
       setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
-        'Inspect every host’s process tree and network peers: isolate only the 4 hosts in the active lateral movement chain, and keep unaffected Web-DMZ and Backup-NAS online.'
+        'Host isolation selection is incomplete or includes an unaffected system. Correlate process chains, timestamps, and network peers across every host before isolating.'
       );
       return;
     }
@@ -226,7 +227,7 @@ export function Room08Ransomware({
       setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
-        'Select the shadow-copy deletion binary spotted on FileShare-01 before executing containment.'
+        'Identify the Windows utility executing shadow-copy deletion in the host telemetry before executing containment.'
       );
       return;
     }
@@ -236,7 +237,7 @@ export function Room08Ransomware({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Select the exact Windows binary spotted on FileShare-01 attempting to destroy Volume Shadow Copies.');
+      setErrorMsg('The selected utility does not match the shadow-copy deletion binary observed in the host process telemetry.');
       return;
     }
 
@@ -245,7 +246,7 @@ export function Room08Ransomware({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Confirm both forensic evidence preservation (memory/logs before wipe) and immutable backup validation before executing containment.');
+      setErrorMsg('Confirm both containment/forensic preservation safeguards and clean snapshot validation before executing containment.');
       return;
     }
 
@@ -339,7 +340,7 @@ export function Room08Ransomware({
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Incident Containment &amp; Recovery Controls</h3>
             <div className="space-y-2">
               <p className="text-xs text-slate-600 dark:text-slate-400">
-                1. Identify the Windows utility executing shadow-copy deletion on FileShare-01:
+                1. Identify the Windows utility executing shadow-copy deletion in host telemetry:
               </p>
               <div className="grid grid-cols-2 gap-2">
                 {['certutil', 'vssadmin', 'bitsadmin', 'arp'].map((tool) => (
@@ -376,7 +377,7 @@ export function Room08Ransomware({
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                {preserveEvidence ? '✓ ' : ''}Preserve volatile memory, EDR logs &amp; coordinate DC-Secondary failover before rebuild
+                {preserveEvidence ? '✓ ' : ''}Isolate compromised hosts immediately via EDR, preserve volatile memory/logs without delaying containment, and coordinate AD failover before clean rebuild
               </button>
               <button
                 type="button"
@@ -390,7 +391,7 @@ export function Room08Ransomware({
                     : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                {validateBackups ? '✓ ' : ''}Verify clean immutable Backup-NAS snapshots &amp; scan before restoration
+                {validateBackups ? '✓ ' : ''}Verify clean immutable snapshots &amp; scan recovery media before restoration
               </button>
             </div>
           </div>
@@ -410,18 +411,11 @@ export function Room08Ransomware({
         </div>
       </div>
 
-      {errorMsg ? (
+      {errorMsg && (
         <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
           <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>{errorMsg}</span>
         </div>
-      ) : (
-        isolatedIds.length === 4 && (
-          <div className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
-            <ShieldAlert className="w-4 h-4" />
-            <span>4 hosts selected for containment. Confirm the shadow-deletion binary and response safeguards, then execute.</span>
-          </div>
-        )
       )}
     </div>
   );

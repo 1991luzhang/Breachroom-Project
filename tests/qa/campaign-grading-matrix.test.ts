@@ -174,7 +174,7 @@ const ALL_10_ROOM_VECTORS: RoomTestVector[] = [
     },
     alternativeValid: {
       revokedIds: ['sess-3', 'sess-2'],
-      jwtPolicy: 'strict_hs256',
+      jwtPolicy: 'strict_rs256_es256',
       validateClaims: true,
       mfaPolicy: 'fido2_webauthn',
       rotateCredentials: true,

@@ -59,17 +59,23 @@ describe('Phase 4.1 — All 10 Campaign Room Technical Accuracy Validators', () 
       }).valid
     ).toBe(true);
 
-    // Valid OWASP alternative Argon2id (19 MiB, t=2, p=1)
-    expect(
-      verifyCampaignRoomSolution(2, {
-        duplicatePassword: 'password',
-        algorithm: 'argon2id',
-        perUserSalt: true,
-        argon2MemoryMiB: 19,
-        argon2Iterations: 2,
-        argon2Parallelism: 1,
-      }).valid
-    ).toBe(true);
+    // Valid OWASP alternative Argon2id profiles (19 MiB t=2, 12 MiB t=3, 9 MiB t=4)
+    for (const [m, t] of [
+      [19, 2],
+      [12, 3],
+      [9, 4],
+    ] as const) {
+      expect(
+        verifyCampaignRoomSolution(2, {
+          duplicatePassword: 'password',
+          algorithm: 'argon2id',
+          perUserSalt: true,
+          argon2MemoryMiB: m,
+          argon2Iterations: t,
+          argon2Parallelism: 1,
+        }).valid
+      ).toBe(true);
+    }
 
     // Reject Argon2id with only bcrypt workFactor (must NOT apply bcrypt work factor to Argon2id)
     expect(
@@ -214,6 +220,7 @@ describe('Phase 4.1 — All 10 Campaign Room Technical Accuracy Validators', () 
       "' UNION SELECT 1, 2",
       "j.miller",
       "j.miller' AND '1'='1",
+      "j.miller' OR '1'='1",
       "admin",
       "admin' AND '1'='1",
     ];
@@ -259,7 +266,7 @@ describe('Phase 4.1 — All 10 Campaign Room Technical Accuracy Validators', () 
     ).toBe(false);
   });
 
-  it('Room 07: accepts RS256/ES256 or HS256 explicit allowlists, requires FIDO2 (rejects number-matching push), and enforces credential rotation', () => {
+  it('Room 07: enforces asymmetric RS256/ES256 JWKS allowlist (rejects HS256 in distributed IdP architecture), requires FIDO2, and enforces credential rotation', () => {
     expect(
       verifyCampaignRoomSolution(7, {
         revokedIds: ['sess-2', 'sess-3'],
@@ -270,6 +277,7 @@ describe('Phase 4.1 — All 10 Campaign Room Technical Accuracy Validators', () 
       }).valid
     ).toBe(true);
 
+    // Rejects symmetric HS256 in the distributed IdP-to-microservice JWKS trust architecture
     expect(
       verifyCampaignRoomSolution(7, {
         revokedIds: ['sess-2', 'sess-3'],
@@ -278,7 +286,7 @@ describe('Phase 4.1 — All 10 Campaign Room Technical Accuracy Validators', () 
         mfaPolicy: 'fido2_webauthn',
         rotateCredentials: true,
       }).valid
-    ).toBe(true);
+    ).toBe(false);
 
     // Rejects push number-matching when phishing-resistant FIDO2 is required
     expect(

@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { AlertTriangle, KeyRound, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { AlertTriangle, KeyRound, ShieldCheck } from 'lucide-react';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -9,7 +9,7 @@ function toBase64Url(obj: unknown): string {
 }
 
 function decodeBase64Url(segment: string): string {
-  if (!segment) return '(empty — unsigned)';
+  if (!segment) return '(empty — no segment present)';
   try {
     const padded = segment.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((segment.length + 3) % 4);
     const decoded = atob(padded);
@@ -24,23 +24,28 @@ interface SessionItem {
   user: string;
   sourceIp: string;
   mfaEvents: string;
+  authLogCorrelation: string;
+  sigVerificationStatus: string;
   token: string;
   isMalicious: boolean;
 }
 
+// Reference evaluation timestamp: 2026-12-16T08:30:00Z (Unix epoch 1797409800)
 const SESSIONS: SessionItem[] = [
   {
     id: 'sess-1',
     user: 'm.okafor@acme-corp.com',
     sourceIp: '10.8.0.14 (Corporate VPN)',
     mfaEvents: '1 FIDO2/WebAuthn hardware key assertion (08:04 UTC)',
+    authLogCorrelation: '08:04:12 UTC · IdP OIDC sign-in succeeded (Password + FIDO2/WebAuthn) from 10.8.0.14; RS256 access token minted.',
+    sigVerificationStatus: 'Cryptographically verified via JWKS kid "idp-2026-rsa-01" (RS256)',
     token: `${toBase64Url({ alg: 'RS256', typ: 'JWT', kid: 'idp-2026-rsa-01' })}.${toBase64Url({
       sub: 'm.okafor',
       role: 'analyst',
       iss: 'https://idp.acme-corp.internal',
       aud: 'breachroom-api',
-      iat: 1796800000,
-      exp: 1796803600,
+      iat: 1797408240,
+      exp: 1797411840,
       jti: 'tok-8f12c9a1',
     })}.k8f2Qm9xLp3vR7tW`,
     isMalicious: false,
@@ -49,14 +54,16 @@ const SESSIONS: SessionItem[] = [
     id: 'sess-2',
     user: 'd.kim@acme-corp.com',
     sourceIp: '198.51.100.89 (External VPS)',
-    mfaEvents: 'Token presented without IdP MFA authentication event',
+    mfaEvents: 'No IdP MFA challenge recorded for this session',
+    authLogCorrelation: '08:15:00 UTC · No matching IdP login or token-issuance event found; API gateway accepted bearer token directly.',
+    sigVerificationStatus: 'NOT verified — signature verification bypassed by gateway honoring header alg',
     token: `${toBase64Url({ alg: 'none', typ: 'JWT' })}.${toBase64Url({
       sub: 'd.kim',
       role: 'super_admin',
       iss: 'https://idp.acme-corp.internal',
       aud: 'breachroom-api',
-      iat: 1796811200,
-      exp: 1796897600,
+      iat: 1797408900,
+      exp: 1797495300,
       jti: 'tok-forged-001',
     })}.`,
     isMalicious: true,
@@ -65,14 +72,16 @@ const SESSIONS: SessionItem[] = [
     id: 'sess-3',
     user: 'r.alvarez@acme-corp.com',
     sourceIp: '203.0.113.91 (External Residential Proxy)',
-    mfaEvents: '14 denied MFA pushes between 03:09–03:11 UTC -> 1 approved at 03:12 UTC',
+    mfaEvents: '14 denied MFA pushes (03:09–03:11 UTC) -> 1 approved at 03:12 UTC',
+    authLogCorrelation: '03:09–03:12 UTC · Valid primary password from 203.0.113.91 triggered 14 denied push requests before 1 approval; IdP issued RS256 access + refresh tokens.',
+    sigVerificationStatus: 'Cryptographically verified via JWKS kid "idp-2026-rsa-01" (RS256)',
     token: `${toBase64Url({ alg: 'RS256', typ: 'JWT', kid: 'idp-2026-rsa-01' })}.${toBase64Url({
       sub: 'r.alvarez',
       role: 'ops_lead',
       iss: 'https://idp.acme-corp.internal',
       aud: 'breachroom-api',
-      iat: 1796812320,
-      exp: 1796815920,
+      iat: 1797390720,
+      exp: 1797412320,
       jti: 'tok-9e44a7c2',
     })}.p9N4vZ2cX1mQ8wL`,
     isMalicious: true,
@@ -90,7 +99,7 @@ export function Room07JwtMfa({
   onVerifySolution,
   viewSolutionControl,
 }: Props) {
-  const [activeId, setActiveId] = useState<string>(SESSIONS[1].id);
+  const [activeId, setActiveId] = useState<string>(SESSIONS[0].id);
   const [decodedIds, setDecodedIds] = useState<string[]>([]);
   const [revokedIds, setRevokedIds] = useState<string[]>([]);
   const [jwtPolicy, setJwtPolicy] = useState<'honor_header' | 'strict_hs256' | 'strict_rs256_es256'>('honor_header');
@@ -168,7 +177,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('No active sessions have been revoked yet. Revoke the forged "alg: none" admin session (sess-2) and the push-bombed session (sess-3).');
+      setErrorMsg('No active sessions have been revoked yet. Correlate JWT headers, signature verification status, claims, and IdP authentication logs to identify compromised sessions.');
       return;
     }
 
@@ -181,7 +190,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Revoke ONLY the forged "alg: none" admin session (sess-2) and the push-bombed session (sess-3).');
+      setErrorMsg('The revoked session selection is incomplete or includes an unaffected session. Correlate cryptographic verification status, token claims, and IdP authentication logs across all sessions.');
       return;
     }
 
@@ -190,7 +199,16 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Trusting the token header "alg" permits alg:none and algorithm-confusion attacks. Pin an explicit allowlist (RS256/ES256 JWKS or HS256).');
+      setErrorMsg('Trusting the token header "alg" permits unsigned tokens and algorithm-confusion attacks. Pin an explicit server-side algorithm allowlist compatible with the IdP architecture.');
+      return;
+    }
+
+    if (jwtPolicy === 'strict_hs256') {
+      soundFX.error();
+      mistakesRef.current += 1;
+      setMistakes(mistakesRef.current);
+      onMistake?.();
+      setErrorMsg('A symmetric HMAC allowlist is incompatible with this multi-service IdP/JWKS trust architecture, because distributing a shared signing secret allows any verifying service to mint tokens.');
       return;
     }
 
@@ -199,7 +217,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Enable strict claim validation (iss, aud, exp, jti) alongside signature verification.');
+      setErrorMsg('Enable strict claim validation (iss, aud, exp, jti) alongside cryptographic signature verification.');
       return;
     }
 
@@ -210,8 +228,8 @@ export function Room07JwtMfa({
       onMistake?.();
       setErrorMsg(
         mfaPolicy === 'number_match'
-          ? 'Number-matching push mitigates push-fatigue bombing, but remains vulnerable to AiTM reverse-proxy phishing. Enforce phishing-resistant FIDO2/WebAuthn.'
-          : 'Simple Push Approve leaves staff vulnerable to MFA fatigue bombing. Enforce phishing-resistant FIDO2/WebAuthn.'
+          ? 'Number-matching push reduces accidental push-fatigue approvals, but still allows credentials and approval prompts to be relayed through adversary-in-the-middle phishing proxies. Select a phishing-resistant enterprise MFA control.'
+          : 'Simple push approval does not resist push-fatigue flooding or adversary-in-the-middle phishing. Select a stronger phishing-resistant enterprise MFA control.'
       );
       return;
     }
@@ -221,7 +239,7 @@ export function Room07JwtMfa({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Revoking access tokens alone is insufficient: also invalidate refresh tokens and rotate credentials for compromised accounts.');
+      setErrorMsg('Revoking access tokens alone is insufficient when account credentials and refresh tokens may be compromised. Enable refresh-token invalidation and credential rotation.');
       return;
     }
 
@@ -232,6 +250,15 @@ export function Room07JwtMfa({
 
   return (
     <div className="space-y-6">
+      <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1.5">
+        <p className="font-semibold text-slate-800 dark:text-slate-200">
+          Identity Architecture &amp; Token Verification Baseline (Evaluation Time: 2026-12-16T08:30:00Z / Epoch 1797409800)
+        </p>
+        <p>
+          Central IdP (<code className="font-mono text-slate-900 dark:text-slate-200">iss: https://idp.acme-corp.internal</code>) signs tokens with an asymmetric private key and publishes public keys via JWKS (<code className="font-mono text-slate-900 dark:text-slate-200">kid: idp-2026-rsa-01</code>) for multiple independent backend microservices (<code className="font-mono text-slate-900 dark:text-slate-200">aud: breachroom-api</code>). Signature segment presence does not prove cryptographic verification; correlate signature verification status, claims, and IdP auth logs to distinguish token forgery, credential compromise with MFA fatigue, and post-auth session hijacking.
+        </p>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-5 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
           <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
@@ -299,7 +326,25 @@ export function Room07JwtMfa({
             <span className="text-slate-400 dark:text-slate-600">.</span>
             <span className="text-sky-700 dark:text-sky-400">{rawPayload}</span>
             <span className="text-slate-400 dark:text-slate-600">.</span>
-            <span className="text-emerald-700 dark:text-emerald-400">{rawSig || '(empty signature!)'}</span>
+            <span className="text-emerald-700 dark:text-emerald-400">{rawSig || '(empty)'}</span>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
+              <span className="text-slate-500 block mb-0.5">Signature Segment vs. Cryptographic Check</span>
+              <span className="font-mono text-slate-800 dark:text-slate-200 block">
+                Segment: {rawSig ? 'Present' : 'Absent'}
+              </span>
+              <span className="text-slate-600 dark:text-slate-400 block mt-0.5">
+                {activeSession.sigVerificationStatus}
+              </span>
+            </div>
+            <div className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800">
+              <span className="text-slate-500 block mb-0.5">IdP Authentication Log Correlation</span>
+              <span className="text-slate-700 dark:text-slate-300 leading-snug block">
+                {activeSession.authLogCorrelation}
+              </span>
+            </div>
           </div>
 
           {isDecoded ? (
@@ -489,18 +534,11 @@ export function Room07JwtMfa({
         </div>
       </div>
 
-      {errorMsg ? (
+      {errorMsg && (
         <div className="flex items-center gap-2.5 p-3.5 rounded-lg border bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/80 text-rose-800 dark:text-rose-200 text-sm">
           <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" />
           <span>{errorMsg}</span>
         </div>
-      ) : (
-        revokedIds.length === 2 && (
-          <div className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
-            <ShieldAlert className="w-4 h-4" />
-            <span>2 suspicious sessions marked for revocation. Verify your JWT, MFA, and rotation controls, then apply lockdown.</span>
-          </div>
-        )
       )}
     </div>
   );

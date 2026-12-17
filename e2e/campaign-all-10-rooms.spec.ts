@@ -369,7 +369,7 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
     await page.getByRole('button', { name: 'Reject Rogue Certificate' }).nth(0).click();
     await page.getByRole('button', { name: 'Quarantine Poisoned DNS' }).nth(1).click();
     await page.getByRole('button', { name: /Pin & Trust Tunnel/ }).nth(2).click();
-    await page.getByPlaceholder('e.g. 7c4a8d09...').fill('7c4a8d09');
+    await page.getByPlaceholder('e.g. a1b2c3d4...').fill('7c4a8d09');
     await page.getByRole('button', { name: 'Establish Trusted Tunnel' }).click();
     await expect(page.getByText('Room 06 Solved')).toBeVisible();
     await page.getByRole('button', { name: 'Next Room' }).click();
@@ -390,8 +390,8 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
       await page.getByRole('button', { name: 'Isolate Host', exact: true }).first().click();
     }
     await page.getByRole('button', { name: 'vssadmin.exe' }).click();
-    await page.getByRole('button', { name: /Preserve volatile memory/ }).click();
-    await page.getByRole('button', { name: /Verify clean immutable Backup-NAS/ }).click();
+    await page.getByRole('button', { name: /preserve volatile memory\/logs/i }).click();
+    await page.getByRole('button', { name: /Verify clean immutable snapshots/i }).click();
     await page.getByRole('button', { name: 'Execute Network Containment (4 hosts)' }).click();
     await expect(page.getByText('Room 08 Solved')).toBeVisible();
     await page.getByRole('button', { name: 'Next Room' }).click();
@@ -412,7 +412,7 @@ test.describe('Home, Auth, Campaign Hub, All 10 Rooms, Competitive Rules & Live 
     await page.getByRole('button', { name: 'Load into Decoder' }).click();
     await page.getByRole('button', { name: 'Decode Base64' }).click();
     await expect(page.getByText(/exfil-vault\.badc2\.net/)).toBeVisible();
-    await page.getByPlaceholder('e.g. 9f8e7d').fill('9f8e7d');
+    await page.getByPlaceholder('e.g. 3a7c9e').fill('9f8e7d');
     await page.getByPlaceholder('Decoded domain...').fill('exfil-vault.badc2.net');
     await page.getByRole('button', { name: 'Inactive' }).click();
     await page.getByRole('button', { name: 'Pending' }).first().click();

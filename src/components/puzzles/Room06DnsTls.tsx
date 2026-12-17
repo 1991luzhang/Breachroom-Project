@@ -12,7 +12,7 @@ interface TunnelCapture {
   dnsRecord: string;
   resolverNote: string;
   asn: string;
-  dnssec: 'SIGNED (Valid)' | 'UNSIGNED';
+  dnssec: string;
   tlsVersion: string;
   issuer: string;
   san: string;
@@ -27,13 +27,13 @@ const TRUSTED_LEAF_SHA256 =
 const CAPTURES: TunnelCapture[] = [
   {
     id: 'A',
-    name: 'Capture A · Edge Proxy Intercept',
+    name: 'Capture A · Gateway Sample 01',
     dnsRecord: '10.20.4.15 (Internal RFC 1918)',
-    resolverNote: 'Authoritative split-horizon zone match (TTL 3600s)',
+    resolverNote: 'Resolved by internal authoritative split-horizon zone (TTL 3600s)',
     asn: 'AS64512 · Corp Internal',
-    dnssec: 'SIGNED (Valid)',
+    dnssec: 'RRSIG Present · AD=1 Validated',
     tlsVersion: 'TLS 1.2 (RSA-CBC)',
-    issuer: 'Self-Signed Untrusted Proxy CA',
+    issuer: 'Self-Signed Local Proxy CA (not in internal trust store)',
     san: '*.evil-proxy.example',
     validity: 'Expired 2025-11-04',
     sha256Fingerprint: 'd41d8cd98f00b204e9800998ecf8427e91a4c0b872f61d5e3a8c904b7e2f11a0',
@@ -41,13 +41,13 @@ const CAPTURES: TunnelCapture[] = [
   },
   {
     id: 'B',
-    name: 'Capture B · Recursive Resolver Anomaly',
+    name: 'Capture B · Gateway Sample 02',
     dnsRecord: '198.51.100.44 (External RFC 5737)',
-    resolverNote: 'Unsolicited cache overwrite from unauthorized forwarder 198.51.100.53 (TTL 30s vs policy 3600s) for internal-only .internal zone',
+    resolverNote: 'Cache entry injected via unauthorized forwarder 198.51.100.53 (TTL 30s vs 3600s zone policy) for internal-only .internal zone',
     asn: 'AS64496 · External Transit',
-    dnssec: 'UNSIGNED',
+    dnssec: 'Unsigned · No RRSIG (AD=0 Unvalidated)',
     tlsVersion: 'TLS 1.3',
-    issuer: 'Untrusted External CA (invalid for private .internal TLD)',
+    issuer: 'External Demo CA (not in internal trust store)',
     san: 'vault.corp.internal',
     validity: 'Issued 2 hours ago',
     sha256Fingerprint: '8b1a9953c4611296a827abf8c47804d7e204b19c63f8a5417d9e02c4b6a18f35',
@@ -55,11 +55,11 @@ const CAPTURES: TunnelCapture[] = [
   },
   {
     id: 'C',
-    name: 'Capture C · Authoritative Vault Endpoint',
+    name: 'Capture C · Gateway Sample 03',
     dnsRecord: '10.20.4.15 (Internal RFC 1918)',
-    resolverNote: 'Authoritative split-horizon zone match (TTL 3600s)',
+    resolverNote: 'Resolved by internal authoritative split-horizon zone (TTL 3600s)',
     asn: 'AS64512 · Corp Internal',
-    dnssec: 'SIGNED (Valid)',
+    dnssec: 'RRSIG Present · AD=1 Validated',
     tlsVersion: 'TLS 1.3 (ECDHE-AES256-GCM)',
     issuer: 'Acme Corp Internal Root CA v3',
     san: 'vault.corp.internal',
@@ -158,7 +158,7 @@ export function Room06DnsTls({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Capture actions are correct, but no SHA-256 certificate fingerprint prefix has been entered yet.');
+      setErrorMsg('Enter the SHA-256 certificate fingerprint prefix from the trusted certificate before verifying.');
       return;
     }
 
@@ -167,7 +167,7 @@ export function Room06DnsTls({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('SHA-256 certificate fingerprint prefix is too short (enter at least 8 hex characters from Capture C).');
+      setErrorMsg('SHA-256 certificate fingerprint prefix is too short (enter at least 8 hex characters from the trusted certificate).');
       return;
     }
 
@@ -176,7 +176,7 @@ export function Room06DnsTls({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('SHA-256 certificate fingerprint prefix is incorrect. Enter at least the first 8 hex characters (or full 64-hex digest) of Capture C’s SHA-256 fingerprint.');
+      setErrorMsg('The submitted SHA-256 certificate fingerprint prefix does not match the trusted certificate. Enter at least the first 8 hex characters (or full 64-hex digest) of the verified capture.');
       return;
     }
 
@@ -187,6 +187,15 @@ export function Room06DnsTls({
 
   return (
     <div className="space-y-6">
+      <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1.5">
+        <p className="font-semibold text-slate-800 dark:text-slate-200">
+          Split-Horizon DNS &amp; Internal PKI Baseline (Evaluation Date: 2026-12-16)
+        </p>
+        <p>
+          Target service: <code className="font-mono text-slate-900 dark:text-slate-200">vault.corp.internal</code> · Authoritative split-horizon A record: <code className="font-mono text-slate-900 dark:text-slate-200">10.20.4.15</code> (<code className="font-mono text-slate-900 dark:text-slate-200">AS64512</code>, policy TTL <code className="font-mono text-slate-900 dark:text-slate-200">3600s</code>) · Authorized enterprise root CA: <code className="font-mono text-slate-900 dark:text-slate-200">Acme Corp Internal Root CA v3</code>.
+        </p>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {CAPTURES.map((cap) => {
           const current = actions[cap.id];
@@ -279,16 +288,16 @@ export function Room06DnsTls({
       </div>
 
       <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1">
-        <p className="font-semibold text-slate-800 dark:text-slate-200">PKI, Split-Horizon DNS &amp; Pinning Trade-Offs</p>
+        <p className="font-semibold text-slate-800 dark:text-slate-200">DNSSEC Validation, PKI Chain Verification &amp; Evidence Identification</p>
         <p>
-          Standard TLS security relies on <strong className="text-slate-800 dark:text-slate-300">certificate chain validation</strong>, exact <strong className="text-slate-800 dark:text-slate-300">SAN/hostname verification</strong>, and <strong className="text-slate-800 dark:text-slate-300">expiration checks</strong>. Unsigned DNS or an external IP alone does not prove poisoning—Capture B is confirmed poisoned by corroborating split-horizon policy violation, unauthorized forwarder cache injection, and invalid issuer chain. <strong className="text-slate-800 dark:text-slate-300">Pinning is optional</strong> (not universally required); where used for controlled internal tunnels, <strong className="text-slate-800 dark:text-slate-300">SPKI (public-key) pinning</strong> with backup pins is preferred over leaf pinning so routine certificate renewals do not break clients.
+          Standard TLS trust relies on <strong className="text-slate-800 dark:text-slate-300">certificate chain validation</strong>, exact <strong className="text-slate-800 dark:text-slate-300">SAN/hostname verification</strong>, and <strong className="text-slate-800 dark:text-slate-300">validity period checks</strong>. Unsigned DNS or an external IP address alone is not proof of DNS poisoning—corroborate split-horizon DNS policy, forwarder/cache provenance, and DNSSEC validation status (<code className="font-mono text-slate-800 dark:text-slate-200">RRSIG</code> signing vs. resolver <code className="font-mono text-slate-800 dark:text-slate-200">AD=1</code> validation). Entering a SHA-256 prefix below is an <strong className="text-slate-800 dark:text-slate-300">evidence-identification exercise</strong> to confirm which certificate you validated, not a production certificate-pinning mechanism.
         </p>
       </div>
 
       <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 flex flex-col md:flex-row md:items-end justify-between gap-4 shadow-sm dark:shadow-none">
         <div className="flex-1 space-y-1.5">
           <label htmlFor="cert-pin-input" className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-            Verified Tunnel SHA-256 Digest Prefix (8+ hex chars or full 64-hex digest of Capture C)
+            Trusted Certificate SHA-256 Evidence Prefix (8+ hex chars or full 64-hex digest — identification check)
           </label>
           <input
             id="cert-pin-input"
@@ -322,7 +331,7 @@ export function Room06DnsTls({
         Object.values(actions).every(Boolean) && (
           <div className="flex items-center gap-2 text-xs text-sky-700 dark:text-sky-300">
             <CheckCircle2 className="w-4 h-4" />
-            <span>All 3 captures classified. Enter at least the first 8 hex chars of Capture C&apos;s 64-hex SHA-256 digest to lock the tunnel.</span>
+            <span>All 3 captures classified. Enter at least the first 8 hex chars of the trusted certificate&apos;s 64-hex SHA-256 digest to confirm your selection.</span>
           </div>
         )
       )}

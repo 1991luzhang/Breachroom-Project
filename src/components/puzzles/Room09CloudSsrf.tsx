@@ -61,7 +61,7 @@ export function Room09CloudSsrf({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('Outbound URL fetcher still lacks SSRF egress filtering (private/link-local CIDRs, redirect validation, and post-DNS IP checks).');
+      setErrorMsg('Outbound URL fetching still lacks comprehensive egress validation against internal, loopback, link-local, redirect, and DNS-rebinding targets.');
       return;
     }
 
@@ -70,7 +70,7 @@ export function Room09CloudSsrf({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('IMDSv1 accepts unauthenticated GET requests from SSRF payloads. Require IMDSv2 session tokens.');
+      setErrorMsg('The compute instance metadata endpoint still permits unauthenticated headerless GET requests. Harden the instance metadata configuration.');
       return;
     }
 
@@ -80,7 +80,7 @@ export function Room09CloudSsrf({
       setMistakes(mistakesRef.current);
       onMistake?.();
       setErrorMsg(
-        'Enabling IMDSv2 prevents future metadata theft, but ASIA...LEAKED is already compromised! Revoke active role sessions (aws:TokenIssueTime) and audit CloudTrail.'
+        'Preventive metadata hardening stops future credential theft, but previously issued temporary role credentials remain valid until expiration unless active sessions are revoked.'
       );
       return;
     }
@@ -90,7 +90,7 @@ export function Room09CloudSsrf({
       mistakesRef.current += 1;
       setMistakes(mistakesRef.current);
       onMistake?.();
-      setErrorMsg('IAM role still contains wildcard permissions ("*"). Enforce least-privilege Action and Resource.');
+      setErrorMsg('The IAM role policy remains overly permissive relative to the application’s documented S3 access requirements. Apply least privilege to both Action and Resource.');
       return;
     }
 
@@ -101,6 +101,18 @@ export function Room09CloudSsrf({
 
   return (
     <div className="space-y-6">
+      <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1.5">
+        <p className="font-semibold text-slate-800 dark:text-slate-200">
+          Application &amp; Cloud Environment Baseline (Simulated AWS Policy Sandbox)
+        </p>
+        <p>
+          <strong className="text-slate-800 dark:text-slate-300">Required Functionality:</strong> <code className="font-mono text-slate-900 dark:text-slate-200">/api/preview</code> must continue fetching public user-supplied web URLs for link previews and reading static media objects from <code className="font-mono text-slate-900 dark:text-slate-200">arn:aws:s3:::corp-public-assets/*</code> via <code className="font-mono text-slate-900 dark:text-slate-200">s3:GetObject</code> only.
+        </p>
+        <p>
+          <strong className="text-slate-800 dark:text-slate-300">Observed CloudTrail Alert (08:19:05 UTC):</strong> Temporary role key <code className="font-mono text-slate-900 dark:text-slate-200">ASIA...LEAKED</code> (issued at <code className="font-mono text-slate-900 dark:text-slate-200">08:17:42 UTC</code> to <code className="font-mono text-slate-900 dark:text-slate-200">web-app-role</code>) invoked <code className="font-mono text-slate-900 dark:text-slate-200">s3:ListAllMyBuckets</code> from external IP <code className="font-mono text-slate-900 dark:text-slate-200">198.51.100.92</code>. All controls below are evaluated in a simulated policy sandbox—no live AWS changes are made.
+        </p>
+      </div>
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
         <div className="lg:col-span-6 bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 shadow-sm dark:shadow-none">
           <div className="flex items-center gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
@@ -110,19 +122,19 @@ export function Room09CloudSsrf({
 
           <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 font-mono text-xs space-y-1.5">
             <p className="text-rose-700 dark:text-rose-400 break-all">
-              GET /api/preview?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/web-role
+              GET /api/preview?url=http://169.254.169.254/latest/meta-data/iam/security-credentials/web-app-role
             </p>
             <p className="text-slate-600 dark:text-slate-400 break-all">
-              Response 200 OK (IMDSv1): &#123; &quot;AccessKeyId&quot;: &quot;ASIA...LEAKED&quot;, &quot;Expiration&quot;: &quot;+6h&quot;, &quot;Token&quot;: &quot;IQoJb3JpZ2lu...&quot; &#125;
+              Response 200 OK (IMDSv1): &#123; &quot;Code&quot;: &quot;Success&quot;, &quot;Type&quot;: &quot;AWS-HMAC&quot;, &quot;AccessKeyId&quot;: &quot;ASIA...LEAKED&quot;, &quot;SecretAccessKey&quot;: &quot;wJalrXUtnFEMI/...&quot;, &quot;Token&quot;: &quot;IQoJb3JpZ2lu...&quot;, &quot;Expiration&quot;: &quot;2026-12-16T14:17:42Z&quot; &#125;
             </p>
           </div>
 
           <div className="space-y-3 pt-1">
             <div className="flex items-center justify-between gap-4 p-3.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg">
               <div>
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">SSRF Egress Hardening (Allowlist + Post-DNS IP &amp; Redirect Checks)</p>
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">SSRF Egress Hardening (Connected-Socket IP &amp; Redirect Validation)</p>
                 <p className="text-xs font-mono text-slate-600 dark:text-slate-400">
-                  Block 169.254.0.0/16, RFC 1918, loopback &amp; revalidate after DNS resolution and HTTP redirects
+                  Block RFC 1918, loopback (127.0.0.0/8, ::1), IPv4/IPv6 link-local (169.254.0.0/16, fe80::/10), IPv6 IMDS ([fd00:ec2::254], ::ffff:169.254.169.254), alternate IP encodings, HTTP redirects &amp; DNS rebinding by validating the connected socket IP
                 </p>
               </div>
               <button
@@ -174,15 +186,15 @@ export function Room09CloudSsrf({
                 </button>
               </div>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Evaluate how headerless GET metadata access compares to session-token metadata access, alongside general SSRF protections for internal VPC endpoints.
+                IMDSv2 requires a session-token <code className="font-mono text-slate-800 dark:text-slate-200">PUT /latest/api/token</code> handshake to mitigate unauthenticated GET metadata SSRF, but does not by itself block SSRF to other internal VPC services.
               </p>
             </div>
 
             <div className="flex items-center justify-between gap-4 p-3.5 bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 rounded-lg">
               <div>
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Revoke Already-Stolen STS Sessions &amp; Audit CloudTrail</p>
+                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Revoke Active Temporary STS Sessions &amp; Audit CloudTrail</p>
                 <p className="text-xs font-mono text-slate-600 dark:text-slate-400">
-                  Attach aws:TokenIssueTime deny policy for ASIA...LEAKED &amp; scope S3 access logs
+                  Temporary STS credentials cannot be individually deleted; attach an inline Deny with DateLessThan on aws:TokenIssueTime to invalidate active role sessions &amp; review S3 CloudTrail logs
                 </p>
               </div>
               <button
@@ -226,7 +238,7 @@ export function Room09CloudSsrf({
       "Action": "*",
       "Resource": "*",
       "Condition": {
-        "DateLessThan": { "aws:TokenIssueTime": "2026-12-11T08:30:00Z" }
+        "DateLessThan": { "aws:TokenIssueTime": "2026-12-16T08:30:00Z" }
       }
     }`
         : ''

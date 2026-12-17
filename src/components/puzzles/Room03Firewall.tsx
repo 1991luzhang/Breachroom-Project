@@ -1,6 +1,11 @@
 import { useRef, useState } from 'react';
 import { AlertTriangle, ArrowDown, ArrowUp, CheckCircle2, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { ipInCidr } from '../../../shared/campaignNormalization';
+import {
+  matchesFirewallRule,
+  ROOM3_PROBES,
+  ROOM3_RULE_DEFS,
+  type Room3Probe,
+} from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 
@@ -15,17 +20,6 @@ interface FirewallRule {
   action: 'ALLOW' | 'DENY';
 }
 
-interface PacketProbe {
-  id: string;
-  label: string;
-  srcIp: string;
-  dstIp: string;
-  dstLabel: string;
-  protocol: 'TCP' | 'UDP';
-  port: number;
-  expectedAction: 'ALLOW' | 'DENY';
-}
-
 const INITIAL_RULES: FirewallRule[] = [
   { id: 'r-any', label: 'Legacy Troubleshoot Rule', srcCidr: '0.0.0.0/0', dstCidr: '0.0.0.0/0', dstLabel: 'Any', protocol: 'TCP', port: '22,23,3389', action: 'ALLOW' },
   { id: 'r-https', label: 'Public Web HTTPS', srcCidr: '0.0.0.0/0', dstCidr: '10.20.10.0/24', dstLabel: 'Web-DMZ', protocol: 'TCP', port: '443', action: 'ALLOW' },
@@ -34,24 +28,10 @@ const INITIAL_RULES: FirewallRule[] = [
   { id: 'r-catchall', label: 'Default Catch-All', srcCidr: '0.0.0.0/0', dstCidr: '0.0.0.0/0', dstLabel: 'Any', protocol: 'ANY', port: 'ANY', action: 'DENY' },
 ];
 
-const PROBES: PacketProbe[] = [
-  { id: 'p1', label: 'Customer HTTPS Request', srcIp: '198.51.100.14', dstIp: '10.20.10.20', dstLabel: 'Web-DMZ', protocol: 'TCP', port: 443, expectedAction: 'ALLOW' },
-  { id: 'p2', label: 'On-Call Admin VPN SSH', srcIp: '10.8.0.42', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 22, expectedAction: 'ALLOW' },
-  { id: 'p3', label: 'External Brute-Force SSH', srcIp: '192.0.2.49', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 22, expectedAction: 'DENY' },
-  { id: 'p4', label: 'Adjacent Subnet SSH (Outside /24)', srcIp: '10.8.1.42', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 22, expectedAction: 'DENY' },
-  { id: 'p5', label: 'External Telnet Scanner', srcIp: '198.51.100.88', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 23, expectedAction: 'DENY' },
-  { id: 'p6', label: 'External SMB Probe', srcIp: '203.0.113.55', dstIp: '10.20.40.15', dstLabel: 'Internal', protocol: 'TCP', port: 445, expectedAction: 'DENY' },
-  { id: 'p7', label: 'External RDP Sweep', srcIp: '203.0.113.77', dstIp: '10.20.40.15', dstLabel: 'Internal', protocol: 'TCP', port: 3389, expectedAction: 'DENY' },
-  { id: 'p8', label: 'Unauthorized UDP/443 Probe', srcIp: '192.0.2.90', dstIp: '10.20.10.20', dstLabel: 'Web-DMZ', protocol: 'UDP', port: 443, expectedAction: 'DENY' },
-];
-
-function matchesRule(rule: FirewallRule, probe: PacketProbe): boolean {
-  const srcMatch = ipInCidr(probe.srcIp, rule.srcCidr);
-  const dstMatch = ipInCidr(probe.dstIp, rule.dstCidr);
-  const protoMatch = rule.protocol === 'ANY' || rule.protocol === probe.protocol;
-  const ports = rule.port === 'ANY' ? null : rule.port.split(',').map((p) => Number(p.trim()));
-  const portMatch = ports === null || ports.includes(probe.port);
-  return srcMatch && dstMatch && protoMatch && portMatch;
+function matchesRule(rule: FirewallRule, probe: Room3Probe): boolean {
+  const def = ROOM3_RULE_DEFS[rule.id];
+  if (!def) return false;
+  return matchesFirewallRule(def, probe);
 }
 
 interface Props extends PuzzleVerifyProps {
@@ -66,7 +46,7 @@ export function Room03Firewall({
   viewSolutionControl,
 }: Props) {
   const [rules, setRules] = useState<FirewallRule[]>(INITIAL_RULES);
-  const [results, setResults] = useState<{ probe: PacketProbe; actual: 'ALLOW' | 'DENY'; matchedRule: string; pass: boolean }[] | null>(null);
+  const [results, setResults] = useState<{ probe: Room3Probe; actual: 'ALLOW' | 'DENY'; matchedRule: string; pass: boolean }[] | null>(null);
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -104,7 +84,7 @@ export function Room03Firewall({
     if (submittingRef.current || submitting) return;
     setServerError(null);
     const latestRules = rulesRef.current;
-    const evaluated = PROBES.map((probe) => {
+    const evaluated = ROOM3_PROBES.map((probe) => {
       const matched = latestRules.find((rule) => matchesRule(rule, probe));
       const actual = matched ? matched.action : 'DENY';
       return {
@@ -160,6 +140,18 @@ export function Room03Firewall({
 
   return (
     <div className="space-y-6">
+      <div className="bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800 rounded-xl p-4 text-xs text-slate-600 dark:text-slate-400 leading-relaxed space-y-1.5">
+        <p className="font-semibold text-slate-800 dark:text-slate-200">
+          Network Segments &amp; Required Perimeter Policy
+        </p>
+        <p>
+          <strong className="text-slate-800 dark:text-slate-300">Required Flows:</strong> Permit public <code className="font-mono text-slate-800 dark:text-slate-200">TCP/443</code> to <code className="font-mono text-slate-800 dark:text-slate-200">Web-DMZ (10.20.10.0/24)</code> and permit <code className="font-mono text-slate-800 dark:text-slate-200">TCP/22</code> from <code className="font-mono text-slate-800 dark:text-slate-200">Admin VPN (10.8.0.0/24)</code> exclusively to <code className="font-mono text-slate-800 dark:text-slate-200">Bastion (10.20.30.10/32)</code>.
+        </p>
+        <p>
+          <strong className="text-slate-800 dark:text-slate-300">Prohibited Flows:</strong> Deny external SSH, Telnet (<code className="font-mono text-slate-800 dark:text-slate-200">TCP/23</code>), SMB (<code className="font-mono text-slate-800 dark:text-slate-200">TCP/445</code>), RDP (<code className="font-mono text-slate-800 dark:text-slate-200">TCP/3389</code>), unencrypted HTTP (<code className="font-mono text-slate-800 dark:text-slate-200">TCP/80</code>), UDP protocol mismatches, and any traffic targeting adjacent subnets or non-bastion hosts.
+        </p>
+      </div>
+
       <div className="bg-white dark:bg-slate-900/90 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden shadow-sm dark:shadow-none">
         <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800">
           <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">Edge Stateful Firewall Policy (Top-Down First Match)</h3>

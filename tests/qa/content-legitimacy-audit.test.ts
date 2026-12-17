@@ -10,6 +10,10 @@ import {
   calculateCampaignRoomScore,
   verifyCampaignRoomSolution,
 } from '../../server/campaignSpecs';
+import {
+  ROOM3_PROBES,
+  evaluateSimulatedSqlSandbox,
+} from '../../shared/campaignNormalization';
 import { getAllAcademyChallenges } from '../../server/academy';
 import { gradeAcademySubmission } from '../../server/academy/grader';
 import { validateAcademyChallenges } from '../../server/academy/validator';
@@ -234,6 +238,55 @@ describe('Comprehensive Cybersecurity Content Accuracy & Legitimacy Audit', () =
         const failEmpty = verifyCampaignRoomSolution(roomId, {});
         expect(failEmpty.valid, `Room ${roomId} empty payload should fail`).toBe(false);
       }
+    });
+
+    it('enforces zero pre-submission spoilers across Rooms 01–10 briefings, objectives, failed feedback, and validates domain accuracy invariants', () => {
+      const byId = new Map(ROOMS.map((r) => [r.id, r]));
+
+      // Briefings & objectives must not prematurely reveal answers
+      expect(`${byId.get(1)!.briefing} ${byId.get(1)!.objective}`).not.toMatch(/payroll.*benign|rnicrosoft-sso\.com|Message 01/i);
+      expect(byId.get(2)!.objective).not.toMatch(/Argon2id|bcrypt|cost\s*12|19 MiB|64 MiB/i);
+      expect(`${byId.get(3)!.briefing} ${byId.get(3)!.objective}`).not.toMatch(/Legacy Troubleshoot|r-any/i);
+      expect(`${byId.get(6)!.briefing} ${byId.get(6)!.objective}`).not.toMatch(/Capture B.*poisoned|Capture C.*trusted/i);
+      expect(`${byId.get(8)!.briefing} ${byId.get(8)!.objective}`).not.toMatch(/Web-DMZ|Backup-NAS|\b4\s+compromised\b/i);
+      expect(byId.get(9)!.objective).not.toMatch(/s3:GetObject|corp-public-assets|ASIA\.\.\.LEAKED/i);
+      expect(`${byId.get(10)!.briefing} ${byId.get(10)!.objective}`).not.toMatch(/auth-helper-2\.4\.1\.tgz|npm_ci_release_04|auth-api-prod|billing-worker-prod/i);
+
+      // Room 06 & Room 10 SHA-256 digests are exact 64-hex characters
+      expect(ROOM6_TRUSTED_SHA256).toMatch(/^[0-9a-f]{64}$/);
+      expect(ROOM10_TAMPERED_SHA256).toMatch(/^[0-9a-f]{64}$/);
+
+      // Room 03 includes comprehensive boundary probes (13 total)
+      expect(ROOM3_PROBES.length).toBeGreaterThanOrEqual(13);
+
+      // Room 05 distinguishes unauthorized retrieval (j.miller' OR '1'='1) from authentication bypass
+      const retrievalRes = evaluateSimulatedSqlSandbox("j.miller' OR '1'='1");
+      expect(retrievalRes.outcome).toBe('unauthorized_retrieval');
+      expect(retrievalRes.bypassed).toBe(false);
+      expect(retrievalRes.rows.length).toBeGreaterThan(1);
+
+      // Failed-submission messages must not disclose target answers
+      expect(
+        verifyCampaignRoomSolution(2, { duplicatePassword: 'wrong', algorithm: 'argon2id', perUserSalt: true, argon2MemoryMiB: 64, argon2Iterations: 3, argon2Parallelism: 1 }).reason
+      ).not.toMatch(/j\.miller|s\.patel|"password"/i);
+      expect(
+        verifyCampaignRoomSolution(4, { flaggedFrameIds: [1, 2], overrideKey: 'WRONG' }).reason
+      ).not.toMatch(/Frame #5|Frame #6|HTTP POST|Layer 7|GATE-7492/i);
+      expect(
+        verifyCampaignRoomSolution(6, { actions: { A: 'pin_trust', B: 'pin_trust', C: 'pin_trust' }, pinPrefix: 'deadbeef' }).reason
+      ).not.toMatch(/Capture A|Capture B|Capture C|7c4a8d09/i);
+      expect(
+        verifyCampaignRoomSolution(7, { revokedIds: ['sess-1'], jwtPolicy: 'allow_none', validateClaims: false, mfaPolicy: 'sms', rotateCredentials: false }).reason
+      ).not.toMatch(/sess-2|sess-3|RS256|FIDO2/i);
+      expect(
+        verifyCampaignRoomSolution(8, { isolatedIds: ['webdmz'], shadowCmd: 'certutil', preserveEvidence: false, validateBackups: false }).reason
+      ).not.toMatch(/Web-DMZ|Backup-NAS|FileShare-01|vssadmin/i);
+      expect(
+        verifyCampaignRoomSolution(9, { blockLinkLocal: false, imdsVersion: 'v1', revokeCompromisedCreds: false, iamAction: 'wildcard', iamResource: 'all_buckets' }).reason
+      ).not.toMatch(/s3:GetObject|corp-public-assets|ASIA\.\.\.LEAKED/i);
+      expect(
+        verifyCampaignRoomSolution(10, { selectedArtifact: 'ui-icons-1.0.0.tgz', hashPrefix: '000000', c2Domain: 'wrong.example', sinkholeEnabled: false, rotatePipelineSecrets: false, rebuildAffectedDeployments: false }).reason
+      ).not.toMatch(/auth-helper-2\.4\.1\.tgz|9f8e7d6c|exfil-vault/i);
     });
   });
 
