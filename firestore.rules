@@ -185,7 +185,7 @@ service cloud.firestore {
           'hintsRevealed', 'favorite', 'hasDraft', 'generatedAt', 'lastPlayedAt', 'completedAt',
           'briefing', 'objective', 'lastSubmittedAnswer', 'evidence', 'topology',
           'recommendedReportSections', 'investigationFields', 'passingScorePercent', 'isLegacyFreeText',
-          'revealedHints', 'draftState', 'latestEvaluation',
+          'revealedHints', 'draftState', 'replayDraftState', 'latestEvaluation',
           'solutionBreakdown', 'attemptHistory', 'sealedScenario', 'completionProof',
           'version', 'createdAt', 'updatedAt'
         ])
@@ -214,6 +214,7 @@ service cloud.firestore {
         && (!('lastSubmittedAnswer' in data) || data.lastSubmittedAnswer == null || (data.lastSubmittedAnswer is string && data.lastSubmittedAnswer.size() <= 12000))
         && (!('revealedHints' in data) || data.revealedHints == null || (data.revealedHints is list && data.revealedHints.size() <= 3 && (data.revealedHints.size() == 0 || (data.revealedHints[0] is string && data.revealedHints[0].size() <= 1000))))
         && (!('draftState' in data) || data.draftState == null || data.draftState is map)
+        && (!('replayDraftState' in data) || data.replayDraftState == null || data.replayDraftState is map)
         && (!('latestEvaluation' in data) || data.latestEvaluation == null || data.latestEvaluation is map)
         && (!('solutionBreakdown' in data) || data.solutionBreakdown == null || (data.status == 'completed' && 'solutionUnlocked' in data && data.solutionUnlocked == true && data.solutionBreakdown is map))
         && (!('attemptHistory' in data) || data.attemptHistory == null || (data.attemptHistory is list && data.attemptHistory.size() <= 20 && (data.attemptHistory.size() == 0 || data.attemptHistory[0] is map)))
@@ -567,13 +568,13 @@ service cloud.firestore {
               'status', 'solved', 'gaveUp', 'solutionUnlocked', 'bestScore', 'bestScorePercent',
               'attemptsCount', 'replayCount', 'hintsRevealed', 'favorite', 'hasDraft',
               'lastPlayedAt', 'completedAt', 'lastSubmittedAnswer', 'revealedHints',
-              'draftState', 'latestEvaluation', 'solutionBreakdown', 'attemptHistory',
+              'draftState', 'replayDraftState', 'latestEvaluation', 'solutionBreakdown', 'attemptHistory',
               'sealedScenario', 'completionProof', 'updatedAt'
             ])) ||
-            // Action: Terminal-state-locked metadata updates, monotonic best score updates on replays, & strict one-time backfill of sealedScenario/completionProof
+            // Action: Terminal-state-locked metadata updates, monotonic best score updates on replays, separate replayDraftState updates, & strict one-time backfill of sealedScenario/completionProof
             (
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'favorite', 'replayCount', 'lastPlayedAt', 'bestScore', 'bestScorePercent', 'sealedScenario', 'completionProof', 'updatedAt'
+                'favorite', 'replayCount', 'lastPlayedAt', 'bestScore', 'bestScorePercent', 'replayDraftState', 'sealedScenario', 'completionProof', 'updatedAt'
               ])
               && incoming().bestScore >= existing().bestScore
               && (!('bestScorePercent' in existing()) || ('bestScorePercent' in incoming() && incoming().bestScorePercent >= existing().bestScorePercent))

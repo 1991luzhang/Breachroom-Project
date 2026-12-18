@@ -265,6 +265,7 @@ function sanitizeDraftPayload(
     markedLines,
     ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}),
     ...(playMode !== undefined ? { playMode } : {}),
+    ...(typeof obj.completed === 'boolean' ? { completed: obj.completed } : {}),
     updatedAt,
   };
 }
@@ -3417,6 +3418,7 @@ export async function createApp(deps: AppDependencies = {}) {
           },
           entry: summarizeSavedChallengeEntry(entry),
           draftState: entry.draftState ?? null,
+          replayDraftState: entry.replayDraftState ?? null,
           latestEvaluation: entry.latestEvaluation
             ? {
                 ...entry.latestEvaluation,
@@ -3657,6 +3659,7 @@ export async function createApp(deps: AppDependencies = {}) {
           sealedScenario: trySealScenario(scenario),
         }),
         draftState: entry.draftState,
+        replayDraftState: entry.replayDraftState ?? null,
         latestEvaluation: entry.latestEvaluation
           ? { ...entry.latestEvaluation, sessionId: activeSession.sessionId }
           : null,
@@ -3835,6 +3838,7 @@ export async function createApp(deps: AppDependencies = {}) {
           ...entry,
           replayCount: (entry.replayCount ?? 0) + 1,
         }),
+        replayDraftState: entry.replayDraftState ?? null,
       });
     })
   );
@@ -3985,6 +3989,7 @@ export async function createApp(deps: AppDependencies = {}) {
       },
       entry: summarizeSavedChallengeEntry(entry, attempts),
       draftState: entry.draftState,
+      replayDraftState: entry.replayDraftState ?? null,
       latestEvaluation: entry.latestEvaluation
         ? {
             ...entry.latestEvaluation,
@@ -4031,7 +4036,11 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const status = await store.saveChallengeDraft(uid, challengeId, draft);
+      const isReplayDraft =
+        Boolean(req.body && typeof req.body === 'object' && (req.body as { isReplay?: unknown }).isReplay === true);
+      const status = await store.saveChallengeDraft(uid, challengeId, draft, {
+        isReplay: isReplayDraft,
+      });
       if (status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
@@ -4614,9 +4623,14 @@ export async function createApp(deps: AppDependencies = {}) {
                 completionProof = undefined;
               }
             }
-            if (!isReplay && incomingDraft) {
+            if (incomingDraft) {
+              const draftToPersist = isReplay
+                ? { ...incomingDraft, completed: true }
+                : incomingDraft;
               await store
-                .saveChallengeDraft(actor.uid, session.challengeId, incomingDraft)
+                .saveChallengeDraft(actor.uid, session.challengeId, draftToPersist, {
+                  isReplay,
+                })
                 .catch(() => {});
             }
             if (!result.evaluation.alreadySubmitted) {

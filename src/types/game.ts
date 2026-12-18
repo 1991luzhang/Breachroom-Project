@@ -410,6 +410,7 @@ export interface SavedInvestigationDraft {
   markedLines: Record<string, number[]>;
   elapsedSeconds?: number;
   playMode?: PlayMode;
+  completed?: boolean;
   updatedAt?: string;
 }
 
@@ -439,6 +440,7 @@ export interface SavedChallengeSummary {
   lastPlayedAt: string;
   completedAt: string | null;
   hasDraft: boolean;
+  hasInProgressReplayDraft?: boolean;
 }
 
 export interface SavedChallengeLibrarySummary {
@@ -486,6 +488,7 @@ export interface SavedChallengeAttemptRecord {
 export interface ResumeChallengeResponse {
   challenge: DynamicChallengePublic;
   draftState: SavedInvestigationDraft | null;
+  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation: DynamicChallengeEvaluation | null;
   lastSubmittedAnswer: string | null;
   attemptHistory: SavedChallengeAttemptRecord[];
@@ -495,12 +498,14 @@ export interface ResumeChallengeResponse {
 export interface ReplayChallengeResponse {
   challenge: DynamicChallengePublic;
   entry: SavedChallengeSummary;
+  replayDraftState?: SavedInvestigationDraft | null;
 }
 
 export interface ReviewChallengeResponse {
   challenge: DynamicChallengePublic;
   entry: SavedChallengeSummary;
   draftState: SavedInvestigationDraft | null;
+  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation: DynamicChallengeEvaluation | null;
   lastSubmittedAnswer: string | null;
   attemptHistory: SavedChallengeAttemptRecord[];
@@ -525,6 +530,7 @@ export interface ClientRehydrationSnapshot {
   lastPlayedAt: string;
   completedAt: string | null;
   draftState: SavedInvestigationDraft | null;
+  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation: DynamicChallengeEvaluation | null;
   lastSubmittedAnswer: string | null;
   attemptHistory: SavedChallengeAttemptRecord[];

@@ -191,6 +191,7 @@ export interface SavedInvestigationDraft {
   markedLines: Record<string, number[]>;
   elapsedSeconds?: number;
   playMode?: 'learning' | 'timed';
+  completed?: boolean;
   updatedAt: string;
 }
 
@@ -265,6 +266,7 @@ export interface UserSavedChallengeEntry {
   completedAt: string | null;
   activeSessionId: string | null;
   draftState: SavedInvestigationDraft | null;
+  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation: DynamicEvaluationPayload | null;
   lastSubmittedAnswer: string | null;
 }
@@ -295,6 +297,7 @@ export interface UserSavedChallengeSummary {
   lastPlayedAt: string;
   completedAt: string | null;
   hasDraft: boolean;
+  hasInProgressReplayDraft?: boolean;
 }
 
 export interface SavedChallengeAttemptRecord {
@@ -881,7 +884,8 @@ export interface PersistenceStore {
   saveChallengeDraft(
     uid: string,
     challengeId: string,
-    draft: SavedInvestigationDraft
+    draft: SavedInvestigationDraft,
+    options?: { isReplay?: boolean }
   ): Promise<'ok' | 'not_found' | 'forbidden'>;
   setChallengeFavorite(
     uid: string,
@@ -1638,6 +1642,42 @@ export function summarizeSavedChallengeEntry(
         markedLinesCount > 0 ||
         structuredValues.some((v) => typeof v === 'string' && v.trim().length > 0))
   );
+  const replayDraft =
+    entry.replayDraftState && typeof entry.replayDraftState === 'object'
+      ? entry.replayDraftState
+      : null;
+  const replaySelectedValues =
+    replayDraft?.selectedAnswers &&
+    typeof replayDraft.selectedAnswers === 'object' &&
+    !Array.isArray(replayDraft.selectedAnswers)
+      ? Object.values(replayDraft.selectedAnswers)
+      : [];
+  const replayHasSelected = replaySelectedValues.some((v) =>
+    Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim().length > 0
+  );
+  const replayHasMarkedLines =
+    replayDraft?.markedLines &&
+    typeof replayDraft.markedLines === 'object' &&
+    !Array.isArray(replayDraft.markedLines)
+      ? Object.keys(replayDraft.markedLines).length > 0
+      : false;
+  const replayStructuredValues =
+    replayDraft?.structuredReport &&
+    typeof replayDraft.structuredReport === 'object' &&
+    !Array.isArray(replayDraft.structuredReport)
+      ? Object.values(replayDraft.structuredReport)
+      : [];
+  const hasInProgressReplayDraft = Boolean(
+    replayDraft &&
+      replayDraft.completed !== true &&
+      ((typeof replayDraft.answer === 'string' && replayDraft.answer.trim().length > 0) ||
+        replayHasSelected ||
+        (typeof replayDraft.notes === 'string' && replayDraft.notes.trim().length > 0) ||
+        (Array.isArray(replayDraft.bookmarkedEvidenceIds) &&
+          replayDraft.bookmarkedEvidenceIds.length > 0) ||
+        replayHasMarkedLines ||
+        replayStructuredValues.some((v) => typeof v === 'string' && v.trim().length > 0))
+  );
   const maxScore = typeof entry.maxScore === 'number' && entry.maxScore > 0 ? entry.maxScore : 1000;
   const bestScore = typeof entry.bestScore === 'number' ? entry.bestScore : 0;
   const explicitBestPct =
@@ -1696,6 +1736,7 @@ export function summarizeSavedChallengeEntry(
     lastPlayedAt: entry.lastPlayedAt || entry.generatedAt || new Date().toISOString(),
     completedAt: entry.completedAt ?? null,
     hasDraft,
+    hasInProgressReplayDraft,
   };
 }
 
@@ -3935,7 +3976,8 @@ export class LocalAtomicStore implements PersistenceStore {
   async saveChallengeDraft(
     uid: string,
     challengeId: string,
-    draft: SavedInvestigationDraft
+    draft: SavedInvestigationDraft,
+    options?: { isReplay?: boolean }
   ): Promise<'ok' | 'not_found' | 'forbidden'> {
     return this.runWithLock(`library:${uid}`, () => {
       const scenario = this.savedScenarios.get(challengeId);
@@ -3946,14 +3988,20 @@ export class LocalAtomicStore implements PersistenceStore {
       if (!entry) return 'not_found';
       const nowIso = new Date().toISOString();
       const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
-      const existingTs = entry.draftState?.updatedAt ? Date.parse(entry.draftState.updatedAt) : NaN;
+      const isReplaySave = Boolean(options?.isReplay);
+      const targetExisting = isReplaySave ? entry.replayDraftState : entry.draftState;
+      const existingTs = targetExisting?.updatedAt ? Date.parse(targetExisting.updatedAt) : NaN;
       if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
         return 'ok';
       }
       const effectiveUpdatedAt = Number.isFinite(incomingTs)
         ? new Date(incomingTs).toISOString()
         : nowIso;
-      entry.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
+      if (isReplaySave) {
+        entry.replayDraftState = { ...draft, updatedAt: effectiveUpdatedAt };
+      } else {
+        entry.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
+      }
       if (!entry.lastPlayedAt || nowIso > entry.lastPlayedAt) {
         entry.lastPlayedAt = nowIso;
       }
@@ -4207,6 +4255,15 @@ export class LocalAtomicStore implements PersistenceStore {
             (Number.isFinite(incomingDraftTs) &&
               (!Number.isFinite(existingDraftTs) || incomingDraftTs >= existingDraftTs)));
 
+        const incomingReplayDraftTs = Date.parse(params.entry.replayDraftState?.updatedAt ?? '');
+        const existingReplayDraftTs = Date.parse(existingEntry.replayDraftState?.updatedAt ?? '');
+        const useIncomingReplayDraft =
+          Boolean(params.entry.replayDraftState) &&
+          (!existingEntry.replayDraftState ||
+            (Number.isFinite(incomingReplayDraftTs) &&
+              (!Number.isFinite(existingReplayDraftTs) ||
+                incomingReplayDraftTs >= existingReplayDraftTs)));
+
         const mergedEntry: UserSavedChallengeEntry = {
           ...existingEntry,
           hintsRevealed: Math.max(existingEntry.hintsRevealed, params.entry.hintsRevealed),
@@ -4227,6 +4284,9 @@ export class LocalAtomicStore implements PersistenceStore {
             existingEntry.completedAt ??
             (verifiedCompleted ? params.entry.completedAt : null),
           draftState: useIncomingDraft ? params.entry.draftState : existingEntry.draftState,
+          replayDraftState: useIncomingReplayDraft
+            ? params.entry.replayDraftState
+            : existingEntry.replayDraftState ?? null,
           latestEvaluation: params.entry.latestEvaluation ?? existingEntry.latestEvaluation,
           lastSubmittedAnswer:
             params.entry.lastSubmittedAnswer ?? existingEntry.lastSubmittedAnswer,
@@ -7002,7 +7062,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         attempts,
       };
     },
-    async saveChallengeDraft(uid, challengeId, draft) {
+    async saveChallengeDraft(uid, challengeId, draft, options) {
       const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
       if (!scenarioSnap.exists) return 'not_found';
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
@@ -7013,9 +7073,9 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const existingEntry = entrySnap.data() as UserSavedChallengeEntry;
       const nowIso = new Date().toISOString();
       const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
-      const existingTs = existingEntry.draftState?.updatedAt
-        ? Date.parse(existingEntry.draftState.updatedAt)
-        : NaN;
+      const isReplaySave = Boolean(options?.isReplay);
+      const targetExisting = isReplaySave ? existingEntry.replayDraftState : existingEntry.draftState;
+      const existingTs = targetExisting?.updatedAt ? Date.parse(targetExisting.updatedAt) : NaN;
       if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
         return 'ok';
       }
@@ -7023,7 +7083,9 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ? new Date(incomingTs).toISOString()
         : nowIso;
       await updateDocSafe(entryRef, {
-        draftState: { ...draft, updatedAt: effectiveUpdatedAt },
+        ...(isReplaySave
+          ? { replayDraftState: { ...draft, updatedAt: effectiveUpdatedAt } }
+          : { draftState: { ...draft, updatedAt: effectiveUpdatedAt } }),
         lastPlayedAt:
           !existingEntry.lastPlayedAt || nowIso > existingEntry.lastPlayedAt
             ? nowIso
@@ -7222,15 +7284,26 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           existing.entry.bestScorePercent ?? 0,
           params.entry.bestScorePercent ?? 0
         );
-        if (
+        const incomingReplayDraftTs = Date.parse(params.entry.replayDraftState?.updatedAt ?? '');
+        const existingReplayDraftTs = Date.parse(existing.entry.replayDraftState?.updatedAt ?? '');
+        const useIncomingReplayDraft =
+          Boolean(params.entry.replayDraftState) &&
+          (!existing.entry.replayDraftState ||
+            (Number.isFinite(incomingReplayDraftTs) &&
+              (!Number.isFinite(existingReplayDraftTs) ||
+                incomingReplayDraftTs > existingReplayDraftTs)));
+        const scoreChanged =
           nextBestScore > (existing.entry.bestScore ?? 0) ||
-          nextBestScorePercent > (existing.entry.bestScorePercent ?? 0)
-        ) {
+          nextBestScorePercent > (existing.entry.bestScorePercent ?? 0);
+        if (scoreChanged || useIncomingReplayDraft) {
           const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
-          await updateDocSafe(db.collection('userSavedChallenges').doc(entryId), {
-            bestScore: nextBestScore,
-            bestScorePercent: nextBestScorePercent,
-          });
+          const patch: Record<string, unknown> = {
+            ...(scoreChanged
+              ? { bestScore: nextBestScore, bestScorePercent: nextBestScorePercent }
+              : {}),
+            ...(useIncomingReplayDraft ? { replayDraftState: params.entry.replayDraftState } : {}),
+          };
+          await updateDocSafe(db.collection('userSavedChallenges').doc(entryId), patch);
           return {
             status: 'ok',
             scenario: existing.scenario,
@@ -7238,6 +7311,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
               ...existing.entry,
               bestScore: nextBestScore,
               bestScorePercent: nextBestScorePercent,
+              ...(useIncomingReplayDraft ? { replayDraftState: params.entry.replayDraftState } : {}),
             },
             attempts: existing.attempts ?? [],
           };

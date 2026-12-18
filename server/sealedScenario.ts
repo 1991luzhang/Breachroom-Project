@@ -46,6 +46,7 @@ export interface RehydrationClientSnapshot {
   lastPlayedAt?: string;
   completedAt?: string | null;
   draftState?: SavedInvestigationDraft | null;
+  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation?: DynamicEvaluationPayload | null;
   lastSubmittedAnswer?: string | null;
   attemptHistory?: SavedChallengeAttemptRecord[];
@@ -574,6 +575,7 @@ function sanitizeRehydrationDraft(
     markedLines,
     ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}),
     ...(playMode !== undefined ? { playMode } : {}),
+    ...(typeof obj.completed === 'boolean' ? { completed: obj.completed } : {}),
     updatedAt: sanitizeIsoTimestamp(obj.updatedAt, new Date().toISOString()),
   };
 }
@@ -752,6 +754,7 @@ export function sanitizeRehydrationSnapshot(params: {
     : null;
 
   const draftState = sanitizeRehydrationDraft(obj.draftState, maxAnswerChars);
+  const replayDraftState = sanitizeRehydrationDraft(obj.replayDraftState, maxAnswerChars);
   const latestEvaluation = sanitizeRehydrationEvaluation(
     obj.latestEvaluation,
     scenario,
@@ -851,6 +854,7 @@ export function sanitizeRehydrationSnapshot(params: {
       completedAt,
       activeSessionId: null,
       draftState,
+      replayDraftState,
       latestEvaluation,
       lastSubmittedAnswer,
     },

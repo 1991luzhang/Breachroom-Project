@@ -469,6 +469,7 @@
         "isLegacyFreeText": { "type": "boolean" },
         "revealedHints": { "type": "array" },
         "draftState": { "type": "object" },
+        "replayDraftState": { "type": "object" },
         "latestEvaluation": { "type": "object" },
         "solutionBreakdown": { "type": "object" },
         "attemptHistory": { "type": "array" },

@@ -128,6 +128,7 @@ export interface GuestSavedChallengeRecord {
   lastPlayedAt: string;
   completedAt: string | null;
   draftState: SavedInvestigationDraft | null;
+  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation: DynamicChallengeEvaluation | null;
   lastSubmittedAnswer: string | null;
   attemptHistory: SavedChallengeAttemptRecord[];
@@ -180,6 +181,22 @@ function toSummary(rec: GuestSavedChallengeRecord): SavedChallengeSummary {
         draft.bookmarkedEvidenceIds.length > 0 ||
         Object.keys(draft.markedLines ?? {}).length > 0)
   );
+  const replayDraft = rec.replayDraftState ?? null;
+  const replayHasSelected = Boolean(
+    replayDraft?.selectedAnswers &&
+      Object.values(replayDraft.selectedAnswers).some((val) =>
+        Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
+      )
+  );
+  const hasInProgressReplayDraft = Boolean(
+    replayDraft &&
+      replayDraft.completed !== true &&
+      (replayDraft.answer.trim().length > 0 ||
+        replayHasSelected ||
+        replayDraft.notes.trim().length > 0 ||
+        replayDraft.bookmarkedEvidenceIds.length > 0 ||
+        Object.keys(replayDraft.markedLines ?? {}).length > 0)
+  );
   return {
     challengeId: rec.challengeId,
     incidentId: rec.challenge.incidentId ?? `TMP-${rec.challengeId.slice(0, 6).toUpperCase()}`,
@@ -215,6 +232,7 @@ function toSummary(rec: GuestSavedChallengeRecord): SavedChallengeSummary {
     lastPlayedAt: rec.lastPlayedAt,
     completedAt: rec.completedAt,
     hasDraft,
+    hasInProgressReplayDraft,
   };
 }
 
@@ -270,7 +288,37 @@ export function updateGuestChallengeDraft(
   const records = readRecords();
   const rec = records.find((r) => r.challengeId === challengeId);
   if (!rec) return;
-  rec.draftState = { ...draft, updatedAt: new Date().toISOString() };
+  const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
+  const existingTs = rec.draftState?.updatedAt ? Date.parse(rec.draftState.updatedAt) : NaN;
+  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
+    return;
+  }
+  const effectiveUpdatedAt = Number.isFinite(incomingTs)
+    ? new Date(incomingTs).toISOString()
+    : new Date().toISOString();
+  rec.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
+  rec.lastPlayedAt = new Date().toISOString();
+  writeRecords(records);
+}
+
+export function updateGuestChallengeReplayDraft(
+  challengeId: string,
+  draft: SavedInvestigationDraft
+): void {
+  const records = readRecords();
+  const rec = records.find((r) => r.challengeId === challengeId);
+  if (!rec) return;
+  const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
+  const existingTs = rec.replayDraftState?.updatedAt
+    ? Date.parse(rec.replayDraftState.updatedAt)
+    : NaN;
+  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
+    return;
+  }
+  const effectiveUpdatedAt = Number.isFinite(incomingTs)
+    ? new Date(incomingTs).toISOString()
+    : new Date().toISOString();
+  rec.replayDraftState = { ...draft, updatedAt: effectiveUpdatedAt };
   rec.lastPlayedAt = new Date().toISOString();
   writeRecords(records);
 }
@@ -510,6 +558,9 @@ function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDyna
             entry.draft.markedLines && typeof entry.draft.markedLines === 'object'
               ? entry.draft.markedLines
               : {},
+          ...(typeof entry.draft.completed === 'boolean'
+            ? { completed: entry.draft.completed }
+            : {}),
           updatedAt:
             typeof entry.draft.updatedAt === 'string' && entry.draft.updatedAt
               ? entry.draft.updatedAt
@@ -588,7 +639,7 @@ export function listLocalDynamicReplayDraftIds(uid?: string | null): Set<string>
   const map = readLocalDynamicDraftMap(uid);
   const ids = new Set<string>();
   for (const [key, entry] of Object.entries(map)) {
-    if (entry.isReplay) {
+    if (entry.isReplay && entry.draft.completed !== true) {
       ids.add(key);
     }
   }
@@ -605,6 +656,54 @@ export function clearAllLocalDynamicDrafts(uid?: string | null): void {
   }
 }
 
+export function pickNewerInvestigationDraft(
+  primaryDraft: SavedInvestigationDraft | null | undefined,
+  replayDraft: SavedInvestigationDraft | null | undefined
+): SavedInvestigationDraft | null {
+  if (!primaryDraft && !replayDraft) return null;
+  if (!primaryDraft) return replayDraft ?? null;
+  if (!replayDraft) return primaryDraft;
+  const primaryTs = primaryDraft.updatedAt ? Date.parse(primaryDraft.updatedAt) : NaN;
+  const replayTs = replayDraft.updatedAt ? Date.parse(replayDraft.updatedAt) : NaN;
+  if (Number.isFinite(replayTs) && (!Number.isFinite(primaryTs) || replayTs >= primaryTs)) {
+    return replayDraft;
+  }
+  return primaryDraft;
+}
+
+function hasMeaningfulDraftContent(draft: SavedInvestigationDraft | null | undefined): boolean {
+  if (!draft) return false;
+  if (typeof draft.answer === 'string' && draft.answer.trim().length > 0) return true;
+  if (typeof draft.notes === 'string' && draft.notes.trim().length > 0) return true;
+  if (Array.isArray(draft.bookmarkedEvidenceIds) && draft.bookmarkedEvidenceIds.length > 0) {
+    return true;
+  }
+  if (
+    draft.markedLines &&
+    typeof draft.markedLines === 'object' &&
+    Object.values(draft.markedLines).some((lines) => Array.isArray(lines) && lines.length > 0)
+  ) {
+    return true;
+  }
+  if (
+    draft.selectedAnswers &&
+    typeof draft.selectedAnswers === 'object' &&
+    Object.values(draft.selectedAnswers).some((val) =>
+      Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
+    )
+  ) {
+    return true;
+  }
+  if (
+    draft.structuredReport &&
+    typeof draft.structuredReport === 'object' &&
+    Object.values(draft.structuredReport).some((v) => typeof v === 'string' && v.trim().length > 0)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function pickNewerSavedInvestigationDraft(
   baseDraft: SavedInvestigationDraft | null | undefined,
   localEntry: LocalDynamicSavedDraftEntry | null | undefined,
@@ -615,6 +714,10 @@ export function pickNewerSavedInvestigationDraft(
   if (!baseDraft && !candidateLocal) return null;
   if (!baseDraft) return candidateLocal;
   if (!candidateLocal) return baseDraft;
+  // Never let an empty option-order seed local draft overwrite persisted answers
+  if (hasMeaningfulDraftContent(baseDraft) && !hasMeaningfulDraftContent(candidateLocal)) {
+    return baseDraft;
+  }
   const baseTs = baseDraft.updatedAt ? Date.parse(baseDraft.updatedAt) : NaN;
   const localTs = candidateLocal.updatedAt ? Date.parse(candidateLocal.updatedAt) : NaN;
   if (Number.isFinite(localTs) && (!Number.isFinite(baseTs) || localTs >= baseTs)) {
