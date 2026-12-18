@@ -467,6 +467,6 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     const enterRoomButtons = screen.getAllByRole('button', { name: 'Enter Room' });
     expect(enterRoomButtons).toHaveLength(1);
     fireEvent.click(enterRoomButtons[0]);
-    expect(onLaunchRoom).toHaveBeenCalledWith(3);
+    expect(onLaunchRoom).toHaveBeenCalledWith(3, 'play');
   });
 });

@@ -820,25 +820,33 @@ export function AcademyHubView({
                           )}
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => {
-                            soundFX.click();
-                            setActiveChallengeId(ch.challengeId);
-                          }}
-                          className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-50 dark:bg-sky-500/15 hover:bg-sky-100 dark:hover:bg-sky-500/25 border border-sky-300 dark:border-sky-500/40 text-sky-800 dark:text-sky-200 rounded-lg transition-colors"
-                        >
-                          <span>
-                            {isCompleted
-                              ? prog?.draft?.practiceMode
-                                ? 'Resume'
-                                : 'Review'
-                              : isInProgress
-                                ? 'Resume'
-                                : 'Investigate'}
-                          </span>
-                          <ArrowRight className="w-3.5 h-3.5" />
-                        </button>
+                        {(() => {
+                          const actionLabel = isCompleted
+                            ? prog?.draft?.practiceMode
+                              ? 'Resume'
+                              : 'Review'
+                            : isInProgress
+                              ? 'Resume'
+                              : 'Investigate';
+                          const isReviewAction = actionLabel === 'Review';
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                soundFX.click();
+                                setActiveChallengeId(ch.challengeId);
+                              }}
+                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
+                                isReviewAction
+                                  ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                                  : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                              }`}
+                            >
+                              <span>{actionLabel}</span>
+                              {!isReviewAction && <ArrowRight className="w-3.5 h-3.5" />}
+                            </button>
+                          );
+                        })()}
                       </div>
                     </div>
                   );
