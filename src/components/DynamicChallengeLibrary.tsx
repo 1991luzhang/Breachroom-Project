@@ -552,37 +552,34 @@ export function DynamicChallengeLibrary({
 
                   {/* Right: Single Primary Action + Compact Overflow Menu */}
                   <div className="flex items-center gap-1.5 shrink-0">
-                    {isCompleted ? (
-                      <>
-                        {onResumeReplay && replayDraftIds?.has(item.challengeId) && (
-                          <button
-                            type="button"
-                            disabled={isBusy}
-                            onClick={() => onResumeReplay(item.challengeId)}
-                            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
-                          >
-                            {isBusy && busyAction === 'replay' ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <Play className="w-3.5 h-3.5" />
-                            )}
-                            Resume Replay
-                          </button>
+                    {isCompleted && onResumeReplay && replayDraftIds?.has(item.challengeId) ? (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onResumeReplay(item.challengeId)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 text-slate-950 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        {isBusy && busyAction === 'replay' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Play className="w-3.5 h-3.5" />
                         )}
-                        <button
-                          type="button"
-                          disabled={isBusy}
-                          onClick={() => onReview(item.challengeId)}
-                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors whitespace-nowrap"
-                        >
-                          {isBusy && busyAction === 'review' ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
-                          )}
-                          Review
-                        </button>
-                      </>
+                        Resume
+                      </button>
+                    ) : isCompleted ? (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => onReview(item.challengeId)}
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors whitespace-nowrap"
+                      >
+                        {isBusy && busyAction === 'review' ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <BookOpen className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        )}
+                        Review
+                      </button>
                     ) : (
                       <button
                         type="button"

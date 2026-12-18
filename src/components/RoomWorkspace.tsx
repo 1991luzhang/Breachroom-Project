@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
+  BookOpen,
   Check,
   CheckCircle2,
   ClipboardCheck,
@@ -30,16 +31,19 @@ import { soundFX } from '../utils/sound';
 import { buildCampaignTutorThreadKey } from '../utils/tutorStorage';
 import {
   CampaignApiError,
-  clearCampaignRoomDraft,
   clearLocalActiveCampaignRoomState,
   forfeitServerCampaignRoom,
-  loadCampaignRoomDraft,
+  loadCampaignRoomDraftSlots,
   loadLocalActiveCampaignRoomState,
+  mergeServerCampaignRoomDraftSlots,
+  pickLatestCampaignRoomDraft,
   recordServerCampaignMistake,
   recordServerRoomCompletion,
   revealServerCampaignHint,
   saveCampaignRoomDraft,
   saveLocalActiveCampaignRoomState,
+  saveServerCampaignRoomDraft,
+  type CampaignRoomSavedDraft,
   type ServerProgressDTO,
   type ServerVerifiedCompletionResponse,
   startServerCampaignSession,
@@ -51,6 +55,7 @@ import {
 import {
   ChallengeBriefingAndObjective,
   FloatingWorkspaceActions,
+  InvestigationNotebookSection,
 } from './workspace';
 import { Room01Phishing } from './puzzles/Room01Phishing';
 import { Room02Hashing } from './puzzles/Room02Hashing';
@@ -98,6 +103,8 @@ interface FinalizedRoomSummary {
   newAchievements: string[];
 }
 
+export type CampaignRoomLaunchMode = 'play' | 'review' | 'replay' | 'resume-replay';
+
 interface Props {
   room: RoomDefinition;
   callsign?: string;
@@ -111,6 +118,7 @@ interface Props {
   onOpenLeaderboard: () => void;
   existingCompletion?: RoomCompletionRecord | null;
   isRoomCompletedPreviously?: boolean;
+  launchMode?: CampaignRoomLaunchMode;
   onRequestSignIn?: () => void;
 }
 
@@ -125,6 +133,7 @@ export function RoomWorkspace({
   onOpenLeaderboard,
   existingCompletion = null,
   isRoomCompletedPreviously = false,
+  launchMode = 'play',
   onRequestSignIn,
 }: Props) {
   const assistantActions = useAiAssistantActionsOptional();
@@ -140,20 +149,64 @@ export function RoomWorkspace({
   const hasPriorCompletion = user
     ? Boolean(existingCompletion?.verified === true)
     : Boolean(existingCompletion || isRoomCompletedPreviously);
+  const hasPriorCompletionRef = useRef(hasPriorCompletion);
+  hasPriorCompletionRef.current = hasPriorCompletion;
+  const existingCompletionRef = useRef(existingCompletion);
+  existingCompletionRef.current = existingCompletion;
 
-  const [hintsRevealed, setHintsRevealed] = useState<number>(() =>
-    hasPriorCompletion ? 0 : loadLocalActiveCampaignRoomState(room.id, uidScope).hintsRevealed
+  const activeLaunchModeRef = useRef<CampaignRoomLaunchMode>(launchMode);
+
+  const [hintsRevealed, setHintsRevealed] = useState<number>(() => {
+    if (launchMode === 'replay') return 0;
+    const slots = loadCampaignRoomDraftSlots(room.id, uidScope);
+    if (launchMode === 'review' && existingCompletion) return existingCompletion.hintsUsed ?? 0;
+    if (hasPriorCompletion) {
+      return slots.replayDraft && slots.replayDraft.completed !== true
+        ? slots.replayDraft.hintsRevealed ?? 0
+        : 0;
+    }
+    return loadLocalActiveCampaignRoomState(room.id, uidScope).hintsRevealed;
+  });
+  const [attemptsUsed, setAttemptsUsed] = useState<number>(() => {
+    if (launchMode === 'replay') return 0;
+    const slots = loadCampaignRoomDraftSlots(room.id, uidScope);
+    if (launchMode === 'review' && existingCompletion) {
+      return existingCompletion.evaluatedAttempts ?? existingCompletion.attempts ?? 0;
+    }
+    if (hasPriorCompletion) {
+      return slots.replayDraft && slots.replayDraft.completed !== true
+        ? slots.replayDraft.attemptsUsed ?? 0
+        : 0;
+    }
+    return loadLocalActiveCampaignRoomState(room.id, uidScope).attemptsUsed;
+  });
+  const [isReplaySession, setIsReplaySession] = useState<boolean>(
+    launchMode === 'replay' || launchMode === 'resume-replay' || hasPriorCompletion
   );
-  const [attemptsUsed, setAttemptsUsed] = useState<number>(() =>
-    hasPriorCompletion ? 0 : loadLocalActiveCampaignRoomState(room.id, uidScope).attemptsUsed
-  );
-  const [isReplaySession, setIsReplaySession] = useState<boolean>(hasPriorCompletion);
+  const [investigationNotes, setInvestigationNotes] = useState<string>(() => {
+    if (launchMode === 'replay') return '';
+    const slots = loadCampaignRoomDraftSlots(room.id, uidScope);
+    if (launchMode === 'review') {
+      return pickLatestCampaignRoomDraft(slots)?.notes ?? '';
+    }
+    if (hasPriorCompletion) {
+      return slots.replayDraft && slots.replayDraft.completed !== true
+        ? slots.replayDraft.notes ?? ''
+        : '';
+    }
+    return slots.officialDraft && slots.officialDraft.completed !== true
+      ? slots.officialDraft.notes ?? ''
+      : '';
+  });
+  const [notesSyncState, setNotesSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [showForfeitConfirm, setShowForfeitConfirm] = useState(false);
   const [forfeiting, setForfeiting] = useState(false);
   const [forfeitError, setForfeitError] = useState<string | null>(null);
 
   const [showOverflowMenu, setShowOverflowMenu] = useState(false);
   const [resetSeed, setResetSeed] = useState(0);
+  const resetSeedRoomIdRef = useRef<number | null>(null);
+  const [hydrationSeed, setHydrationSeed] = useState(0);
   const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
   const [roomLockedOnServer, setRoomLockedOnServer] = useState(false);
   const [campaignSaveState, setCampaignSaveState] = useState<'idle' | 'saved'>('idle');
@@ -162,7 +215,23 @@ export function RoomWorkspace({
   const [hasOpenedStandaloneAssistant, setHasOpenedStandaloneAssistant] = useState(false);
   const [standaloneQuota, setStandaloneQuota] = useState<TutorQuotaSummary | null>(null);
   const latestPuzzleDraftRef = useRef<Record<string, unknown>>({});
+  const investigationNotesRef = useRef(investigationNotes);
+  investigationNotesRef.current = investigationNotes;
   const lastSavedSignatureRef = useRef<string | null>(null);
+  const baselineDraftSignatureRef = useRef<{ key: string; sig: string } | null>(null);
+  const hasUserEditedSinceMountRef = useRef(false);
+  const autoSaveTimerRef = useRef<number | null>(null);
+  const draftSaveSeqRef = useRef(0);
+  const mountedScopeRef = useRef<{ roomId: number; uidScope: string | null }>({
+    roomId: room.id,
+    uidScope,
+  });
+  mountedScopeRef.current = { roomId: room.id, uidScope };
+  const isReplaySessionRef = useRef(isReplaySession);
+  isReplaySessionRef.current = isReplaySession;
+  const puzzleRenderKey = `${room.id}-${uidScope ?? 'guest'}-${resetSeed}-${hydrationSeed}-${launchMode}`;
+  const puzzleRenderKeyRef = useRef(puzzleRenderKey);
+  puzzleRenderKeyRef.current = puzzleRenderKey;
 
   const overflowMenuRef = useRef<HTMLDivElement | null>(null);
   const forfeitDialogRef = useRef<HTMLDivElement | null>(null);
@@ -214,9 +283,147 @@ export function RoomWorkspace({
     };
   }, [isGlobalHostActive, showStandaloneAssistant, user]);
 
+  const buildDraftSignature = (puzzleState: Record<string, unknown>, notes: string): string => {
+    try {
+      return JSON.stringify({ puzzleState, notes });
+    } catch {
+      return `${Date.now()}:${notes.length}`;
+    }
+  };
+
+  const buildReviewSummary = (
+    comp: RoomCompletionRecord | null | undefined,
+    fallback?: { bestScore: number; outcome: CampaignRoomOutcome; verified: boolean } | null
+  ): FinalizedRoomSummary => {
+    const score = comp?.bestScore ?? fallback?.bestScore ?? 0;
+    const outcome: CampaignRoomOutcome =
+      comp?.outcome ??
+      fallback?.outcome ??
+      (score === 0 ? 'unsuccessful' : 'solved');
+    const verified = Boolean(comp?.verified ?? fallback?.verified);
+    return {
+      outcome,
+      score,
+      hintsUsed: comp?.hintsUsed ?? 0,
+      evaluatedAttempts: comp?.evaluatedAttempts ?? comp?.attempts ?? 0,
+      forfeited: Boolean(comp?.forfeited),
+      verified,
+      isReplay: false,
+      officialScore: score,
+      officialOutcome: outcome,
+      newAchievements: [],
+    };
+  };
+
+  const persistCampaignDraft = useCallback(
+    (options?: {
+      completed?: boolean;
+      isReplayOverride?: boolean;
+      hintsOverride?: number;
+      attemptsOverride?: number;
+      puzzleStateOverride?: Record<string, unknown>;
+      notesOverride?: string;
+      scopeOverride?: string | null;
+      syncToServer?: boolean;
+    }): { saved: CampaignRoomSavedDraft; serverPromise: Promise<void> } => {
+      const targetScope =
+        options?.scopeOverride !== undefined ? options.scopeOverride : uidScopeRef.current;
+      const targetRoomId = mountedScopeRef.current.roomId;
+      const targetIsReplay =
+        options?.isReplayOverride !== undefined
+          ? options.isReplayOverride
+          : Boolean(isReplaySessionRef.current || hasPriorCompletionRef.current);
+      const snapshot = { ...(options?.puzzleStateOverride ?? latestPuzzleDraftRef.current) };
+      const notesSnapshot =
+        options?.notesOverride !== undefined ? options.notesOverride : investigationNotesRef.current;
+      const hintsSnapshot =
+        options?.hintsOverride !== undefined ? options.hintsOverride : hintsRevealedRef.current;
+      const attemptsSnapshot =
+        options?.attemptsOverride !== undefined ? options.attemptsOverride : attemptsUsedRef.current;
+
+      const saved = saveCampaignRoomDraft(
+        targetRoomId,
+        {
+          puzzleState: snapshot,
+          notes: notesSnapshot,
+          isReplay: targetIsReplay,
+          completed: Boolean(options?.completed),
+          hintsRevealed: hintsSnapshot,
+          attemptsUsed: attemptsSnapshot,
+        },
+        targetScope
+      );
+
+      lastSavedSignatureRef.current = buildDraftSignature(snapshot, notesSnapshot);
+
+      const shouldSyncServer = options?.syncToServer !== false && Boolean(user && targetScope === user.uid);
+      if (!shouldSyncServer) {
+        return { saved, serverPromise: Promise.resolve() };
+      }
+
+      const seq = ++draftSaveSeqRef.current;
+      const epochAtSave = authEpochRef.current;
+      const serverPromise = (async () => {
+        try {
+          const token = await getFreshTokenRef.current();
+          if (
+            !token ||
+            !isMountedRef.current ||
+            authEpochRef.current !== epochAtSave ||
+            uidScopeRef.current !== targetScope ||
+            seq !== draftSaveSeqRef.current
+          ) {
+            return;
+          }
+          await saveServerCampaignRoomDraft(
+            targetRoomId,
+            {
+              puzzleState: saved.puzzleState,
+              notes: saved.notes,
+              isReplay: saved.isReplay,
+              completed: Boolean(saved.completed),
+              hintsRevealed: saved.hintsRevealed,
+              attemptsUsed: saved.attemptsUsed,
+              updatedAt: saved.updatedAt,
+            },
+            token
+          );
+        } catch {
+          // Local account-scoped copy is already saved safely; server sync retries on next edit/action.
+        }
+      })();
+
+      return { saved, serverPromise };
+    },
+    [user]
+  );
+
+  const scheduleAutoSave = useCallback(() => {
+    if (finalizedGuardRef.current) return;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+    }
+    setNotesSyncState('saving');
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      if (finalizedGuardRef.current || !hasUserEditedSinceMountRef.current) return;
+      persistCampaignDraft({ completed: false });
+      if (isMountedRef.current) {
+        setNotesSyncState('saved');
+      }
+    }, 600);
+  }, [persistCampaignDraft]);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+        if (hasUserEditedSinceMountRef.current && !finalizedGuardRef.current) {
+          persistCampaignDraft({ completed: false, syncToServer: true });
+        }
+      }
       isMountedRef.current = false;
       forfeitOpIdRef.current += 1;
       verifyOpIdRef.current += 1;
@@ -229,7 +436,7 @@ export function RoomWorkspace({
       verifyingRef.current = false;
       revealingHintRef.current = false;
     };
-  }, []);
+  }, [persistCampaignDraft]);
 
   const verifiedResultRef = useRef<{
     roomId: number;
@@ -241,7 +448,7 @@ export function RoomWorkspace({
 
   const [finalizedSummary, setFinalizedSummary] = useState<FinalizedRoomSummary | null>(null);
 
-  // Reset per-room state when switching rooms, accounts, or starting an educational replay
+  // Reset per-room state when switching rooms, accounts, launchMode, or starting an educational replay
   useEffect(() => {
     if (typeof window !== 'undefined') {
       window.scrollTo({ top: 0, left: 0, behavior: 'instant' });
@@ -252,6 +459,10 @@ export function RoomWorkspace({
     hintOpIdRef.current += 1;
     pendingVerifyKeyRef.current = null;
     pendingForfeitKeyRef.current = null;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     if (hintCooldownTimerRef.current !== null) {
       window.clearTimeout(hintCooldownTimerRef.current);
       hintCooldownTimerRef.current = null;
@@ -259,28 +470,33 @@ export function RoomWorkspace({
     revealingHintRef.current = false;
     lastHintRevealAtRef.current = 0;
     setHintCooldownActive(false);
+
     const scopeAtEffect = uidScope;
+    const isFreshReplayClick = resetSeed > 0 && resetSeedRoomIdRef.current === room.id;
+    const effectiveMode: CampaignRoomLaunchMode = isFreshReplayClick ? 'replay' : launchMode;
+    activeLaunchModeRef.current = effectiveMode;
+
     const prior =
       Boolean(completedInCurrentMountRef.current[room.id]) ||
       (user
-        ? Boolean(existingCompletion?.verified === true)
-        : Boolean(existingCompletion || isRoomCompletedPreviously));
-    const savedDraftAtEnter = loadCampaignRoomDraft(room.id, scopeAtEffect);
-    const matchingSavedReplayDraft =
-      prior && savedDraftAtEnter?.isReplay ? savedDraftAtEnter : null;
-    const localActive = prior
-      ? {
-          hintsRevealed: matchingSavedReplayDraft?.hintsRevealed ?? 0,
-          attemptsUsed: matchingSavedReplayDraft?.attemptsUsed ?? 0,
-        }
-      : loadLocalActiveCampaignRoomState(room.id, scopeAtEffect);
+        ? Boolean(existingCompletionRef.current?.verified === true)
+        : Boolean(existingCompletionRef.current || isRoomCompletedPreviously));
 
-    setHintsRevealed(localActive.hintsRevealed);
-    setAttemptsUsed(localActive.attemptsUsed);
-    setIsReplaySession(prior);
-    setFinalizedSummary(null);
-    setCampaignSaveState('idle');
+    const slotsAtEnter = loadCampaignRoomDraftSlots(room.id, scopeAtEffect);
+    const unfinishedReplay =
+      slotsAtEnter.replayDraft && slotsAtEnter.replayDraft.completed !== true
+        ? slotsAtEnter.replayDraft
+        : null;
+    const unfinishedOfficial =
+      slotsAtEnter.officialDraft && slotsAtEnter.officialDraft.completed !== true
+        ? slotsAtEnter.officialDraft
+        : null;
+
+    hasUserEditedSinceMountRef.current = false;
+    baselineDraftSignatureRef.current = null;
     lastSavedSignatureRef.current = null;
+    setCampaignSaveState('idle');
+    setNotesSyncState('idle');
     setShowForfeitConfirm(false);
     setForfeiting(false);
     setForfeitError(null);
@@ -289,9 +505,62 @@ export function RoomWorkspace({
     sessionInitPromiseRef.current = null;
     setRoomLockedOnServer(false);
     verifiedResultRef.current = null;
-    finalizedGuardRef.current = false;
     forfeitingRef.current = false;
     verifyingRef.current = false;
+
+    if (effectiveMode === 'review' && (prior || existingCompletionRef.current)) {
+      const reviewDraft = pickLatestCampaignRoomDraft(slotsAtEnter);
+      const lockedComp = existingCompletionRef.current ?? null;
+      const lockedFallback = lockedOfficialRecordRef.current[room.id] ?? null;
+      finalizedGuardRef.current = true;
+      setIsReplaySession(false);
+      isReplaySessionRef.current = false;
+      setHintsRevealed(lockedComp?.hintsUsed ?? 0);
+      setAttemptsUsed(lockedComp?.evaluatedAttempts ?? lockedComp?.attempts ?? 0);
+      setInvestigationNotes(reviewDraft?.notes ?? '');
+      investigationNotesRef.current = reviewDraft?.notes ?? '';
+      setFinalizedSummary(buildReviewSummary(lockedComp, lockedFallback));
+    } else if (effectiveMode === 'replay') {
+      finalizedGuardRef.current = false;
+      setIsReplaySession(true);
+      isReplaySessionRef.current = true;
+      setHintsRevealed(0);
+      setAttemptsUsed(0);
+      setInvestigationNotes('');
+      investigationNotesRef.current = '';
+      setFinalizedSummary(null);
+    } else if (effectiveMode === 'resume-replay' || (prior && unfinishedReplay)) {
+      finalizedGuardRef.current = false;
+      setIsReplaySession(true);
+      isReplaySessionRef.current = true;
+      const replayHints = unfinishedReplay?.hintsRevealed ?? 0;
+      const replayAttempts = unfinishedReplay?.attemptsUsed ?? 0;
+      setHintsRevealed(replayHints);
+      setAttemptsUsed(replayAttempts);
+      setInvestigationNotes(unfinishedReplay?.notes ?? '');
+      investigationNotesRef.current = unfinishedReplay?.notes ?? '';
+      setFinalizedSummary(null);
+    } else if (prior) {
+      // Completed room opened without unfinished replay -> start fresh replay without deleting prior records.
+      finalizedGuardRef.current = false;
+      setIsReplaySession(true);
+      isReplaySessionRef.current = true;
+      setHintsRevealed(0);
+      setAttemptsUsed(0);
+      setInvestigationNotes('');
+      investigationNotesRef.current = '';
+      setFinalizedSummary(null);
+    } else {
+      const localActive = loadLocalActiveCampaignRoomState(room.id, scopeAtEffect);
+      finalizedGuardRef.current = false;
+      setIsReplaySession(false);
+      isReplaySessionRef.current = false;
+      setHintsRevealed(Math.max(localActive.hintsRevealed, unfinishedOfficial?.hintsRevealed ?? 0));
+      setAttemptsUsed(Math.max(localActive.attemptsUsed, unfinishedOfficial?.attemptsUsed ?? 0));
+      setInvestigationNotes(unfinishedOfficial?.notes ?? '');
+      investigationNotesRef.current = unfinishedOfficial?.notes ?? '';
+      setFinalizedSummary(null);
+    }
 
     if (!user) return;
     let cancelled = false;
@@ -309,23 +578,60 @@ export function RoomWorkspace({
           campaignSessionIdRef.current = started.sessionId;
           setCampaignSessionId(started.sessionId);
         }
-        if (started.isReplay) {
+
+        const prevLatestMs = Date.parse(pickLatestCampaignRoomDraft(slotsAtEnter)?.updatedAt ?? '') || 0;
+        const prevReplayMs = Date.parse(slotsAtEnter.replayDraft?.updatedAt ?? '') || 0;
+        const prevOfficialMs = Date.parse(slotsAtEnter.officialDraft?.updatedAt ?? '') || 0;
+
+        if (started.roomDrafts) {
+          mergeServerCampaignRoomDraftSlots(started.roomDrafts, scopeAtEffect);
+        }
+        const mergedSlots = loadCampaignRoomDraftSlots(room.id, scopeAtEffect);
+
+        if (effectiveMode === 'review') {
+          const mergedLatest = pickLatestCampaignRoomDraft(mergedSlots);
+          const mergedLatestMs = Date.parse(mergedLatest?.updatedAt ?? '') || 0;
+          if (mergedLatest && mergedLatestMs > prevLatestMs) {
+            setInvestigationNotes(mergedLatest.notes ?? '');
+            investigationNotesRef.current = mergedLatest.notes ?? '';
+            setHydrationSeed((s) => s + 1);
+          }
+        } else if (effectiveMode === 'replay') {
           setIsReplaySession(true);
-          const latestSavedReplay = loadCampaignRoomDraft(room.id, scopeAtEffect);
-          const replayHints =
-            latestSavedReplay?.isReplay && typeof latestSavedReplay.hintsRevealed === 'number'
-              ? latestSavedReplay.hintsRevealed
-              : 0;
-          const replayAttempts =
-            latestSavedReplay?.isReplay && typeof latestSavedReplay.attemptsUsed === 'number'
-              ? latestSavedReplay.attemptsUsed
-              : 0;
-          setHintsRevealed(replayHints);
-          setAttemptsUsed(replayAttempts);
+          isReplaySessionRef.current = true;
+          clearLocalActiveCampaignRoomState(room.id, scopeAtEffect);
+        } else if (started.isReplay || effectiveMode === 'resume-replay') {
+          setIsReplaySession(true);
+          isReplaySessionRef.current = true;
+          const mergedUnfinishedReplay =
+            mergedSlots.replayDraft && mergedSlots.replayDraft.completed !== true
+              ? mergedSlots.replayDraft
+              : null;
+          const mergedReplayMs = Date.parse(mergedUnfinishedReplay?.updatedAt ?? '') || 0;
+          if (mergedUnfinishedReplay && !hasUserEditedSinceMountRef.current && mergedReplayMs > prevReplayMs) {
+            setHintsRevealed(mergedUnfinishedReplay.hintsRevealed ?? 0);
+            setAttemptsUsed(mergedUnfinishedReplay.attemptsUsed ?? 0);
+            setInvestigationNotes(mergedUnfinishedReplay.notes ?? '');
+            investigationNotesRef.current = mergedUnfinishedReplay.notes ?? '';
+            setHydrationSeed((s) => s + 1);
+          }
           clearLocalActiveCampaignRoomState(room.id, scopeAtEffect);
         } else {
-          const syncedHints = Math.max(localActive.hintsRevealed, started.hintsRevealed ?? 0);
-          const syncedAttempts = Math.max(localActive.attemptsUsed, started.attemptsUsed ?? 0);
+          const localActive = loadLocalActiveCampaignRoomState(room.id, scopeAtEffect);
+          const mergedUnfinishedOfficial =
+            mergedSlots.officialDraft && mergedSlots.officialDraft.completed !== true
+              ? mergedSlots.officialDraft
+              : null;
+          const syncedHints = Math.max(
+            localActive.hintsRevealed,
+            started.hintsRevealed ?? 0,
+            mergedUnfinishedOfficial?.hintsRevealed ?? 0
+          );
+          const syncedAttempts = Math.max(
+            localActive.attemptsUsed,
+            started.attemptsUsed ?? 0,
+            mergedUnfinishedOfficial?.attemptsUsed ?? 0
+          );
           setHintsRevealed(syncedHints);
           setAttemptsUsed(syncedAttempts);
           saveLocalActiveCampaignRoomState(
@@ -336,6 +642,16 @@ export function RoomWorkspace({
             },
             scopeAtEffect
           );
+          const mergedOfficialMs = Date.parse(mergedUnfinishedOfficial?.updatedAt ?? '') || 0;
+          if (
+            mergedUnfinishedOfficial &&
+            !hasUserEditedSinceMountRef.current &&
+            mergedOfficialMs > prevOfficialMs
+          ) {
+            setInvestigationNotes(mergedUnfinishedOfficial.notes ?? '');
+            investigationNotesRef.current = mergedUnfinishedOfficial.notes ?? '';
+            setHydrationSeed((s) => s + 1);
+          }
         }
         return started.sessionId ?? null;
       } catch {
@@ -349,7 +665,7 @@ export function RoomWorkspace({
     return () => {
       cancelled = true;
     };
-  }, [room.id, resetSeed, uidScope]);
+  }, [room.id, resetSeed, uidScope, launchMode]);
 
   useEffect(() => {
     if (!showOverflowMenu) return;
@@ -379,11 +695,14 @@ export function RoomWorkspace({
 
   useEffect(() => {
     if (!finalizedSummary) return;
+    if (!isReplaySession && (activeLaunchModeRef.current === 'review' || launchMode === 'review')) {
+      return;
+    }
     const timer = window.setTimeout(() => {
       finalizedSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
     }, 50);
     return () => window.clearTimeout(timer);
-  }, [finalizedSummary]);
+  }, [finalizedSummary, isReplaySession, launchMode]);
 
   const finalizeUnsuccessfulCompetitiveRun = (params: {
     evaluatedAttempts: number;
@@ -395,9 +714,19 @@ export function RoomWorkspace({
   }) => {
     if (finalizedGuardRef.current) return;
     finalizedGuardRef.current = true;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
     completedInCurrentMountRef.current[room.id] = true;
     clearLocalActiveCampaignRoomState(room.id, uidScopeRef.current);
-    clearCampaignRoomDraft(room.id, uidScopeRef.current);
+    persistCampaignDraft({
+      completed: true,
+      isReplayOverride: false,
+      hintsOverride: params.hintsUsed,
+      attemptsOverride: params.evaluatedAttempts,
+      syncToServer: true,
+    });
     onReadIntel(room.threatIntel.id);
 
     const newlyUnlocked = onCompleteRoom({
@@ -453,6 +782,12 @@ export function RoomWorkspace({
     if (!isReplaySession && !hasPriorCompletion) {
       saveLocalActiveCampaignRoomState(room.id, { hintsRevealed: nextHints }, scopeAtStart);
     }
+    hasUserEditedSinceMountRef.current = true;
+    persistCampaignDraft({
+      completed: false,
+      hintsOverride: nextHints,
+      scopeOverride: scopeAtStart,
+    });
 
     let cooldownDone = false;
     let requestDone = !(user && campaignSessionId);
@@ -516,6 +851,13 @@ export function RoomWorkspace({
     setAttemptsUsed(nextLocalAttempts);
 
     if (isReplaySession || hasPriorCompletion) {
+      hasUserEditedSinceMountRef.current = true;
+      persistCampaignDraft({
+        completed: false,
+        isReplayOverride: true,
+        attemptsOverride: nextLocalAttempts,
+        scopeOverride: scopeAtStart,
+      });
       if (user && campaignSessionId) {
         void getFreshToken()
           .then((token) =>
@@ -529,6 +871,16 @@ export function RoomWorkspace({
     }
 
     saveLocalActiveCampaignRoomState(room.id, { attemptsUsed: nextLocalAttempts }, scopeAtStart);
+    if (nextLocalAttempts < MAX_ROOM_ATTEMPTS) {
+      hasUserEditedSinceMountRef.current = true;
+      persistCampaignDraft({
+        completed: false,
+        isReplayOverride: false,
+        attemptsOverride: nextLocalAttempts,
+        scopeOverride: scopeAtStart,
+        syncToServer: Boolean(user),
+      });
+    }
 
     if (user && campaignSessionId) {
       void (async () => {
@@ -573,6 +925,13 @@ export function RoomWorkspace({
               { attemptsUsed: serverRes.attemptsUsed },
               scopeAtStart
             );
+            persistCampaignDraft({
+              completed: false,
+              isReplayOverride: false,
+              attemptsOverride: serverRes.attemptsUsed,
+              scopeOverride: scopeAtStart,
+              syncToServer: true,
+            });
           } else if (nextLocalAttempts >= MAX_ROOM_ATTEMPTS) {
             finalizeUnsuccessfulCompetitiveRun({
               evaluatedAttempts: MAX_ROOM_ATTEMPTS,
@@ -620,8 +979,22 @@ export function RoomWorkspace({
     setForfeitError(null);
 
     if (isReplaySession || hasPriorCompletion) {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
       finalizedGuardRef.current = true;
-      clearCampaignRoomDraft(room.id, scopeAtStart);
+      const { serverPromise } = persistCampaignDraft({
+        completed: true,
+        isReplayOverride: true,
+        hintsOverride: hintsRevealedRef.current,
+        attemptsOverride: attemptsUsedRef.current,
+        scopeOverride: scopeAtStart,
+        syncToServer: true,
+      });
+      if (user) {
+        void serverPromise;
+      }
       const lockedRec = existingCompletion ?? lockedOfficialRecordRef.current[room.id] ?? null;
       const lockedScore = lockedRec?.bestScore ?? 0;
       const lockedOutcome: CampaignRoomOutcome =
@@ -643,6 +1016,20 @@ export function RoomWorkspace({
       return;
     }
 
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    // Automatically save current primary answers, puzzle state, and notes before revealing solution.
+    const primarySave = persistCampaignDraft({
+      completed: true,
+      isReplayOverride: false,
+      hintsOverride: hintsRevealedRef.current,
+      attemptsOverride: attemptsUsedRef.current,
+      scopeOverride: scopeAtStart,
+      syncToServer: Boolean(user),
+    });
+
     if (user) {
       const forfeitFingerprint = `${scopeAtStart ?? 'guest'}|${room.id}|${campaignSessionId ?? 'none'}`;
       const idempotencyKey =
@@ -661,6 +1048,8 @@ export function RoomWorkspace({
           setForfeitError('Authentication session expired. Please sign in again to finalize this official room.');
           return;
         }
+        await primarySave.serverPromise.catch(() => {});
+        if (!isCurrentForfeitOp()) return;
         const res = await forfeitServerCampaignRoom(
           {
             roomId: room.id,
@@ -907,8 +1296,24 @@ export function RoomWorkspace({
         if (err.isReplay) {
           setIsReplaySession(true);
           clearLocalActiveCampaignRoomState(room.id, scopeAtStart);
+          hasUserEditedSinceMountRef.current = true;
+          persistCampaignDraft({
+            completed: false,
+            isReplayOverride: true,
+            attemptsOverride: nextAttempts,
+            scopeOverride: scopeAtStart,
+            syncToServer: true,
+          });
         } else if (!isReplaySession && !hasPriorCompletion) {
           saveLocalActiveCampaignRoomState(room.id, { attemptsUsed: nextAttempts }, scopeAtStart);
+          hasUserEditedSinceMountRef.current = true;
+          persistCampaignDraft({
+            completed: false,
+            isReplayOverride: false,
+            attemptsOverride: nextAttempts,
+            scopeOverride: scopeAtStart,
+            syncToServer: true,
+          });
         }
         return {
           ok: false,
@@ -943,9 +1348,28 @@ export function RoomWorkspace({
   const handlePuzzleSolved = (payload: PuzzleSolvePayload) => {
     if (finalizedGuardRef.current) return;
     finalizedGuardRef.current = true;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const serverVerifiedSnapshot =
+      verifiedResultRef.current && verifiedResultRef.current.roomId === room.id
+        ? verifiedResultRef.current.data
+        : undefined;
+    const isSolvedReplay = Boolean(
+      serverVerifiedSnapshot?.isReplay || isReplaySessionRef.current || hasPriorCompletionRef.current
+    );
     completedInCurrentMountRef.current[room.id] = true;
     clearLocalActiveCampaignRoomState(room.id, uidScopeRef.current);
-    clearCampaignRoomDraft(room.id, uidScopeRef.current);
+    persistCampaignDraft({
+      completed: true,
+      isReplayOverride: isSolvedReplay,
+      hintsOverride: serverVerifiedSnapshot?.hintsUsed ?? hintsRevealedRef.current,
+      attemptsOverride: isSolvedReplay
+        ? attemptsUsedRef.current
+        : serverVerifiedSnapshot?.evaluatedAttempts ?? Math.min(MAX_ROOM_ATTEMPTS, attemptsUsedRef.current + 1),
+      syncToServer: true,
+    });
     onReadIntel(room.threatIntel.id);
 
     const serverVerified =
@@ -1052,9 +1476,19 @@ export function RoomWorkspace({
 
   const handleStartEducationalReplay = () => {
     soundFX.click();
-    clearCampaignRoomDraft(room.id, uidScopeRef.current);
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    // Start a fresh replay with empty answers and cleared notes WITHOUT deleting completed attempt records.
+    activeLaunchModeRef.current = 'replay';
     latestPuzzleDraftRef.current = {};
+    investigationNotesRef.current = '';
+    setInvestigationNotes('');
+    setNotesSyncState('idle');
     lastSavedSignatureRef.current = null;
+    baselineDraftSignatureRef.current = null;
+    hasUserEditedSinceMountRef.current = false;
     setCampaignSaveState('idle');
     forfeitOpIdRef.current += 1;
     verifyOpIdRef.current += 1;
@@ -1069,12 +1503,14 @@ export function RoomWorkspace({
     attemptsUsedRef.current = 0;
     completedInCurrentMountRef.current[room.id] = true;
     setIsReplaySession(true);
+    isReplaySessionRef.current = true;
     setFinalizedSummary(null);
     setHintsRevealed(0);
     setAttemptsUsed(0);
     setShowForfeitConfirm(false);
     setForfeiting(false);
     setForfeitError(null);
+    resetSeedRoomIdRef.current = room.id;
     setResetSeed((s) => s + 1);
   };
 
@@ -1083,41 +1519,50 @@ export function RoomWorkspace({
       latestPuzzleDraftRef.current = draft;
       const summary = formatCampaignRoomDraftSummary(room.id, draft);
       setCampaignDraftSummary((prev) => (prev === summary ? prev : summary));
-      if (lastSavedSignatureRef.current !== null) {
-        try {
-          if (JSON.stringify(draft) !== lastSavedSignatureRef.current) {
-            lastSavedSignatureRef.current = null;
-            setCampaignSaveState('idle');
-          }
-        } catch {
-          lastSavedSignatureRef.current = null;
-          setCampaignSaveState('idle');
-        }
+      const sig = buildDraftSignature(draft, investigationNotesRef.current);
+      const currentKey = puzzleRenderKeyRef.current;
+      if (
+        !baselineDraftSignatureRef.current ||
+        baselineDraftSignatureRef.current.key !== currentKey
+      ) {
+        baselineDraftSignatureRef.current = { key: currentKey, sig };
+        return;
+      }
+      if (sig !== baselineDraftSignatureRef.current.sig && !finalizedGuardRef.current) {
+        hasUserEditedSinceMountRef.current = true;
+        scheduleAutoSave();
+      }
+      if (lastSavedSignatureRef.current !== null && sig !== lastSavedSignatureRef.current) {
+        lastSavedSignatureRef.current = null;
+        setCampaignSaveState('idle');
       }
     },
-    [room.id]
+    [room.id, scheduleAutoSave]
+  );
+
+  const handleInvestigationNotesChange = useCallback(
+    (nextNotes: string) => {
+      if (finalizedGuardRef.current) return;
+      investigationNotesRef.current = nextNotes;
+      setInvestigationNotes(nextNotes);
+      hasUserEditedSinceMountRef.current = true;
+      setCampaignSaveState('idle');
+      scheduleAutoSave();
+    },
+    [scheduleAutoSave]
   );
 
   const handleSaveCampaignProgress = () => {
     if (finalizedSummary) return;
     soundFX.click();
-    const snapshot = { ...latestPuzzleDraftRef.current };
-    saveCampaignRoomDraft(
-      room.id,
-      {
-        puzzleState: snapshot,
-        isReplay: isReplayMode,
-        hintsRevealed: hintsRevealedRef.current,
-        attemptsUsed: attemptsUsedRef.current,
-      },
-      uidScopeRef.current
-    );
-    try {
-      lastSavedSignatureRef.current = JSON.stringify(snapshot);
-    } catch {
-      lastSavedSignatureRef.current = null;
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
     }
+    hasUserEditedSinceMountRef.current = true;
+    persistCampaignDraft({ completed: false, syncToServer: true });
     setCampaignSaveState('saved');
+    setNotesSyncState('saved');
   };
 
   const isPuzzleReadOnly = Boolean(finalizedSummary);
@@ -1160,23 +1605,32 @@ export function RoomWorkspace({
   ) : null;
 
   const initialSavedPuzzleState = useMemo(() => {
-    const saved = loadCampaignRoomDraft(room.id, uidScope);
-    if (!saved) return null;
+    const effectiveMode: CampaignRoomLaunchMode =
+      resetSeed > 0 && resetSeedRoomIdRef.current === room.id ? 'replay' : launchMode;
+    if (effectiveMode === 'replay') return null;
+    const slots = loadCampaignRoomDraftSlots(room.id, uidScope);
+    if (effectiveMode === 'review') {
+      return pickLatestCampaignRoomDraft(slots)?.puzzleState ?? null;
+    }
     const prior =
       Boolean(completedInCurrentMountRef.current[room.id]) ||
       (user
         ? Boolean(existingCompletion?.verified === true)
         : Boolean(existingCompletion || isRoomCompletedPreviously));
-    if (prior) {
-      return saved.isReplay ? saved.puzzleState : null;
+    if (effectiveMode === 'resume-replay' || prior) {
+      return slots.replayDraft && slots.replayDraft.completed !== true
+        ? slots.replayDraft.puzzleState
+        : null;
     }
-    return !saved.isReplay ? saved.puzzleState : null;
-  }, [room.id, uidScope, resetSeed, user, existingCompletion, isRoomCompletedPreviously]);
+    return slots.officialDraft && slots.officialDraft.completed !== true
+      ? slots.officialDraft.puzzleState
+      : null;
+  }, [room.id, uidScope, resetSeed, hydrationSeed, launchMode, user, existingCompletion, isRoomCompletedPreviously]);
 
   const attemptsRemaining = Math.max(0, MAX_ROOM_ATTEMPTS - attemptsUsed);
 
   const renderPuzzle = () => {
-    const key = `${room.id}-${uidScope ?? 'guest'}-${resetSeed}`;
+    const key = puzzleRenderKey;
     const verifyProps = {
       onMistake: handlePuzzleMistake,
       onVerifySolution: user ? handleVerifySolution : undefined,
@@ -1330,6 +1784,12 @@ export function RoomWorkspace({
       : Math.max(0, MAX_ROOM_ATTEMPTS - finalizedSummary.evaluatedAttempts)
     : attemptsRemaining;
 
+  const isRoomReviewMode = Boolean(
+    finalizedSummary &&
+      !isReplaySession &&
+      (activeLaunchModeRef.current === 'review' || launchMode === 'review')
+  );
+
   return (
     <div className="space-y-5 pb-24" data-workspace-mode="campaign">
       <header
@@ -1456,6 +1916,43 @@ export function RoomWorkspace({
         </div>
       </header>
 
+      {isRoomReviewMode && finalizedSummary && (
+        <div
+          role="status"
+          data-testid="campaign-review-banner"
+          className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 px-3.5 py-2.5 rounded-lg bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/50 text-xs text-emerald-900 dark:text-emerald-100"
+        >
+          <span className="font-medium text-emerald-800 dark:text-emerald-200 inline-flex flex-wrap items-center gap-1.5">
+            <BookOpen className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>
+              Completed Investigation Review · Official Score:{' '}
+              {(finalizedSummary.officialScore ?? finalizedSummary.score).toLocaleString()} pts
+            </span>
+          </span>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              data-testid="campaign-top-replay-room-btn"
+              onClick={handleStartEducationalReplay}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
+            >
+              <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+              Replay Room
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                onBack();
+              }}
+              className="px-3 py-1.5 min-h-[34px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 rounded-md transition-colors whitespace-nowrap"
+            >
+              Back to Campaign
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Sections 2 & 3: Incident Briefing & Investigation Objective */}
       <ChallengeBriefingAndObjective
         briefing={room.briefing}
@@ -1513,6 +2010,15 @@ export function RoomWorkspace({
         >
           {renderPuzzle()}
         </div>
+
+        <InvestigationNotebookSection
+          inputId={`campaign-room-notes-${room.id}`}
+          value={investigationNotes}
+          onChange={handleInvestigationNotesChange}
+          syncState={notesSyncState}
+          disabled={isPuzzleReadOnly}
+          helperText="Private scratchpad — not graded. Automatically saved with your answers and preserved across refreshes, replays, and solution reviews."
+        />
 
         {/* Inline View Solution Confirmation (No browser alert/confirm) */}
         {showForfeitConfirm && canRevealSolution && (
@@ -1733,14 +2239,18 @@ export function RoomWorkspace({
             />
 
             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
-              <button
-                type="button"
-                onClick={handleStartEducationalReplay}
-                className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-transparent text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
-                Replay Challenge
-              </button>
+              <div>
+                {!isRoomReviewMode && (
+                  <button
+                    type="button"
+                    onClick={handleStartEducationalReplay}
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-transparent text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
+                    Replay Challenge
+                  </button>
+                )}
+              </div>
 
               <div className="flex flex-wrap items-center gap-2.5">
                 <button

@@ -266,7 +266,6 @@ export interface UserSavedChallengeEntry {
   completedAt: string | null;
   activeSessionId: string | null;
   draftState: SavedInvestigationDraft | null;
-  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation: DynamicEvaluationPayload | null;
   lastSubmittedAnswer: string | null;
 }
@@ -433,6 +432,28 @@ export interface ActiveCampaignRoomState {
   startedAt: number;
 }
 
+export interface CampaignRoomSavedDraftRecord {
+  roomId: number;
+  puzzleState: Record<string, unknown>;
+  notes?: string;
+  isReplay: boolean;
+  completed?: boolean;
+  hintsRevealed?: number;
+  attemptsUsed?: number;
+  updatedAt: string;
+}
+
+export interface CampaignRoomDraftSlots {
+  roomId: number;
+  officialDraft: CampaignRoomSavedDraftRecord | null;
+  replayDraft: CampaignRoomSavedDraftRecord | null;
+}
+
+export interface SaveCampaignRoomDraftResult {
+  status: 'ok' | 'invalid_room' | 'locked' | 'official_locked' | 'stale' | 'payload_too_large';
+  drafts: CampaignRoomDraftSlots;
+}
+
 export interface PendingQuotaReservation {
   dailyDate: string;
   monthlyDate: string;
@@ -477,6 +498,7 @@ export interface UserServerProgress {
   callsign: string;
   completedRooms: Record<number, ServerRoomCompletionRecord>;
   activeRoomStates?: Record<number, ActiveCampaignRoomState>;
+  roomDrafts?: Record<number, CampaignRoomDraftSlots>;
   unlockedAchievements: string[];
   readIntelIds: string[];
   migratedLocalAt: string | null;
@@ -509,6 +531,7 @@ export interface StartCampaignSessionResult {
   isReplay?: boolean;
   finalizedRecord?: ServerRoomCompletionRecord | null;
   maxAttempts?: number;
+  roomDrafts?: CampaignRoomDraftSlots | null;
 }
 
 export interface CampaignHintResult {
@@ -884,8 +907,7 @@ export interface PersistenceStore {
   saveChallengeDraft(
     uid: string,
     challengeId: string,
-    draft: SavedInvestigationDraft,
-    options?: { isReplay?: boolean }
+    draft: SavedInvestigationDraft
   ): Promise<'ok' | 'not_found' | 'forbidden'>;
   setChallengeFavorite(
     uid: string,
@@ -1001,6 +1023,18 @@ export interface PersistenceStore {
     nowMs?: number;
   }): Promise<CompleteVerifiedCampaignResult>;
   getUserProgress(uid: string): Promise<UserServerProgress | null>;
+  saveCampaignRoomDraft(params: {
+    uid: string;
+    roomId: number;
+    puzzleState: Record<string, unknown>;
+    notes?: string;
+    isReplay: boolean;
+    completed?: boolean;
+    hintsRevealed?: number;
+    attemptsUsed?: number;
+    updatedAt?: string;
+    nowMs?: number;
+  }): Promise<SaveCampaignRoomDraftResult>;
   markIntelRead(uid: string, intelId: string): Promise<UserServerProgress>;
   migrateLocalProgress(params: {
     uid: string;
@@ -1117,10 +1151,188 @@ export function normalizeHistoricalServerProgress(
       forfeited: rec.forfeited === true,
     };
   }
+  const normalizedDrafts: Record<number, CampaignRoomDraftSlots> = {};
+  if (profile.roomDrafts && typeof profile.roomDrafts === 'object') {
+    for (const [rawId, slots] of Object.entries(profile.roomDrafts)) {
+      const roomId = Number(rawId);
+      if (!CAMPAIGN_ROOM_SPECS[roomId] || !slots || typeof slots !== 'object') continue;
+      const cleanOfficial = sanitizeStoredCampaignDraft(roomId, slots.officialDraft, false);
+      const cleanReplay = sanitizeStoredCampaignDraft(roomId, slots.replayDraft, true);
+      if (cleanOfficial || cleanReplay) {
+        normalizedDrafts[roomId] = {
+          roomId,
+          officialDraft: cleanOfficial,
+          replayDraft: cleanReplay,
+        };
+      }
+    }
+  }
   return {
     ...profile,
     leaderboardHidden: profile.leaderboardHidden === true,
     completedRooms: normalizedRooms,
+    roomDrafts: normalizedDrafts,
+  };
+}
+
+const MAX_CAMPAIGN_DRAFT_STATE_BYTES = 24_000;
+const MAX_CAMPAIGN_DRAFT_NOTES_CHARS = 8_000;
+
+function parseDraftTimestampMs(iso: unknown): number {
+  if (typeof iso !== 'string' || !iso) return 0;
+  const ms = Date.parse(iso);
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+function sanitizeStoredCampaignDraft(
+  roomId: number,
+  raw: unknown,
+  expectedIsReplay: boolean
+): CampaignRoomSavedDraftRecord | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rec = raw as Record<string, unknown>;
+  if (!rec.puzzleState || typeof rec.puzzleState !== 'object' || Array.isArray(rec.puzzleState)) {
+    return null;
+  }
+  const updatedAt =
+    typeof rec.updatedAt === 'string' && Number.isFinite(Date.parse(rec.updatedAt))
+      ? rec.updatedAt
+      : new Date(0).toISOString();
+  const out: CampaignRoomSavedDraftRecord = {
+    roomId,
+    puzzleState: rec.puzzleState as Record<string, unknown>,
+    isReplay: expectedIsReplay,
+    updatedAt,
+  };
+  if (typeof rec.notes === 'string') {
+    out.notes = rec.notes.slice(0, MAX_CAMPAIGN_DRAFT_NOTES_CHARS);
+  }
+  if (typeof rec.completed === 'boolean') {
+    out.completed = rec.completed;
+  }
+  if (typeof rec.hintsRevealed === 'number' && Number.isFinite(rec.hintsRevealed)) {
+    out.hintsRevealed = Math.max(0, Math.min(3, Math.floor(rec.hintsRevealed)));
+  }
+  if (typeof rec.attemptsUsed === 'number' && Number.isFinite(rec.attemptsUsed)) {
+    out.attemptsUsed = Math.max(0, Math.min(3, Math.floor(rec.attemptsUsed)));
+  }
+  return out;
+}
+
+function buildEmptyDraftSlots(roomId: number): CampaignRoomDraftSlots {
+  return { roomId, officialDraft: null, replayDraft: null };
+}
+
+function applyCampaignRoomDraftToProfile(
+  profile: UserServerProgress,
+  params: {
+    roomId: number;
+    puzzleState: Record<string, unknown>;
+    notes?: string;
+    isReplay: boolean;
+    completed?: boolean;
+    hintsRevealed?: number;
+    attemptsUsed?: number;
+    updatedAt?: string;
+    nowMs: number;
+  }
+): { result: SaveCampaignRoomDraftResult; mutated: boolean } {
+  const { roomId, isReplay, nowMs } = params;
+  const currentSlots = profile.roomDrafts?.[roomId]
+    ? {
+        roomId,
+        officialDraft: sanitizeStoredCampaignDraft(
+          roomId,
+          profile.roomDrafts[roomId].officialDraft,
+          false
+        ),
+        replayDraft: sanitizeStoredCampaignDraft(
+          roomId,
+          profile.roomDrafts[roomId].replayDraft,
+          true
+        ),
+      }
+    : buildEmptyDraftSlots(roomId);
+
+  let serializedState = '{}';
+  try {
+    serializedState = JSON.stringify(params.puzzleState ?? {});
+  } catch {
+    return {
+      result: { status: 'payload_too_large', drafts: currentSlots },
+      mutated: false,
+    };
+  }
+  if (Buffer.byteLength(serializedState, 'utf8') > MAX_CAMPAIGN_DRAFT_STATE_BYTES) {
+    return {
+      result: { status: 'payload_too_large', drafts: currentSlots },
+      mutated: false,
+    };
+  }
+
+  const parsedPuzzleState = JSON.parse(serializedState) as Record<string, unknown>;
+  const safeNotes =
+    typeof params.notes === 'string'
+      ? params.notes.slice(0, MAX_CAMPAIGN_DRAFT_NOTES_CHARS)
+      : undefined;
+
+  const existingSlot = isReplay ? currentSlots.replayDraft : currentSlots.officialDraft;
+  const existingRecord = profile.completedRooms?.[roomId];
+  const isOfficiallyVerified = Boolean(existingRecord && existingRecord.verified === true);
+
+  // Never overwrite a completed/finalized official attempt record once verified.
+  if (!isReplay && isOfficiallyVerified && existingSlot?.completed === true) {
+    return {
+      result: { status: 'official_locked', drafts: currentSlots },
+      mutated: false,
+    };
+  }
+
+  const existingMs = parseDraftTimestampMs(existingSlot?.updatedAt);
+  const incomingMs = parseDraftTimestampMs(params.updatedAt);
+
+  if (existingSlot && incomingMs > 0 && incomingMs < existingMs) {
+    return {
+      result: { status: 'stale', drafts: currentSlots },
+      mutated: false,
+    };
+  }
+
+  const effectiveMs =
+    incomingMs > 0
+      ? Math.max(incomingMs, existingMs)
+      : Math.max(nowMs, existingMs + 1);
+  const effectiveIso = new Date(effectiveMs).toISOString();
+
+  const nextDraft: CampaignRoomSavedDraftRecord = {
+    roomId,
+    puzzleState: parsedPuzzleState,
+    ...(safeNotes !== undefined ? { notes: safeNotes } : {}),
+    isReplay: Boolean(isReplay),
+    completed: Boolean(params.completed),
+    ...(typeof params.hintsRevealed === 'number' && Number.isFinite(params.hintsRevealed)
+      ? { hintsRevealed: Math.max(0, Math.min(3, Math.floor(params.hintsRevealed))) }
+      : {}),
+    ...(typeof params.attemptsUsed === 'number' && Number.isFinite(params.attemptsUsed)
+      ? { attemptsUsed: Math.max(0, Math.min(3, Math.floor(params.attemptsUsed))) }
+      : {}),
+    updatedAt: effectiveIso,
+  };
+
+  const nextSlots: CampaignRoomDraftSlots = {
+    roomId,
+    officialDraft: isReplay ? currentSlots.officialDraft : nextDraft,
+    replayDraft: isReplay ? nextDraft : currentSlots.replayDraft,
+  };
+
+  profile.roomDrafts = {
+    ...(profile.roomDrafts ?? {}),
+    [roomId]: nextSlots,
+  };
+  profile.updatedAt = new Date(nowMs).toISOString();
+  return {
+    result: { status: 'ok', drafts: nextSlots },
+    mutated: true,
   };
 }
 
@@ -1609,11 +1821,32 @@ function buildUserEntryId(uid: string, challengeId: string): string {
   return `${uid}__${challengeId}`;
 }
 
+export function resolveEffectiveDynamicDraft(entry: {
+  draftState?: SavedInvestigationDraft | null;
+  replayDraftState?: SavedInvestigationDraft | null;
+}): SavedInvestigationDraft | null {
+  const primary =
+    entry.draftState && typeof entry.draftState === 'object' ? entry.draftState : null;
+  const legacyReplay = (
+    entry as { replayDraftState?: SavedInvestigationDraft | null }
+  ).replayDraftState;
+  const replay = legacyReplay && typeof legacyReplay === 'object' ? legacyReplay : null;
+  if (!primary && !replay) return null;
+  if (!primary) return replay;
+  if (!replay) return primary;
+  const primaryTs = primary.updatedAt ? Date.parse(primary.updatedAt) : NaN;
+  const replayTs = replay.updatedAt ? Date.parse(replay.updatedAt) : NaN;
+  if (Number.isFinite(replayTs) && (!Number.isFinite(primaryTs) || replayTs >= primaryTs)) {
+    return replay;
+  }
+  return primary;
+}
+
 export function summarizeSavedChallengeEntry(
   entry: UserSavedChallengeEntry,
   attempts?: SavedChallengeAttemptRecord[]
 ): UserSavedChallengeSummary {
-  const draft = entry.draftState && typeof entry.draftState === 'object' ? entry.draftState : null;
+  const draft = resolveEffectiveDynamicDraft(entry);
   const markedLinesCount =
     draft?.markedLines && typeof draft.markedLines === 'object' && !Array.isArray(draft.markedLines)
       ? Object.keys(draft.markedLines).length
@@ -1642,41 +1875,8 @@ export function summarizeSavedChallengeEntry(
         markedLinesCount > 0 ||
         structuredValues.some((v) => typeof v === 'string' && v.trim().length > 0))
   );
-  const replayDraft =
-    entry.replayDraftState && typeof entry.replayDraftState === 'object'
-      ? entry.replayDraftState
-      : null;
-  const replaySelectedValues =
-    replayDraft?.selectedAnswers &&
-    typeof replayDraft.selectedAnswers === 'object' &&
-    !Array.isArray(replayDraft.selectedAnswers)
-      ? Object.values(replayDraft.selectedAnswers)
-      : [];
-  const replayHasSelected = replaySelectedValues.some((v) =>
-    Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim().length > 0
-  );
-  const replayHasMarkedLines =
-    replayDraft?.markedLines &&
-    typeof replayDraft.markedLines === 'object' &&
-    !Array.isArray(replayDraft.markedLines)
-      ? Object.keys(replayDraft.markedLines).length > 0
-      : false;
-  const replayStructuredValues =
-    replayDraft?.structuredReport &&
-    typeof replayDraft.structuredReport === 'object' &&
-    !Array.isArray(replayDraft.structuredReport)
-      ? Object.values(replayDraft.structuredReport)
-      : [];
   const hasInProgressReplayDraft = Boolean(
-    replayDraft &&
-      replayDraft.completed !== true &&
-      ((typeof replayDraft.answer === 'string' && replayDraft.answer.trim().length > 0) ||
-        replayHasSelected ||
-        (typeof replayDraft.notes === 'string' && replayDraft.notes.trim().length > 0) ||
-        (Array.isArray(replayDraft.bookmarkedEvidenceIds) &&
-          replayDraft.bookmarkedEvidenceIds.length > 0) ||
-        replayHasMarkedLines ||
-        replayStructuredValues.some((v) => typeof v === 'string' && v.trim().length > 0))
+    entry.status === 'completed' && draft && draft.completed !== true && hasDraft
   );
   const maxScore = typeof entry.maxScore === 'number' && entry.maxScore > 0 ? entry.maxScore : 1000;
   const bestScore = typeof entry.bestScore === 'number' ? entry.bestScore : 0;
@@ -3976,8 +4176,7 @@ export class LocalAtomicStore implements PersistenceStore {
   async saveChallengeDraft(
     uid: string,
     challengeId: string,
-    draft: SavedInvestigationDraft,
-    options?: { isReplay?: boolean }
+    draft: SavedInvestigationDraft
   ): Promise<'ok' | 'not_found' | 'forbidden'> {
     return this.runWithLock(`library:${uid}`, () => {
       const scenario = this.savedScenarios.get(challengeId);
@@ -3988,8 +4187,7 @@ export class LocalAtomicStore implements PersistenceStore {
       if (!entry) return 'not_found';
       const nowIso = new Date().toISOString();
       const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
-      const isReplaySave = Boolean(options?.isReplay);
-      const targetExisting = isReplaySave ? entry.replayDraftState : entry.draftState;
+      const targetExisting = resolveEffectiveDynamicDraft(entry);
       const existingTs = targetExisting?.updatedAt ? Date.parse(targetExisting.updatedAt) : NaN;
       if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
         return 'ok';
@@ -3997,11 +4195,8 @@ export class LocalAtomicStore implements PersistenceStore {
       const effectiveUpdatedAt = Number.isFinite(incomingTs)
         ? new Date(incomingTs).toISOString()
         : nowIso;
-      if (isReplaySave) {
-        entry.replayDraftState = { ...draft, updatedAt: effectiveUpdatedAt };
-      } else {
-        entry.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
-      }
+      entry.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
+      delete (entry as { replayDraftState?: SavedInvestigationDraft | null }).replayDraftState;
       if (!entry.lastPlayedAt || nowIso > entry.lastPlayedAt) {
         entry.lastPlayedAt = nowIso;
       }
@@ -4247,22 +4442,15 @@ export class LocalAtomicStore implements PersistenceStore {
       if (existingScenario && existingEntry) {
         const verifiedCompleted =
           params.entry.status === 'completed' && Boolean(params.entry.solutionUnlocked);
-        const incomingDraftTs = Date.parse(params.entry.draftState?.updatedAt ?? '');
-        const existingDraftTs = Date.parse(existingEntry.draftState?.updatedAt ?? '');
+        const incomingDraft = resolveEffectiveDynamicDraft(params.entry);
+        const existingDraft = resolveEffectiveDynamicDraft(existingEntry);
+        const incomingDraftTs = Date.parse(incomingDraft?.updatedAt ?? '');
+        const existingDraftTs = Date.parse(existingDraft?.updatedAt ?? '');
         const useIncomingDraft =
-          Boolean(params.entry.draftState) &&
-          (!existingEntry.draftState ||
+          Boolean(incomingDraft) &&
+          (!existingDraft ||
             (Number.isFinite(incomingDraftTs) &&
               (!Number.isFinite(existingDraftTs) || incomingDraftTs >= existingDraftTs)));
-
-        const incomingReplayDraftTs = Date.parse(params.entry.replayDraftState?.updatedAt ?? '');
-        const existingReplayDraftTs = Date.parse(existingEntry.replayDraftState?.updatedAt ?? '');
-        const useIncomingReplayDraft =
-          Boolean(params.entry.replayDraftState) &&
-          (!existingEntry.replayDraftState ||
-            (Number.isFinite(incomingReplayDraftTs) &&
-              (!Number.isFinite(existingReplayDraftTs) ||
-                incomingReplayDraftTs >= existingReplayDraftTs)));
 
         const mergedEntry: UserSavedChallengeEntry = {
           ...existingEntry,
@@ -4283,14 +4471,12 @@ export class LocalAtomicStore implements PersistenceStore {
           completedAt:
             existingEntry.completedAt ??
             (verifiedCompleted ? params.entry.completedAt : null),
-          draftState: useIncomingDraft ? params.entry.draftState : existingEntry.draftState,
-          replayDraftState: useIncomingReplayDraft
-            ? params.entry.replayDraftState
-            : existingEntry.replayDraftState ?? null,
+          draftState: useIncomingDraft ? incomingDraft : existingDraft,
           latestEvaluation: params.entry.latestEvaluation ?? existingEntry.latestEvaluation,
           lastSubmittedAnswer:
             params.entry.lastSubmittedAnswer ?? existingEntry.lastSubmittedAnswer,
         };
+        delete (mergedEntry as { replayDraftState?: SavedInvestigationDraft | null }).replayDraftState;
         this.userSavedChallenges.set(entryId, mergedEntry);
         this.persistUserSavedChallenges();
         return {
@@ -4404,12 +4590,21 @@ export class LocalAtomicStore implements PersistenceStore {
       };
       this.campaignSessions.set(session.sessionId, session);
       this.persistCampaignSessions();
+      const rawDraftSlots = profile.roomDrafts?.[roomId];
+      const roomDrafts: CampaignRoomDraftSlots | null = rawDraftSlots
+        ? {
+            roomId,
+            officialDraft: sanitizeStoredCampaignDraft(roomId, rawDraftSlots.officialDraft, false),
+            replayDraft: sanitizeStoredCampaignDraft(roomId, rawDraftSlots.replayDraft, true),
+          }
+        : null;
       return {
         status: 'ok',
         session: { ...session },
         isReplay,
         finalizedRecord: isReplay ? normalizeHistoricalServerProgress(profile).completedRooms[roomId] : null,
         maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+        roomDrafts,
       };
     });
   }
@@ -4958,6 +5153,37 @@ export class LocalAtomicStore implements PersistenceStore {
   async getUserProgress(uid: string): Promise<UserServerProgress | null> {
     const existing = this.users.get(uid);
     return existing ? normalizeHistoricalServerProgress({ ...existing }) : null;
+  }
+
+  async saveCampaignRoomDraft(params: {
+    uid: string;
+    roomId: number;
+    puzzleState: Record<string, unknown>;
+    notes?: string;
+    isReplay: boolean;
+    completed?: boolean;
+    hintsRevealed?: number;
+    attemptsUsed?: number;
+    updatedAt?: string;
+    nowMs?: number;
+  }): Promise<SaveCampaignRoomDraftResult> {
+    if (!CAMPAIGN_ROOM_SPECS[params.roomId]) {
+      return { status: 'invalid_room', drafts: buildEmptyDraftSlots(params.roomId) };
+    }
+    return this.runWithLock(`user:${params.uid}`, () => {
+      const profile = this.getOrCreateUser(params.uid);
+      if (!isRoomUnlockedForProgress(profile.completedRooms, params.roomId)) {
+        return { status: 'locked', drafts: buildEmptyDraftSlots(params.roomId) };
+      }
+      const { result, mutated } = applyCampaignRoomDraftToProfile(profile, {
+        ...params,
+        nowMs: params.nowMs ?? Date.now(),
+      });
+      if (mutated) {
+        this.persistUsers();
+      }
+      return result;
+    });
   }
 
   async markIntelRead(uid: string, intelId: string): Promise<UserServerProgress> {
@@ -7062,7 +7288,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         attempts,
       };
     },
-    async saveChallengeDraft(uid, challengeId, draft, options) {
+    async saveChallengeDraft(uid, challengeId, draft) {
       const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
       if (!scenarioSnap.exists) return 'not_found';
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
@@ -7073,8 +7299,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const existingEntry = entrySnap.data() as UserSavedChallengeEntry;
       const nowIso = new Date().toISOString();
       const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
-      const isReplaySave = Boolean(options?.isReplay);
-      const targetExisting = isReplaySave ? existingEntry.replayDraftState : existingEntry.draftState;
+      const targetExisting = resolveEffectiveDynamicDraft(existingEntry);
       const existingTs = targetExisting?.updatedAt ? Date.parse(targetExisting.updatedAt) : NaN;
       if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
         return 'ok';
@@ -7083,9 +7308,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ? new Date(incomingTs).toISOString()
         : nowIso;
       await updateDocSafe(entryRef, {
-        ...(isReplaySave
-          ? { replayDraftState: { ...draft, updatedAt: effectiveUpdatedAt } }
-          : { draftState: { ...draft, updatedAt: effectiveUpdatedAt } }),
+        draftState: { ...draft, updatedAt: effectiveUpdatedAt },
+        replayDraftState: null,
         lastPlayedAt:
           !existingEntry.lastPlayedAt || nowIso > existingEntry.lastPlayedAt
             ? nowIso
@@ -7284,24 +7508,25 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           existing.entry.bestScorePercent ?? 0,
           params.entry.bestScorePercent ?? 0
         );
-        const incomingReplayDraftTs = Date.parse(params.entry.replayDraftState?.updatedAt ?? '');
-        const existingReplayDraftTs = Date.parse(existing.entry.replayDraftState?.updatedAt ?? '');
-        const useIncomingReplayDraft =
-          Boolean(params.entry.replayDraftState) &&
-          (!existing.entry.replayDraftState ||
-            (Number.isFinite(incomingReplayDraftTs) &&
-              (!Number.isFinite(existingReplayDraftTs) ||
-                incomingReplayDraftTs > existingReplayDraftTs)));
+        const incomingDraft = resolveEffectiveDynamicDraft(params.entry);
+        const existingDraft = resolveEffectiveDynamicDraft(existing.entry);
+        const incomingDraftTs = Date.parse(incomingDraft?.updatedAt ?? '');
+        const existingDraftTs = Date.parse(existingDraft?.updatedAt ?? '');
+        const useIncomingDraft =
+          Boolean(incomingDraft) &&
+          (!existingDraft ||
+            (Number.isFinite(incomingDraftTs) &&
+              (!Number.isFinite(existingDraftTs) || incomingDraftTs > existingDraftTs)));
         const scoreChanged =
           nextBestScore > (existing.entry.bestScore ?? 0) ||
           nextBestScorePercent > (existing.entry.bestScorePercent ?? 0);
-        if (scoreChanged || useIncomingReplayDraft) {
+        if (scoreChanged || useIncomingDraft) {
           const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
           const patch: Record<string, unknown> = {
             ...(scoreChanged
               ? { bestScore: nextBestScore, bestScorePercent: nextBestScorePercent }
               : {}),
-            ...(useIncomingReplayDraft ? { replayDraftState: params.entry.replayDraftState } : {}),
+            ...(useIncomingDraft ? { draftState: incomingDraft, replayDraftState: null } : {}),
           };
           await updateDocSafe(db.collection('userSavedChallenges').doc(entryId), patch);
           return {
@@ -7311,7 +7536,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
               ...existing.entry,
               bestScore: nextBestScore,
               bestScorePercent: nextBestScorePercent,
-              ...(useIncomingReplayDraft ? { replayDraftState: params.entry.replayDraftState } : {}),
+              ...(useIncomingDraft ? { draftState: incomingDraft } : {}),
             },
             attempts: existing.attempts ?? [],
           };
@@ -7384,6 +7609,14 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         ...session,
         expiresAtTimestamp: new Date(session.expiresAt),
       });
+      const rawDraftSlots = profile?.roomDrafts?.[roomId];
+      const roomDrafts: CampaignRoomDraftSlots | null = rawDraftSlots
+        ? {
+            roomId,
+            officialDraft: sanitizeStoredCampaignDraft(roomId, rawDraftSlots.officialDraft, false),
+            replayDraft: sanitizeStoredCampaignDraft(roomId, rawDraftSlots.replayDraft, true),
+          }
+        : null;
       return {
         status: 'ok',
         session,
@@ -7391,6 +7624,7 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
         finalizedRecord:
           isReplay && profile ? normalizeHistoricalServerProgress(profile).completedRooms[roomId] : null,
         maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+        roomDrafts,
       };
     },
     async revealCampaignHint(sessionId, uid, nowMs = Date.now(), targetHintsRevealed) {
@@ -8002,6 +8236,37 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
     async getUserProgress(uid) {
       const snap = await db.collection('userCampaignProgress').doc(uid).get();
       return snap.exists ? normalizeHistoricalServerProgress(snap.data() as UserServerProgress) : null;
+    },
+    async saveCampaignRoomDraft(params) {
+      if (!CAMPAIGN_ROOM_SPECS[params.roomId]) {
+        return { status: 'invalid_room', drafts: buildEmptyDraftSlots(params.roomId) };
+      }
+      const ref = db.collection('userCampaignProgress').doc(params.uid);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const profile: UserServerProgress = snap.exists
+          ? (snap.data() as UserServerProgress)
+          : {
+              uid: params.uid,
+              callsign: '',
+              completedRooms: {},
+              unlockedAchievements: [],
+              readIntelIds: [],
+              migratedLocalAt: null,
+              updatedAt: new Date(params.nowMs ?? Date.now()).toISOString(),
+            };
+        if (!isRoomUnlockedForProgress(profile.completedRooms ?? {}, params.roomId)) {
+          return { status: 'locked', drafts: buildEmptyDraftSlots(params.roomId) };
+        }
+        const { result, mutated } = applyCampaignRoomDraftToProfile(profile, {
+          ...params,
+          nowMs: params.nowMs ?? Date.now(),
+        });
+        if (mutated) {
+          tx.set(ref, profile);
+        }
+        return result;
+      });
     },
     async markIntelRead(uid, intelId) {
       const ref = db.collection('userCampaignProgress').doc(uid);

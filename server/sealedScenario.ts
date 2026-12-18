@@ -46,7 +46,6 @@ export interface RehydrationClientSnapshot {
   lastPlayedAt?: string;
   completedAt?: string | null;
   draftState?: SavedInvestigationDraft | null;
-  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation?: DynamicEvaluationPayload | null;
   lastSubmittedAnswer?: string | null;
   attemptHistory?: SavedChallengeAttemptRecord[];
@@ -753,8 +752,20 @@ export function sanitizeRehydrationSnapshot(params: {
     ? sanitizeIsoTimestamp(obj.completedAt, lastPlayedAt)
     : null;
 
-  const draftState = sanitizeRehydrationDraft(obj.draftState, maxAnswerChars);
-  const replayDraftState = sanitizeRehydrationDraft(obj.replayDraftState, maxAnswerChars);
+  const primaryDraftState = sanitizeRehydrationDraft(obj.draftState, maxAnswerChars);
+  const legacyReplayDraftState = sanitizeRehydrationDraft(obj.replayDraftState, maxAnswerChars);
+  const draftState = (() => {
+    if (!primaryDraftState && !legacyReplayDraftState) return null;
+    if (!primaryDraftState) return legacyReplayDraftState;
+    if (!legacyReplayDraftState) return primaryDraftState;
+    const primaryTs = primaryDraftState.updatedAt ? Date.parse(primaryDraftState.updatedAt) : NaN;
+    const replayTs = legacyReplayDraftState.updatedAt
+      ? Date.parse(legacyReplayDraftState.updatedAt)
+      : NaN;
+    return Number.isFinite(replayTs) && (!Number.isFinite(primaryTs) || replayTs >= primaryTs)
+      ? legacyReplayDraftState
+      : primaryDraftState;
+  })();
   const latestEvaluation = sanitizeRehydrationEvaluation(
     obj.latestEvaluation,
     scenario,
@@ -854,7 +865,6 @@ export function sanitizeRehydrationSnapshot(params: {
       completedAt,
       activeSessionId: null,
       draftState,
-      replayDraftState,
       latestEvaluation,
       lastSubmittedAnswer,
     },

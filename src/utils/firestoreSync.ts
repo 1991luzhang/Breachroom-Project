@@ -1057,14 +1057,40 @@ function docToSavedSummary(data: Record<string, unknown>, docId: string): SavedC
         ? data.lastPlayedAt
         : toIsoString(data.updatedAt),
     completedAt: typeof data.completedAt === 'string' && data.completedAt ? data.completedAt : null,
-    hasDraft: Boolean(data.hasDraft),
-    hasInProgressReplayDraft: Boolean(
-      data.replayDraftState &&
-        typeof data.replayDraftState === 'object' &&
-        (data.replayDraftState as SavedInvestigationDraft).completed !== true &&
-        hasDraftContent(data.replayDraftState as SavedInvestigationDraft)
-    ),
+    hasDraft: (() => {
+      const effectiveDraft = resolveEffectiveSavedDraft(data);
+      return effectiveDraft ? hasDraftContent(effectiveDraft) : Boolean(data.hasDraft);
+    })(),
+    hasInProgressReplayDraft: (() => {
+      if (status !== 'completed') return false;
+      const effectiveDraft = resolveEffectiveSavedDraft(data);
+      return Boolean(
+        effectiveDraft && effectiveDraft.completed !== true && hasDraftContent(effectiveDraft)
+      );
+    })(),
   };
+}
+
+function resolveEffectiveSavedDraft(
+  data: Record<string, unknown>
+): SavedInvestigationDraft | null {
+  const primary =
+    data.draftState && typeof data.draftState === 'object'
+      ? (data.draftState as SavedInvestigationDraft)
+      : null;
+  const legacyReplay =
+    data.replayDraftState && typeof data.replayDraftState === 'object'
+      ? (data.replayDraftState as SavedInvestigationDraft)
+      : null;
+  if (!primary && !legacyReplay) return null;
+  if (!primary) return legacyReplay;
+  if (!legacyReplay) return primary;
+  const primaryTs = primary.updatedAt ? Date.parse(primary.updatedAt) : NaN;
+  const replayTs = legacyReplay.updatedAt ? Date.parse(legacyReplay.updatedAt) : NaN;
+  if (Number.isFinite(replayTs) && (!Number.isFinite(primaryTs) || replayTs >= primaryTs)) {
+    return legacyReplay;
+  }
+  return primary;
 }
 
 function readCompletionProofFromDoc(data: Record<string, unknown> | null | undefined): string | null {
@@ -1147,14 +1173,7 @@ function docToReviewChallengeResponse(
       : {}),
   };
 
-  const draftState =
-    data.draftState && typeof data.draftState === 'object'
-      ? (data.draftState as SavedInvestigationDraft)
-      : null;
-  const replayDraftState =
-    data.replayDraftState && typeof data.replayDraftState === 'object'
-      ? (data.replayDraftState as SavedInvestigationDraft)
-      : null;
+  const draftState = resolveEffectiveSavedDraft(data);
   const latestEvaluation =
     data.latestEvaluation && typeof data.latestEvaluation === 'object'
       ? (data.latestEvaluation as DynamicChallengeEvaluation)
@@ -1175,7 +1194,6 @@ function docToReviewChallengeResponse(
     challenge,
     entry: summary,
     draftState,
-    replayDraftState,
     latestEvaluation,
     lastSubmittedAnswer:
       typeof data.lastSubmittedAnswer === 'string' ? data.lastSubmittedAnswer : null,
@@ -1216,7 +1234,6 @@ export function extractSavedChallengeHydration(
     lastPlayedAt: s.lastPlayedAt,
     completedAt: s.completedAt,
     draftState: reviewResponse.draftState,
-    replayDraftState: reviewResponse.replayDraftState ?? null,
     latestEvaluation: reviewResponse.latestEvaluation,
     lastSubmittedAnswer: reviewResponse.lastSubmittedAnswer,
     attemptHistory: reviewResponse.attemptHistory,
@@ -1641,7 +1658,8 @@ const SAVED_CHALLENGE_COMPLETED_ALLOWED_UPDATE_KEYS = new Set([
   'lastPlayedAt',
   'bestScore',
   'bestScorePercent',
-  'replayDraftState',
+  'draftState',
+  'hasDraft',
   'sealedScenario',
   'completionProof',
   'updatedAt',
@@ -1929,7 +1947,6 @@ export async function saveChallengeToFirestore(
     challenge: DynamicChallengePublic;
     summary?: SavedChallengeSummary | null;
     draftState?: SavedInvestigationDraft | null;
-    replayDraftState?: SavedInvestigationDraft | null;
     latestEvaluation?: DynamicChallengeEvaluation | null;
     lastSubmittedAnswer?: string | null;
     solutionBreakdown?: DynamicSolutionBreakdown | null;
@@ -2056,27 +2073,24 @@ export async function saveChallengeToFirestore(
             : '';
         const prevLastPlayed = typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
         const hasLastPlayedAdvance = Boolean(explicitLastPlayed && explicitLastPlayed > prevLastPlayed);
-        const incomingReplayDraft = params.replayDraftState
+        const incomingDraft = params.draftState
           ? (stripUndefinedDeep({
-              ...params.replayDraftState,
-              updatedAt: params.replayDraftState.updatedAt || nowIso,
+              ...params.draftState,
+              updatedAt: params.draftState.updatedAt || nowIso,
             }) as SavedInvestigationDraft)
           : null;
-        const existingReplayDraft =
-          existingData.replayDraftState && typeof existingData.replayDraftState === 'object'
-            ? (existingData.replayDraftState as SavedInvestigationDraft)
-            : null;
-        const incomingReplayTs = incomingReplayDraft?.updatedAt
-          ? Date.parse(incomingReplayDraft.updatedAt)
+        const existingDraft = resolveEffectiveSavedDraft(existingData);
+        const incomingDraftTs = incomingDraft?.updatedAt
+          ? Date.parse(incomingDraft.updatedAt)
           : NaN;
-        const existingReplayTs = existingReplayDraft?.updatedAt
-          ? Date.parse(existingReplayDraft.updatedAt)
+        const existingDraftTs = existingDraft?.updatedAt
+          ? Date.parse(existingDraft.updatedAt)
           : NaN;
-        const hasReplayDraftAdvance = Boolean(
-          incomingReplayDraft &&
-            (!existingReplayDraft ||
-              (Number.isFinite(incomingReplayTs) &&
-                (!Number.isFinite(existingReplayTs) || incomingReplayTs >= existingReplayTs)))
+        const hasDraftAdvance = Boolean(
+          incomingDraft &&
+            (!existingDraft ||
+              (Number.isFinite(incomingDraftTs) &&
+                (!Number.isFinite(existingDraftTs) || incomingDraftTs >= existingDraftTs)))
         );
 
         if (
@@ -2084,7 +2098,7 @@ export async function saveChallengeToFirestore(
           !hasReplayChange &&
           !hasBestScoreAdvance &&
           !hasBestScorePercentAdvance &&
-          !hasReplayDraftAdvance &&
+          !hasDraftAdvance &&
           !needsSealedBackfill &&
           !needsProofBackfill &&
           !hasLastPlayedAdvance
@@ -2099,8 +2113,8 @@ export async function saveChallengeToFirestore(
           ...(hasReplayChange ? { replayCount: nextReplay } : {}),
           ...(hasBestScoreAdvance ? { bestScore: nextBestScore } : {}),
           ...(hasBestScorePercentAdvance ? { bestScorePercent: nextBestScorePercent } : {}),
-          ...(hasReplayDraftAdvance && incomingReplayDraft
-            ? { replayDraftState: incomingReplayDraft }
+          ...(hasDraftAdvance && incomingDraft
+            ? { draftState: incomingDraft, hasDraft: hasDraftContent(incomingDraft) }
             : {}),
           ...(hasLastPlayedAdvance ? { lastPlayedAt: explicitLastPlayed } : {}),
           ...(needsSealedBackfill ? { sealedScenario: incomingSealed } : {}),
@@ -2764,19 +2778,43 @@ export async function updateSavedChallengeDraftInFirestore(
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
+  const nowIso = new Date().toISOString();
+  const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
+  const effectiveUpdatedAt = Number.isFinite(incomingTs)
+    ? new Date(incomingTs).toISOString()
+    : nowIso;
   const cleanedDraft = stripUndefinedDeep({
     ...draft,
-    updatedAt: new Date().toISOString(),
-  });
+    updatedAt: effectiveUpdatedAt,
+  }) as SavedInvestigationDraft;
   const payload = {
     draftState: cleanedDraft,
     hasDraft: hasDraftContent(cleanedDraft),
-    lastPlayedAt: new Date().toISOString(),
+    lastPlayedAt: nowIso,
     updatedAt: serverTimestamp(),
   };
 
   try {
-    await runWithFreshAuthTokenRetry(user, () => updateDoc(docRef, payload));
+    await runWithFreshAuthTokenRetry(user, () =>
+      runTransaction(db, async (tx) => {
+        const snap = await tx.get(docRef);
+        if (!snap.exists()) return;
+        const existingData = snap.data() as Record<string, unknown>;
+        const existingDraft = resolveEffectiveSavedDraft(existingData);
+        const existingTs = existingDraft?.updatedAt ? Date.parse(existingDraft.updatedAt) : NaN;
+        if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
+          return;
+        }
+        const prevLastPlayed =
+          typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
+        tx.update(docRef, {
+          draftState: cleanedDraft,
+          hasDraft: hasDraftContent(cleanedDraft),
+          lastPlayedAt: !prevLastPlayed || nowIso > prevLastPlayed ? nowIso : prevLastPlayed,
+          updatedAt: serverTimestamp(),
+        });
+      })
+    );
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return;
     if (extractFirestoreErrorCode(err) === 'not-found') return;
@@ -2786,8 +2824,6 @@ export async function updateSavedChallengeDraftInFirestore(
       if (snap) {
         if (!snap.exists()) return;
         const existing = snap.data() as Record<string, unknown>;
-        // Completed challenges are terminal-state-locked; late debounced/retried draft saves are clean no-ops
-        if (existing.status === 'completed') return;
         const diag = diagnoseSavedChallengeRuleFailure({
           stage: 'draft',
           userId: user.uid,
@@ -2813,61 +2849,6 @@ export async function updateSavedChallengeDraftInFirestore(
     throw toFirestoreSyncError(err, OperationType.UPDATE, docPath, {
       tokenEmailVerifiedClaim,
       detailTag,
-    });
-  }
-}
-
-export async function updateSavedChallengeReplayDraftInFirestore(
-  user: User,
-  challengeId: string,
-  replayDraft: SavedInvestigationDraft
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
-  const safeId = toSafeChallengeDocId(challengeId);
-  if (!safeId) return;
-  const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
-  const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
-
-  const nowIso = new Date().toISOString();
-  const incomingTs = replayDraft.updatedAt ? Date.parse(replayDraft.updatedAt) : NaN;
-  const effectiveUpdatedAt = Number.isFinite(incomingTs)
-    ? new Date(incomingTs).toISOString()
-    : nowIso;
-  const cleanedDraft = stripUndefinedDeep({
-    ...replayDraft,
-    updatedAt: effectiveUpdatedAt,
-  }) as SavedInvestigationDraft;
-
-  try {
-    await runWithFreshAuthTokenRetry(user, () =>
-      runTransaction(db, async (tx) => {
-        const snap = await tx.get(docRef);
-        if (!snap.exists()) return;
-        const existingData = snap.data() as Record<string, unknown>;
-        const existingReplay =
-          existingData.replayDraftState && typeof existingData.replayDraftState === 'object'
-            ? (existingData.replayDraftState as SavedInvestigationDraft)
-            : null;
-        const existingTs = existingReplay?.updatedAt ? Date.parse(existingReplay.updatedAt) : NaN;
-        if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
-          return;
-        }
-        const prevLastPlayed =
-          typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
-        tx.update(docRef, {
-          replayDraftState: cleanedDraft,
-          lastPlayedAt: !prevLastPlayed || nowIso > prevLastPlayed ? nowIso : prevLastPlayed,
-          updatedAt: serverTimestamp(),
-        });
-      })
-    );
-  } catch (err) {
-    if (isSignedOutPermissionError(err, user)) return;
-    if (extractFirestoreErrorCode(err) === 'not-found') return;
-    const tokenEmailVerifiedClaim = await readTokenEmailVerifiedClaim(user);
-    throw toFirestoreSyncError(err, OperationType.UPDATE, docPath, {
-      tokenEmailVerifiedClaim,
-      detailTag: 'replay_draft',
     });
   }
 }

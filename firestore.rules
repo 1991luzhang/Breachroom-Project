@@ -568,13 +568,13 @@ service cloud.firestore {
               'status', 'solved', 'gaveUp', 'solutionUnlocked', 'bestScore', 'bestScorePercent',
               'attemptsCount', 'replayCount', 'hintsRevealed', 'favorite', 'hasDraft',
               'lastPlayedAt', 'completedAt', 'lastSubmittedAnswer', 'revealedHints',
-              'draftState', 'replayDraftState', 'latestEvaluation', 'solutionBreakdown', 'attemptHistory',
+              'draftState', 'latestEvaluation', 'solutionBreakdown', 'attemptHistory',
               'sealedScenario', 'completionProof', 'updatedAt'
             ])) ||
-            // Action: Terminal-state-locked metadata updates, monotonic best score updates on replays, separate replayDraftState updates, & strict one-time backfill of sealedScenario/completionProof
+            // Action: Terminal-state-locked metadata updates, monotonic best score updates on replays, single latest draftState updates, & strict one-time backfill of sealedScenario/completionProof
             (
               incoming().diff(existing()).affectedKeys().hasOnly([
-                'favorite', 'replayCount', 'lastPlayedAt', 'bestScore', 'bestScorePercent', 'replayDraftState', 'sealedScenario', 'completionProof', 'updatedAt'
+                'favorite', 'replayCount', 'lastPlayedAt', 'bestScore', 'bestScorePercent', 'draftState', 'hasDraft', 'sealedScenario', 'completionProof', 'updatedAt'
               ])
               && incoming().bestScore >= existing().bestScore
               && (!('bestScorePercent' in existing()) || ('bestScorePercent' in incoming() && incoming().bestScorePercent >= existing().bestScorePercent))

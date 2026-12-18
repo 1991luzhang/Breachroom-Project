@@ -1823,8 +1823,7 @@ export async function saveChallengeDraftToServer(
   draft: SavedInvestigationDraft,
   idToken: string,
   activeSessionId?: string,
-  signal?: AbortSignal,
-  options?: { isReplay?: boolean }
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; updatedAt: string }> {
   const { response, data } = await fetchJsonWithTimeout<{
     ok?: boolean;
@@ -1838,7 +1837,6 @@ export async function saveChallengeDraftToServer(
     body: JSON.stringify({
       ...draft,
       ...(activeSessionId ? { activeSessionId } : {}),
-      ...(options?.isReplay ? { isReplay: true } : {}),
     }),
   });
   if (!response.ok) {

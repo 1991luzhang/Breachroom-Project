@@ -18,14 +18,12 @@ import {
   getGuestChallengeRecord,
   listLocalDynamicReplayDraftIds,
   loadLocalDynamicDraft,
-  pickNewerInvestigationDraft,
   pickNewerSavedInvestigationDraft,
   queryGuestChallengeLibrary,
   recordGuestChallengeEvaluation,
   saveGuestChallengeToLocalLibrary,
   saveLocalDynamicDraft,
   updateGuestChallengeDraft,
-  updateGuestChallengeReplayDraft,
 } from '../src/utils/guestChallengeLibrary';
 import type {
   DynamicChallengeEvaluation,
@@ -38,7 +36,6 @@ import { INITIAL_DYNAMIC_DRAFT } from '../src/components/dynamic/dynamicWorkspac
 const giveUpMock = vi.fn();
 const saveDraftServerMock = vi.fn();
 const updateDraftFirestoreMock = vi.fn();
-const updateReplayDraftFirestoreMock = vi.fn();
 const saveChallengeFirestoreMock = vi.fn();
 const replaySavedChallengeMock = vi.fn();
 const reviewSavedChallengeMock = vi.fn();
@@ -86,8 +83,6 @@ vi.mock('../src/utils/firestoreSync', async () => {
     saveChallengeToFirestore: (...args: unknown[]) => saveChallengeFirestoreMock(...args),
     updateSavedChallengeDraftInFirestore: (...args: unknown[]) =>
       updateDraftFirestoreMock(...args),
-    updateSavedChallengeReplayDraftInFirestore: (...args: unknown[]) =>
-      updateReplayDraftFirestoreMock(...args),
     recordSavedChallengeReplayInFirestore: (...args: unknown[]) =>
       recordSavedChallengeReplayInFirestoreMock(...args),
     loadAllSavedChallengesWithTombstonesFromFirestore: vi.fn(async () => ({
@@ -232,7 +227,7 @@ function Harness({ initialDraft }: { initialDraft: DynamicSessionDraft }) {
   );
 }
 
-describe('Dynamic Challenge replay answer persistence', () => {
+describe('Dynamic Challenge single draftState answer persistence (Academy-aligned)', () => {
   const tempDirs: string[] = [];
 
   beforeEach(() => {
@@ -241,7 +236,6 @@ describe('Dynamic Challenge replay answer persistence', () => {
     giveUpMock.mockReset();
     saveDraftServerMock.mockReset();
     updateDraftFirestoreMock.mockReset();
-    updateReplayDraftFirestoreMock.mockReset();
     saveChallengeFirestoreMock.mockReset();
     replaySavedChallengeMock.mockReset();
     reviewSavedChallengeMock.mockReset();
@@ -250,7 +244,6 @@ describe('Dynamic Challenge replay answer persistence', () => {
 
     saveDraftServerMock.mockResolvedValue({ ok: true, updatedAt: new Date().toISOString() });
     updateDraftFirestoreMock.mockResolvedValue(undefined);
-    updateReplayDraftFirestoreMock.mockResolvedValue(undefined);
     saveChallengeFirestoreMock.mockResolvedValue(undefined);
     recordSavedChallengeReplayInFirestoreMock.mockResolvedValue(undefined);
     fetchSavedChallengeLibraryMock.mockResolvedValue({
@@ -271,7 +264,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
     }
   });
 
-  it('persists replay answers separately across 3 consecutive replays for registered users (server API, single & multi-select, logout/login & stale-write protection)', async () => {
+  it('maintains only the latest draftState across 3 consecutive replays for registered users (server API, single & multi-select, logout/login & stale-write protection)', async () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-replay-api-'));
     tempDirs.push(dataDir);
     const config = loadServerConfig({
@@ -321,7 +314,6 @@ describe('Dynamic Challenge replay answer persistence', () => {
     const baseMs = Date.now() - 60_000;
     const ts = (offsetSec: number) => new Date(baseMs + offsetSec * 1000).toISOString();
 
-    // Generate challenge
     const gen = await request(app)
       .post('/api/dynamic-challenges/generate')
       .set('Authorization', 'Bearer valid-token')
@@ -357,9 +349,11 @@ describe('Dynamic Challenge replay answer persistence', () => {
     const officialCompletedAt = officialReview.body.entry.completedAt;
     const officialBestScore = officialReview.body.entry.bestScore;
     expect(officialReview.body.draftState.selectedAnswers).toEqual(answer1);
+    expect(officialReview.body.draftState.completed).toBe(true);
+    expect('replayDraftState' in officialReview.body).toBe(false);
     expect(officialReview.body.entry.hasInProgressReplayDraft).toBe(false);
 
-    // 3 consecutive replays (Answer 2 -> Answer 3 -> Answer 4)
+    // 3 consecutive replays (Answer 2 -> Answer 3 -> Answer 4) overwrite the single draftState
     const replays = [
       {
         label: 'Answer 2',
@@ -381,7 +375,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
         label: 'Answer 4',
         selected: { root_cause: 'opt_d', remediation: ['opt_b', 'opt_d'] },
         note: 'Replay 3 note',
-        saveProgress: false, // View Solution directly without Save Progress
+        saveProgress: false,
         saveTs: ts(30),
         giveUpTs: ts(32),
       },
@@ -393,6 +387,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
         .set('Authorization', 'Bearer valid-token')
         .send({});
       expect(replayStart.status).toBe(200);
+      expect('replayDraftState' in replayStart.body).toBe(false);
       const replaySessionId = replayStart.body.challenge.sessionId as string;
 
       if (rp.saveProgress) {
@@ -406,7 +401,6 @@ describe('Dynamic Challenge replay answer persistence', () => {
             notes: rp.note,
             bookmarkedEvidenceIds: ['ev-1'],
             markedLines: {},
-            isReplay: true,
             updatedAt: rp.saveTs,
           });
         expect(saveRes.status).toBe(200);
@@ -415,8 +409,8 @@ describe('Dynamic Challenge replay answer persistence', () => {
           .get(`/api/dynamic-challenges/library/${challengeId}/review`)
           .set('Authorization', 'Bearer valid-token');
         expect(midReview.body.entry.hasInProgressReplayDraft).toBe(true);
-        expect(midReview.body.replayDraftState.selectedAnswers).toEqual(rp.selected);
-        expect(midReview.body.draftState.selectedAnswers).toEqual(answer1);
+        expect(midReview.body.draftState.selectedAnswers).toEqual(rp.selected);
+        expect('replayDraftState' in midReview.body).toBe(false);
       }
 
       const rpGiveUp = await request(app)
@@ -435,31 +429,23 @@ describe('Dynamic Challenge replay answer persistence', () => {
         });
       expect(rpGiveUp.status).toBe(200);
 
-      // Verify review returns the newest replay answers and never mutates official attempt fields
       const afterReview = await request(app)
         .get(`/api/dynamic-challenges/library/${challengeId}/review`)
         .set('Authorization', 'Bearer valid-token');
       expect(afterReview.status).toBe(200);
-      expect(afterReview.body.draftState.selectedAnswers).toEqual(answer1);
-      expect(afterReview.body.draftState.notes).toBe('Official note 1');
-      expect(afterReview.body.replayDraftState.selectedAnswers).toEqual(rp.selected);
-      expect(afterReview.body.replayDraftState.notes).toBe(rp.note);
-      expect(afterReview.body.replayDraftState.completed).toBe(true);
+      expect(afterReview.body.draftState.selectedAnswers).toEqual(rp.selected);
+      expect(afterReview.body.draftState.notes).toBe(rp.note);
+      expect(afterReview.body.draftState.completed).toBe(true);
+      expect('replayDraftState' in afterReview.body).toBe(false);
       expect(afterReview.body.entry.hasInProgressReplayDraft).toBe(false);
       expect(afterReview.body.entry.status).toBe('completed');
       expect(afterReview.body.entry.solved).toBe(false);
       expect(afterReview.body.entry.gaveUp).toBe(true);
       expect(afterReview.body.entry.bestScore).toBe(officialBestScore);
       expect(afterReview.body.entry.completedAt).toBe(officialCompletedAt);
-
-      const effectiveReviewed = pickNewerInvestigationDraft(
-        afterReview.body.draftState,
-        afterReview.body.replayDraftState
-      );
-      expect(effectiveReviewed?.selectedAnswers).toEqual(rp.selected);
     }
 
-    // Delayed stale replay write (from Replay 1) must NOT overwrite Answer 4
+    // Delayed stale write must NOT overwrite Answer 4
     const staleRes = await request(app)
       .put(`/api/dynamic-challenges/library/${challengeId}/draft`)
       .set('Authorization', 'Bearer valid-token')
@@ -470,7 +456,6 @@ describe('Dynamic Challenge replay answer persistence', () => {
         notes: replays[0].note,
         bookmarkedEvidenceIds: [],
         markedLines: {},
-        isReplay: true,
         updatedAt: ts(10),
       });
     expect(staleRes.status).toBe(200);
@@ -498,15 +483,15 @@ describe('Dynamic Challenge replay answer persistence', () => {
       .get(`/api/dynamic-challenges/library/${challengeId}/review`)
       .set('Authorization', 'Bearer valid-token');
     expect(postLoginReview.status).toBe(200);
-    expect(postLoginReview.body.draftState.selectedAnswers).toEqual(answer1);
-    expect(postLoginReview.body.replayDraftState.selectedAnswers).toEqual(replays[2].selected);
-    expect(postLoginReview.body.replayDraftState.notes).toBe('Replay 3 note');
+    expect(postLoginReview.body.draftState.selectedAnswers).toEqual(replays[2].selected);
+    expect(postLoginReview.body.draftState.notes).toBe('Replay 3 note');
+    expect('replayDraftState' in postLoginReview.body).toBe(false);
     expect(postLoginReview.body.entry.hasInProgressReplayDraft).toBe(false);
     expect(postLoginReview.body.entry.bestScore).toBe(officialBestScore);
     expect(postLoginReview.body.entry.completedAt).toBe(officialCompletedAt);
   });
 
-  it('preserves guest replay answers separately across 3 consecutive replays and excludes completed replays from Resume Replay ids', () => {
+  it('maintains a single latest draftState for guests across 3 consecutive replays and migrates legacy replayDraftState on read', () => {
     const challenge = makeChallenge({ challengeId: 'guest-replay-1', sessionId: 'guest-sess-1' });
     saveGuestChallengeToLocalLibrary(challenge);
 
@@ -520,6 +505,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
       notes: 'Official guest note',
       bookmarkedEvidenceIds: [],
       markedLines: {},
+      completed: true,
       updatedAt: ts(1),
     };
     updateGuestChallengeDraft(challenge.challengeId!, answer1);
@@ -550,37 +536,37 @@ describe('Dynamic Challenge replay answer persistence', () => {
         updatedAt: seq.tSave,
       };
       saveLocalDynamicDraft(null, challenge.challengeId!, inProgressDraft, { isReplay: true });
-      updateGuestChallengeReplayDraft(challenge.challengeId!, inProgressDraft);
+      updateGuestChallengeDraft(challenge.challengeId!, inProgressDraft);
       expect(listLocalDynamicReplayDraftIds(null).has(challenge.challengeId!)).toBe(true);
       expect(queryGuestChallengeLibrary({}).items[0]?.hasInProgressReplayDraft).toBe(true);
 
-      const completedReplayDraft: SavedInvestigationDraft = {
+      const completedDraft: SavedInvestigationDraft = {
         ...inProgressDraft,
         completed: true,
         updatedAt: seq.tDone,
       };
-      updateGuestChallengeReplayDraft(challenge.challengeId!, completedReplayDraft);
-      saveLocalDynamicDraft(null, challenge.challengeId!, completedReplayDraft, { isReplay: true });
+      updateGuestChallengeDraft(challenge.challengeId!, completedDraft);
+      saveLocalDynamicDraft(null, challenge.challengeId!, completedDraft, { isReplay: true });
       expect(listLocalDynamicReplayDraftIds(null).has(challenge.challengeId!)).toBe(false);
       expect(queryGuestChallengeLibrary({}).items[0]?.hasInProgressReplayDraft).toBe(false);
 
       const rec = getGuestChallengeRecord(challenge.challengeId!)!;
-      expect(rec.draftState?.selectedAnswers).toEqual(answer1.selectedAnswers);
+      expect(rec.draftState?.selectedAnswers).toEqual(seq.selected);
+      expect('replayDraftState' in rec).toBe(false);
       expect(rec.bestScore).toBe(officialSnap.bestScore);
       expect(rec.solved).toBe(officialSnap.solved);
       expect(rec.gaveUp).toBe(officialSnap.gaveUp);
       expect(rec.completedAt).toBe(officialSnap.completedAt);
 
       const effective = pickNewerSavedInvestigationDraft(
-        pickNewerInvestigationDraft(rec.draftState, rec.replayDraftState),
-        loadLocalDynamicDraft(null, challenge.challengeId!),
-        { allowReplayDraft: true }
+        rec.draftState,
+        loadLocalDynamicDraft(null, challenge.challengeId!)
       );
       expect(effective?.selectedAnswers).toEqual(seq.selected);
     }
 
-    // Older replay write must not overwrite Answer 4
-    updateGuestChallengeReplayDraft(challenge.challengeId!, {
+    // Older write must not overwrite Answer 4
+    updateGuestChallengeDraft(challenge.challengeId!, {
       answer: 'Stale replay',
       answerFormat: 'selection',
       selectedAnswers: sequences[0].selected,
@@ -589,12 +575,28 @@ describe('Dynamic Challenge replay answer persistence', () => {
       markedLines: {},
       updatedAt: ts(5),
     });
-    expect(getGuestChallengeRecord(challenge.challengeId!)?.replayDraftState?.selectedAnswers).toEqual(
+    expect(getGuestChallengeRecord(challenge.challengeId!)?.draftState?.selectedAnswers).toEqual(
       sequences[2].selected
     );
+
+    // Legacy localStorage record with newer replayDraftState seamlessly migrates into single draftState on read
+    const storageKey = 'breachroom_guest_challenge_library_v1';
+    const raw = JSON.parse(window.localStorage.getItem(storageKey) || '[]') as Array<
+      Record<string, unknown>
+    >;
+    raw[0].draftState = answer1;
+    raw[0].replayDraftState = {
+      ...answer1,
+      selectedAnswers: sequences[2].selected,
+      updatedAt: ts(25),
+    };
+    window.localStorage.setItem(storageKey, JSON.stringify(raw));
+    const migrated = getGuestChallengeRecord(challenge.challengeId!)!;
+    expect(migrated.draftState?.selectedAnswers).toEqual(sequences[2].selected);
+    expect('replayDraftState' in migrated).toBe(false);
   });
 
-  it('in workspace UI: Save Progress + View Solution during replay saves replayDraftState without overwriting official draftState or stats', async () => {
+  it('in workspace UI: Save Progress + View Solution during replay writes single draftState without overwriting official outcome', async () => {
     const replayChallenge = makeChallenge({
       sessionId: '33333333-3333-4333-8333-333333333333',
       isReplay: true,
@@ -634,17 +636,16 @@ describe('Dynamic Challenge replay answer persistence', () => {
     fireEvent.click(screen.getByTestId('workspace-save-progress-btn'));
 
     await waitFor(() => {
-      expect(updateReplayDraftFirestoreMock).toHaveBeenCalledTimes(1);
+      expect(updateDraftFirestoreMock).toHaveBeenCalledTimes(1);
     });
-    expect(updateDraftFirestoreMock).not.toHaveBeenCalled();
-    expect(updateReplayDraftFirestoreMock.mock.calls[0]?.[2]?.selectedAnswers).toEqual({
+    expect(updateDraftFirestoreMock.mock.calls[0]?.[2]?.selectedAnswers).toEqual({
       root_cause: 'opt_b',
       remediation: ['opt_b', 'opt_c'],
     });
     await waitFor(() => {
       expect(saveDraftServerMock).toHaveBeenCalledTimes(1);
     });
-    expect(saveDraftServerMock.mock.calls[0]?.[5]).toEqual({ isReplay: true });
+    expect(saveDraftServerMock.mock.calls[0]?.[5]).toBeUndefined();
 
     // Click View Solution
     fireEvent.click(screen.getByRole('button', { name: /^View Solution$/i }));
@@ -659,30 +660,28 @@ describe('Dynamic Challenge replay answer persistence', () => {
     });
     expect(giveUpMock.mock.calls[0]?.[2]?.draftState?.completed).toBe(true);
 
-    // Must save completed replay draft separately and NEVER call saveChallengeToFirestore (which holds official outcome)
+    // Must save completed single draftState and NEVER call saveChallengeToFirestore (which holds official outcome)
     await waitFor(() => {
-      expect(updateReplayDraftFirestoreMock).toHaveBeenCalledTimes(2);
+      expect(updateDraftFirestoreMock).toHaveBeenCalledTimes(2);
     });
-    expect(updateReplayDraftFirestoreMock.mock.calls[1]?.[2]?.completed).toBe(true);
-    expect(updateReplayDraftFirestoreMock.mock.calls[1]?.[2]?.selectedAnswers).toEqual({
+    expect(updateDraftFirestoreMock.mock.calls[1]?.[2]?.completed).toBe(true);
+    expect(updateDraftFirestoreMock.mock.calls[1]?.[2]?.selectedAnswers).toEqual({
       root_cause: 'opt_b',
       remediation: ['opt_b', 'opt_c'],
     });
     expect(saveChallengeFirestoreMock).not.toHaveBeenCalled();
-    expect(updateDraftFirestoreMock).not.toHaveBeenCalled();
   });
 
-  it('allows replayDraftState updates on completed savedChallenges in firestore.rules while locking official fields', () => {
+  it('allows single draftState and hasDraft updates on completed savedChallenges in firestore.rules while locking official fields', () => {
     const rules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
-    expect(rules).toContain("'replayDraftState'");
-    expect(rules).toMatch(/!?\('replayDraftState' in data\) \|\| data\.replayDraftState == null \|\| data\.replayDraftState is map/);
     const completedBlockMatch = rules.match(
       /Terminal-state-locked metadata updates[\s\S]*?affectedKeys\(\)\.hasOnly\(\[([\s\S]*?)\]\)/
     );
     expect(completedBlockMatch).toBeTruthy();
     const allowedKeys = completedBlockMatch![1];
-    expect(allowedKeys).toContain("'replayDraftState'");
-    expect(allowedKeys).not.toContain("'draftState'");
+    expect(allowedKeys).toContain("'draftState'");
+    expect(allowedKeys).toContain("'hasDraft'");
+    expect(allowedKeys).not.toContain("'replayDraftState'");
     expect(allowedKeys).not.toContain("'status'");
     expect(allowedKeys).not.toContain("'solved'");
     expect(allowedKeys).not.toContain("'gaveUp'");
@@ -690,7 +689,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
     expect(allowedKeys).not.toContain("'lastSubmittedAnswer'");
   });
 
-  it('from Library UI: Review shows Answer 2 over Answer 1, Fresh Replay starts empty, and Resume Replay restores in-progress Answer 3', async () => {
+  it('from Library UI: Review shows latest draftState, Fresh Replay clears single draftState (preserving optionOrderByField), and Resume Replay restores unfinished draftState', async () => {
     const baseMs = Date.now() - 20_000;
     const t1 = new Date(baseMs + 1000).toISOString();
     const t2 = new Date(baseMs + 5000).toISOString();
@@ -725,29 +724,25 @@ describe('Dynamic Challenge replay answer persistence', () => {
       hasInProgressReplayDraft: true,
     };
 
-    const answer1Draft: SavedInvestigationDraft = {
-      answer: 'Answer 1',
-      answerFormat: 'selection',
-      selectedAnswers: { root_cause: 'opt_a', remediation: ['opt_a'] },
-      notes: 'Official note',
-      bookmarkedEvidenceIds: [],
-      markedLines: {},
-      updatedAt: t1,
+    const preservedOrder = {
+      root_cause: ['opt_b', 'opt_a', 'opt_c', 'opt_d'],
     };
-    const answer2CompletedReplay: SavedInvestigationDraft = {
+    const answer2CompletedDraft: SavedInvestigationDraft = {
       answer: 'Answer 2',
       answerFormat: 'selection',
       selectedAnswers: { root_cause: 'opt_b', remediation: ['opt_b', 'opt_c'] },
+      optionOrderByField: preservedOrder,
       notes: 'Replay 1 note',
       bookmarkedEvidenceIds: ['ev-1'],
       markedLines: {},
       completed: true,
       updatedAt: t2,
     };
-    const answer3InProgressReplay: SavedInvestigationDraft = {
+    const answer3InProgressDraft: SavedInvestigationDraft = {
       answer: 'Answer 3',
       answerFormat: 'selection',
       selectedAnswers: { root_cause: 'opt_c', remediation: ['opt_a', 'opt_c'] },
+      optionOrderByField: preservedOrder,
       notes: 'Replay 2 in progress',
       bookmarkedEvidenceIds: [],
       markedLines: {},
@@ -755,7 +750,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
     };
 
     fetchSavedChallengeLibraryMock.mockResolvedValue({
-      items: [summaryBase],
+      items: [{ ...summaryBase, hasInProgressReplayDraft: false }],
       totalFiltered: 1,
       page: 1,
       pageSize: 12,
@@ -766,8 +761,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
     reviewSavedChallengeMock.mockResolvedValueOnce({
       challenge: baseChallenge,
       entry: { ...summaryBase, hasInProgressReplayDraft: false },
-      draftState: answer1Draft,
-      replayDraftState: answer2CompletedReplay,
+      draftState: answer2CompletedDraft,
       latestEvaluation: makeEval(baseChallenge.sessionId),
       lastSubmittedAnswer: 'Answer 1',
       attemptHistory: [],
@@ -782,7 +776,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
           unrankedPractice: true,
         }),
         entry: { ...summaryBase, replayCount: 3 },
-        replayDraftState: answer3InProgressReplay,
+        draftState: answer2CompletedDraft,
       })
       .mockResolvedValueOnce({
         challenge: makeChallenge({
@@ -791,7 +785,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
           unrankedPractice: true,
         }),
         entry: { ...summaryBase, replayCount: 4 },
-        replayDraftState: answer3InProgressReplay,
+        draftState: answer3InProgressDraft,
       });
 
     const { container } = render(
@@ -801,14 +795,22 @@ describe('Dynamic Challenge replay answer persistence', () => {
     // Open Challenge Library
     fireEvent.click(await screen.findByRole('button', { name: /Challenge Library/i }));
 
-    // 1. Click Review -> must show Answer 2 (opt_b + opt_b, opt_c), NOT Answer 1 (opt_a)
-    fireEvent.click(await screen.findByRole('button', { name: /^Review$/i }));
-    await waitFor(() => {
-      const rootOptB = container.querySelector(
-        '#dynamic-field-root_cause input[value="opt_b"]'
-      ) as HTMLInputElement | null;
-      expect(rootOptB?.checked).toBe(true);
-    });
+    // 1. Click Review -> must scroll to top and show latest draftState Answer 2 (opt_b + opt_b, opt_c)
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: /^Review$/i }));
+      await waitFor(() => {
+        const rootOptB = container.querySelector(
+          '#dynamic-field-root_cause input[value="opt_b"]'
+        ) as HTMLInputElement | null;
+        expect(rootOptB?.checked).toBe(true);
+      });
+      expect(scrollToSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ top: 0 })
+      );
+    } finally {
+      scrollToSpy.mockRestore();
+    }
     expect(
       (container.querySelector('#dynamic-field-root_cause input[value="opt_a"]') as HTMLInputElement)
         .checked
@@ -828,7 +830,7 @@ describe('Dynamic Challenge replay answer persistence', () => {
       ).checked
     ).toBe(true);
 
-    // 2. Return to Library and click fresh Replay (inside overflow menu) -> must start EMPTY (no Answer 1, 2, or 3)
+    // 2. Return to Library and click fresh Replay -> starts EMPTY AND clears single draftState while preserving optionOrderByField
     fireEvent.click(screen.getByRole('button', { name: /Back to Challenge Library/i }));
     fireEvent.click(
       await screen.findByRole('button', { name: /More actions for TACACS\+ Fallback Replay Scenario/i })
@@ -841,14 +843,35 @@ describe('Dynamic Challenge replay answer persistence', () => {
       expect(rootInputs.length).toBeGreaterThan(0);
       expect(rootInputs.every((el) => !el.checked)).toBe(true);
     });
+    await waitFor(() => {
+      expect(saveDraftServerMock).toHaveBeenCalledTimes(1);
+      expect(updateDraftFirestoreMock).toHaveBeenCalledTimes(1);
+    });
+    expect(saveDraftServerMock.mock.calls[0]?.[1]?.selectedAnswers).toEqual({});
+    expect(saveDraftServerMock.mock.calls[0]?.[1]?.optionOrderByField).toEqual(preservedOrder);
+    expect(updateDraftFirestoreMock.mock.calls[0]?.[2]?.selectedAnswers).toEqual({});
+    expect(updateDraftFirestoreMock.mock.calls[0]?.[2]?.optionOrderByField).toEqual(preservedOrder);
     const remInputsAfterFresh = Array.from(
       container.querySelectorAll('#dynamic-field-remediation input[type="checkbox"]')
     ) as HTMLInputElement[];
     expect(remInputsAfterFresh.every((el) => !el.checked)).toBe(true);
 
-    // 3. Return to Library and click Resume Replay -> must restore in-progress Answer 3 (opt_c + opt_a, opt_c)
+    // 3. Return to Library and click Resume Replay -> restores in-progress single draftState Answer 3 (opt_c + opt_a, opt_c)
     fireEvent.click(screen.getByRole('button', { name: /Back to Challenge Library/i }));
-    fireEvent.click(await screen.findByRole('button', { name: /Resume Replay/i }));
+    // Restore summary flag to simulate an in-progress draft saved elsewhere
+    fetchSavedChallengeLibraryMock.mockResolvedValue({
+      items: [summaryBase],
+      totalFiltered: 1,
+      page: 1,
+      pageSize: 12,
+      totalPages: 1,
+      summary: { total: 1, unfinished: 0, completed: 1, favorites: 0, limit: 50 },
+    });
+    fireEvent.click(await screen.findByRole('button', { name: /Refresh/i }));
+    const resumeBtn = await screen.findByRole('button', { name: /^Resume$/i });
+    expect(screen.queryByRole('button', { name: /^Review$/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Resume Replay$/i })).not.toBeInTheDocument();
+    fireEvent.click(resumeBtn);
     await waitFor(() => {
       const rootOptC = container.querySelector(
         '#dynamic-field-root_cause input[value="opt_c"]'

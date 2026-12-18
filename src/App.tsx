@@ -16,7 +16,10 @@ import type { CampaignSubView } from './components/CampaignModeView';
 import { INITIAL_DYNAMIC_DRAFT } from './components/dynamic/dynamicWorkspaceHelpers';
 import { GlobalFooter } from './components/GlobalFooter';
 import { LandingPage } from './components/LandingPage';
-import type { RoomCompletionCallbackPayload } from './components/RoomWorkspace';
+import type {
+  CampaignRoomLaunchMode,
+  RoomCompletionCallbackPayload,
+} from './components/RoomWorkspace';
 import { LoadingStateCard, StatusBanner } from './components/workspace';
 import { AiAssistantProvider } from './contexts/AiAssistantContext';
 import { useAuth } from './contexts/AuthContext';
@@ -51,6 +54,7 @@ import {
   markGuestSnapshotClaimed,
   markGuestSnapshotDismissed,
   markServerIntelRead,
+  mergeServerCampaignRoomDraftsMap,
   migrateLocalProgressToServer,
   saveProgress,
   type ServerProgressDTO,
@@ -132,6 +136,9 @@ export default function App() {
   const [activeView, setActiveView] = useState<AppView>('home');
   const [campaignSubView, setCampaignSubView] = useState<CampaignSubView>('rooms');
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
+  const [activeRoomLaunchMode, setActiveRoomLaunchMode] =
+    useState<CampaignRoomLaunchMode>('play');
+  const [activeRoomLaunchNonce, setActiveRoomLaunchNonce] = useState(0);
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
   const [dynamicDraft, setDynamicDraft] = useState<DynamicSessionDraft>(INITIAL_DYNAMIC_DRAFT);
   const [activeAcademyChallenge, setActiveAcademyChallenge] =
@@ -326,6 +333,9 @@ export default function App() {
         }
 
         const authoritative = buildAuthoritativeProgress(serverProgress, cachedOwn.muted);
+        if (serverProgress.roomDrafts) {
+          mergeServerCampaignRoomDraftsMap(serverProgress.roomDrafts, targetUid);
+        }
         setProgressState({
           scope: targetScope,
           data: authoritative,
@@ -635,7 +645,7 @@ export default function App() {
     return newlyUnlockedTitles;
   };
 
-  const handleLaunchRoom = (roomId: number) => {
+  const handleLaunchRoom = (roomId: number, mode: CampaignRoomLaunchMode = 'play') => {
     const isUnlocked =
       roomId === 1 ||
       (user
@@ -644,6 +654,8 @@ export default function App() {
         : Boolean(progress.completedRooms[roomId - 1]) ||
           Boolean(progress.completedRooms[roomId]));
     if (!isUnlocked) return;
+    setActiveRoomLaunchMode(mode);
+    setActiveRoomLaunchNonce((n) => n + 1);
     setActiveRoomId(roomId);
   };
 
@@ -1056,7 +1068,7 @@ export default function App() {
         ) : activeRoom ? (
           <Suspense fallback={<LoadingStateCard title={`Loading Room ${String(activeRoom.id).padStart(2, '0')}...`} />}>
             <RoomWorkspace
-              key={`room-${activeRoom.id}:${user?.uid ?? 'guest'}`}
+              key={`room-${activeRoom.id}:${user?.uid ?? 'guest'}:${activeRoomLaunchMode}:${activeRoomLaunchNonce}`}
               room={activeRoom}
               callsign={progress.callsign}
               muted={muted}
@@ -1067,13 +1079,14 @@ export default function App() {
               }}
               onReadIntel={handleMarkIntelRead}
               onCompleteRoom={handleCompleteRoom}
-              onGoNextRoom={(nextId) => handleLaunchRoom(nextId)}
+              onGoNextRoom={(nextId) => handleLaunchRoom(nextId, 'play')}
               onOpenLeaderboard={() => {
                 setActiveRoomId(null);
                 setCampaignSubView('leaderboard');
               }}
               existingCompletion={progress.completedRooms[activeRoom.id] ?? null}
               isRoomCompletedPreviously={Boolean(progress.completedRooms[activeRoom.id])}
+              launchMode={activeRoomLaunchMode}
               onRequestSignIn={openAuthModal}
             />
           </Suspense>

@@ -128,7 +128,6 @@ export interface GuestSavedChallengeRecord {
   lastPlayedAt: string;
   completedAt: string | null;
   draftState: SavedInvestigationDraft | null;
-  replayDraftState?: SavedInvestigationDraft | null;
   latestEvaluation: DynamicChallengeEvaluation | null;
   lastSubmittedAnswer: string | null;
   attemptHistory: SavedChallengeAttemptRecord[];
@@ -141,15 +140,32 @@ function readRecords(): GuestSavedChallengeRecord[] {
     const raw = storage.getItem(GUEST_LIBRARY_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed)
-      ? (parsed.filter(
-          (item) =>
-            item &&
-            typeof item === 'object' &&
-            typeof (item as GuestSavedChallengeRecord).challengeId === 'string' &&
-            Boolean((item as GuestSavedChallengeRecord).challenge)
-        ) as GuestSavedChallengeRecord[])
-      : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item) =>
+          item &&
+          typeof item === 'object' &&
+          typeof (item as GuestSavedChallengeRecord).challengeId === 'string' &&
+          Boolean((item as GuestSavedChallengeRecord).challenge)
+      )
+      .map((item) => {
+        const rawRec = item as GuestSavedChallengeRecord & {
+          replayDraftState?: SavedInvestigationDraft | null;
+        };
+        if (!('replayDraftState' in rawRec)) {
+          return rawRec;
+        }
+        const mergedDraft = pickNewerInvestigationDraft(
+          rawRec.draftState,
+          rawRec.replayDraftState ?? null
+        );
+        const { replayDraftState: _legacyReplay, ...cleanRec } = rawRec;
+        return {
+          ...cleanRec,
+          draftState: mergedDraft,
+        };
+      });
   } catch {
     return [];
   }
@@ -167,35 +183,9 @@ function writeRecords(records: GuestSavedChallengeRecord[]): void {
 
 function toSummary(rec: GuestSavedChallengeRecord): SavedChallengeSummary {
   const draft = rec.draftState;
-  const hasSelectedAnswers = Boolean(
-    draft?.selectedAnswers &&
-      Object.values(draft.selectedAnswers).some((val) =>
-        Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
-      )
-  );
-  const hasDraft = Boolean(
-    draft &&
-      (draft.answer.trim().length > 0 ||
-        hasSelectedAnswers ||
-        draft.notes.trim().length > 0 ||
-        draft.bookmarkedEvidenceIds.length > 0 ||
-        Object.keys(draft.markedLines ?? {}).length > 0)
-  );
-  const replayDraft = rec.replayDraftState ?? null;
-  const replayHasSelected = Boolean(
-    replayDraft?.selectedAnswers &&
-      Object.values(replayDraft.selectedAnswers).some((val) =>
-        Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
-      )
-  );
+  const hasDraft = hasMeaningfulDraftContent(draft);
   const hasInProgressReplayDraft = Boolean(
-    replayDraft &&
-      replayDraft.completed !== true &&
-      (replayDraft.answer.trim().length > 0 ||
-        replayHasSelected ||
-        replayDraft.notes.trim().length > 0 ||
-        replayDraft.bookmarkedEvidenceIds.length > 0 ||
-        Object.keys(replayDraft.markedLines ?? {}).length > 0)
+    rec.status === 'completed' && draft && draft.completed !== true && hasDraft
   );
   return {
     challengeId: rec.challengeId,
@@ -297,28 +287,6 @@ export function updateGuestChallengeDraft(
     ? new Date(incomingTs).toISOString()
     : new Date().toISOString();
   rec.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
-  rec.lastPlayedAt = new Date().toISOString();
-  writeRecords(records);
-}
-
-export function updateGuestChallengeReplayDraft(
-  challengeId: string,
-  draft: SavedInvestigationDraft
-): void {
-  const records = readRecords();
-  const rec = records.find((r) => r.challengeId === challengeId);
-  if (!rec) return;
-  const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
-  const existingTs = rec.replayDraftState?.updatedAt
-    ? Date.parse(rec.replayDraftState.updatedAt)
-    : NaN;
-  if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
-    return;
-  }
-  const effectiveUpdatedAt = Number.isFinite(incomingTs)
-    ? new Date(incomingTs).toISOString()
-    : new Date().toISOString();
-  rec.replayDraftState = { ...draft, updatedAt: effectiveUpdatedAt };
   rec.lastPlayedAt = new Date().toISOString();
   writeRecords(records);
 }
@@ -639,7 +607,7 @@ export function listLocalDynamicReplayDraftIds(uid?: string | null): Set<string>
   const map = readLocalDynamicDraftMap(uid);
   const ids = new Set<string>();
   for (const [key, entry] of Object.entries(map)) {
-    if (entry.isReplay && entry.draft.completed !== true) {
+    if (entry.isReplay && entry.draft.completed !== true && hasMeaningfulDraftContent(entry.draft)) {
       ids.add(key);
     }
   }
@@ -706,11 +674,9 @@ function hasMeaningfulDraftContent(draft: SavedInvestigationDraft | null | undef
 
 export function pickNewerSavedInvestigationDraft(
   baseDraft: SavedInvestigationDraft | null | undefined,
-  localEntry: LocalDynamicSavedDraftEntry | null | undefined,
-  options?: { allowReplayDraft?: boolean }
+  localEntry: LocalDynamicSavedDraftEntry | null | undefined
 ): SavedInvestigationDraft | null {
-  const candidateLocal =
-    localEntry && (options?.allowReplayDraft || !localEntry.isReplay) ? localEntry.draft : null;
+  const candidateLocal = localEntry ? localEntry.draft : null;
   if (!baseDraft && !candidateLocal) return null;
   if (!baseDraft) return candidateLocal;
   if (!candidateLocal) return baseDraft;

@@ -13,7 +13,11 @@ import { ROOMS } from '../data/levels';
 import type { Difficulty, PlayerProgress } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from '../utils/achievements';
 import { soundFX } from '../utils/sound';
-import { computeSummaryStats } from '../utils/storage';
+import {
+  computeSummaryStats,
+  resolveCampaignRoomAction,
+} from '../utils/storage';
+import type { CampaignRoomLaunchMode } from './RoomWorkspace';
 import { LoadingStateCard } from './workspace';
 
 const LeaderboardView = lazy(() =>
@@ -29,7 +33,7 @@ interface Props {
   difficultyFilter: 'All' | Difficulty;
   onChangeDifficultyFilter: (filter: 'All' | Difficulty) => void;
   highestUnlockedRoom: number;
-  onLaunchRoom: (roomId: number) => void;
+  onLaunchRoom: (roomId: number, mode?: CampaignRoomLaunchMode) => void;
   onUpdateCallsign: (callsign: string) => void;
   onLeaderboardPrivacyChange?: (leaderboardHidden: boolean, callsign?: string) => void;
   onBackHome: () => void;
@@ -233,6 +237,12 @@ export function CampaignModeView({
               const unlocked = isRoomUnlocked(room.id);
               const solved = record ? isSolvedRoomCompletion(record) : false;
               const firstTry = record ? isFirstAttemptRoomSolve(record) : false;
+              const roomAction = resolveCampaignRoomAction({
+                roomId: room.id,
+                isCompleted: Boolean(record),
+                isUnlocked: unlocked,
+                uid: user?.uid ?? null,
+              });
 
               return (
                 <div
@@ -269,7 +279,9 @@ export function CampaignModeView({
                           </span>
                         )
                       ) : unlocked ? (
-                        <span className="text-sky-700 dark:text-sky-400 font-medium shrink-0">Ready</span>
+                        <span className="text-sky-700 dark:text-sky-400 font-medium shrink-0">
+                          {roomAction.action === 'resume' ? 'In Progress' : 'Ready'}
+                        </span>
                       ) : (
                         <span className="inline-flex items-center gap-1 text-slate-500 shrink-0">
                           <Lock className="w-3.5 h-3.5" /> Locked
@@ -289,7 +301,7 @@ export function CampaignModeView({
                     </p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800/70 flex items-center justify-between gap-3">
+                  <div className="pt-3 border-t border-slate-200 dark:border-slate-800/70 flex flex-wrap items-center justify-between gap-2.5">
                     <div className="text-xs font-mono text-slate-600 dark:text-slate-400 tabular-nums truncate">
                       {record
                         ? solved
@@ -298,24 +310,35 @@ export function CampaignModeView({
                         : `Base: ${room.basePoints.toLocaleString()} pts · ${room.threatIntel.mitreId}`}
                     </div>
 
-                    <button
-                      type="button"
-                      disabled={!unlocked}
-                      onClick={() => {
-                        soundFX.click();
-                        onLaunchRoom(room.id);
-                      }}
-                      className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                        unlocked
-                          ? record
-                            ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100'
-                            : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                          : 'bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
-                      }`}
-                    >
-                      {record ? 'Replay Challenge' : unlocked ? 'Enter Room' : 'Complete Previous'}
-                      {unlocked && <ArrowRight className="w-3.5 h-3.5" />}
-                    </button>
+                    {roomAction.action === 'review' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.click();
+                          onLaunchRoom(room.id, roomAction.launchMode);
+                        }}
+                        className="min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {roomAction.label}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={roomAction.action === 'locked'}
+                        onClick={() => {
+                          soundFX.click();
+                          onLaunchRoom(room.id, roomAction.launchMode);
+                        }}
+                        className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                          roomAction.action !== 'locked'
+                            ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                            : 'bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
+                        }`}
+                      >
+                        {roomAction.label}
+                        {roomAction.action !== 'locked' && <ArrowRight className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
                   </div>
                 </div>
               );

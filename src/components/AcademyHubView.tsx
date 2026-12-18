@@ -831,7 +831,7 @@ export function AcademyHubView({
                           <span>
                             {isCompleted
                               ? prog?.draft?.practiceMode
-                                ? 'Resume Replay'
+                                ? 'Resume'
                                 : 'Review'
                               : isInProgress
                                 ? 'Resume'

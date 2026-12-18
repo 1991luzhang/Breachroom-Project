@@ -289,7 +289,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       Array.from(container.querySelectorAll('[data-workspace-section]')).map((el) =>
         el.getAttribute('data-workspace-section')
       )
-    ).toEqual(['header', 'briefing', 'objective']);
+    ).toEqual(['header', 'briefing', 'objective', 'notes']);
     expect(screen.getByRole('heading', { name: 'Incident Briefing' })).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: 'Investigation Objective' })).toBeInTheDocument();
     expect(screen.getByText(ROOMS[0].briefing)).toBeInTheDocument();

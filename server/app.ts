@@ -89,6 +89,7 @@ import {
   type SavedInvestigationDraft,
   type SavedLibraryQuery,
   type SavedScenarioRecord,
+  resolveEffectiveDynamicDraft,
   summarizeSavedChallengeEntry,
 } from './store';
 import {
@@ -1281,6 +1282,85 @@ export async function createApp(deps: AppDependencies = {}) {
         maxAttempts: started.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
         isReplay: Boolean(started.isReplay),
         finalizedRecord: started.finalizedRecord ?? null,
+        roomDrafts: started.roomDrafts ?? null,
+      });
+    })
+  );
+
+  app.put(
+    '/api/campaign/rooms/:roomId/draft',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(`campaign-draft:${uid}`, 120, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many draft saves. Please wait a moment.' });
+        return;
+      }
+
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rawState = body.puzzleState;
+      if (!rawState || typeof rawState !== 'object' || Array.isArray(rawState)) {
+        res.status(400).json({ error: 'puzzleState must be a JSON object.' });
+        return;
+      }
+
+      const isReplay = body.isReplay === true;
+      const completed = typeof body.completed === 'boolean' ? body.completed : false;
+      const notes = typeof body.notes === 'string' ? body.notes : undefined;
+      const hintsRevealed =
+        typeof body.hintsRevealed === 'number' && Number.isFinite(body.hintsRevealed)
+          ? Math.max(0, Math.min(3, Math.floor(body.hintsRevealed)))
+          : undefined;
+      const attemptsUsed =
+        typeof body.attemptsUsed === 'number' && Number.isFinite(body.attemptsUsed)
+          ? Math.max(0, Math.min(3, Math.floor(body.attemptsUsed)))
+          : undefined;
+      const updatedAt =
+        typeof body.updatedAt === 'string' && Number.isFinite(Date.parse(body.updatedAt))
+          ? body.updatedAt
+          : undefined;
+
+      const saved = await store.saveCampaignRoomDraft({
+        uid,
+        roomId,
+        puzzleState: rawState as Record<string, unknown>,
+        notes,
+        isReplay,
+        completed,
+        hintsRevealed,
+        attemptsUsed,
+        updatedAt,
+      });
+
+      if (saved.status === 'invalid_room') {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+      if (saved.status === 'locked') {
+        res.status(403).json({
+          error: 'Clear the preceding campaign room before saving drafts for this room.',
+        });
+        return;
+      }
+      if (saved.status === 'payload_too_large') {
+        res.status(413).json({ error: 'Draft payload exceeds maximum allowed size.' });
+        return;
+      }
+
+      res.json({
+        roomId,
+        drafts: saved.drafts,
+        stale: saved.status === 'stale',
+        officialLocked: saved.status === 'official_locked',
       });
     })
   );
@@ -3417,8 +3497,7 @@ export async function createApp(deps: AppDependencies = {}) {
             ...(sealedScenario ? { sealedScenario } : {}),
           },
           entry: summarizeSavedChallengeEntry(entry),
-          draftState: entry.draftState ?? null,
-          replayDraftState: entry.replayDraftState ?? null,
+          draftState: resolveEffectiveDynamicDraft(entry),
           latestEvaluation: entry.latestEvaluation
             ? {
                 ...entry.latestEvaluation,
@@ -3658,8 +3737,7 @@ export async function createApp(deps: AppDependencies = {}) {
           savedToLibrary: true,
           sealedScenario: trySealScenario(scenario),
         }),
-        draftState: entry.draftState,
-        replayDraftState: entry.replayDraftState ?? null,
+        draftState: resolveEffectiveDynamicDraft(entry),
         latestEvaluation: entry.latestEvaluation
           ? { ...entry.latestEvaluation, sessionId: activeSession.sessionId }
           : null,
@@ -3838,7 +3916,7 @@ export async function createApp(deps: AppDependencies = {}) {
           ...entry,
           replayCount: (entry.replayCount ?? 0) + 1,
         }),
-        replayDraftState: entry.replayDraftState ?? null,
+        draftState: resolveEffectiveDynamicDraft(entry),
       });
     })
   );
@@ -3988,8 +4066,7 @@ export async function createApp(deps: AppDependencies = {}) {
         ...(sealedScenario ? { sealedScenario } : {}),
       },
       entry: summarizeSavedChallengeEntry(entry, attempts),
-      draftState: entry.draftState,
-      replayDraftState: entry.replayDraftState ?? null,
+      draftState: resolveEffectiveDynamicDraft(entry),
       latestEvaluation: entry.latestEvaluation
         ? {
             ...entry.latestEvaluation,
@@ -4036,11 +4113,7 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const isReplayDraft =
-        Boolean(req.body && typeof req.body === 'object' && (req.body as { isReplay?: unknown }).isReplay === true);
-      const status = await store.saveChallengeDraft(uid, challengeId, draft, {
-        isReplay: isReplayDraft,
-      });
+      const status = await store.saveChallengeDraft(uid, challengeId, draft);
       if (status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
@@ -4624,13 +4697,12 @@ export async function createApp(deps: AppDependencies = {}) {
               }
             }
             if (incomingDraft) {
-              const draftToPersist = isReplay
-                ? { ...incomingDraft, completed: true }
-                : incomingDraft;
+              const draftToPersist =
+                isReplay || result.evaluation.completed || result.evaluation.gaveUp
+                  ? { ...incomingDraft, completed: true }
+                  : incomingDraft;
               await store
-                .saveChallengeDraft(actor.uid, session.challengeId, draftToPersist, {
-                  isReplay,
-                })
+                .saveChallengeDraft(actor.uid, session.challengeId, draftToPersist)
                 .catch(() => {});
             }
             if (!result.evaluation.alreadySubmitted) {
