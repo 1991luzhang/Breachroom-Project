@@ -377,17 +377,29 @@ describe('Training Academy Answer State, Normalization & Race Condition Regressi
           id: 'domain',
           label: 'Exposed Zone Domain',
           prompt: 'Identify the zone exposed to AXFR.',
-          type: 'short_text',
+          type: 'single_select',
           weight: 50,
-          placeholder: 'e.g. corp.example',
+          expectedSelectionCount: 1,
+          options: [
+            { id: 'internal_corp', label: 'internal.corp.example' },
+            { id: 'guest_wifi', label: 'guest.corp.example' },
+            { id: 'dmz_mail', label: 'mail.corp.example' },
+            { id: 'lab_sandbox', label: 'lab.corp.example' },
+          ],
         },
         {
           id: 'fix',
           label: 'Remediation Directive',
-          prompt: 'Provide the restrictive BIND directive.',
-          type: 'config_command',
+          prompt: 'Select the restrictive BIND directive.',
+          type: 'single_select',
           weight: 50,
-          placeholder: 'e.g. allow-transfer { none; };',
+          expectedSelectionCount: 1,
+          options: [
+            { id: 'allow_secondary', label: 'allow-transfer { 10.0.0.2; };' },
+            { id: 'allow_any', label: 'allow-transfer { any; };' },
+            { id: 'recursion_yes', label: 'recursion yes;' },
+            { id: 'notify_no', label: 'notify no;' },
+          ],
         },
       ],
       hintsTotal: 3,
@@ -505,11 +517,11 @@ describe('Training Academy Answer State, Normalization & Race Condition Regressi
       />
     );
 
-    const domainInput = await screen.findByLabelText('Exposed Zone Domain');
-    const fixInput = screen.getByLabelText('Remediation Directive');
+    const domainOption = await screen.findByLabelText('internal.corp.example');
+    const fixOption = screen.getByLabelText('allow-transfer { 10.0.0.2; };');
 
-    // Type domain & immediately submit -> 1st call returns HTTP 500
-    fireEvent.change(domainInput, { target: { value: 'internal.corp.example' } });
+    // Select domain & immediately submit -> 1st call returns HTTP 500
+    fireEvent.click(domainOption);
     fireEvent.click(screen.getByRole('button', { name: /^Submit Answer$/i }));
 
     expect(
@@ -518,17 +530,17 @@ describe('Training Academy Answer State, Normalization & Race Condition Regressi
     // No attempt recorded on server error
     expect(onUpdateProgress).not.toHaveBeenCalled();
 
-    // 2nd submit -> returns missing feedback on Remediation Directive
+    // 2nd submit -> returns incorrect feedback on missing Remediation Directive
     fireEvent.click(screen.getByRole('button', { name: /^Submit Answer$/i }));
-    expect(await screen.findByText(/Missing:/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Incorrect:/i)).toBeInTheDocument();
     expect(screen.getAllByText(/No response submitted\./i).length).toBeGreaterThanOrEqual(1);
 
-    // Edit Remediation Directive -> stale inline "Missing:" status disappears immediately!
-    fireEvent.change(fixInput, { target: { value: 'allow-transfer { 10.0.0.2; };' } });
-    expect(screen.queryByText(/Missing:/i)).not.toBeInTheDocument();
+    // Select Remediation Directive -> stale inline "Incorrect:" status disappears immediately!
+    fireEvent.click(fixOption);
+    expect(screen.queryByText(/Incorrect:/i)).not.toBeInTheDocument();
     expect(screen.getByText(/Modified since last check/i)).toBeInTheDocument();
 
-    // 3rd submit immediately after typing -> sends latest answers and completes cleanly
+    // 3rd submit immediately after selecting -> sends latest answers and completes cleanly
     fireEvent.click(screen.getByRole('button', { name: /^Re-submit Answer$/i }));
     expect(await screen.findByText('Challenge Solved')).toBeInTheDocument();
 

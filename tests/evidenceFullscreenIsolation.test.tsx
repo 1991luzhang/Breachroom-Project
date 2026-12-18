@@ -282,25 +282,14 @@ describe('Fullscreen Evidence Viewer Isolation & Regression Suite', () => {
     // Wait for Academy AAA challenge to render
     await screen.findByTestId('workspace-left-scroll-pane');
 
-    // Fill an investigation answer (select or input)
+    // Select an investigation option (radio or checkbox)
     const firstField = fixture.pub.investigationFields[0];
-    const firstFieldInput = document.getElementById(`academy-field-${firstField.id}`) as
-      | HTMLInputElement
-      | HTMLTextAreaElement
-      | HTMLSelectElement
-      | null;
-    if (firstFieldInput) {
-      if (firstFieldInput.tagName === 'SELECT') {
-        const optionValue = (firstFieldInput as HTMLSelectElement).options[1]?.value ?? '';
-        fireEvent.change(firstFieldInput, { target: { value: optionValue } });
-      } else {
-        fireEvent.change(firstFieldInput, { target: { value: 'TACACS+ fallback none' } });
-      }
-    } else {
-      // Radio / checkbox field
-      const firstChoice = screen.getAllByRole('radio')[0] ?? screen.getAllByRole('checkbox')[0];
-      if (firstChoice) fireEvent.click(firstChoice);
-    }
+    const firstFieldGroup = document.getElementById(`academy-field-${firstField.id}`);
+    const firstChoice =
+      firstFieldGroup?.querySelector<HTMLInputElement>('input[type="radio"], input[type="checkbox"]') ??
+      screen.getAllByRole('radio')[0] ??
+      screen.getAllByRole('checkbox')[0];
+    if (firstChoice) fireEvent.click(firstChoice);
 
     // Enter notes in Investigation Notebook (always mounted in right pane)
     const notesTextarea = await screen.findByLabelText(/Notes \(Investigation Notebook\)/i);

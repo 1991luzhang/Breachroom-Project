@@ -199,16 +199,7 @@ export const ACADEMY_DIFFICULTY_ARTIFACT_LIMITS: Record<
   Expert: { min: 5, max: 10, label: '5-10 artifacts · Multi-stage enterprise incident' },
 };
 
-export type AcademyFieldType =
-  | 'ip_cidr'
-  | 'port_protocol'
-  | 'acl_rule'
-  | 'config_command'
-  | 'device_interface'
-  | 'evidence_ref'
-  | 'single_select'
-  | 'multi_select'
-  | 'short_text';
+export type AcademyFieldType = 'single_select' | 'multi_select';
 
 export interface AcademyFieldOption {
   id: string;
@@ -223,9 +214,12 @@ export interface AcademyInvestigationField {
   type: AcademyFieldType;
   weight: number;
   required?: boolean;
-  placeholder?: string;
-  formatExample?: string;
-  options?: AcademyFieldOption[];
+  options: AcademyFieldOption[];
+  /**
+   * Exact number of correct selections expected (1 for single_select, >=2 for multi_select).
+   * Safe player-facing metadata that clarifies selection expectations without revealing answers.
+   */
+  expectedSelectionCount?: number;
 }
 
 export interface AcademyChallengeSummary {
@@ -290,11 +284,22 @@ export interface AcademyFieldEvaluation {
   status: 'correct' | 'partial' | 'incorrect' | 'missing';
   feedback: string;
   critical?: boolean;
-  rejectionReason?: 'unsafe' | 'contradictory' | 'negated' | 'keyword_stuffing' | 'invalid_syntax';
+}
+
+export interface AcademyOptionExplanation {
+  optionId: string;
+  label: string;
+  correct: boolean;
+  explanation: string;
 }
 
 export interface AcademySolutionBreakdown {
   canonicalAnswersByField: Record<string, string | string[]>;
+  /**
+   * Populated exclusively server-side upon challenge completion or explicit solution reveal.
+   * Explains why each correct and incorrect option is right or wrong.
+   */
+  optionExplanationsByField?: Record<string, AcademyOptionExplanation[]>;
   incidentSummary: string;
   rootCause: string;
   supportingEvidence: SupportingEvidenceItem[];
@@ -349,6 +354,11 @@ export interface AcademyAttemptSnapshot {
 
 export interface AcademyDraftState {
   answers: Record<string, string | string[]>;
+  /**
+   * Persisted randomized option order per field ID so option ordering remains stable
+   * across retries, page refreshes, navigation, and logout/login sessions.
+   */
+  optionOrderByField?: Record<string, string[]>;
   notes: string;
   bookmarkedEvidenceIds: string[];
   markedLines: Record<string, number[]>;

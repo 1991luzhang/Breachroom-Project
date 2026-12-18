@@ -5,7 +5,10 @@ import {
   getAcademyChallengeById,
   toAcademyChallengePublic,
 } from './academy';
-import { gradeAcademySubmission } from './academy/grader';
+import {
+  buildUnlockedAcademySolution,
+  gradeAcademySubmission,
+} from './academy/grader';
 import type { ServerConfig } from './config';
 import type { MetricsRegistry } from './logger';
 import type { PersistenceStore } from './store';
@@ -154,13 +157,19 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
       const sanitizedAnswers: Record<string, string | string[]> = {};
       for (const field of challenge.investigationFields) {
         const val = (rawAnswers as Record<string, unknown>)[field.id];
-        if (Array.isArray(val)) {
-          sanitizedAnswers[field.id] = val
-            .filter((item): item is string => typeof item === 'string')
-            .slice(0, 20)
-            .map((s) => s.slice(0, 300));
+        if (field.type === 'multi_select') {
+          if (Array.isArray(val)) {
+            sanitizedAnswers[field.id] = val
+              .filter((item): item is string => typeof item === 'string')
+              .slice(0, 12)
+              .map((s) => s.trim().slice(0, 128));
+          } else if (typeof val === 'string' && val.trim()) {
+            sanitizedAnswers[field.id] = [val.trim().slice(0, 128)];
+          }
         } else if (typeof val === 'string') {
-          sanitizedAnswers[field.id] = val.slice(0, 2000);
+          sanitizedAnswers[field.id] = val.trim().slice(0, 128);
+        } else if (Array.isArray(val) && typeof val[0] === 'string') {
+          sanitizedAnswers[field.id] = val[0].trim().slice(0, 128);
         }
       }
 
@@ -189,7 +198,7 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
       }
       res.json({
         challengeId: challenge.challengeId,
-        solutionBreakdown: challenge.solution,
+        solutionBreakdown: buildUnlockedAcademySolution(challenge),
         revealedAt: new Date().toISOString(),
       });
     })

@@ -455,14 +455,12 @@ describe('Comprehensive Challenge Consistency Validation System', () => {
     expect(report2.issues.some((i) => i.code === 'TITLE_LEAKS_SOLUTION')).toBe(true);
   });
 
-  it('14. accepts verified alternative remediations and reconciles evaluation feedback without contradicting player answers', () => {
-    // Academy deterministic grader accepts verified alternative submissions across catalog
+  it('14. grades selection-based Academy submissions accurately and reconciles evaluation feedback without contradicting player answers', () => {
+    // Academy deterministic grader validates selection option IDs accurately
     const fw01 = getAllAcademyChallenges().find((c) => c.challengeId === 'fw-01')!;
-    expect(fw01.verifiedAlternativeSubmissions && fw01.verifiedAlternativeSubmissions.length > 0).toBe(true);
-    for (const alt of fw01.verifiedAlternativeSubmissions ?? []) {
-      const graded = gradeAcademySubmission(fw01, alt);
-      expect(graded.correct).toBe(true);
-    }
+    const canonicalGraded = gradeAcademySubmission(fw01, fw01.solution.canonicalAnswersByField);
+    expect(canonicalGraded.correct).toBe(true);
+    expect(canonicalGraded.scorePercent).toBe(100);
 
     // Dynamic evaluation feedback reconciler strips contradictory "What You Missed" items already answered
     const reconciled = reconcileEvaluationFeedback({

@@ -19,8 +19,12 @@ export interface InvestigationTaskFieldProps {
   metaTone?: 'default' | 'accent';
   /** Optional format example shown below the input. */
   formatExample?: string;
-  /** Optional selection-mode guidance (e.g., "Select one option" vs "Select all that apply"). */
+  /** Optional selection-mode guidance (e.g., "Select 1 option" vs "Select 2 options"). */
   selectionHint?: string;
+  /** Optional right-aligned live selection count (e.g., "1 of 2 selected"). */
+  selectionCounter?: string;
+  /** Optional custom status badge labels per evaluation state. */
+  statusLabels?: Partial<Record<InvestigationTaskFieldEvalStatus, string>>;
   /** Inline per-field evaluation feedback shown after submission. */
   evaluation?: InvestigationTaskFieldEval | null;
   /** True when the user edited this field after the last evaluation check. */
@@ -42,10 +46,24 @@ export function InvestigationTaskField({
   metaTone = 'default',
   formatExample,
   selectionHint,
+  selectionCounter,
+  statusLabels,
   evaluation,
   modifiedSinceEvaluation = false,
   children,
 }: InvestigationTaskFieldProps) {
+  const defaultStatusLabel =
+    evaluation?.status === 'correct'
+      ? 'Verified'
+      : evaluation?.status === 'partial'
+        ? 'Partial'
+        : evaluation?.status === 'missing'
+          ? 'Missing'
+          : 'Incorrect';
+  const resolvedStatusLabel = evaluation
+    ? (statusLabels?.[evaluation.status] ?? defaultStatusLabel)
+    : '';
+
   return (
     <div
       data-investigation-task-field={id}
@@ -73,10 +91,19 @@ export function InvestigationTaskField({
 
       <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{prompt}</p>
 
-      {selectionHint && (
-        <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-          {selectionHint}
-        </p>
+      {(selectionHint || selectionCounter) && (
+        <div className="flex items-center justify-between gap-2 text-[11px]">
+          {selectionHint ? (
+            <p className="font-medium text-slate-600 dark:text-slate-300">{selectionHint}</p>
+          ) : (
+            <span />
+          )}
+          {selectionCounter && (
+            <span className="font-mono tabular-nums text-sky-700 dark:text-sky-400 shrink-0">
+              {selectionCounter}
+            </span>
+          )}
+        </div>
       )}
 
       {children}
@@ -94,6 +121,7 @@ export function InvestigationTaskField({
           </div>
         ) : (
           <div
+            data-field-eval-status={evaluation.status}
             className={`text-[11px] px-2.5 py-1.5 rounded-md border ${
               evaluation.status === 'correct'
                 ? 'bg-emerald-50 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-200'
@@ -105,13 +133,7 @@ export function InvestigationTaskField({
             }`}
           >
             <span className="font-semibold uppercase tracking-wide mr-1.5">
-              {evaluation.status === 'correct'
-                ? 'Verified:'
-                : evaluation.status === 'partial'
-                  ? 'Partial:'
-                  : evaluation.status === 'missing'
-                    ? 'Missing:'
-                    : 'Incorrect:'}
+              {resolvedStatusLabel}:
             </span>
             {evaluation.feedback}
           </div>

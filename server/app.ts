@@ -5091,8 +5091,17 @@ export async function createApp(deps: AppDependencies = {}) {
           briefing = academyChallenge.briefing;
           objective = academyChallenge.objective;
           visibleQuestions = academyChallenge.investigationFields.map((f) => {
+            const rule = academyChallenge.gradingRules.find((r) => r.fieldId === f.id);
+            const expectedCount =
+              f.type === 'multi_select'
+                ? Math.max(2, Array.isArray(rule?.canonicalAnswer) ? rule.canonicalAnswer.length : 2)
+                : 1;
+            const modeHint =
+              f.type === 'multi_select'
+                ? `Select ${expectedCount} options`
+                : 'Select 1 option';
             const opts = f.options?.length
-              ? ` [Options: ${f.options.map((o) => `${o.id}: ${o.label}`).join('; ')}]`
+              ? ` [${modeHint} — Options: ${f.options.map((o) => o.label).join(' | ')}]`
               : '';
             return `${f.label}: ${f.prompt}${opts}`;
           });
@@ -5117,7 +5126,12 @@ export async function createApp(deps: AppDependencies = {}) {
             const canonicalSummary = academyChallenge.investigationFields
               .map((field) => {
                 const val = academyChallenge.solution.canonicalAnswersByField[field.id];
-                const formatted = Array.isArray(val) ? val.join(', ') : val;
+                const labelById = new Map(field.options.map((o) => [o.id, o.label]));
+                const formatted = Array.isArray(val)
+                  ? val.map((id) => labelById.get(id) ?? id).join('; ')
+                  : val
+                    ? (labelById.get(val) ?? val)
+                    : '';
                 return formatted ? `${field.label}: ${formatted}` : null;
               })
               .filter(Boolean)

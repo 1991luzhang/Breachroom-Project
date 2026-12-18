@@ -448,6 +448,17 @@ export interface CanonicalAnswerEntry {
   answer: string;
 }
 
+export interface OptionExplanationGroup {
+  fieldId: string;
+  fieldLabel: string;
+  options: Array<{
+    optionId: string;
+    label: string;
+    correct: boolean;
+    explanation: string;
+  }>;
+}
+
 export interface SolutionAndAnalysisSectionProps {
   analysis: UnifiedSolutionAnalysis;
   /**
@@ -460,6 +471,11 @@ export interface SolutionAndAnalysisSectionProps {
    * Optional canonical answers key (used by Training Academy structured tasks).
    */
   canonicalAnswers?: CanonicalAnswerEntry[];
+  /**
+   * Optional option-by-option explanations (used by Training Academy unlocked solutions
+   * to explain why every correct and incorrect option is right or wrong).
+   */
+  optionExplanations?: OptionExplanationGroup[];
   /**
    * Optional handler invoked when the user clicks a supporting evidence artifact reference
    * to jump directly to that artifact in the Evidence Explorer.
@@ -485,6 +501,7 @@ export function SolutionAndAnalysisSection({
   variant = 'standalone',
   defaultOpen = true,
   canonicalAnswers,
+  optionExplanations,
   onSelectEvidence,
 }: SolutionAndAnalysisSectionProps) {
   const wrapperClass =
@@ -548,6 +565,52 @@ export function SolutionAndAnalysisSection({
                   </div>
                 ))}
               </dl>
+            </div>
+          )}
+
+          {optionExplanations && optionExplanations.length > 0 && (
+            <div className="py-3.5 space-y-3" data-testid="academy-option-explanations">
+              <h4 className="text-xs font-semibold uppercase tracking-[0.08em] text-sky-700 dark:text-sky-400">
+                Option-by-Option Answer Analysis
+              </h4>
+              <div className="space-y-3">
+                {optionExplanations.map((group) => (
+                  <div
+                    key={`opt-exp-group-${group.fieldId}`}
+                    className="bg-white dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 rounded-lg p-3 space-y-2"
+                  >
+                    <h5 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                      {group.fieldLabel}
+                    </h5>
+                    <ul className="space-y-2 divide-y divide-slate-100 dark:divide-slate-800/70">
+                      {group.options.map((opt) => (
+                        <li
+                          key={`opt-exp-${group.fieldId}-${opt.optionId}`}
+                          className="pt-2 first:pt-0 space-y-1 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="font-medium text-slate-900 dark:text-slate-100 leading-snug">
+                              {opt.label}
+                            </span>
+                            <span
+                              className={`text-[11px] font-semibold uppercase tracking-wide shrink-0 ${
+                                opt.correct
+                                  ? 'text-emerald-700 dark:text-emerald-400'
+                                  : 'text-rose-700 dark:text-rose-400'
+                              }`}
+                            >
+                              {opt.correct ? 'Correct' : 'Incorrect'}
+                            </span>
+                          </div>
+                          <p className="text-slate-600 dark:text-slate-300 leading-relaxed">
+                            {opt.explanation}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
 

@@ -302,7 +302,7 @@ describe('Comprehensive Cybersecurity Content Accuracy & Legitimacy Audit', () =
       expect(report.valid).toBe(true);
     });
 
-    it('grades all 100 canonical solutions at 100% and accepts all verified alternatives', () => {
+    it('grades all 100 selection-based canonical solutions at 100% and rejects wrong option selections', () => {
       for (const ch of challenges) {
         const canonicalAnswers: Record<string, string | string[]> = {};
         for (const r of ch.gradingRules) {
@@ -314,72 +314,43 @@ describe('Comprehensive Cybersecurity Content Accuracy & Legitimacy Audit', () =
           `${ch.challengeId} canonical submission failed: ${canonicalResult.feedbackSummary}`
         ).toBe(true);
         expect(canonicalResult.scorePercent, `${ch.challengeId} canonical scorePercent`).toBe(100);
-
-        for (let idx = 0; idx < (ch.verifiedAlternativeSubmissions ?? []).length; idx++) {
-          const alt = ch.verifiedAlternativeSubmissions![idx];
-          const merged = { ...canonicalAnswers, ...alt };
-          const altResult = gradeAcademySubmission(ch, merged);
-          expect(
-            altResult.correct,
-            `${ch.challengeId} alternative #${idx + 1} failed: ${altResult.feedbackSummary}`
-          ).toBe(true);
-        }
       }
     });
 
-    it('enforces k8s-08 boolean flag accuracy (rejects allow-snippet-annotations: "true", accepts "false")', () => {
+    it('rejects wrong selection on k8s-08 controller flag and accepts canonical option ID', () => {
       const k8s08 = challenges.find((c) => c.challengeId === 'k8s-08');
       expect(k8s08).toBeDefined();
       const base: Record<string, string | string[]> = {};
       for (const r of k8s08!.gradingRules) base[r.fieldId] = r.canonicalAnswer;
 
-      const wrongTrue = gradeAcademySubmission(k8s08!, {
+      const flagFieldDef = k8s08!.investigationFields.find((f) => f.id === 'controller_cm_flag')!;
+      const wrongOpt = flagFieldDef.options.find((o) => o.id !== base.controller_cm_flag)!;
+
+      const wrongResult = gradeAcademySubmission(k8s08!, {
         ...base,
-        controller_cm_flag: 'allow-snippet-annotations: "true"',
+        controller_cm_flag: wrongOpt.id,
       });
-      const flagField = wrongTrue.fieldResults.find((r) => r.fieldId === 'controller_cm_flag');
+      const flagField = wrongResult.fieldResults.find((r) => r.fieldId === 'controller_cm_flag');
       expect(flagField?.status).toBe('incorrect');
-      expect(wrongTrue.correct).toBe(false);
+      expect(wrongResult.correct).toBe(false);
 
-      const validFalse = gradeAcademySubmission(k8s08!, {
-        ...base,
-        controller_cm_flag: 'allow-snippet-annotations: "false"',
-      });
-      expect(validFalse.correct).toBe(true);
+      const validResult = gradeAcademySubmission(k8s08!, base);
+      expect(validResult.correct).toBe(true);
     });
 
-    it('accepts legacy Cisco IOS ip vrf forwarding syntax in l2-09', () => {
-      const l209 = challenges.find((c) => c.challengeId === 'l2-09');
-      expect(l209).toBeDefined();
-      const base: Record<string, string | string[]> = {};
-      for (const r of l209!.gradingRules) base[r.fieldId] = r.canonicalAnswer;
-
-      const legacyResult = gradeAcademySubmission(l209!, {
-        ...base,
-        remediation:
-          'Assign interface Gi0/12 to VRF_DEV using ip vrf forwarding VRF_DEV and isolate the development tenant route table from PROD_CORP',
-      });
-      expect(legacyResult.correct).toBe(true);
-    });
-
-    it('rejects Cisco CLI polarity-inverted "no <command>" remediation answers', () => {
+    it('rejects unvalidated free-text strings submitted to selection-only fields (l2-01)', () => {
       const l201 = challenges.find((c) => c.challengeId === 'l2-01');
       expect(l201).toBeDefined();
       const base: Record<string, string | string[]> = {};
       for (const r of l201!.gradingRules) base[r.fieldId] = r.canonicalAnswer;
 
-      const remRule = l201!.gradingRules.find((r) => r.fieldId === 'fix_access_cmd');
-      expect(remRule).toBeDefined();
-      const canonicalStr = Array.isArray(remRule!.canonicalAnswer)
-        ? remRule!.canonicalAnswer.join(' ')
-        : remRule!.canonicalAnswer;
-      const inverted = gradeAcademySubmission(l201!, {
+      const invalidFreeText = gradeAcademySubmission(l201!, {
         ...base,
-        fix_access_cmd: `no ${canonicalStr}`,
+        fix_access_cmd: 'no switchport mode access',
       });
-      const remRes = inverted.fieldResults.find((r) => r.fieldId === 'fix_access_cmd');
+      const remRes = invalidFreeText.fieldResults.find((r) => r.fieldId === 'fix_access_cmd');
       expect(remRes?.status).toBe('incorrect');
-      expect(inverted.correct).toBe(false);
+      expect(invalidFreeText.correct).toBe(false);
     });
 
     it('prevents bypassing critical fields even when non-critical fields are correct (aaa-06)', () => {
@@ -388,9 +359,11 @@ describe('Comprehensive Cybersecurity Content Accuracy & Legitimacy Audit', () =
       const base: Record<string, string | string[]> = {};
       for (const r of aaa06!.gradingRules) base[r.fieldId] = r.canonicalAnswer;
 
+      const critField = aaa06!.investigationFields.find((f) => f.id === 'matched_rule_order')!;
+      const wrongOpt = critField.options.find((o) => o.id !== base.matched_rule_order)!;
       const badCritical = gradeAcademySubmission(aaa06!, {
         ...base,
-        matched_rule_order: 'Rule 99 — nonexistent',
+        matched_rule_order: wrongOpt.id,
       });
       expect(badCritical.correct).toBe(false);
       expect(badCritical.criticalGateFailed).toBe(true);

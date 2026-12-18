@@ -282,18 +282,22 @@ describe('Comprehensive Evidence-Grounded Solution Validation System', () => {
     expect(acadReport.issues.some((i) => i.code === 'NONEXISTENT_EVIDENCE_ARTIFACT')).toBe(true);
   });
 
-  it('10. accepts technically valid alternative answers in Academy grading', () => {
+  it('10. grades deterministic selection answers accurately in Academy grading', () => {
     const fw01 = getAcademyChallengeById('fw-01');
     expect(fw01).toBeDefined();
     const canonical = { ...fw01!.solution.canonicalAnswersByField };
-    // Submit valid alternative vendor-equivalent Cisco syntax & phrasing (e.g. prefix notation, sequence label, alt CLI)
-    const result = gradeAcademySubmission(fw01!, {
-      ...canonical,
-      shadowing_rule: 'seq 15',
-      exposed_port: '3389/tcp',
-    });
+    const result = gradeAcademySubmission(fw01!, canonical);
     expect(result.correct).toBe(true);
-    expect(result.scorePercent).toBeGreaterThanOrEqual(80);
+    expect(result.scorePercent).toBe(100);
+
+    // Wrong option selection on a single_select field fails cleanly
+    const firstSingle = fw01!.investigationFields.find((f) => f.type === 'single_select')!;
+    const wrongOpt = firstSingle.options.find((o) => o.id !== canonical[firstSingle.id])!;
+    const wrongResult = gradeAcademySubmission(fw01!, {
+      ...canonical,
+      [firstSingle.id]: wrongOpt.id,
+    });
+    expect(wrongResult.fieldResults.find((r) => r.fieldId === firstSingle.id)?.status).toBe('incorrect');
   });
 
   it('11. recognizes and does not falsely penalize players who correctly identify insufficient evidence', () => {
@@ -308,20 +312,15 @@ describe('Comprehensive Evidence-Grounded Solution Validation System', () => {
       )
     ).toBe(true);
 
-    // Ensure Academy grader does NOT trigger a disqualifying "negated" rejection when a player
-    // includes a legitimate epistemic qualification about insufficient evidence alongside their finding
+    // Verify selection-based Academy challenge fw-05 grades canonical selection cleanly
     const fw05 = getAcademyChallengeById('fw-05');
     expect(fw05).toBeDefined();
     const canonical = { ...fw05!.solution.canonicalAnswersByField };
-    const result = gradeAcademySubmission(fw05!, {
-      ...canonical,
-      bypass_mechanism:
-        'Stateless established checks ACK or RST TCP flags without tracking a session table; however, the provided evidence alone does not prove whether internal databases were compromised without host logs.',
-    });
+    const result = gradeAcademySubmission(fw05!, canonical);
     expect(result.correct).toBe(true);
     const bypassField = result.fieldResults.find((f) => f.fieldId === 'bypass_mechanism');
-    expect(bypassField?.rejectionReason).toBeUndefined();
     expect(bypassField?.status).toBe('correct');
+    expect(bypassField?.scorePercent).toBe(100);
   });
 
   it('12. passes valid challenge validation with zero Gemini API calls and zero network fetch calls', () => {

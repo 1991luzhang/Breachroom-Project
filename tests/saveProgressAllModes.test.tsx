@@ -214,27 +214,18 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     expect(saveBtn).toHaveTextContent('Save Progress');
     assertButtonPrecedesInDom(saveBtn, submitBtn);
 
-    const field1Input = document.getElementById(`academy-field-${firstField.id}`) as
-      | HTMLInputElement
-      | HTMLTextAreaElement
-      | HTMLSelectElement;
-    const savedValue1 =
-      firstField.type === 'single_select' && firstField.options?.length
-        ? firstField.options[0].id
-        : 'Saved TACACS+ local fallback observation';
-    fireEvent.change(field1Input, { target: { value: savedValue1 } });
+    const getOptionInput = (fieldId: string, optionId: string) =>
+      document
+        .getElementById(`academy-field-${fieldId}`)!
+        .querySelector(`input[value="${optionId}"]`) as HTMLInputElement;
 
-    let savedValue2 = '';
-    if (secondField) {
-      const field2Input = document.getElementById(`academy-field-${secondField.id}`) as
-        | HTMLInputElement
-        | HTMLTextAreaElement
-        | HTMLSelectElement;
-      savedValue2 =
-        secondField.type === 'single_select' && secondField.options?.length
-          ? secondField.options[0].id
-          : '10.10.5.20';
-      fireEvent.change(field2Input, { target: { value: savedValue2 } });
+    const option1A = firstField.options[0];
+    const option1B = firstField.options[1];
+    fireEvent.click(getOptionInput(firstField.id, option1A.id));
+
+    const option2A = secondField?.options[0];
+    if (secondField && option2A) {
+      fireEvent.click(getOptionInput(secondField.id, option2A.id));
     }
 
     const expandNotesBtn = screen.queryByRole('button', { name: /Investigation Notes/i });
@@ -251,22 +242,14 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
 
     firstMount.unmount();
 
-    // Re-enter the same Academy question and verify saved inputs & notes load automatically
+    // Re-enter the same Academy question and verify saved selections & notes load automatically
     const secondMount = render(<AcademyTestHarness />);
 
     await screen.findByText(ACADEMY_DEF.title);
-    const restoredField1 = document.getElementById(`academy-field-${firstField.id}`) as
-      | HTMLInputElement
-      | HTMLTextAreaElement
-      | HTMLSelectElement;
-    expect(restoredField1.value).toBe(savedValue1);
+    expect(getOptionInput(firstField.id, option1A.id).checked).toBe(true);
 
-    if (secondField) {
-      const restoredField2 = document.getElementById(`academy-field-${secondField.id}`) as
-        | HTMLInputElement
-        | HTMLTextAreaElement
-        | HTMLSelectElement;
-      expect(restoredField2.value).toBe(savedValue2);
+    if (secondField && option2A) {
+      expect(getOptionInput(secondField.id, option2A.id).checked).toBe(true);
     }
 
     const restoredNotes = screen.getByPlaceholderText(
@@ -280,17 +263,9 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     const replayBtn = await screen.findByRole('button', { name: /Replay Challenge/i });
     fireEvent.click(replayBtn);
 
-    const clearedField1 = document.getElementById(`academy-field-${firstField.id}`) as
-      | HTMLInputElement
-      | HTMLTextAreaElement
-      | HTMLSelectElement;
-    expect(clearedField1.value).toBe('');
+    expect(getOptionInput(firstField.id, option1A.id).checked).toBe(false);
 
-    const replaySavedVal =
-      firstField.type === 'single_select' && firstField.options && firstField.options.length > 1
-        ? firstField.options[1].id
-        : 'Mid-replay saved answer';
-    fireEvent.change(clearedField1, { target: { value: replaySavedVal } });
+    fireEvent.click(getOptionInput(firstField.id, option1B.id));
     fireEvent.click(screen.getByTestId('workspace-save-progress-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('workspace-save-progress-btn')).toHaveTextContent('Saved');
@@ -302,11 +277,7 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
 
     await screen.findByText(ACADEMY_DEF.title);
     expect(screen.getByTestId('workspace-save-progress-btn')).toBeInTheDocument();
-    const restoredReplayField1 = document.getElementById(`academy-field-${firstField.id}`) as
-      | HTMLInputElement
-      | HTMLTextAreaElement
-      | HTMLSelectElement;
-    expect(restoredReplayField1.value).toBe(replaySavedVal);
+    expect(getOptionInput(firstField.id, option1B.id).checked).toBe(true);
   });
 
   it('places Save Progress immediately before Submit Answer in Dynamic Challenge Mode, saves structured answers & notes, and restores them when resuming from Challenge Library', async () => {

@@ -35,13 +35,19 @@ import {
   applyAcademySubmissionResult,
   hasMeaningfulDraftContent,
 } from '../utils/academyStorage';
+import {
+  resolveChallengeOptionOrders,
+  sanitizeSelectionAnswers,
+} from '../utils/academyOptionOrder';
 import { generateIdempotencyKey } from '../utils/fetchWithTimeout';
 import { soundFX } from '../utils/sound';
 import { buildAcademyTutorThreadKey } from '../utils/tutorStorage';
 import { useIsolatedPaneScroll } from '../utils/useIsolatedPaneScroll';
 import {
   buildAcademySolutionAnalysis,
+  replaceRawEvidenceIds,
   SolutionAndAnalysisSection,
+  type OptionExplanationGroup,
 } from './SolutionAndAnalysisSection';
 import {
   ChallengeBriefingAndObjective,
@@ -80,6 +86,36 @@ interface AcademyChallengeWorkspaceProps {
 }
 
 const DRAFT_SYNC_DEBOUNCE_MS = 1200;
+
+const ACADEMY_FIELD_STATUS_LABELS = {
+  correct: 'Correct',
+  partial: 'Partially Correct',
+  incorrect: 'Incorrect',
+  missing: 'Incorrect',
+} as const;
+
+function hasAnySelectionValue(answers: Record<string, string | string[]>): boolean {
+  return Object.values(answers).some((val) =>
+    Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
+  );
+}
+
+function formatSelectionLabels(
+  field: AcademyInvestigationField,
+  value: string | string[] | undefined
+): string {
+  const labelById = new Map(field.options.map((opt) => [opt.id, opt.label]));
+  if (Array.isArray(value)) {
+    return value
+      .map((id) => labelById.get(id) ?? id)
+      .filter((label) => label.trim().length > 0)
+      .join('; ');
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    return labelById.get(value) ?? value;
+  }
+  return '';
+}
 
 export function AcademyChallengeWorkspace({
   challengeSummary,
@@ -122,6 +158,22 @@ export function AcademyChallengeWorkspace({
   );
   const [markedLines, setMarkedLines] = useState<Record<string, number[]>>(
     () => currentProgress.draft.markedLines ?? {}
+  );
+  const [savedOptionOrderByField, setSavedOptionOrderByField] = useState<
+    Record<string, string[]> | undefined
+  >(() => currentProgress.draft.optionOrderByField);
+
+  const resolvedOptionOrders = useMemo(
+    () =>
+      challenge
+        ? resolveChallengeOptionOrders(
+            challenge.investigationFields,
+            savedOptionOrderByField,
+            scopeUid,
+            challenge.challengeId
+          )
+        : null,
+    [challenge, savedOptionOrderByField, scopeUid]
   );
 
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
@@ -169,12 +221,22 @@ export function AcademyChallengeWorkspace({
   activeChallengeIdRef.current = challengeSummary.challengeId;
   const currentProgressRef = useRef<AcademyChallengeProgress>(currentProgress);
   currentProgressRef.current = currentProgress;
+  const onUpdateProgressRef = useRef(onUpdateProgress);
+  onUpdateProgressRef.current = onUpdateProgress;
   const answersRef = useRef<Record<string, string | string[]>>(answers);
+  const optionOrderByFieldRef = useRef<Record<string, string[]> | undefined>(
+    savedOptionOrderByField
+  );
+  optionOrderByFieldRef.current =
+    resolvedOptionOrders?.optionOrderByField ?? savedOptionOrderByField;
   const practiceModeRef = useRef(false);
   practiceModeRef.current = practiceMode;
   const practiceRevealedHintIndexesRef = useRef<number[]>([]);
   practiceRevealedHintIndexesRef.current = practiceRevealedHintIndexes;
   const skipNextDraftDebounceRef = useRef(false);
+  const hasLocalEditsRef = useRef(false);
+  const hasPendingDraftRef = useRef(false);
+  const lastHydratedDraftUpdatedAtRef = useRef<string>(currentProgress.draft.updatedAt ?? '');
   const submittingRef = useRef(false);
   const revealingHintRef = useRef(false);
   const revealingSolutionRef = useRef(false);
@@ -274,6 +336,11 @@ export function AcademyChallengeWorkspace({
       !restoredPracticeMode && Boolean(latestProg.completed || latestProg.solutionViewed)
     );
 
+    hasLocalEditsRef.current = false;
+    hasPendingDraftRef.current = false;
+    lastHydratedDraftUpdatedAtRef.current = latestProg.draft.updatedAt ?? '';
+    setSavedOptionOrderByField(latestProg.draft.optionOrderByField);
+
     const initialAnswers = latestProg.draft.answers ?? {};
     answersRef.current = initialAnswers;
     setAnswers(initialAnswers);
@@ -284,11 +351,28 @@ export function AcademyChallengeWorkspace({
     void fetchAcademyChallenge(challengeSummary.challengeId, controller.signal)
       .then((data) => {
         if (controller.signal.aborted) return;
+        const freshProg = currentProgressRef.current;
+        const sanitizedDraft = sanitizeSelectionAnswers(
+          data.investigationFields,
+          freshProg.draft.answers
+        );
+        const restoredAnswers =
+          !hasAnySelectionValue(sanitizedDraft) &&
+          !restoredPracticeMode &&
+          !freshProg.completed &&
+          freshProg.latestAttempt?.answers
+            ? sanitizeSelectionAnswers(data.investigationFields, freshProg.latestAttempt.answers)
+            : sanitizedDraft;
+
+        skipNextDraftDebounceRef.current = true;
+        answersRef.current = restoredAnswers;
+        setAnswers(restoredAnswers);
+        setSavedOptionOrderByField(freshProg.draft.optionOrderByField);
         setChallenge(data);
         setActiveArtifactId(data.evidence[0]?.id ?? null);
         setLoading(false);
 
-        if (!restoredPracticeMode && (latestProg.completed || latestProg.solutionViewed)) {
+        if (!restoredPracticeMode && (freshProg.completed || freshProg.solutionViewed)) {
           void revealAcademySolution(challengeSummary.challengeId, controller.signal)
             .then((solRes) => {
               if (!controller.signal.aborted && solutionOpIdRef.current === loadSolutionOpId) {
@@ -309,23 +393,73 @@ export function AcademyChallengeWorkspace({
     };
   }, [challengeSummary.challengeId]);
 
+  // Hydrate remote/account progress (e.g., after login sync) if the player has not edited locally yet
+  useEffect(() => {
+    if (!challenge || !progress) return;
+    if (progress.challengeId !== challenge.challengeId) return;
+    if (hasLocalEditsRef.current || practiceModeRef.current || submittingRef.current) return;
+
+    const incomingUpdatedAt = progress.draft.updatedAt ?? '';
+    const hasIncomingOrder = Boolean(
+      progress.draft.optionOrderByField &&
+        Object.keys(progress.draft.optionOrderByField).length > 0
+    );
+    if (
+      incomingUpdatedAt === lastHydratedDraftUpdatedAtRef.current &&
+      (!hasIncomingOrder || savedOptionOrderByField)
+    ) {
+      return;
+    }
+
+    lastHydratedDraftUpdatedAtRef.current = incomingUpdatedAt;
+    const sanitizedDraft = sanitizeSelectionAnswers(
+      challenge.investigationFields,
+      progress.draft.answers
+    );
+    const hydratedAnswers =
+      !hasAnySelectionValue(sanitizedDraft) &&
+      !progress.completed &&
+      progress.latestAttempt?.answers
+        ? sanitizeSelectionAnswers(challenge.investigationFields, progress.latestAttempt.answers)
+        : sanitizedDraft;
+
+    skipNextDraftDebounceRef.current = true;
+    answersRef.current = hydratedAnswers;
+    setAnswers(hydratedAnswers);
+    setNotes(progress.draft.notes ?? '');
+    setBookmarkedEvidenceIds(progress.draft.bookmarkedEvidenceIds ?? []);
+    setMarkedLines(progress.draft.markedLines ?? {});
+    if (hasIncomingOrder) {
+      setSavedOptionOrderByField(progress.draft.optionOrderByField);
+    }
+  }, [challenge, progress, scopeUid, savedOptionOrderByField]);
+
   const flushDraftUpdate = useCallback(
     (
       nextAnswers: Record<string, string | string[]>,
       nextNotes: string,
       nextBookmarks: string[],
       nextMarkedLines: Record<string, number[]>,
-      explicitPracticeSave = false
+      explicitPracticeSave = false,
+      nextOptionOrderByField?: Record<string, string[]>
     ) => {
       const latestProgress = currentProgressRef.current;
       if (latestProgress.challengeId !== activeChallengeIdRef.current) return;
+      hasPendingDraftRef.current = false;
       const now = new Date().toISOString();
+      const effectiveOptionOrder =
+        nextOptionOrderByField ??
+        optionOrderByFieldRef.current ??
+        latestProgress.draft.optionOrderByField;
       const baseDraft = {
         answers: nextAnswers,
         notes: nextNotes,
         bookmarkedEvidenceIds: nextBookmarks,
         markedLines: nextMarkedLines,
         updatedAt: now,
+        ...(effectiveOptionOrder && Object.keys(effectiveOptionOrder).length > 0
+          ? { optionOrderByField: effectiveOptionOrder }
+          : {}),
       };
       const hasDraft = hasMeaningfulDraftContent(baseDraft);
       const keepPracticeDraft =
@@ -350,10 +484,12 @@ export function AcademyChallengeWorkspace({
         updatedAt: now,
       };
       currentProgressRef.current = updated;
-      onUpdateProgress(updated);
-      setDraftSyncState('saved');
+      onUpdateProgressRef.current(updated);
+      if (isMountedRef.current) {
+        setDraftSyncState('saved');
+      }
     },
-    [onUpdateProgress]
+    []
   );
 
   const handleSaveProgress = useCallback(() => {
@@ -366,7 +502,8 @@ export function AcademyChallengeWorkspace({
       snap.notes,
       snap.bookmarkedEvidenceIds,
       snap.markedLines,
-      true
+      true,
+      optionOrderByFieldRef.current
     );
     setSaveButtonState('saved');
   }, [challenge, cancelPendingDraftFlush, flushDraftUpdate]);
@@ -375,6 +512,20 @@ export function AcademyChallengeWorkspace({
   const draftSnapshotRef = useRef({ answers, notes, bookmarkedEvidenceIds, markedLines });
   draftSnapshotRef.current = { answers, notes, bookmarkedEvidenceIds, markedLines };
   const initialMountRef = useRef(true);
+
+  const flushPendingDraftNow = useCallback(() => {
+    if (!hasPendingDraftRef.current) return;
+    cancelPendingDraftFlush();
+    const snap = draftSnapshotRef.current;
+    flushDraftUpdate(
+      { ...answersRef.current },
+      snap.notes,
+      snap.bookmarkedEvidenceIds,
+      snap.markedLines,
+      false,
+      optionOrderByFieldRef.current
+    );
+  }, [cancelPendingDraftFlush, flushDraftUpdate]);
 
   useEffect(() => {
     if (initialMountRef.current) {
@@ -387,17 +538,43 @@ export function AcademyChallengeWorkspace({
     }
     if (!challenge) return;
     cancelPendingDraftFlush();
+    hasPendingDraftRef.current = true;
     setDraftSyncState('saving');
     draftFlushTimerRef.current = window.setTimeout(() => {
       draftFlushTimerRef.current = null;
       const snap = draftSnapshotRef.current;
-      flushDraftUpdate(snap.answers, snap.notes, snap.bookmarkedEvidenceIds, snap.markedLines);
+      flushDraftUpdate(
+        { ...answersRef.current },
+        snap.notes,
+        snap.bookmarkedEvidenceIds,
+        snap.markedLines,
+        false,
+        optionOrderByFieldRef.current
+      );
     }, DRAFT_SYNC_DEBOUNCE_MS);
 
     return () => {
       cancelPendingDraftFlush();
     };
   }, [answers, notes, bookmarkedEvidenceIds, markedLines, challenge?.challengeId, cancelPendingDraftFlush, flushDraftUpdate]);
+
+  useEffect(() => {
+    const handlePageHide = () => {
+      flushPendingDraftNow();
+    };
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        flushPendingDraftNow();
+      }
+    };
+    window.addEventListener('pagehide', handlePageHide);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      flushPendingDraftNow();
+    };
+  }, [flushPendingDraftNow, challengeSummary.challengeId]);
 
   useEffect(() => {
     initialMountRef.current = true;
@@ -408,6 +585,8 @@ export function AcademyChallengeWorkspace({
   };
 
   const handleFieldChange = (fieldId: string, value: string | string[]) => {
+    hasLocalEditsRef.current = true;
+    hasPendingDraftRef.current = true;
     const next = { ...answersRef.current, [fieldId]: value };
     answersRef.current = next;
     setAnswers(next);
@@ -417,6 +596,8 @@ export function AcademyChallengeWorkspace({
   };
 
   const handleToggleMultiSelect = (fieldId: string, optionId: string) => {
+    hasLocalEditsRef.current = true;
+    hasPendingDraftRef.current = true;
     const existing = Array.isArray(answersRef.current[fieldId])
       ? (answersRef.current[fieldId] as string[])
       : [];
@@ -431,6 +612,8 @@ export function AcademyChallengeWorkspace({
   };
 
   const handleToggleBookmark = (artifactId: string) => {
+    hasLocalEditsRef.current = true;
+    hasPendingDraftRef.current = true;
     soundFX.click();
     setSaveButtonState('idle');
     setBookmarkedEvidenceIds((prev) =>
@@ -439,6 +622,8 @@ export function AcademyChallengeWorkspace({
   };
 
   const handleToggleMarkLine = (artifactId: string, lineNumber: number) => {
+    hasLocalEditsRef.current = true;
+    hasPendingDraftRef.current = true;
     soundFX.click();
     setSaveButtonState('idle');
     setMarkedLines((prev) => {
@@ -524,6 +709,7 @@ export function AcademyChallengeWorkspace({
 
     // Cancel any pending debounced draft flush so stale pre-submit progress can never overwrite completion
     cancelPendingDraftFlush();
+    hasPendingDraftRef.current = false;
     soundFX.click();
     submittingRef.current = true;
     setSubmitting(true);
@@ -550,6 +736,7 @@ export function AcademyChallengeWorkspace({
         soundFX.error();
       }
 
+      const persistedOrder = optionOrderByFieldRef.current;
       const updated = applyAcademySubmissionResult(
         {
           ...currentProgressRef.current,
@@ -559,13 +746,19 @@ export function AcademyChallengeWorkspace({
             bookmarkedEvidenceIds: snap.bookmarkedEvidenceIds,
             markedLines: snap.markedLines,
             updatedAt: new Date().toISOString(),
+            ...(persistedOrder && Object.keys(persistedOrder).length > 0
+              ? { optionOrderByField: persistedOrder }
+              : {}),
           },
         },
         challenge.challengeId,
         challenge.topicSlug,
         submittedAnswers,
         result,
-        { practiceMode: isReplayAtSubmit }
+        {
+          practiceMode: isReplayAtSubmit,
+          optionOrderByField: persistedOrder,
+        }
       );
       currentProgressRef.current = updated;
       onUpdateProgress(updated);
@@ -596,8 +789,10 @@ export function AcademyChallengeWorkspace({
       activeChallengeIdRef.current === targetChallengeId;
 
     cancelPendingDraftFlush();
+    hasPendingDraftRef.current = false;
     const snap = draftSnapshotRef.current;
     const snapshotAnswers = { ...answersRef.current };
+    const persistedOrder = optionOrderByFieldRef.current;
     soundFX.click();
     revealingSolutionRef.current = true;
     setRevealingSolution(true);
@@ -618,6 +813,9 @@ export function AcademyChallengeWorkspace({
             bookmarkedEvidenceIds: snap.bookmarkedEvidenceIds,
             markedLines: snap.markedLines,
             updatedAt: new Date().toISOString(),
+            ...(persistedOrder && Object.keys(persistedOrder).length > 0
+              ? { optionOrderByField: persistedOrder }
+              : {}),
           },
         },
         challenge.challengeId,
@@ -642,6 +840,8 @@ export function AcademyChallengeWorkspace({
 
   const handleStartPracticeAgain = () => {
     cancelPendingDraftFlush();
+    hasPendingDraftRef.current = false;
+    hasLocalEditsRef.current = true;
     submitOpIdRef.current += 1;
     hintOpIdRef.current += 1;
     solutionOpIdRef.current += 1;
@@ -681,6 +881,7 @@ export function AcademyChallengeWorkspace({
       markedLines: {},
     };
     const now = new Date().toISOString();
+    const persistedOrder = optionOrderByFieldRef.current;
     const updated: AcademyChallengeProgress = {
       ...currentProgressRef.current,
       draft: {
@@ -689,6 +890,9 @@ export function AcademyChallengeWorkspace({
         bookmarkedEvidenceIds: [],
         markedLines: {},
         updatedAt: now,
+        ...(persistedOrder && Object.keys(persistedOrder).length > 0
+          ? { optionOrderByField: persistedOrder }
+          : {}),
       },
       lastPlayedAt: now,
       updatedAt: now,
@@ -730,9 +934,8 @@ export function AcademyChallengeWorkspace({
     if (!challenge) return '';
     return challenge.investigationFields
       .map((f) => {
-        const val = answers[f.id];
-        const formatted = Array.isArray(val) ? val.join(', ') : val;
-        return formatted?.trim() ? `${f.label}: ${formatted}` : null;
+        const formatted = formatSelectionLabels(f, answers[f.id]);
+        return formatted.trim() ? `${f.label}: ${formatted}` : null;
       })
       .filter(Boolean)
       .join('\n')
@@ -837,6 +1040,20 @@ export function AcademyChallengeWorkspace({
     const arrayVal = Array.isArray(val) ? val : [];
     const fieldEval = evaluation?.fieldResults.find((r) => r.fieldId === field.id);
     const fieldDisabled = submitting || revealingSolution || isSolutionUnlocked || isReviewMode;
+    const orderedOptions =
+      resolvedOptionOrders?.orderedOptionsByField[field.id] ?? field.options;
+    const expectedCount =
+      field.type === 'multi_select' ? Math.max(1, field.expectedSelectionCount ?? 2) : 1;
+    const selectionHint =
+      field.type === 'single_select'
+        ? 'Select 1 option'
+        : `Select ${expectedCount} option${expectedCount === 1 ? '' : 's'}`;
+    const selectionCounter =
+      field.type === 'multi_select'
+        ? `${arrayVal.length} of ${expectedCount} selected`
+        : undefined;
+    const normalizedEvalStatus =
+      fieldEval?.status === 'missing' ? 'incorrect' : fieldEval?.status;
 
     return (
       <InvestigationTaskField
@@ -846,31 +1063,32 @@ export function AcademyChallengeWorkspace({
         label={field.label}
         prompt={field.prompt}
         metaText={fieldEval ? `${fieldEval.scorePercent}%` : `${field.weight} pts`}
-        formatExample={field.formatExample}
-        selectionHint={
-          field.type === 'single_select'
-            ? 'Select one option'
-            : field.type === 'multi_select'
-              ? 'Select all that apply'
-              : undefined
-        }
+        selectionHint={selectionHint}
+        selectionCounter={selectionCounter}
+        statusLabels={ACADEMY_FIELD_STATUS_LABELS}
         evaluation={
-          fieldEval
+          fieldEval && normalizedEvalStatus
             ? {
-                status: fieldEval.status,
+                status: normalizedEvalStatus,
                 feedback: fieldEval.feedback,
               }
             : null
         }
         modifiedSinceEvaluation={modifiedAfterEvalIds.includes(field.id)}
       >
-        {field.type === 'single_select' && field.options ? (
-          <div className="space-y-1.5" role="radiogroup" aria-label={field.label}>
-            {field.options.map((opt) => {
+        {field.type === 'single_select' ? (
+          <div
+            id={`academy-field-${field.id}`}
+            className="space-y-1.5"
+            role="radiogroup"
+            aria-label={field.label}
+          >
+            {orderedOptions.map((opt) => {
               const selected = stringVal === opt.id;
               return (
                 <label
                   key={opt.id}
+                  data-option-id={opt.id}
                   className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
                     fieldDisabled ? 'cursor-default opacity-80' : 'cursor-pointer'
                   } ${
@@ -900,13 +1118,19 @@ export function AcademyChallengeWorkspace({
               );
             })}
           </div>
-        ) : field.type === 'multi_select' && field.options ? (
-          <div className="space-y-1.5" role="group" aria-label={field.label}>
-            {field.options.map((opt) => {
+        ) : (
+          <div
+            id={`academy-field-${field.id}`}
+            className="space-y-1.5"
+            role="group"
+            aria-label={field.label}
+          >
+            {orderedOptions.map((opt) => {
               const checked = arrayVal.includes(opt.id);
               return (
                 <label
                   key={opt.id}
+                  data-option-id={opt.id}
                   className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
                     fieldDisabled ? 'cursor-default opacity-80' : 'cursor-pointer'
                   } ${
@@ -917,6 +1141,7 @@ export function AcademyChallengeWorkspace({
                 >
                   <input
                     type="checkbox"
+                    value={opt.id}
                     disabled={fieldDisabled}
                     checked={checked}
                     onChange={() => handleToggleMultiSelect(field.id, opt.id)}
@@ -934,26 +1159,6 @@ export function AcademyChallengeWorkspace({
               );
             })}
           </div>
-        ) : field.type === 'short_text' || field.type === 'config_command' ? (
-          <textarea
-            id={`academy-field-${field.id}`}
-            rows={field.type === 'short_text' ? 3 : 2}
-            disabled={fieldDisabled}
-            value={stringVal}
-            onChange={(e) => handleFieldChange(field.id, e.target.value)}
-            placeholder={field.placeholder ?? 'Enter your technical finding or command...'}
-            className="w-full px-3 py-2 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-sky-500 disabled:opacity-75 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none resize-y"
-          />
-        ) : (
-          <input
-            id={`academy-field-${field.id}`}
-            type="text"
-            disabled={fieldDisabled}
-            value={stringVal}
-            onChange={(e) => handleFieldChange(field.id, e.target.value)}
-            placeholder={field.placeholder ?? 'Enter exact value from artifacts...'}
-            className="w-full px-3 py-2 min-h-[38px] bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-800 focus:border-sky-500 disabled:opacity-75 rounded-lg text-xs font-mono text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-600 focus:outline-none"
-          />
         )}
       </InvestigationTaskField>
     );
@@ -1061,10 +1266,61 @@ export function AcademyChallengeWorkspace({
         return {
           id: f.id,
           label: f.label,
-          answer: Array.isArray(ans) ? ans.join(', ') : String(ans ?? ''),
+          answer: formatSelectionLabels(f, ans),
         };
       })
     : undefined;
+
+  const optionExplanationGroups: OptionExplanationGroup[] | undefined =
+    unlockedSolution && unlockedSolution.optionExplanationsByField
+      ? (() => {
+          const explanationsByField = unlockedSolution.optionExplanationsByField;
+          const evidenceMap = new Map<string, string>();
+          for (const ev of challenge.evidence) {
+            if (ev.id && ev.label) {
+              evidenceMap.set(ev.id.trim().toLowerCase(), ev.label.trim());
+            }
+          }
+          return challenge.investigationFields
+            .map((field) => {
+              const rawList = explanationsByField[field.id];
+              if (!Array.isArray(rawList) || rawList.length === 0) return null;
+              const byId = new Map(rawList.map((item) => [item.optionId, item]));
+              const orderedOpts =
+                resolvedOptionOrders?.orderedOptionsByField[field.id] ?? field.options;
+              const seenIds = new Set<string>();
+              const orderedExplanations: OptionExplanationGroup['options'] = [];
+              for (const opt of orderedOpts) {
+                const match = byId.get(opt.id);
+                if (match) {
+                  seenIds.add(opt.id);
+                  orderedExplanations.push({
+                    optionId: match.optionId,
+                    label: match.label || opt.label,
+                    correct: match.correct,
+                    explanation: replaceRawEvidenceIds(match.explanation, evidenceMap),
+                  });
+                }
+              }
+              for (const item of rawList) {
+                if (!seenIds.has(item.optionId)) {
+                  orderedExplanations.push({
+                    optionId: item.optionId,
+                    label: item.label,
+                    correct: item.correct,
+                    explanation: replaceRawEvidenceIds(item.explanation, evidenceMap),
+                  });
+                }
+              }
+              return {
+                fieldId: field.id,
+                fieldLabel: field.label,
+                options: orderedExplanations,
+              };
+            })
+            .filter((group): group is OptionExplanationGroup => Boolean(group));
+        })()
+      : undefined;
 
   const statusBanner =
     isReviewMode && !practiceMode ? (
@@ -1240,6 +1496,8 @@ export function AcademyChallengeWorkspace({
             inputId="academy-notebook-input"
             value={notes}
             onChange={(nextNotes) => {
+              hasLocalEditsRef.current = true;
+              hasPendingDraftRef.current = true;
               setSaveButtonState('idle');
               setNotes(nextNotes);
             }}
@@ -1314,6 +1572,7 @@ export function AcademyChallengeWorkspace({
             analysis={buildAcademySolutionAnalysis(challenge, unlockedSolution)}
             variant="standalone"
             canonicalAnswers={canonicalAnswers}
+            optionExplanations={optionExplanationGroups}
             onSelectEvidence={(artifactId) => handleJumpToArtifact({ artifactId })}
           />
         </div>

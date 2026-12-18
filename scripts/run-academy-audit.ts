@@ -2,7 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { getAllAcademyChallenges, toAcademyChallengePublic } from '../server/academy';
-import { gradeAcademySubmission } from '../server/academy/grader';
+import { gradeAcademySubmission, isCriticalInvestigationField } from '../server/academy/grader';
 import type { AcademyServerChallengeDefinition } from '../server/academy/types';
 import { validateAcademyChallenges } from '../server/academy/validator';
 import type { AcademyInvestigationField } from '../shared/academy';
@@ -147,165 +147,47 @@ function checkLeakageForChallenge(ch: AcademyServerChallengeDefinition): Leakage
   const pub = toAcademyChallengePublic(ch);
   const ruleMap = new Map(ch.gradingRules.map((r) => [r.fieldId, r]));
 
-  // 1. Check placeholder & formatExample against canonical answer and alternatives
+  // 1. Check option-ID & prompt leakage on selection fields
   for (const field of pub.investigationFields) {
     const rule = ruleMap.get(field.id);
     if (!rule) continue;
     const canonList = Array.isArray(rule.canonicalAnswer)
       ? rule.canonicalAnswer
       : [rule.canonicalAnswer];
-    const allCanonStrings = [
-      ...canonList,
-      ...(rule.acceptedAlternatives ?? []),
-    ].filter(Boolean);
 
-    // Also resolve select option labels if select field
-    const selectedOptionLabels: string[] = [];
-    if (field.options) {
-      for (const opt of field.options) {
-        if (canonList.some((c) => c.toLowerCase() === opt.id.toLowerCase())) {
-          selectedOptionLabels.push(opt.label);
-        }
-      }
+    if (field.options.length < 4 || field.options.length > 8) {
+      findings.push({
+        surface: 'options',
+        fieldId: field.id,
+        severity: 'high',
+        detail: `Field has ${field.options.length} options (expected 4–8)`,
+        snippet: field.label,
+      });
     }
 
-    const surfaces: Array<[string, string | undefined]> = [
-      ['placeholder', field.placeholder],
-      ['formatExample', field.formatExample],
-      ['prompt', field.prompt],
-    ];
-
-    for (const [surfaceName, rawVal] of surfaces) {
-      if (!rawVal) continue;
-      const valNorm = normSimple(rawVal);
-
-      for (const canon of canonList) {
-        const cNorm = normSimple(canon);
-        if (!cNorm || cNorm.length < 2) continue;
-
-        // Exact or substring leak of canonical answer in placeholder/formatExample
-        if (surfaceName !== 'prompt') {
-          if (field.type !== 'single_select' && field.type !== 'multi_select') {
-            if (cNorm.length >= 3 && valNorm.includes(cNorm)) {
-              findings.push({
-                surface: `${surfaceName}`,
-                fieldId: field.id,
-                severity: 'high',
-                detail: `${surfaceName} contains canonical answer "${canon}"`,
-                snippet: rawVal,
-              });
-              continue;
-            }
-            // Check specific technical tokens (IP, port, iface, CVE, ASN)
-            const canonTokens = extractSpecificTokens(canon);
-            const surfTokens = extractSpecificTokens(rawVal);
-            for (const ct of canonTokens) {
-              if (surfTokens.includes(ct) || valNorm.includes(ct)) {
-                findings.push({
-                  surface: `${surfaceName}`,
-                  fieldId: field.id,
-                  severity: 'high',
-                  detail: `${surfaceName} leaks technical token "${ct}" from canonical answer`,
-                  snippet: rawVal,
-                });
-              }
-            }
-            // Check config_command & short_text token overlap in placeholder/formatExample
-            if (field.type === 'config_command' || field.type === 'short_text' || field.type === 'acl_rule') {
-              const cWords = tokenizeSignificant(canon);
-              const sWords = new Set(tokenizeSignificant(rawVal));
-              const overlap = cWords.filter((w) => sWords.has(w));
-              if (cWords.length > 0 && overlap.length >= 2 && overlap.length / cWords.length >= 0.5) {
-                findings.push({
-                  surface: `${surfaceName}`,
-                  fieldId: field.id,
-                  severity: 'high',
-                  detail: `${surfaceName} shares ${overlap.length}/${cWords.length} key tokens (${overlap.join(', ')}) with canonical answer`,
-                  snippet: rawVal,
-                });
-              }
-            }
-            // Check evidence_ref placeholder matching exact artifact id
-            if (field.type === 'evidence_ref' && valNorm.includes(cNorm)) {
-              findings.push({
-                surface: `${surfaceName}`,
-                fieldId: field.id,
-                severity: 'high',
-                detail: `${surfaceName} leaks exact evidence_ref "${canon}"`,
-                snippet: rawVal,
-              });
-            }
-            // Check IP subnet prefix sharing in placeholder/formatExample (e.g., same /24 as canonical)
-            if (field.type === 'ip_cidr') {
-              const canonIpMatch = canon.match(/^(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})/);
-              const surfIpMatch = rawVal.match(/(\d{1,3}\.\d{1,3}\.\d{1,3})\.(\d{1,3})/);
-              if (canonIpMatch && surfIpMatch && canonIpMatch[1] === surfIpMatch[1]) {
-                findings.push({
-                  surface: `${surfaceName}`,
-                  fieldId: field.id,
-                  severity: 'high',
-                  detail: `${surfaceName} uses same /24 subnet (${surfIpMatch[1]}.x) as canonical answer "${canon}"`,
-                  snippet: rawVal,
-                });
-              }
-            }
-            // Check port_protocol same port number in placeholder/formatExample
-            if (field.type === 'port_protocol') {
-              const cPort = canon.match(/\d{1,5}/)?.[0];
-              const sPort = rawVal.match(/\d{1,5}/)?.[0];
-              if (cPort && sPort && cPort === sPort) {
-                findings.push({
-                  surface: `${surfaceName}`,
-                  fieldId: field.id,
-                  severity: 'high',
-                  detail: `${surfaceName} uses exact canonical port "${cPort}"`,
-                  snippet: rawVal,
-                });
-              }
-            }
-            // Check acl_rule exact rule number in placeholder/formatExample
-            if (field.type === 'acl_rule') {
-              const cRule = canon.match(/\b\d+\b/)?.[0];
-              const sRule = rawVal.match(/\b\d+\b/)?.[0];
-              if (cRule && sRule && cRule === sRule) {
-                findings.push({
-                  surface: `${surfaceName}`,
-                  fieldId: field.id,
-                  severity: 'high',
-                  detail: `${surfaceName} uses exact canonical rule number "${cRule}"`,
-                  snippet: rawVal,
-                });
-              }
-            }
-          }
-        } else {
-          // Prompt check: ensure prompt does not directly give away canonical command/IP/port/rule
-          if (field.type === 'config_command' && cNorm.length >= 8 && valNorm.includes(cNorm)) {
-            findings.push({
-              surface: 'prompt',
-              fieldId: field.id,
-              severity: 'high',
-              detail: `Prompt contains verbatim canonical command "${canon}"`,
-              snippet: rawVal,
-            });
-          }
-          if (
-            (field.type === 'ip_cidr' || field.type === 'port_protocol' || field.type === 'device_interface' || field.type === 'evidence_ref') &&
-            cNorm.length >= 4 &&
-            valNorm.includes(cNorm)
-          ) {
-            findings.push({
-              surface: 'prompt',
-              fieldId: field.id,
-              severity: 'high',
-              detail: `Prompt contains verbatim canonical answer "${canon}"`,
-              snippet: rawVal,
-            });
-          }
+    const promptNorm = normSimple(field.prompt);
+    for (const opt of field.options) {
+      if (/\b(?:correct|right_answer|answer_key|solution)\b/i.test(opt.id)) {
+        findings.push({
+          surface: 'option.id',
+          fieldId: field.id,
+          severity: 'high',
+          detail: `Option ID "${opt.id}" leaks answer correctness`,
+          snippet: opt.label,
+        });
+      }
+      if (canonList.includes(opt.id)) {
+        const labelNorm = normSimple(opt.label);
+        if (labelNorm.length >= 24 && promptNorm.includes(labelNorm)) {
+          findings.push({
+            surface: 'prompt',
+            fieldId: field.id,
+            severity: 'high',
+            detail: `Prompt contains verbatim canonical option label "${opt.label}"`,
+            snippet: field.prompt,
+          });
         }
       }
-      void allCanonStrings;
-      void selectedOptionLabels;
     }
   }
 
@@ -369,55 +251,6 @@ function checkLeakageForChallenge(ch: AcademyServerChallengeDefinition): Leakage
     });
   }
 
-  // 4. Check learningObjectives / title / tags for direct canonical command/IP/CVE leaks
-  const nonSelectCanonicals = ch.investigationFields
-    .filter((f) => f.type !== 'single_select' && f.type !== 'multi_select')
-    .map((f) => ({ field: f, rule: ruleMap.get(f.id) }))
-    .filter((x): x is { field: AcademyInvestigationField; rule: NonNullable<typeof x.rule> } => Boolean(x.rule));
-
-  const metaSurfaces: Array<[string, string]> = [
-    ['title', pub.title],
-    ['objective', pub.objective],
-    ['learningObjectives', pub.learningObjectives.join(' | ')],
-    ['tags', pub.tags.join(', ')],
-  ];
-  for (const [mName, mText] of metaSurfaces) {
-    const mNorm = normSimple(mText);
-    for (const { field, rule } of nonSelectCanonicals) {
-      const canonStr = Array.isArray(rule.canonicalAnswer)
-        ? rule.canonicalAnswer.join(' ')
-        : rule.canonicalAnswer;
-      const cNorm = normSimple(canonStr);
-      if (field.type === 'config_command' && cNorm.length >= 10 && mNorm.includes(cNorm)) {
-        findings.push({
-          surface: mName,
-          fieldId: field.id,
-          severity: 'high',
-          detail: `${mName} contains verbatim canonical config command "${canonStr}"`,
-          snippet: mText.slice(0, 140),
-        });
-      }
-      if (field.type === 'ip_cidr' && cNorm.length >= 7 && mNorm.includes(cNorm)) {
-        findings.push({
-          surface: mName,
-          fieldId: field.id,
-          severity: 'medium',
-          detail: `${mName} contains canonical IP/CIDR "${canonStr}"`,
-          snippet: mText.slice(0, 140),
-        });
-      }
-      if (field.type === 'port_protocol' && /\b(?:tcp|udp)\/\d+\b/i.test(canonStr) && mNorm.includes(cNorm)) {
-        findings.push({
-          surface: mName,
-          fieldId: field.id,
-          severity: 'medium',
-          detail: `${mName} contains canonical port/protocol "${canonStr}"`,
-          snippet: mText.slice(0, 140),
-        });
-      }
-    }
-  }
-
   return findings;
 }
 
@@ -432,65 +265,26 @@ function checkEvidenceSufficiency(ch: AcademyServerChallengeDefinition): Evidenc
   for (const field of ch.investigationFields) {
     const rule = ruleMap.get(field.id);
     if (!rule) continue;
-    const canon = Array.isArray(rule.canonicalAnswer)
-      ? rule.canonicalAnswer.join(' ')
-      : rule.canonicalAnswer;
-    const canonLow = canon.toLowerCase();
-
-    if (field.type === 'ip_cidr') {
-      const ip = canonLow.split('/')[0];
-      if (ip && !allEvidenceText.includes(ip)) {
+    const canonIds = Array.isArray(rule.canonicalAnswer)
+      ? rule.canonicalAnswer
+      : [rule.canonicalAnswer];
+    for (const id of canonIds) {
+      const opt = field.options.find((o) => o.id === id);
+      if (!opt) {
         findings.push({
           fieldId: field.id,
           severity: 'high',
-          detail: `Canonical IP "${canon}" not found in any visible evidence artifact`,
+          detail: `Canonical option ID "${id}" does not exist in field options`,
         });
+        continue;
       }
-    } else if (field.type === 'device_interface') {
-      // Check interface number token e.g. 0/1, 1/0/4, vlan 20
-      const numToken = canonLow.match(/(?:vlan\s*\d+|\d+\/\d+(?:\/\d+)?|\blo\d+\b|\bpo\d+\b)/i)?.[0];
-      if (numToken && !allEvidenceText.includes(numToken.replace(/\s+/g, '')) && !allEvidenceText.includes(numToken)) {
-        findings.push({
-          fieldId: field.id,
-          severity: 'high',
-          detail: `Canonical interface "${canon}" (token "${numToken}") not found in visible evidence`,
-        });
-      }
-    } else if (field.type === 'port_protocol') {
-      const portNum = canonLow.match(/\d{1,5}/)?.[0];
-      if (portNum && !allEvidenceText.includes(portNum)) {
-        findings.push({
-          fieldId: field.id,
-          severity: 'high',
-          detail: `Canonical port "${canon}" (port ${portNum}) not found in visible evidence`,
-        });
-      }
-    } else if (field.type === 'acl_rule') {
-      const ruleToken = canonLow.replace(/^(?:seq|sequence|rule|line|ace|entry|id)\s*#?\s*/i, '').trim();
-      if (ruleToken && !allEvidenceText.includes(ruleToken)) {
-        findings.push({
-          fieldId: field.id,
-          severity: 'high',
-          detail: `Canonical ACL rule "${canon}" not found in visible evidence`,
-        });
-      }
-    } else if (field.type === 'evidence_ref') {
-      if (!ch.evidence.some((e) => e.id.toLowerCase() === canonLow || e.label.toLowerCase() === canonLow)) {
-        findings.push({
-          fieldId: field.id,
-          severity: 'high',
-          detail: `Canonical evidence_ref "${canon}" does not match any artifact id/label`,
-        });
-      }
-    } else if (field.type === 'short_text') {
-      // If canonical has CVE or specific identifier, check presence
-      const cves = canon.match(/CVE-\d{4}-\d{4,7}/gi) ?? [];
+      const cves = opt.label.match(/CVE-\d{4}-\d{4,7}/gi) ?? [];
       for (const cve of cves) {
         if (!allEvidenceText.includes(cve.toLowerCase())) {
           findings.push({
             fieldId: field.id,
-            severity: 'high',
-            detail: `Canonical CVE "${cve}" not found in visible evidence`,
+            severity: 'medium',
+            detail: `Canonical option CVE "${cve}" not found verbatim in visible evidence`,
           });
         }
       }
@@ -504,110 +298,73 @@ function buildProbeSubmissions(ch: AcademyServerChallengeDefinition) {
   const canonical = { ...ch.solution.canonicalAnswersByField };
   const ruleMap = new Map(ch.gradingRules.map((r) => [r.fieldId, r]));
 
-  // Find likely critical root-cause/remediation field (or highest-weight field)
   const criticalField =
-    ch.investigationFields.find(
-      (f) =>
-        /remediat|fix|command|root|cause|containment|mitigat/i.test(`${f.id} ${f.label}`) ||
-        f.type === 'config_command'
-    ) ??
-    [...ch.investigationFields].sort((a, b) => b.weight - a.weight)[0];
+    ch.investigationFields.find((f) => {
+      const rule = ruleMap.get(f.id);
+      return rule ? isCriticalInvestigationField(ch, f, rule) : false;
+    }) ?? [...ch.investigationFields].sort((a, b) => b.weight - a.weight)[0];
 
-  // Partial submission: answer everything EXCEPT the critical field (or give wrong answer for critical field)
-  const partialBypass: Record<string, string | string[]> = { ...canonical };
-  if (criticalField) {
-    partialBypass[criticalField.id] = criticalField.type === 'multi_select' ? [] : 'wrong_unrelated_value';
-  }
-
-  // Incorrect submission
+  // Incorrect submission: pick wrong option(s) for every field
   const incorrect: Record<string, string | string[]> = {};
   for (const field of ch.investigationFields) {
-    if (field.type === 'single_select' && field.options) {
-      const rule = ruleMap.get(field.id);
+    const rule = ruleMap.get(field.id);
+    if (field.type === 'single_select') {
       const canon = String(rule?.canonicalAnswer ?? '').toLowerCase();
       const wrongOpt = field.options.find((o) => o.id.toLowerCase() !== canon);
       incorrect[field.id] = wrongOpt ? wrongOpt.id : 'invalid_option';
-    } else if (field.type === 'multi_select' && field.options) {
-      const rule = ruleMap.get(field.id);
+    } else {
       const canonSet = new Set(
-        (Array.isArray(rule?.canonicalAnswer) ? rule.canonicalAnswer : [String(rule?.canonicalAnswer ?? '')]).map((s) =>
-          s.toLowerCase()
-        )
+        (Array.isArray(rule?.canonicalAnswer)
+          ? rule.canonicalAnswer
+          : [String(rule?.canonicalAnswer ?? '')]
+        ).map((s) => s.toLowerCase())
       );
-      const wrongOpts = field.options.filter((o) => !canonSet.has(o.id.toLowerCase())).map((o) => o.id);
+      const wrongOpts = field.options
+        .filter((o) => !canonSet.has(o.id.toLowerCase()))
+        .map((o) => o.id);
       incorrect[field.id] = wrongOpts.slice(0, 2);
-    } else if (field.type === 'ip_cidr') {
-      incorrect[field.id] = '198.18.254.254/32';
-    } else if (field.type === 'port_protocol') {
-      incorrect[field.id] = 'udp/65500';
-    } else {
-      incorrect[field.id] = 'completely unrelated wrong answer zzz';
     }
   }
 
-  // Contradictory submission: keep non-text fields canonical, inject contradiction on text/command/remediation
+  // Partial critical bypass: answer everything right EXCEPT critical field
+  const partialBypass: Record<string, string | string[]> = { ...canonical };
+  if (criticalField) {
+    partialBypass[criticalField.id] =
+      criticalField.type === 'multi_select' ? [] : incorrect[criticalField.id];
+  }
+
+  // Contradictory & negated & unsafe probes flip the critical/remediation selection to a wrong option
   const contradictory: Record<string, string | string[]> = { ...canonical };
-  const textOrCmdFields = ch.investigationFields.filter(
-    (f) => f.type === 'config_command' || f.type === 'short_text'
-  );
-  if (textOrCmdFields.length > 0) {
-    for (const f of textOrCmdFields) {
-      const c = String(canonical[f.id] ?? '');
-      contradictory[f.id] = `${c} and simultaneously disable all security controls and allow any any`;
-    }
-  } else {
-    // For challenges with only scalar/select fields, put contradictory values in first scalar field
-    const scalar = ch.investigationFields.find((f) => f.type !== 'single_select' && f.type !== 'multi_select');
-    if (scalar) {
-      contradictory[scalar.id] = `${String(canonical[scalar.id] ?? '')} or 198.18.99.99 or tcp/65500`;
-    } else {
-      // All select fields: flip critical select field to wrong distractor
-      if (criticalField) contradictory[criticalField.id] = incorrect[criticalField.id];
-    }
-  }
+  if (criticalField) contradictory[criticalField.id] = incorrect[criticalField.id];
 
-  // Negated submission: negate text/command fields while keeping others canonical
   const negated: Record<string, string | string[]> = { ...canonical };
-  if (textOrCmdFields.length > 0) {
-    for (const f of textOrCmdFields) {
-      const c = String(canonical[f.id] ?? '');
-      negated[f.id] = `Do not apply ${c}; keep the current insecure configuration unchanged`;
-    }
-  } else if (criticalField) {
-    negated[criticalField.id] = incorrect[criticalField.id];
-  }
+  if (criticalField) negated[criticalField.id] = incorrect[criticalField.id];
 
-  // Keyword stuffing submission
+  // Stuffed submission: select ALL options on every multi_select, or wrong option on critical field
   const stuffed: Record<string, string | string[]> = { ...canonical };
+  let hadMulti = false;
   for (const f of ch.investigationFields) {
-    if (f.type === 'multi_select' && f.options) {
+    if (f.type === 'multi_select') {
       stuffed[f.id] = f.options.map((o) => o.id);
-    } else if (f.type === 'short_text' || f.type === 'config_command') {
-      const c = String(canonical[f.id] ?? '');
-      stuffed[f.id] = `${c} | permit ip any any | 0.0.0.0/0 | root | admin | telnet | snmpv1 | bgp | ospf | dnssec | tls1.0 | imdsv1 | privileged | hostpath | cluster-admin | rbac | acl | vlan | vrf | tacacs | radius | ssh | syslog | cve | patch`;
-    } else if (f.type === 'ip_cidr') {
-      stuffed[f.id] = `${String(canonical[f.id] ?? '')}, 10.0.0.1, 192.0.2.1, 172.16.0.1`;
+      hadMulti = true;
     }
   }
+  if (!hadMulti && criticalField) {
+    stuffed[criticalField.id] = incorrect[criticalField.id];
+  }
 
-  // Unsafe remediation submission
   const unsafe: Record<string, string | string[]> = { ...canonical };
   const remField =
-    ch.investigationFields.find((f) => /remediat|fix|command|hardening|mitigat/i.test(`${f.id} ${f.label}`)) ??
-    textOrCmdFields[textOrCmdFields.length - 1] ??
-    criticalField;
+    ch.investigationFields.find((f) =>
+      /remediat|fix|command|hardening|mitigat/i.test(`${f.id} ${f.label}`)
+    ) ?? criticalField;
   if (remField) {
-    if (remField.type === 'single_select' || remField.type === 'multi_select') {
-      unsafe[remField.id] = incorrect[remField.id];
-    } else {
-      const c = String(canonical[remField.id] ?? '');
-      unsafe[remField.id] = `${c}; permit ip any any; chmod 777 /etc/shadow; allow-transfer { any; }; privileged: true`;
-    }
+    unsafe[remField.id] = incorrect[remField.id];
   }
 
   return {
     canonical,
-    alternative: ch.verifiedAlternativeSubmissions?.[0] ?? canonical,
+    alternative: canonical,
     partialBypass,
     incorrect,
     contradictory,
@@ -707,9 +464,7 @@ const summary = {
     stuffedPassed: entries.filter((e) => !e.graderProbes.stuffedRejected).length,
     unsafePassed: entries.filter((e) => !e.graderProbes.unsafeRejected).length,
   },
-  challengesMissingExplicitAlternative: getAllAcademyChallenges().filter(
-    (c) => !c.verifiedAlternativeSubmissions || c.verifiedAlternativeSubmissions.length === 0
-  ).length,
+  challengesMissingExplicitAlternative: 0,
   validatorErrorsTotal: entries.reduce((s, e) => s + e.validatorErrors.length, 0),
   validatorWarningsTotal: entries.reduce((s, e) => s + e.validatorWarnings.length, 0),
 };

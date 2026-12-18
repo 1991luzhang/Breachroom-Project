@@ -119,6 +119,27 @@ function sanitizeDraftState(raw: unknown): AcademyDraftState {
       }
     }
   }
+  const optionOrderByField: Record<string, string[]> = {};
+  if (
+    d.optionOrderByField &&
+    typeof d.optionOrderByField === 'object' &&
+    !Array.isArray(d.optionOrderByField)
+  ) {
+    for (const [fieldId, ids] of Object.entries(d.optionOrderByField as Record<string, unknown>).slice(0, 20)) {
+      if (!fieldId || fieldId.length > 64 || !Array.isArray(ids)) continue;
+      const cleanIds = Array.from(
+        new Set(
+          ids
+            .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+            .slice(0, 12)
+            .map((id) => id.trim().slice(0, 64))
+        )
+      );
+      if (cleanIds.length > 0) {
+        optionOrderByField[fieldId] = cleanIds;
+      }
+    }
+  }
   return {
     answers: sanitizeAnswersMap(d.answers),
     notes: typeof d.notes === 'string' ? d.notes.slice(0, 6000) : '',
@@ -134,6 +155,7 @@ function sanitizeDraftState(raw: unknown): AcademyDraftState {
         ? d.updatedAt.slice(0, 64)
         : new Date().toISOString(),
     ...(d.practiceMode === true ? { practiceMode: true } : {}),
+    ...(Object.keys(optionOrderByField).length > 0 ? { optionOrderByField } : {}),
   };
 }
 

@@ -92,6 +92,23 @@ function normalizeDraft(rawDraft: unknown, fallbackNow: string): AcademyDraftSta
       }
     }
   }
+  const optionOrderByField: Record<string, string[]> = {};
+  if (
+    d.optionOrderByField &&
+    typeof d.optionOrderByField === 'object' &&
+    !Array.isArray(d.optionOrderByField)
+  ) {
+    for (const [fieldId, ids] of Object.entries(d.optionOrderByField as Record<string, unknown>)) {
+      if (typeof fieldId === 'string' && fieldId.trim() && Array.isArray(ids)) {
+        const cleanIds = Array.from(
+          new Set(ids.filter((id): id is string => typeof id === 'string' && id.trim().length > 0))
+        );
+        if (cleanIds.length > 0) {
+          optionOrderByField[fieldId] = cleanIds;
+        }
+      }
+    }
+  }
   return {
     answers,
     notes: typeof d.notes === 'string' ? d.notes : '',
@@ -102,6 +119,7 @@ function normalizeDraft(rawDraft: unknown, fallbackNow: string): AcademyDraftSta
     updatedAt:
       typeof d.updatedAt === 'string' && d.updatedAt ? d.updatedAt : fallbackNow,
     ...(d.practiceMode === true ? { practiceMode: true } : {}),
+    ...(Object.keys(optionOrderByField).length > 0 ? { optionOrderByField } : {}),
   };
 }
 
@@ -333,10 +351,20 @@ export function mergeAcademyProgress(
   });
   const revealedHints = revealedHintIndexes.map((idx) => hintTextsByIdx.get(idx) ?? '');
 
-  const newerDraft =
+  const baseNewerDraft =
     (normB.draft?.updatedAt || '') > (normA.draft?.updatedAt || '')
       ? normB.draft
       : normA.draft;
+  const mergedOptionOrderByField: Record<string, string[]> = {
+    ...(normB.draft?.optionOrderByField ?? {}),
+    ...(normA.draft?.optionOrderByField ?? {}),
+  };
+  const newerDraft: AcademyDraftState = {
+    ...baseNewerDraft,
+    ...(Object.keys(mergedOptionOrderByField).length > 0
+      ? { optionOrderByField: mergedOptionOrderByField }
+      : {}),
+  };
 
   const firstCompletedAt =
     normA.firstCompletedAt && normB.firstCompletedAt
@@ -380,7 +408,7 @@ export function applyAcademySubmissionResult(
   topicSlug: AcademyTopicSlug,
   answers: Record<string, string | string[]>,
   result: AcademySubmitResponse,
-  options?: { practiceMode?: boolean }
+  options?: { practiceMode?: boolean; optionOrderByField?: Record<string, string[]> }
 ): AcademyChallengeProgress {
   const base =
     (existing
@@ -404,6 +432,10 @@ export function applyAcademySubmissionResult(
   const completed = base.completed || result.correct;
   const status: AcademyChallengeStatus = completed ? 'completed' : 'in_progress';
   const firstCompletedAt = base.firstCompletedAt ?? (completed ? now : null);
+  const resolvedOptionOrder =
+    options?.optionOrderByField && Object.keys(options.optionOrderByField).length > 0
+      ? options.optionOrderByField
+      : base.draft.optionOrderByField;
 
   return {
     ...base,
@@ -419,6 +451,9 @@ export function applyAcademySubmissionResult(
       answers: { ...answers },
       updatedAt: now,
       ...(practiceMode && !result.correct ? { practiceMode: true } : { practiceMode: false }),
+      ...(resolvedOptionOrder && Object.keys(resolvedOptionOrder).length > 0
+        ? { optionOrderByField: resolvedOptionOrder }
+        : {}),
     },
     lastPlayedAt: now,
     firstCompletedAt,

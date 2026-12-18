@@ -105,10 +105,16 @@ function makeAcademyPublic(topology: NetworkTopologyData | null): AcademyChallen
         id: 'root_cause',
         label: 'Primary Root Cause',
         prompt: 'What AAA misconfiguration permitted privilege 15 fallback?',
-        type: 'short_text',
-        placeholder: 'Describe the AAA misconfiguration...',
+        type: 'single_select',
         weight: 100,
         required: true,
+        expectedSelectionCount: 1,
+        options: [
+          { id: 'local_priv15_fallback', label: 'Local privilege 15 fallback account during TACACS+ outage' },
+          { id: 'expired_radius_secret', label: 'Expired RADIUS shared secret on VTY lines' },
+          { id: 'ssh_v1_downgrade', label: 'SSHv1 protocol downgrade on management interface' },
+          { id: 'snmp_write_access', label: 'SNMPv2c read-write community exposure' },
+        ],
       },
     ],
     hintsTotal: 3,
@@ -326,9 +332,9 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
     expect(notesInput.value).toBe('tempadmin logged in via fallback');
 
     // Submit -> unlocks Evaluation Feedback (section 8) & Solution & Analysis (section 9)
-    fireEvent.change(document.getElementById('academy-field-root_cause')!, {
-      target: { value: 'Local fallback with stale privilege 15 account' },
-    });
+    fireEvent.click(
+      screen.getByLabelText('Local privilege 15 fallback account during TACACS+ outage')
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
 
     await waitFor(() => {

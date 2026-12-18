@@ -19,12 +19,6 @@ import {
 import {
   gradeAcademySubmission,
   isCriticalInvestigationField,
-  normalizeAclRule,
-  normalizeConfigCommand,
-  normalizeDeviceInterface,
-  normalizeEvidenceRef,
-  normalizeIpOrCidr,
-  normalizePortProtocol,
 } from '../server/academy/grader';
 import { validateAcademyChallenges } from '../server/academy/validator';
 import { createApp } from '../server/app';
@@ -140,36 +134,82 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     }
   });
 
-  it('normalizes technical formats accurately (IP/CIDR/wildcard, ports/services, device interfaces, ACL rules, evidence refs, multi-select)', () => {
-    expect(normalizeIpOrCidr('10.20.30.0 255.255.255.0')).toBe('10.20.30.0/24');
-    expect(normalizeIpOrCidr('10.20.30.0 0.0.0.255')).toBe('10.20.30.0/24');
-    expect(normalizeIpOrCidr('host 192.168.10.5')).toBe('192.168.10.5');
-    expect(normalizeIpOrCidr('192.168.10.5/32')).toBe('192.168.10.5');
+  it('grades single_select and multi_select deterministically using stable option IDs and the exact multi-select partial-credit formula with zero AI calls', () => {
+    // Verify grader module has zero Gemini SDK dependencies
+    const graderSource = fs.readFileSync(
+      path.resolve(process.cwd(), 'server/academy/grader.ts'),
+      'utf8'
+    );
+    expect(graderSource).not.toContain('@google/genai');
+    expect(graderSource).not.toContain('GoogleGenAI');
 
-    expect(normalizePortProtocol('HTTPS')).toBe('tcp/443');
-    expect(normalizePortProtocol('443/tcp')).toBe('tcp/443');
-    expect(normalizePortProtocol('TACACS+')).toBe('tcp/49');
+    // Find a real challenge containing both single_select and multi_select fields
+    const all = getAllAcademyChallenges();
+    const chWithMulti = all.find(
+      (c) =>
+        c.investigationFields.some((f) => f.type === 'single_select') &&
+        c.investigationFields.some((f) => f.type === 'multi_select')
+    )!;
+    expect(chWithMulti).toBeDefined();
 
-    expect(normalizeDeviceInterface('GigabitEthernet0/1')).toBe('gi0/1');
-    expect(normalizeDeviceInterface('fw-01:GigabitEthernet0/1')).toBe('fw-01:gi0/1');
-    expect(normalizeAclRule('seq 25')).toBe('25');
-    expect(normalizeConfigCommand('interface GigabitEthernet 0/1;')).toBe('int gi0/1');
-    expect(normalizeEvidenceRef('[ev-2:L14]')).toBe('ev-2');
+    const singleField = chWithMulti.investigationFields.find((f) => f.type === 'single_select')!;
+    const multiField = chWithMulti.investigationFields.find((f) => f.type === 'multi_select')!;
+    const multiRule = chWithMulti.gradingRules.find((r) => r.fieldId === multiField.id)!;
+    const singleRule = chWithMulti.gradingRules.find((r) => r.fieldId === singleField.id)!;
 
-    // Verify accepted alternative & partial grading on an actual challenge
-    const ch = getAcademyChallengeById('aaa-01');
-    expect(ch).toBeDefined();
+    const correctMultiIds = Array.isArray(multiRule.canonicalAnswer)
+      ? multiRule.canonicalAnswer
+      : [multiRule.canonicalAnswer];
+    const incorrectMultiIds = multiField.options
+      .map((o) => o.id)
+      .filter((id) => !correctMultiIds.includes(id));
+    const wrongSingleId = singleField.options.find((o) => o.id !== singleRule.canonicalAnswer)!.id;
 
-    // Test partial grading on missing/wrong protocol or IP prefix via synthetic definition reusing first challenge
-    const firstField = ch!.investigationFields[0];
-    expect(firstField).toBeDefined();
-    const partialRes = gradeAcademySubmission(ch!, {
-      [firstField.id]: ch!.solution.canonicalAnswersByField[firstField.id],
+    expect(correctMultiIds.length).toBeGreaterThanOrEqual(2);
+    expect(incorrectMultiIds.length).toBeGreaterThanOrEqual(2);
+
+    // 1. Single-select: wrong option gets 0 earnedWeight, correct option gets full weight
+    const wrongSingleEval = gradeAcademySubmission(chWithMulti, {
+      ...chWithMulti.solution.canonicalAnswersByField,
+      [singleField.id]: wrongSingleId,
     });
-    expect(partialRes.scorePercent).toBeGreaterThan(0);
-    expect(partialRes.scorePercent).toBeLessThan(100);
-    expect(partialRes.whatYouGotRight.length).toBeGreaterThanOrEqual(1);
-    expect(partialRes.whatYouMissed.length).toBeGreaterThanOrEqual(1);
+    const wrongSingleRes = wrongSingleEval.fieldResults.find((r) => r.fieldId === singleField.id)!;
+    expect(wrongSingleRes.earnedWeight).toBe(0);
+    expect(wrongSingleRes.scorePercent).toBe(0);
+    expect(wrongSingleRes.status).toBe('incorrect');
+
+    // 2. Multi-select partial credit: 1 correct, 0 incorrect -> (1 / totalCorrect) * weight
+    const partialOnlyCorrect = gradeAcademySubmission(chWithMulti, {
+      ...chWithMulti.solution.canonicalAnswersByField,
+      [multiField.id]: [correctMultiIds[0]],
+    });
+    const res1 = partialOnlyCorrect.fieldResults.find((r) => r.fieldId === multiField.id)!;
+    const expectedRatio1 = 1 / correctMultiIds.length;
+    expect(res1.status).toBe('partial');
+    expect(res1.earnedWeight).toBeCloseTo(expectedRatio1 * multiField.weight, 2);
+
+    // 3. Multi-select partial credit with penalty: 1 correct + 1 incorrect ->
+    //    max(0, 1/totalCorrect - 1/totalIncorrect) * weight
+    const partialWithWrong = gradeAcademySubmission(chWithMulti, {
+      ...chWithMulti.solution.canonicalAnswersByField,
+      [multiField.id]: [correctMultiIds[0], incorrectMultiIds[0]],
+    });
+    const res2 = partialWithWrong.fieldResults.find((r) => r.fieldId === multiField.id)!;
+    const expectedRatio2 = Math.max(
+      0,
+      1 / correctMultiIds.length - 1 / incorrectMultiIds.length
+    );
+    expect(res2.earnedWeight).toBeCloseTo(expectedRatio2 * multiField.weight, 2);
+
+    // 4. Selecting ALL options yields 0 credit (1 - 1 = 0)
+    const selectAllEval = gradeAcademySubmission(chWithMulti, {
+      ...chWithMulti.solution.canonicalAnswersByField,
+      [multiField.id]: multiField.options.map((o) => o.id),
+    });
+    const resAll = selectAllEval.fieldResults.find((r) => r.fieldId === multiField.id)!;
+    expect(resAll.earnedWeight).toBe(0);
+    expect(resAll.scorePercent).toBe(0);
+    expect(resAll.status).toBe('incorrect');
   });
 
   it('serves Academy endpoints cleanly with zero solution leakage and zero Gemini quota consumption', async () => {
@@ -252,7 +292,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(failSubmitRes.body.scorePercent).toBe(0);
     expect(failSubmitRes.body.solutionBreakdown).toBeNull();
 
-    // 5. Submit canonical solve -> 100%, returns solutionBreakdown
+    // 5. Submit canonical solve -> 100%, returns solutionBreakdown with per-option explanations
     const passSubmitRes = await request(app)
       .post(`/api/academy/challenges/${sample.challengeId}/submit`)
       .send({ answers: sample.solution.canonicalAnswersByField });
@@ -260,8 +300,15 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(passSubmitRes.body.correct).toBe(true);
     expect(passSubmitRes.body.scorePercent).toBe(100);
     expect(passSubmitRes.body.solutionBreakdown.rootCause).toBe(sample.solution.rootCause);
+    expect(passSubmitRes.body.solutionBreakdown.optionExplanationsByField).toBeDefined();
+    for (const field of sample.investigationFields) {
+      const optExps = passSubmitRes.body.solutionBreakdown.optionExplanationsByField[field.id];
+      expect(optExps).toHaveLength(field.options.length);
+      expect(optExps.some((o: { correct: boolean }) => o.correct)).toBe(true);
+      expect(optExps.some((o: { correct: boolean }) => !o.correct)).toBe(true);
+    }
 
-    // 6. Voluntary reveal-solution endpoint
+    // 6. Voluntary reveal-solution endpoint also includes optionExplanationsByField
     const revealRes = await request(app)
       .post(`/api/academy/challenges/${sample.challengeId}/reveal-solution`)
       .send({});
@@ -269,6 +316,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(revealRes.body.solutionBreakdown.canonicalAnswersByField).toEqual(
       sample.solution.canonicalAnswersByField
     );
+    expect(revealRes.body.solutionBreakdown.optionExplanationsByField).toBeDefined();
 
     // Confirm ZERO Gemini generation or evaluation calls were triggered
     expect(spies.generateCalls).toBe(0);
@@ -495,11 +543,6 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
       expect(gradeAcademySubmission(ch, negated).correct, `${ch.challengeId} negated`).toBe(false);
       expect(gradeAcademySubmission(ch, stuffed).correct, `${ch.challengeId} stuffed`).toBe(false);
       expect(gradeAcademySubmission(ch, unsafe).correct, `${ch.challengeId} unsafe`).toBe(false);
-
-      if (ch.verifiedAlternativeSubmissions?.length) {
-        const altRes = gradeAcademySubmission(ch, ch.verifiedAlternativeSubmissions[0]);
-        expect(altRes.correct, `${ch.challengeId} alternative`).toBe(true);
-      }
     }
   });
 

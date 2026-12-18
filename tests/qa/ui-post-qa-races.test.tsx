@@ -649,9 +649,16 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
           id: 'root_cause',
           label: 'Root Cause',
           prompt: 'Identify the root cause.',
-          type: 'short_text',
+          type: 'single_select',
           weight: 100,
           required: true,
+          expectedSelectionCount: 1,
+          options: [
+            { id: 'opt_local_fallback', label: `Local fallback on ${title}` },
+            { id: 'opt_expired_cert', label: 'Expired TACACS+ certificate' },
+            { id: 'opt_mtu_drop', label: 'MTU fragmentation drop' },
+            { id: 'opt_ntp_skew', label: 'NTP clock drift' },
+          ],
         },
       ],
       hintsTotal: 3,
@@ -708,8 +715,8 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
       />
     );
 
-    const inputA = await screen.findByLabelText(/Root Cause/i);
-    fireEvent.change(inputA, { target: { value: 'Answer A' } });
+    const optA = await screen.findByLabelText(/Local fallback on Challenge One/i);
+    fireEvent.click(optA);
     fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
     await waitFor(() => expect(rejectSubmitA).not.toBeNull());
 
@@ -732,8 +739,8 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
     );
 
     await screen.findByText(/Briefing for Challenge Two/i);
-    const inputB = await screen.findByLabelText(/Root Cause/i);
-    fireEvent.change(inputB, { target: { value: 'Answer B' } });
+    const optB = await screen.findByLabelText(/Local fallback on Challenge Two/i);
+    fireEvent.click(optB);
     fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
     await waitFor(() => expect(resolveSubmitB).not.toBeNull());
 

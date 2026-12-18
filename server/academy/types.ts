@@ -12,35 +12,21 @@ import type {
 export interface AcademyFieldGradingRule {
   fieldId: string;
   /**
-   * Canonical single string or array (for multi_select). Used strictly server-side
-   * and only revealed when the challenge is solved or solution is unlocked.
+   * Canonical stable option ID (for single_select) or array of stable option IDs (for multi_select).
+   * Stored exclusively server-side and only revealed when the challenge is solved or solution is unlocked.
    */
   canonicalAnswer: string | string[];
   /**
-   * Alternative equivalent answers (for ip_cidr, port_protocol, acl_rule,
-   * config_command, device_interface, evidence_ref, or short_text).
+   * Server-side technical explanations keyed by stable option ID for EVERY option
+   * (both correct and incorrect), revealed only inside unlocked official solutions.
    */
-  acceptedAlternatives?: string[];
+  optionExplanations: Record<string, string>;
   /**
-   * Regex patterns accepted as full credit for config commands or technical tokens.
-   */
-  acceptedPatterns?: string[];
-  /**
-   * For short_text fields: groups of synonymous tokens where EACH group must match
-   * at least one variant for full credit (partial credit awarded per matched group).
-   */
-  requiredConceptGroups?: string[][];
-  /**
-   * Any of these patterns immediately cap or penalize a dangerous/wrong claim.
-   */
-  forbiddenPatterns?: string[];
-  /**
-   * When true, failing this field (or submitting an unsafe/contradictory response)
-   * prevents passing the challenge regardless of total points earned on other fields.
+   * When true, failing this field prevents passing the challenge regardless of total points earned.
    */
   critical?: boolean;
   /**
-   * Custom explanation snippet shown in feedback when missed (without giving away the answer).
+   * Custom guidance shown in feedback when missed or partially correct (without leaking the answer).
    */
   missedGuidance: string;
   /**
@@ -70,12 +56,7 @@ export interface AcademyServerChallengeDefinition {
   gradingRules: AcademyFieldGradingRule[];
   solution: AcademySolutionBreakdown;
   /**
-   * Semantic content revision version (e.g. '1.0' baseline, '2.0' post-audit revision).
+   * Semantic content revision version (e.g. '3.0' selection-based curriculum).
    */
   contentVersion?: string;
-  /**
-   * Alternative complete submission maps validated by the QA harness to confirm
-   * equivalent valid solutions pass deterministically.
-   */
-  verifiedAlternativeSubmissions?: Array<Record<string, string | string[]>>;
 }

@@ -41,7 +41,7 @@ export function toAcademyChallengeSummary(
     estimatedMinutes: ch.estimatedMinutes,
     tags: [...ch.tags],
     learningObjectives: [...ch.learningObjectives],
-    contentVersion: ch.contentVersion ?? '1.0',
+    contentVersion: ch.contentVersion ?? '3.0',
   };
 }
 
@@ -49,6 +49,7 @@ export function toAcademyChallengePublic(
   ch: AcademyServerChallengeDefinition
 ): AcademyChallengePublic {
   const topicMeta = ACADEMY_TOPIC_BY_SLUG[ch.topicSlug];
+  const ruleByFieldId = new Map(ch.gradingRules.map((r) => [r.fieldId, r]));
   return {
     challengeId: ch.challengeId,
     incidentId: ch.incidentId,
@@ -76,13 +77,24 @@ export function toAcademyChallengePublic(
           links: ch.topology.links.map((l) => ({ ...l })),
         }
       : null,
-    // Strictly omit grading rules, canonical answers, hints, MITRE spoilers, references, and solutions!
-    investigationFields: ch.investigationFields.map((f) => ({
-      ...f,
-      ...(f.options ? { options: f.options.map((o) => ({ ...o })) } : {}),
-    })),
+    // Strictly omit grading rules, canonical answers, option explanations, hints, MITRE spoilers, references, and solutions!
+    investigationFields: ch.investigationFields.map((f) => {
+      const rule = ruleByFieldId.get(f.id);
+      const expectedSelectionCount =
+        f.type === 'multi_select'
+          ? Math.max(
+              2,
+              Array.isArray(rule?.canonicalAnswer) ? rule.canonicalAnswer.length : 2
+            )
+          : 1;
+      return {
+        ...f,
+        options: f.options.map((o) => ({ ...o })),
+        expectedSelectionCount,
+      };
+    }),
     hintsTotal: ch.hints.length,
-    contentVersion: ch.contentVersion ?? '1.0',
+    contentVersion: ch.contentVersion ?? '3.0',
   };
 }
 
