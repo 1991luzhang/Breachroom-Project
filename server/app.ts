@@ -242,6 +242,18 @@ function sanitizeDraftPayload(
     };
   }
 
+  const nowMs = Date.now();
+  const parsedClientUpdatedAt =
+    typeof obj.updatedAt === 'string' && obj.updatedAt.trim()
+      ? Date.parse(obj.updatedAt)
+      : NaN;
+  const updatedAt =
+    Number.isFinite(parsedClientUpdatedAt) &&
+    parsedClientUpdatedAt > 0 &&
+    parsedClientUpdatedAt <= nowMs + 60_000
+      ? new Date(parsedClientUpdatedAt).toISOString()
+      : new Date(nowMs).toISOString();
+
   return {
     answer,
     answerFormat,
@@ -253,7 +265,7 @@ function sanitizeDraftPayload(
     markedLines,
     ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}),
     ...(playMode !== undefined ? { playMode } : {}),
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   };
 }
 
@@ -4582,6 +4594,13 @@ export async function createApp(deps: AppDependencies = {}) {
         }
 
         let completionProof: string | undefined;
+        const incomingDraft =
+          req.body && typeof req.body === 'object' && 'draftState' in req.body
+            ? sanitizeDraftPayload(
+                (req.body as { draftState?: unknown }).draftState,
+                config.maxAnswerChars
+              )
+            : null;
         if (actor.uid && result.evaluation) {
           const session = await store
             .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
@@ -4595,6 +4614,11 @@ export async function createApp(deps: AppDependencies = {}) {
                 completionProof = undefined;
               }
             }
+            if (!isReplay && incomingDraft) {
+              await store
+                .saveChallengeDraft(actor.uid, session.challengeId, incomingDraft)
+                .catch(() => {});
+            }
             if (!result.evaluation.alreadySubmitted) {
               await store
                 .recordSavedChallengeAttempt({
@@ -4603,7 +4627,7 @@ export async function createApp(deps: AppDependencies = {}) {
                   sessionId,
                   runMode: isReplay ? 'replay' : 'primary',
                   attemptNumber: session.attemptsUsed ?? 0,
-                  submittedAnswer: '',
+                  submittedAnswer: incomingDraft?.answer ?? '',
                   evaluation: result.evaluation,
                   isFinal: true,
                   gaveUp: true,

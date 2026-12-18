@@ -479,6 +479,10 @@ export function DynamicChallengeWorkspace({
       (evaluation &&
         (evaluation.completed || evaluation.gaveUp || evaluation.canRetry === false))
   );
+  const isCompletedRef = useRef(isCompleted);
+  isCompletedRef.current = isCompleted;
+  const draftSaveSeqRef = useRef(0);
+  const pendingDraftTimerRef = useRef<number | null>(null);
 
   // Restore saved local draft when entering/remounting an unfinished or replay Dynamic challenge with empty inputs
   useEffect(() => {
@@ -1537,14 +1541,17 @@ export function DynamicChallengeWorkspace({
     const challengeIdAtEffect = challenge.challengeId ?? null;
     const signatureAtEffect = draftSignature;
     const timer = window.setTimeout(() => {
+      pendingDraftTimerRef.current = null;
       if (
         !isMountedRef.current ||
+        isCompletedRef.current ||
         authEpochRef.current !== epochAtEffect ||
         uidScopeRef.current !== scopeAtEffect ||
         activeChallengeIdentityRef.current !== challengeKeyAtEffect
       ) {
         return;
       }
+      const saveSeqAtStart = ++draftSaveSeqRef.current;
       lastSavedDraftRef.current = { challengeKey: challengeKeyAtEffect, sig: signatureAtEffect };
       const payload = buildCurrentDraftPayload(new Date().toISOString());
       if (challengeKeyAtEffect) {
@@ -1569,6 +1576,8 @@ export function DynamicChallengeWorkspace({
             if (
               token &&
               isMountedRef.current &&
+              !isCompletedRef.current &&
+              draftSaveSeqRef.current === saveSeqAtStart &&
               authEpochRef.current === epochAtEffect &&
               uidScopeRef.current === scopeAtEffect &&
               activeChallengeIdRef.current === targetChallengeId
@@ -1594,7 +1603,13 @@ export function DynamicChallengeWorkspace({
         setDraftSyncState('saved');
       }
     }, 1000);
-    return () => window.clearTimeout(timer);
+    pendingDraftTimerRef.current = timer;
+    return () => {
+      window.clearTimeout(timer);
+      if (pendingDraftTimerRef.current === timer) {
+        pendingDraftTimerRef.current = null;
+      }
+    };
   }, [
     authReady,
     draftSignature,
@@ -1621,6 +1636,11 @@ export function DynamicChallengeWorkspace({
       return;
     }
     soundFX.click();
+    if (pendingDraftTimerRef.current !== null) {
+      window.clearTimeout(pendingDraftTimerRef.current);
+      pendingDraftTimerRef.current = null;
+    }
+    const saveSeqAtStart = ++draftSaveSeqRef.current;
     const scopeAtSave = uidScopeRef.current;
     const epochAtSave = authEpochRef.current;
     const challengeKey = challenge.challengeId || challenge.sessionId;
@@ -1702,6 +1722,8 @@ export function DynamicChallengeWorkspace({
       if (
         token &&
         isMountedRef.current &&
+        !isCompletedRef.current &&
+        draftSaveSeqRef.current === saveSeqAtStart &&
         authEpochRef.current === epochAtSave &&
         uidScopeRef.current === scopeAtSave &&
         activeChallengeIdRef.current === targetChallengeId
@@ -2773,6 +2795,12 @@ export function DynamicChallengeWorkspace({
         result.completed || result.gaveUp || result.canRetry === false
       );
       if (completedResultNow) {
+        if (pendingDraftTimerRef.current !== null) {
+          window.clearTimeout(pendingDraftTimerRef.current);
+          pendingDraftTimerRef.current = null;
+        }
+        isCompletedRef.current = true;
+        draftSaveSeqRef.current += 1;
         clearLocalDynamicDraft(scopeAtStart, challenge.challengeId);
         clearLocalDynamicDraft(scopeAtStart, expectedSessionId);
         setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
@@ -3050,6 +3078,12 @@ export function DynamicChallengeWorkspace({
     pendingGiveUpKeyRef.current = { fingerprint: giveUpFingerprint, key: idempotencyKey };
 
     soundFX.click();
+    if (pendingDraftTimerRef.current !== null) {
+      window.clearTimeout(pendingDraftTimerRef.current);
+      pendingDraftTimerRef.current = null;
+    }
+    draftSaveSeqRef.current += 1;
+    const preGiveUpDraftState = buildCurrentDraftPayload(new Date().toISOString());
     viewingSolutionRef.current = true;
     setConfirmViewSolution(false);
     setViewingSolution(true);
@@ -3087,9 +3121,12 @@ export function DynamicChallengeWorkspace({
       }
       if (isStale()) return;
 
+      const giveUpOptions = !challenge.isReplay
+        ? { idempotencyKey, draftState: preGiveUpDraftState }
+        : { idempotencyKey };
       let result: DynamicChallengeEvaluation;
       try {
-        result = await giveUpDynamicChallenge(expectedSessionId, token, { idempotencyKey });
+        result = await giveUpDynamicChallenge(expectedSessionId, token, giveUpOptions);
       } catch (err) {
         if (isRecoverableDynamicSessionError(err) && !recoveredBeforeCall) {
           if (isStale() || !expectedChallengeId) throw err;
@@ -3102,13 +3139,15 @@ export function DynamicChallengeWorkspace({
           if (isChallengeStale()) return;
           expectedSessionId = freshSessionId;
           activeSessionIdRef.current = freshSessionId;
-          result = await giveUpDynamicChallenge(freshSessionId, token, { idempotencyKey });
+          result = await giveUpDynamicChallenge(freshSessionId, token, giveUpOptions);
         } else {
           throw err;
         }
       }
       if (isStale()) return;
       pendingGiveUpKeyRef.current = null;
+      isCompletedRef.current = true;
+      draftSaveSeqRef.current += 1;
       setActiveDraft((prev) =>
         prev.challenge &&
         prev.challenge.sessionId === expectedSessionId &&
@@ -3131,80 +3170,118 @@ export function DynamicChallengeWorkspace({
       const currentDraftState = buildCurrentDraftPayload(nowIso);
       const currentDraftAnswer = currentDraftState.answer;
 
-      clearLocalDynamicDraft(scopeAtStart, challenge.challengeId);
-      clearLocalDynamicDraft(scopeAtStart, expectedSessionId);
-      setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
-
       if (!scopeAtStart && !challenge.isReplay) {
         const guestKey = challenge.challengeId || expectedSessionId;
         updateGuestChallengeDraft(guestKey, currentDraftState);
         recordGuestChallengeEvaluation(guestKey, currentDraftAnswer, result);
-      } else if (user && user.emailVerified && challenge.challengeId && !challenge.isReplay) {
+        clearLocalDynamicDraft(scopeAtStart, challenge.challengeId);
+        clearLocalDynamicDraft(scopeAtStart, expectedSessionId);
+        setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
+      } else if (user && challenge.challengeId && !challenge.isReplay) {
         const targetId = challenge.challengeId;
-        const cachedHydrationBefore = hydrationCacheRef.current.get(targetId);
-        const updatedChallenge = {
-          ...challenge,
-          sessionId: expectedSessionId,
-          ...(cachedHydrationBefore?.sealedScenario
-            ? { sealedScenario: cachedHydrationBefore.sealedScenario }
-            : {}),
-          attemptsUsed: 0,
-          maxAttempts: 3,
-          attemptsRemaining: 0,
-        };
-        setRawLibrarySummaries((prev) =>
-          prev
-            ? prev.map((item) =>
-                item.challengeId === targetId
-                  ? {
-                      ...item,
-                      status: 'completed',
-                      gaveUp: true,
-                      solutionUnlocked: Boolean(result.solutionBreakdown),
-                      lastPlayedAt: nowIso,
-                      completedAt: item.completedAt ?? nowIso,
-                    }
-                  : item
-              )
-            : prev
-        );
-        const cachedHydration = hydrationCacheRef.current.get(targetId);
-        if (cachedHydration) {
-          hydrationCacheRef.current.set(targetId, {
-            ...cachedHydration,
-            completionProof: result.completionProof ?? cachedHydration.completionProof,
-            reviewResponse: {
-              ...cachedHydration.reviewResponse,
-              draftState: currentDraftState,
-              latestEvaluation: result,
-              solutionBreakdown: result.solutionBreakdown ?? cachedHydration.reviewResponse.solutionBreakdown,
-            },
-            clientSnapshot: {
-              ...cachedHydration.clientSnapshot,
-              status: 'completed',
-              gaveUp: true,
-              solutionUnlocked: Boolean(result.solutionBreakdown),
-              lastPlayedAt: nowIso,
-              completedAt: cachedHydration.clientSnapshot.completedAt ?? nowIso,
-              latestEvaluation: result,
-            },
-          });
-        }
+        const persistTasks: Promise<unknown>[] = [];
+        // Keep local draft as a safety net until remote persistence settles so rapid refresh/review retains latest answers
+        saveLocalDynamicDraft(scopeAtStart, targetId, currentDraftState, { isReplay: false });
         if (token && challenge.savedToLibrary !== false) {
-          void saveChallengeDraftToServer(targetId, currentDraftState, token).catch(() => {});
+          persistTasks.push(
+            saveChallengeDraftToServer(targetId, currentDraftState, token).catch(() => {})
+          );
         }
-        void runTrackedFirestoreWrite(
-          () =>
-            saveChallengeToFirestore(user, {
-              challenge: updatedChallenge,
-              draftState: currentDraftState,
-              latestEvaluation: result,
-              solutionBreakdown: result.solutionBreakdown ?? null,
-              completionProof: result.completionProof ?? null,
-            }),
-          epochAtStart,
-          scopeAtStart
-        );
+        if (user.emailVerified) {
+          const cachedHydrationBefore = hydrationCacheRef.current.get(targetId);
+          const updatedChallenge = {
+            ...challenge,
+            sessionId: expectedSessionId,
+            ...(cachedHydrationBefore?.sealedScenario
+              ? { sealedScenario: cachedHydrationBefore.sealedScenario }
+              : {}),
+            attemptsUsed: 0,
+            maxAttempts: 3,
+            attemptsRemaining: 0,
+          };
+          setRawLibrarySummaries((prev) =>
+            prev
+              ? prev.map((item) =>
+                  item.challengeId === targetId
+                    ? {
+                        ...item,
+                        status: 'completed',
+                        gaveUp: true,
+                        solutionUnlocked: Boolean(result.solutionBreakdown),
+                        lastPlayedAt: nowIso,
+                        completedAt: item.completedAt ?? nowIso,
+                      }
+                    : item
+                )
+              : prev
+          );
+          const cachedHydration = hydrationCacheRef.current.get(targetId);
+          if (cachedHydration) {
+            hydrationCacheRef.current.set(targetId, {
+              ...cachedHydration,
+              completionProof: result.completionProof ?? cachedHydration.completionProof,
+              reviewResponse: {
+                ...cachedHydration.reviewResponse,
+                draftState: currentDraftState,
+                latestEvaluation: result,
+                solutionBreakdown:
+                  result.solutionBreakdown ?? cachedHydration.reviewResponse.solutionBreakdown,
+              },
+              clientSnapshot: {
+                ...cachedHydration.clientSnapshot,
+                status: 'completed',
+                gaveUp: true,
+                solutionUnlocked: Boolean(result.solutionBreakdown),
+                lastPlayedAt: nowIso,
+                completedAt: cachedHydration.clientSnapshot.completedAt ?? nowIso,
+                draftState: currentDraftState,
+                latestEvaluation: result,
+              },
+            });
+          }
+          persistTasks.push(
+            runTrackedFirestoreWrite(
+              () =>
+                saveChallengeToFirestore(user, {
+                  challenge: updatedChallenge,
+                  draftState: currentDraftState,
+                  latestEvaluation: result,
+                  solutionBreakdown: result.solutionBreakdown ?? null,
+                  completionProof: result.completionProof ?? null,
+                }),
+              epochAtStart,
+              scopeAtStart
+            )
+          );
+        }
+        const capturedChallengeId = challenge.challengeId;
+        const capturedSessionId = expectedSessionId;
+        const capturedDraftUpdatedAt = currentDraftState.updatedAt;
+        void Promise.allSettled(persistTasks).then(() => {
+          const currentByChallenge = loadLocalDynamicDraft(scopeAtStart, capturedChallengeId);
+          if (
+            currentByChallenge &&
+            !currentByChallenge.isReplay &&
+            currentByChallenge.updatedAt === capturedDraftUpdatedAt
+          ) {
+            clearLocalDynamicDraft(scopeAtStart, capturedChallengeId);
+          }
+          const currentBySession = loadLocalDynamicDraft(scopeAtStart, capturedSessionId);
+          if (
+            currentBySession &&
+            !currentBySession.isReplay &&
+            currentBySession.updatedAt === capturedDraftUpdatedAt
+          ) {
+            clearLocalDynamicDraft(scopeAtStart, capturedSessionId);
+          }
+          if (isMountedRef.current && uidScopeRef.current === scopeAtStart) {
+            setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
+          }
+        });
+      } else {
+        clearLocalDynamicDraft(scopeAtStart, challenge.challengeId);
+        clearLocalDynamicDraft(scopeAtStart, expectedSessionId);
+        setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
       }
 
       if (result.dynamicStats) {
@@ -4063,27 +4140,33 @@ export function DynamicChallengeWorkspace({
           }
         : null;
 
+      const mergedReviewedDraft = pickNewerSavedInvestigationDraft(
+        data.draftState,
+        loadLocalDynamicDraft(scopeAtStart, challengeId)
+      );
       const reviewedHasSelection = Boolean(
         data.challenge.investigationFields &&
           data.challenge.investigationFields.length > 0 &&
           !data.challenge.isLegacyFreeText
       );
       const reviewedSelections =
-        reviewedHasSelection && data.challenge.investigationFields && data.draftState?.selectedAnswers
+        reviewedHasSelection &&
+        data.challenge.investigationFields &&
+        mergedReviewedDraft?.selectedAnswers
           ? sanitizeSelectionAnswers(
               data.challenge.investigationFields,
-              data.draftState.selectedAnswers
+              mergedReviewedDraft.selectedAnswers
             )
           : {};
       const reviewedOptionOrder =
-        data.draftState?.optionOrderByField &&
-        typeof data.draftState.optionOrderByField === 'object'
-          ? data.draftState.optionOrderByField
+        mergedReviewedDraft?.optionOrderByField &&
+        typeof mergedReviewedDraft.optionOrderByField === 'object'
+          ? mergedReviewedDraft.optionOrderByField
           : {};
-      const reviewedAnswer = data.draftState?.answer ?? data.lastSubmittedAnswer ?? '';
+      const reviewedAnswer = mergedReviewedDraft?.answer ?? data.lastSubmittedAnswer ?? '';
       const reviewedReport = hydrateStructuredReportFromAnswer(
         reviewedAnswer,
-        data.draftState?.structuredReport
+        mergedReviewedDraft?.structuredReport
       );
       hydratedLocalDraftKeyRef.current = null;
       persistedInitialOrderKeyRef.current = null;
@@ -4101,9 +4184,9 @@ export function DynamicChallengeWorkspace({
         selectedAnswers: reviewedSelections,
         optionOrderByField: reviewedOptionOrder,
         structuredReport: reviewedReport,
-        notes: data.draftState?.notes ?? '',
-        bookmarkedEvidenceIds: data.draftState?.bookmarkedEvidenceIds ?? [],
-        markedLines: data.draftState?.markedLines ?? {},
+        notes: mergedReviewedDraft?.notes ?? '',
+        bookmarkedEvidenceIds: mergedReviewedDraft?.bookmarkedEvidenceIds ?? [],
+        markedLines: mergedReviewedDraft?.markedLines ?? {},
         evaluation: evaluationWithSolution,
         isReviewMode: true,
         reviewEntry: data.entry,

@@ -1120,6 +1120,7 @@ export async function generateDynamicChallengeStream(
 export interface DynamicRequestCallOptions {
   signal?: AbortSignal;
   idempotencyKey?: string;
+  draftState?: SavedInvestigationDraft;
 }
 
 function resolveCallOptions(
@@ -1299,6 +1300,10 @@ export async function giveUpDynamicChallenge(
   idempotencyKey?: string
 ): Promise<DynamicChallengeEvaluation> {
   const resolved = resolveCallOptions(signalOrOptions, idempotencyKey);
+  const draftState =
+    signalOrOptions && typeof signalOrOptions === 'object' && 'draftState' in signalOrOptions
+      ? (signalOrOptions as DynamicRequestCallOptions).draftState
+      : undefined;
   try {
     const { response, data, parseError } = await fetchJsonWithTimeout<
       DynamicChallengeEvaluation & {
@@ -1312,7 +1317,7 @@ export async function giveUpDynamicChallenge(
     >(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/give-up`, {
       method: 'POST',
       headers: buildHeaders(idToken, resolved.idempotencyKey),
-      body: JSON.stringify({}),
+      body: JSON.stringify(draftState ? { draftState } : {}),
       signal: resolved.signal,
       timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
       timeoutMessage: 'Loading the technical solution timed out. Please try again.',

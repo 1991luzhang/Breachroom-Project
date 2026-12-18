@@ -3944,8 +3944,19 @@ export class LocalAtomicStore implements PersistenceStore {
       const entryId = buildUserEntryId(uid, challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry) return 'not_found';
-      entry.draftState = { ...draft, updatedAt: new Date().toISOString() };
-      entry.lastPlayedAt = new Date().toISOString();
+      const nowIso = new Date().toISOString();
+      const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
+      const existingTs = entry.draftState?.updatedAt ? Date.parse(entry.draftState.updatedAt) : NaN;
+      if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
+        return 'ok';
+      }
+      const effectiveUpdatedAt = Number.isFinite(incomingTs)
+        ? new Date(incomingTs).toISOString()
+        : nowIso;
+      entry.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
+      if (!entry.lastPlayedAt || nowIso > entry.lastPlayedAt) {
+        entry.lastPlayedAt = nowIso;
+      }
       this.userSavedChallenges.set(entryId, entry);
       this.persistUserSavedChallenges();
       return 'ok';
@@ -6999,10 +7010,24 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
       const entrySnap = await entryRef.get();
       if (!entrySnap.exists) return 'not_found';
+      const existingEntry = entrySnap.data() as UserSavedChallengeEntry;
       const nowIso = new Date().toISOString();
+      const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
+      const existingTs = existingEntry.draftState?.updatedAt
+        ? Date.parse(existingEntry.draftState.updatedAt)
+        : NaN;
+      if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
+        return 'ok';
+      }
+      const effectiveUpdatedAt = Number.isFinite(incomingTs)
+        ? new Date(incomingTs).toISOString()
+        : nowIso;
       await updateDocSafe(entryRef, {
-        draftState: { ...draft, updatedAt: nowIso },
-        lastPlayedAt: nowIso,
+        draftState: { ...draft, updatedAt: effectiveUpdatedAt },
+        lastPlayedAt:
+          !existingEntry.lastPlayedAt || nowIso > existingEntry.lastPlayedAt
+            ? nowIso
+            : existingEntry.lastPlayedAt,
       });
       return 'ok';
     },
