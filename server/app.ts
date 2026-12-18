@@ -15,6 +15,7 @@ import {
   verifyCampaignRoomSolution,
 } from './campaignSpecs';
 import { loadServerConfig, type ServerConfig } from './config';
+import { reconcileEvaluationFeedback } from './challengeConsistencyValidator';
 import {
   type ChallengeDifficulty,
   getQuotaResetWindows,
@@ -4305,12 +4306,19 @@ export async function createApp(deps: AppDependencies = {}) {
         session.evaluationCriteria,
         'Identified relevant incident indicators from the evidence.'
       );
-      const whatYouMissed = sanitizeScrubbedBullets(
+      const rawSanitizedMissed = sanitizeScrubbedBullets(
         rawMissed,
         session.expectedAnswer,
         session.evaluationCriteria,
         `Re-examine ${evidenceLabels} to identify the specific attack vector and required remediation step.`
       );
+      const whatYouMissed = reconcileEvaluationFeedback({
+        userAnswer: answer,
+        scorePercent: clampedPercent,
+        correct: isCorrect,
+        whatYouGotRight,
+        whatYouMissed: rawSanitizedMissed,
+      }).whatYouMissed;
       const unsupportedAssumptions = sanitizeScrubbedBullets(
         graded.unsupportedAssumptions ?? [],
         session.expectedAnswer,

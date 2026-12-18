@@ -2,6 +2,7 @@ import React, { useEffect, useId, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, Lightbulb, Loader2, Sparkles, X } from 'lucide-react';
 import { soundFX } from '../../utils/sound';
+import { useIsEvidenceFullscreen } from '../../utils/evidenceFullscreen';
 
 export interface FloatingHintConfig {
   hintsRevealed: number;
@@ -38,6 +39,7 @@ export const FloatingWorkspaceActions: React.FC<FloatingWorkspaceActionsProps> =
   usePortal = true,
 }) => {
   const [internalHintOpen, setInternalHintOpen] = useState(false);
+  const isEvidenceFullscreen = useIsEvidenceFullscreen();
   const hintPanelId = useId();
   const isControlledHint = hint?.open !== undefined;
   const isHintOpen = hint ? (isControlledHint ? Boolean(hint.open) : internalHintOpen) : false;
@@ -50,7 +52,7 @@ export const FloatingWorkspaceActions: React.FC<FloatingWorkspaceActionsProps> =
   };
 
   useEffect(() => {
-    if (!isHintOpen) return;
+    if (!isHintOpen || isEvidenceFullscreen) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setHintOpen(false);
@@ -58,9 +60,9 @@ export const FloatingWorkspaceActions: React.FC<FloatingWorkspaceActionsProps> =
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isHintOpen]);
+  }, [isHintOpen, isEvidenceFullscreen]);
 
-  if (!hint && !askGemini) {
+  if ((!hint && !askGemini) || isEvidenceFullscreen) {
     return null;
   }
 

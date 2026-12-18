@@ -1973,4 +1973,251 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       vi.useRealTimers();
     }
   });
+
+  it('keeps a Stage-1-stalled primary deprioritized during targeted_correction after 15s global cooldown expiry so Expert generation finishes inside the 65s deadline', async () => {
+    vi.useFakeTimers();
+    try {
+      const config = loadServerConfig({
+        dataDir: createTempDir(),
+        geminiApiKey: 'test-key-expert-stalled-reentry',
+        geminiModelGenerate: 'gemini-4-hydrogen',
+        geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'],
+        geminiModelReview: 'gemini-3.5-flash-lite',
+        geminiFallbackModelsReview: ['gemini-3.1-flash-lite', 'gemini-4-hydrogen'],
+        geminiTimeoutMs: 26_000,
+        geminiOutageCooldownMs: 15_000,
+        generationDeadlineMs: 65_000,
+        generationPipelineMode: 'multi_stage',
+        aiReviewMode: 'complex',
+      });
+      const logger = new StructuredLogger(true);
+      const metrics = new MetricsRegistry();
+      const expBase = poolScenarioToGeneratedData(
+        SEED_FALLBACK_POOL_SCENARIOS.find(
+          (s) => s.difficulty === 'Expert' && s.domain === 'Cloud Networking and IAM'
+        ) ?? SEED_FALLBACK_POOL_SCENARIOS[0]
+      );
+
+      const cleanEv0 = expBase.evidence[0].content;
+      const primaryDevice =
+        expBase.evidence[0].sourceDevice ||
+        expBase.topology?.nodes?.[0]?.label ||
+        'ProdWebPreviewRole';
+      const firstIsoMatch = expBase.evidence
+        .map((e) => e.content.match(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z/)?.[0])
+        .find(Boolean);
+      const canonicalExpertPayload = {
+        incidentId: expBase.incidentId || 'INC-EXP-CLOUD-65S',
+        domain: expBase.domain,
+        difficulty: 'Expert',
+        severity: expBase.severity || 'Critical',
+        title: expBase.title,
+        technicalEnvironment: {
+          organizationType: 'Cloud-Native Financial Platform',
+          vendorPlatforms: ['AWS IAM', 'AWS VPC'],
+          architectureSummary: expBase.briefing,
+          networkSegments: [
+            { name: 'Production VPC', cidr: '10.140.0.0/16', zone: 'prod-vpc', purpose: 'Core workloads' },
+          ],
+        },
+        networkTopology: expBase.topology,
+        intendedSecurityRequirements: ['Enforce least-privilege IAM and strict VPC perimeter controls.'],
+        actualDeviceState: [
+          {
+            deviceName: primaryDevice,
+            platform: 'AWS IAM',
+            role: 'Identity & Access Control Plane',
+            interfacesOrEndpoints: ['sts.amazonaws.com'],
+            actualConfigurationState: expBase.rootCause || expBase.expectedAnswer,
+            deviationFromPolicy: 'Overly permissive trust or policy configuration enabled unauthorized access.',
+          },
+        ],
+        incidentTimeline: [
+          {
+            timestamp: firstIsoMatch || '2026-12-10T09:00:00Z',
+            actorOrDevice: primaryDevice,
+            event: 'Observed unauthorized cloud access sequence.',
+            evidenceId: expBase.evidence[0].id,
+          },
+        ],
+        rootCause: {
+          summary: expBase.rootCause || expBase.expectedAnswer,
+          mechanism: expBase.explanation,
+          primaryDeviceOrComponent: primaryDevice,
+          exploitedOrBrokenControl: 'IAM trust and network policy enforcement',
+        },
+        evidenceRelationships: expBase.evidence.map((ev) => ({
+          evidenceId: ev.id,
+          artifactType: ev.category,
+          sourceDevice: ev.sourceDevice || primaryDevice,
+          provesWhat: ev.label,
+          correlatesWithIds: [],
+        })),
+        expectedAnswers: {
+          primaryAnswer: expBase.expectedAnswer,
+          requiredFindings: expBase.evaluationCriteria.slice(0, 3),
+          acceptableAlternativeAnswers: expBase.acceptableAlternativeAnswers ?? [],
+        },
+        remediationSteps: [
+          {
+            stepOrder: 1,
+            targetDeviceOrControl: primaryDevice,
+            action: expBase.remediationSteps?.[0] || 'Tighten IAM trust policy and revoke exposed credentials.',
+            vendorCommandsOrControls: ['Restrict IAM principal and condition keys'],
+            operationalImpactNote: 'Preserve active production service roles.',
+          },
+        ],
+        expectedPostRemediationBehavior: ['Unauthorized cross-account or wildcard access is denied.'],
+      };
+
+      const waitWithAbort = (ms: number, signal?: AbortSignal) =>
+        new Promise<void>((resolve, reject) => {
+          if (signal?.aborted) {
+            reject(new Error('Aborted'));
+            return;
+          }
+          const timer = setTimeout(() => resolve(), ms);
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              reject(new Error('Aborted'));
+            },
+            { once: true }
+          );
+        });
+
+      const modelsCalled: string[] = [];
+      let hydrogenCalls = 0;
+
+      const mockGenerateContent = vi.fn(
+        async (params: {
+          model: string;
+          contents?: unknown;
+          config?: {
+            abortSignal?: AbortSignal;
+            systemInstruction?: string;
+            responseSchema?: { required?: string[] };
+          };
+        }) => {
+          modelsCalled.push(params.model);
+          if (params.model === 'gemini-4-hydrogen') {
+            hydrogenCalls += 1;
+            // Stalled primary model that never answers before attempt abort
+            return new Promise<never>((_resolve, reject) => {
+              params.config?.abortSignal?.addEventListener(
+                'abort',
+                () => reject(new Error('Aborted')),
+                { once: true }
+              );
+            });
+          }
+
+          const req = params.config?.responseSchema?.required ?? [];
+          const sys = params.config?.systemInstruction ?? '';
+
+          // Stage 1 Design on fallback: 12s (total Stage 1 = 16s timeout + 12s = 28s)
+          if (req.includes('technicalEnvironment')) {
+            await waitWithAbort(12_000, params.config?.abortSignal);
+            return {
+              text: JSON.stringify(canonicalExpertPayload),
+              usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 700 },
+            };
+          }
+
+          // Stage 4 Targeted Correction: 3.5s on healthy fallback (runs at t=35.5s, AFTER 15s cooldown expired!)
+          if (sys.includes('surgical QA corrections')) {
+            await waitWithAbort(3_500, params.config?.abortSignal);
+            return {
+              text: JSON.stringify({
+                evidencePatches: [{ id: expBase.evidence[0].id, content: cleanEv0 }],
+              }),
+              usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 250 },
+            };
+          }
+
+          // Stage 3A Independent Blind Solve: 3s
+          if (req.includes('derivedRootCause')) {
+            await waitWithAbort(3_000, params.config?.abortSignal);
+            return {
+              text: JSON.stringify({
+                derivedRootCause: expBase.rootCause || expBase.expectedAnswer,
+                supportingEvidenceCitations: [expBase.evidence[0].id, expBase.evidence[1].id],
+                proposedRemediation: expBase.remediationSteps?.[0] || 'Enforce least-privilege IAM controls.',
+                competingHypotheses: [],
+                missingInformationGaps: [],
+                solvableFromEvidenceAlone: true,
+                confidence: 'high',
+              }),
+              usageMetadata: { promptTokenCount: 700, candidatesTokenCount: 200 },
+            };
+          }
+
+          // Stage 3B Holistic Technical Review: 3s
+          if (req.includes('criteriaScores')) {
+            await waitWithAbort(3_000, params.config?.abortSignal);
+            return {
+              text: JSON.stringify({
+                approved: true,
+                blindSolveAligned: true,
+                confidenceLevel: 'high',
+                discoveredValidAlternatives: [],
+                criteriaScores: {
+                  technicalAccuracy: 95,
+                  evidenceConsistency: 95,
+                  challengeSolvability: 95,
+                  answerCorrectness: 95,
+                  difficultyAlignment: 95,
+                  operationalRealism: 95,
+                },
+                issues: [],
+              }),
+              usageMetadata: { promptTokenCount: 700, candidatesTokenCount: 220 },
+            };
+          }
+
+          // Stage 2 Evidence Generation: 7.5s, injects an invalid calendar date so deterministic QC triggers Stage 4
+          await waitWithAbort(7_500, params.config?.abortSignal);
+          return {
+            text: JSON.stringify({
+              ...expBase,
+              evidence: [
+                {
+                  ...expBase.evidence[0],
+                  content: `2026-02-30T09:00:00Z invalid-date-trigger\n${cleanEv0}`,
+                },
+                ...expBase.evidence.slice(1),
+              ],
+            }),
+            usageMetadata: { promptTokenCount: 1000, candidatesTokenCount: 1200 },
+          };
+        }
+      );
+
+      const gateway = createGeminiGateway(config, logger, metrics, mockGenerateContent as never);
+      const genPromise = gateway.generateScenario({
+        difficulty: 'Expert',
+        domain: 'Cloud Networking and IAM',
+        avoidTitles: [],
+      });
+
+      await vi.advanceTimersByTimeAsync(55_000);
+      const scenario = await genPromise;
+
+      expect(scenario.title).toBe(expBase.title);
+      // Primary gemini-4-hydrogen stalled ONCE in Stage 1 and was NEVER re-entered in Stage 4 after the 15s cooldown expired
+      expect(hydrogenCalls).toBe(1);
+      expect(modelsCalled).toEqual([
+        'gemini-4-hydrogen',
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash-lite',
+        'gemini-3.5-flash-lite',
+      ]);
+      expect(metrics.snapshot().generationPerformance.deadlineExceededCount).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

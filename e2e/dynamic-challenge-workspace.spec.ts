@@ -550,11 +550,35 @@ test.describe('Dynamic Challenge Mode — Evidence Explorer, Grading Lifecycle, 
     await page.getByRole('button', { name: 'Reset Filters' }).click();
     await page.getByRole('button', { name: 'Filters and display settings' }).click();
 
-    // Test Fullscreen & Escape
+    // Test Fullscreen Portal Isolation & Escape
     await page.getByRole('button', { name: 'Open fullscreen view' }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
+    const fullscreenDialog = page.getByRole('dialog', { name: 'Evidence Explorer' });
+    await expect(fullscreenDialog).toBeVisible();
+    await expect(page.locator('[data-floating-workspace-actions="true"]')).toHaveCount(0);
+    const isolationCheck = await page.evaluate(() => {
+      const dlg = document.querySelector<HTMLElement>('[data-evidence-fullscreen-dialog="true"]');
+      const centerEl = document.elementFromPoint(
+        Math.floor(window.innerWidth * 0.5),
+        Math.floor(window.innerHeight * 0.5)
+      );
+      const rightEl = document.elementFromPoint(
+        Math.floor(window.innerWidth * 0.82),
+        Math.floor(window.innerHeight * 0.55)
+      );
+      return {
+        portaledToBody: dlg?.parentElement === document.body,
+        bodyOverflow: document.body.style.overflow,
+        centerInsideDialog: Boolean(dlg && centerEl && dlg.contains(centerEl)),
+        rightInsideDialog: Boolean(dlg && rightEl && dlg.contains(rightEl)),
+      };
+    });
+    expect(isolationCheck.portaledToBody).toBe(true);
+    expect(isolationCheck.bodyOverflow).toBe('hidden');
+    expect(isolationCheck.centerInsideDialog).toBe(true);
+    expect(isolationCheck.rightInsideDialog).toBe(true);
     await page.keyboard.press('Escape');
-    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(page.getByRole('dialog', { name: 'Evidence Explorer' })).toHaveCount(0);
+    await expect(page.evaluate(() => document.body.style.overflow)).resolves.not.toBe('hidden');
 
     // 2b. Switch across Config, ACL, PCAP, JSON artifacts and confirm formatted views render cleanly
     await selectEvidenceArtifact(page, /EDGE-R1 Running Config/i, isMobileProject);

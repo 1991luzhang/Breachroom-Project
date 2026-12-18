@@ -6,7 +6,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     domain: 'Incident Response and Digital Forensics',
     environment: 'Linux Application Host & systemd Persistence Triage',
     titles: {
-      Easy: 'Unauthorized SSH Authorized_Keys Persistence and Cron Reverse Beacon on Web Host',
+      Easy: 'Recurring Outbound Beacon Activity from Production Portal Server',
       Medium: 'Systemd Timer Persistence and Masqueraded `/dev/shm` ELF Beacon Following Webshell Upload',
       Hard: 'Linux Live Forensics: Correlating Web Upload RCE, `/dev/shm` Memory Execution, and Systemd Persistence',
       Expert: 'Multi-Host Intrusion Timeline Reconstruction Across Webshell Entry, Credential Harvesting, and Systemd Timer Persistence',
@@ -121,9 +121,9 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Identifies both the active C2 implant in volatile shared memory and its user-level systemd persistence mechanism.',
     extraFinding3:
-      'Confirms `/dev/shm` is mounted `rw,nosuid,nodev` (missing `noexec`) and reveals `portal_rw` database credentials accessible in `/proc/4912/environ`.',
+      'Confirms active established TCP socket from `10.160.12.30:49812` to `198.51.100.233:8443` owned by `.dbus-cache` (PID `4912`) and shows `/dev/shm` mounted `rw,nosuid,nodev` without `noexec`.',
     extraConclusion3:
-      'Explains why tmpfs execution succeeded and proves application database credentials must be rotated during containment.',
+      'Verifies active C2 beaconing from PID `4912` and explains why binary execution inside tmpfs `/dev/shm` succeeded.',
     containmentSteps: [
       'Quarantine `PORTAL-APP-03` (`10.160.12.30`) at the switch/firewall and block `198.51.100.232` and `198.51.100.233` WITHOUT powering off the VM first, preserving volatile `/dev/shm/.dbus-cache` and `/proc/4912` memory for forensic acquisition.',
       'Immediately rotate `portal_rw` database credentials on `10.160.20.10` and any API secrets accessible to `www-svc`.',
@@ -267,9 +267,9 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Proves why the 300-second SIEM correlation rule failed to link the Kerberos TGT and `sudo` root escalation.',
     extraFinding3:
-      'Logs 3,180 `discarded.full` queue drops on `SYSLOG-COLLECT-01` and confirms `ACL-TO-SIEM-MGMT` allowed `udp any` to `10.10.90.10:514`.',
+      'Logs `main Q: size=5000 enqueued=19420 full=3180 discarded.full=3180` alongside `imudp(514): submitted=15840` on `SYSLOG-COLLECT-01`.',
     extraConclusion3:
-      'Demonstrates active log-loss denial-of-visibility enabled by missing network segmentation around the SIEM collector.',
+      'Proves the forged UDP/514 flood overflowed the 5,000-slot memory queue and caused active SIEM log loss.',
     containmentSteps: [
       'Quarantine workstation `10.30.44.19` and audit active root sessions for `svc_deploy` on `JUMP-02` (`10.10.60.22`), rotating `svc_deploy` credentials immediately.',
       'Apply an immediate ACL on `ACL-TO-SIEM-MGMT` blocking user VLANs (`10.30.0.0/16`) from sending traffic to `10.10.90.10`.',
@@ -298,13 +298,13 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     environment: 'Enterprise Vulnerability Management & DMZ Reverse-Proxy Fleet',
     titles: {
       Easy: 'False-Negative Authenticated Scan Missing Unpatched Custom Container Binary in DMZ',
-      Medium: 'Unpatched Internet-Facing Reverse Proxy Exploited Due to Stale Asset Inventory Exclusion',
+      Medium: 'Active Exploitation Alert on Unpatched Internet-Facing Reverse Proxy',
       Hard: 'Vulnerability Triage Prioritization Failure: Low-CVSS Internal Bug Patched Ahead of Exploited KEV Edge Proxy',
       Expert: 'Shadow DMZ Appliance Exclusion, Backported Package False-Positive Confusion, and Live Edge Exploit Mitigation',
     },
     severityByDifficulty: { Easy: 'High', Medium: 'High', Hard: 'High', Expert: 'Critical' },
     briefing:
-      'Fictional training scenario: Fictional training scenario (simulated training CVE): Intrusion alerts fired on DMZ edge gateway `EDGE-PROXY-04` (203.0.113.74 / 172.16.70.14) after external host 198.51.100.155 exploited an unauthenticated HTTP/2 path-traversal RCE in `/opt/custom-envoy/bin/envoy` (`v1.29.1-custom`), even though weekly vulnerability reports marked the DMZ "100% compliant".',
+      'Fictional training scenario (simulated training CVE): Intrusion alerts fired on DMZ edge gateway `EDGE-PROXY-04` (203.0.113.74 / 172.16.70.14) after external host 198.51.100.155 exploited an unauthenticated HTTP/2 path-traversal RCE in `/opt/custom-envoy/bin/envoy` (`v1.29.1-custom`), even though weekly vulnerability reports marked the DMZ "100% compliant".',
     objective:
       'Examine the scanner configuration, package/binary inventory, and WAF/access logs to explain why `EDGE-PROXY-04` escaped vulnerability detection and remediation, and define an accurate risk-based remediation plan.',
     coreArtifacts: [
@@ -393,20 +393,20 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     },
     hints: [
       'Find the two separate reasons why `SCAN-ENG-01` reported "100% compliant" despite `EDGE-PROXY-04` running a vulnerable internet-facing proxy.',
-      'Notice both the missing DMZ subnet (`172.16.70.0/24` / `203.0.113.64/28`) in `target_cidrs` AND `dpkg_rpm_package_db_only` missing manually unpacked `/opt/custom-envoy/bin/envoy` tarballs.',
-      'Block `..%2f` traversal / `198.51.100.155` immediately, rotate secrets leaked in `/admin/config_dump`, perform a rolling HA upgrade to packaged `1.29.4`, onboard `172.16.70.0/24` + filesystem SBOM scanning, and prioritize KEV/EPSS internet-exposed assets.',
+      'Notice both the missing DMZ subnet (`172.16.70.0/24`) in `target_cidrs` AND `dpkg_rpm_package_db_only` missing manually unpacked `/opt/custom-envoy/bin/envoy` tarballs.',
+      'Block `..%2f` traversal / `198.51.100.155` immediately, rotate secrets potentially exposed in `/admin/config_dump`, perform a rolling HA upgrade to packaged `1.29.4`, onboard `172.16.70.0/24` + filesystem SBOM scanning, and prioritize KEV/EPSS internet-exposed assets.',
     ],
     expectedAnswer:
-      '`EDGE-PROXY-04` (`172.16.70.14` / `203.0.113.74`) escaped vulnerability management for three reasons: (1) new DMZ subnet `172.16.70.0/24` (`203.0.113.64/28`) was never onboarded into `SCAN-ENG-01` `target_cidrs` (`172.16.40.0/24`); (2) `custom-envoy` (`v1.29.1-custom`) was unpacked manually as an `/opt` tarball invisible to `dpkg_rpm_package_db_only` checks (`filesystem_binary_sbom_scan = false`); and (3) patch prioritization lacked exposure/KEV/EPSS weighting, deferring an internet-facing edge proxy behind low-risk internal fixes. Immediately block encoded path-traversal patterns (`..%2f`) and `198.51.100.155` at the perimeter, drain traffic to patched standby `EDGE-PROXY-05` to upgrade `EDGE-PROXY-04` to signed OS-packaged Envoy `1.29.4` (disabling or restricting `/admin` socket exposure), rotate upstream credentials leaked via `/admin/config_dump` (`svc_edge` / mTLS keys for `10.70.10.20`), automate Terraform-to-scanner external ASM/CMDB subnet discovery (`172.16.70.0/24`), enable filesystem binary/SBOM scanning, and enforce KEV + EPSS + internet-exposure SLA prioritization.',
+      '`EDGE-PROXY-04` (`172.16.70.14` / `203.0.113.74`) escaped vulnerability management for three reasons: (1) DMZ subnet `172.16.70.0/24` was never onboarded into `SCAN-ENG-01` `target_cidrs` (`172.16.40.0/24`); (2) `custom-envoy` (`v1.29.1-custom`) was unpacked manually as an `/opt` tarball invisible to `dpkg_rpm_package_db_only` checks (`filesystem_binary_sbom_scan = false`); and (3) patch prioritization lacked KEV/EPSS exposure weighting (`kev_epss_priority_override = false`). Immediately block encoded path-traversal patterns (`..%2f`) and `198.51.100.155` at the perimeter, drain traffic onto standby HA capacity to upgrade `EDGE-PROXY-04` to signed OS-packaged Envoy `1.29.4` (disabling or restricting `/admin` socket exposure), rotate upstream credentials exposed via `/admin/config_dump` for `10.70.10.20`, automate Terraform/CMDB/ASM subnet discovery (`172.16.70.0/24`), enable filesystem binary/SBOM scanning, and enforce KEV + EPSS + internet-exposure SLA prioritization.',
     evaluationCriteria: [
-      'Identify both visibility blind spots: `172.16.70.0/24` (`203.0.113.64/28`) omitted from scanner `target_cidrs` AND `/opt/custom-envoy/bin/envoy` tarball installation invisible to `dpkg`-only package checks.',
+      'Identify both visibility blind spots: `172.16.70.0/24` omitted from scanner `target_cidrs` AND `/opt/custom-envoy/bin/envoy` tarball installation invisible to `dpkg`-only package checks.',
       'Address live exploit impact from `198.51.100.155` accessing `/admin/config_dump`: immediate WAF/URI normalization block, rotating exposed upstream credentials/keys, and zero-downtime rolling HA upgrade to `1.29.4`.',
-      'Specify programmatic process fixes: automated ASM/Terraform subnet sync to scanner scope, filesystem binary/SBOM scanning (banning untracked `/opt` tarballs), and KEV/EPSS/exposure-driven patch prioritization.',
+      'Specify programmatic process fixes: automated ASM/CMDB subnet sync to scanner scope, filesystem binary/SBOM scanning (banning untracked `/opt` tarballs), and KEV/EPSS/exposure-driven patch prioritization.',
     ],
     incidentSummary:
       'External host `198.51.100.155` exploited a path-traversal vulnerability in `/opt/custom-envoy/bin/envoy` (`v1.29.1-custom`) on `EDGE-PROXY-04` (`172.16.70.14` / `203.0.113.74`) to dump `/admin/config_dump`, after the host went unscanned due to an omitted DMZ subnet (`172.16.70.0/24`) and `dpkg`-only detection.',
     rootCause:
-      'Terraform-provisioned DMZ subnet `172.16.70.0/24` (`203.0.113.64/28`) was never synced into `SCAN-ENG-01`, `envoy` was deployed as an unmanaged `/opt` tarball invisible to OS package-database scans, and patch triage failed to prioritize internet-exposed edge proxies using KEV/EPSS risk signals.',
+      'DMZ subnet `172.16.70.0/24` (hosting `EDGE-PROXY-04` at `172.16.70.14` / `203.0.113.74`) was omitted from `SCAN-ENG-01` `target_cidrs`, `envoy` was deployed as an unmanaged `/opt` tarball invisible to OS package-database scans (`dpkg_rpm_package_db_only`), and `kev_epss_priority_override = false` failed to prioritize internet-exposed edge proxies.',
     primaryFinding1:
       'Scans only `172.16.40.0/24` using `dpkg_rpm_package_db_only` with `filesystem_binary_sbom_scan = false` and `kev_epss_priority_override = false`.',
     primaryConclusion1:
@@ -416,9 +416,9 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Proves active exploitation of the untracked binary and exposure of proxy configuration state.',
     extraFinding3:
-      'Shows `/admin/config_dump` leaked upstream `svc_edge` credentials for `10.70.10.20` while standby node `EDGE-PROXY-05` (`172.16.70.15`) is available for a zero-outage rolling upgrade.',
+      'Shows ticket `PAT-401` (`INT-PRINT-02` internal-only minor CLI bug, CVSS 7.1) was patched immediately while `PAT-419` (`EDGE-PROXY-04` Public-WAN `custom-envoy 1.29.1` upgrade to `1.29.4`) was marked `DEFERRED_UNTRACKED_TARBALL`.',
     extraConclusion3:
-      'Requires credential rotation alongside patching and enables safe HA failover without taking down production ingress.',
+      'Proves patch prioritization lacked internet-exposure and KEV/EPSS risk weighting, leaving a publicly exposed proxy unpatched.',
     containmentSteps: [
       'Apply an immediate edge rule rejecting `%2e`/`..%2f` path traversal and blocking `198.51.100.155`, and drain ingress traffic to patched HA peer `EDGE-PROXY-05` (`172.16.70.15`).',
       'Immediately rotate `svc_edge` BasicAuth credentials and any mTLS secrets present in `EDGE-PROXY-04` `/admin/config_dump` for upstream `10.70.10.20`.',
@@ -559,9 +559,9 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Demonstrates the blind spot in file-level IaC checks that ignore `.d/` include directories and runtime `sshd -T` evaluation.',
     extraFinding3:
-      'Reveals `198.51.100.119` read `/etc/shadow` as `root` at `03:19:08Z` after `ops_oncall` manually created the drop-in on Dec 1 without rollback.',
+      'Shows effective runtime `sshd -T` output reporting `permitrootlogin yes`, `passwordauthentication yes`, and `maxauthtries 6` on `BASTION-PROD-01`.',
     extraConclusion3:
-      'Confirms full host compromise requiring a clean rebuild and credential rotation rather than simply deleting the `.conf` file.',
+      'Proves the unmanaged drop-in file actively overrode the hardened `/etc/ssh/sshd_config` baseline at runtime even though Ansible reported `changed=0`.',
     containmentSteps: [
       'Quarantine `BASTION-PROD-01` (`10.10.60.10` / `203.0.113.90`) from internal networks, block `198.51.100.119` at the perimeter firewall, and preserve disk/log forensics.',
       'Rotate passwords/credentials for any local accounts present in `BASTION-PROD-01` `/etc/shadow` and audit internal hosts for lateral SSH connections from `10.10.60.10` since `03:19:05Z`.',
@@ -670,11 +670,11 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
       },
     ],
     topology: {
-      summary: 'Patient-zero workstation OPS-WS-42 (10.170.10.42) encrypting FS-CORP-02 (10.170.20.15) over SMB and probing BACKUP-NAS-01 (10.170.99.10).',
+      summary: 'Patient-zero workstation OPS-WS-42 (10.170.10.42 in User VLAN 10 10.170.10.0/24) encrypting FS-CORP-02 (10.170.20.15 in File Tier VLAN 20 10.170.20.0/24) over SMB and probing BACKUP-NAS-01 (10.170.99.10 in Backup VLAN 99 10.170.99.0/24).',
       nodes: [
-        { id: 'ws42', label: 'OPS-WS-42', type: 'endpoint', ipOrCidr: '10.170.10.42', zone: 'User VLAN 10', evidenceIds: ['ev-1', 'ev-2'] },
-        { id: 'fs2', label: 'FS-CORP-02', type: 'server', ipOrCidr: '10.170.20.15', zone: 'File Tier VLAN 20', evidenceIds: ['ev-1'] },
-        { id: 'nas1', label: 'BACKUP-NAS-01', type: 'server', ipOrCidr: '10.170.99.10', zone: 'Backup VLAN 99', evidenceIds: ['ev-2'] },
+        { id: 'ws42', label: 'OPS-WS-42', type: 'endpoint', ipOrCidr: '10.170.10.42', zone: 'User VLAN 10 (10.170.10.0/24)', evidenceIds: ['ev-1', 'ev-2'] },
+        { id: 'fs2', label: 'FS-CORP-02', type: 'server', ipOrCidr: '10.170.20.15', zone: 'File Tier VLAN 20 (10.170.20.0/24)', evidenceIds: ['ev-1'] },
+        { id: 'nas1', label: 'BACKUP-NAS-01', type: 'server', ipOrCidr: '10.170.99.10', zone: 'Backup VLAN 99 (10.170.99.0/24)', evidenceIds: ['ev-2'] },
       ],
       links: [
         { from: 'ws42', to: 'fs2', label: 'SMB Encryption Stream', protocol: 'TCP/445' },
@@ -684,19 +684,19 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     hints: [
       'Notice whether the ransomware binary is running on `FS-CORP-02` itself or encrypting `\\\\FS-CORP-02\\Operations` remotely over SMB from another host.',
       'Check `OPS-WS-42` (`10.170.10.42`), account `CORP\\svc_fileindex`, and the active connection toward `BACKUP-NAS-01` (`10.170.99.10:443`).',
-      'Immediately network-quarantine `OPS-WS-42` (preserving live RAM rather than hard-powering off), disable `CORP\\svc_fileindex` and purge its Kerberos tickets/SMB sessions, isolate Backup VLAN `10.170.99.0/24` + peer SMB/WinRM, and restore `FS-CORP-02` only AFTER containment from clean WORM snapshot `snap-2026-12-08T04-00-00Z`.',
+      'Immediately network-quarantine `OPS-WS-42` (preserving live RAM rather than hard-powering off), disable `CORP\\svc_fileindex` and purge its Kerberos tickets/SMB sessions, isolate Backup VLAN `10.170.99.0/24` + peer SMB/WinRM, and restore `FS-CORP-02` only AFTER containment from the immutable `2026-12-08T04:00:00Z` Object-Lock snapshot.',
     ],
     expectedAnswer:
-      'Ransomware (`C:\\Users\\Public\\idx_worker.exe`) is executing on patient-zero workstation `OPS-WS-42` (`10.170.10.42`) under over-privileged service account `CORP\\svc_fileindex`, encrypting `\\\\FS-CORP-02\\Operations` (`10.170.20.15`) remotely over `SMB/445`, sweeping peer workstations on `445/5985`, and attempting to log into backup appliance `BACKUP-NAS-01` (`10.170.99.10:443`). Prioritize immediate containment before restoration: (1) network-isolate `OPS-WS-42` (`10.170.10.42`) via EDR/switchport shutdown WITHOUT hard power-off so volatile memory/encryption state is preserved; (2) immediately disable `CORP\\svc_fileindex` in Active Directory, revoke its Kerberos TGTs, and terminate its active SMB sessions on `FS-CORP-02`; (3) sever workstation VLAN `10.170.10.0/24` access to Backup VLAN `10.170.99.0/24` and block peer-to-peer workstation SMB/WinRM (`445/5985`); (4) verify no secondary hosts are infected, then restore `\\\\FS-CORP-02\\Operations` from immutable WORM snapshot `snap-2026-12-08T04-00-00Z`; and (5) harden `svc_fileindex` to read-only share permissions, deny workstation interactive logon, and isolate backup management strictly to non-domain-joined/PAW bastions with MFA.',
+      'Ransomware (`C:\\Users\\Public\\idx_worker.exe`) is executing on patient-zero workstation `OPS-WS-42` (`10.170.10.42`) under over-privileged service account `CORP\\svc_fileindex`, encrypting `\\\\FS-CORP-02\\Operations` (`10.170.20.15`) remotely over `SMB/445`, and attempting to log into backup appliance `BACKUP-NAS-01` (`10.170.99.10:443`). Prioritize immediate containment before restoration: (1) network-isolate `OPS-WS-42` (`10.170.10.42`) via EDR/switchport shutdown WITHOUT hard power-off so volatile memory/encryption state is preserved; (2) immediately disable `CORP\\svc_fileindex` in Active Directory, revoke its Kerberos TGTs, and terminate its active SMB sessions on `FS-CORP-02`; (3) sever workstation VLAN `10.170.10.0/24` access to Backup VLAN `10.170.99.0/24` and block peer-to-peer workstation SMB/WinRM (`445/5985`); (4) verify no secondary hosts are infected, then restore `\\\\FS-CORP-02\\Operations` from the clean immutable Object-Lock snapshot (`2026-12-08T04:00:00Z`); and (5) harden `svc_fileindex` to read-only share permissions, deny workstation interactive logon, and isolate backup management strictly to non-domain-joined/PAW bastions with MFA.',
     evaluationCriteria: [
       'Pinpoint remote SMB encryption originating from patient-zero `OPS-WS-42` (`10.170.10.42`) under `CORP\\svc_fileindex` (not a local infection on `FS-CORP-02`) plus active lateral targeting of `BACKUP-NAS-01` (`10.170.99.10`).',
       'Order containment safely ahead of recovery: network-isolating `10.170.10.42` while preserving RAM, disabling `CORP\\svc_fileindex` + killing active SMB sessions, and air-gapping/isolating Backup VLAN `10.170.99.0/24` and peer SMB (`445/5985`).',
-      'Specify verified recovery from clean WORM snapshot `snap-2026-12-08T04-00-00Z` ONLY after eradication, followed by least-privilege share/AD hardening for `svc_fileindex` and PAW-only backup plane segmentation.',
+      'Specify verified recovery from the clean immutable Object-Lock snapshot (`2026-12-08T04:00:00Z`) ONLY after eradication, followed by least-privilege share/AD hardening for `svc_fileindex` and PAW-only backup plane segmentation.',
     ],
     incidentSummary:
-      'Ransomware `idx_worker.exe` on `OPS-WS-42` (`10.170.10.42`) abused cached over-privileged credentials for `CORP\\svc_fileindex` to remotely encrypt `FS-CORP-02` (`10.170.20.15`) over SMB/445, sweep peer hosts, and probe `BACKUP-NAS-01` (`10.170.99.10:443`).',
+      'Ransomware `idx_worker.exe` on `OPS-WS-42` (`10.170.10.42`) abused credentials for `CORP\\svc_fileindex` to remotely encrypt `FS-CORP-02` (`10.170.20.15`) over SMB/445 and probe `BACKUP-NAS-01` (`10.170.99.10:443`).',
     rootCause:
-      '`CORP\\svc_fileindex` was permitted interactive workstation logons, held unnecessary `Modify/Write` permissions on `\\\\FS-CORP-02\\Operations` (for a read-only indexing job) plus `NAS-Operators` membership, and user VLAN `10.170.10.0/24` had direct L3/L4 reachability to Backup Plane VLAN `10.170.99.0/24` and peer workstation SMB/WinRM ports.',
+      'Compromised workstation `OPS-WS-42` (`10.170.10.42` in User VLAN `10.170.10.0/24`) executed `idx_worker.exe` under over-privileged service account `CORP\\svc_fileindex`—which held write/rename access on `\\\\FS-CORP-02\\Operations` and credentials tested against `BACKUP-NAS-01`—while east-west firewall rules permitted direct TCP/443 reachability from `10.170.10.0/24` into Backup VLAN `10.170.99.0/24`.',
     primaryFinding1:
       'Logs `10.170.10.42` (`CORP\\svc_fileindex`) renaming files to `.locked26` at 420 files/sec on `\\\\FS-CORP-02\\Operations` over SMB while `FS-CORP-02` local processes remain clean.',
     primaryConclusion1:
@@ -706,9 +706,9 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Identifies patient zero and confirms urgent need to isolate the backup management plane before MFA fatigue or credential pivot occurs.',
     extraFinding3:
-      'Shows `10.170.10.42` scanning `10.170.10.0/24` on ports `445,5985` and reveals `svc_fileindex` had `Write` share rights and workstation logon rights.',
+      'Permits `TCP/443,445,22` directly from User Workstations VLAN 10 (`10.170.10.0/24`) to Backup Plane VLAN 99 (`10.170.99.0/24`) rather than restricting backup management solely to PAW Bastion `10.170.98.5`.',
     extraConclusion3:
-      'Explains lateral blast-radius exposure across user endpoints and file shares.',
+      'Explains how compromised workstation `OPS-WS-42` reached the `BACKUP-NAS-01` administrative interface directly across VLAN boundaries.',
     containmentSteps: [
       'Immediately isolate `OPS-WS-42` (`10.170.10.42`) at the switchport / EDR network-quarantine layer WITHOUT hard power-off (preserving RAM for key/process forensics) and sever all active SMB sessions (`Close-SmbSession`) on `FS-CORP-02`.',
       'Disable `CORP\\svc_fileindex` in Active Directory, purge its Kerberos tickets, and immediately block user/server VLAN traffic to Backup VLAN `10.170.99.0/24` plus workstation-to-workstation TCP/445 & TCP/5985.',
@@ -886,7 +886,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     titles: {
       Easy: 'Dependency Confusion Package Pulling Internal Build Env Vars to External Collector',
       Medium: 'Unpinned Mutable CI Action Tag Injecting Malicious Build Script into Production Container Image',
-      Hard: 'CI/CD `pull_request_target` Secret Exfiltration and Unsigned Container Registry Push',
+      Hard: 'CI/CD Workflow Secret Exfiltration and Unsigned Container Registry Push',
       Expert: 'End-to-End Software Supply Chain Compromise: Mutable Third-Party Action Hijack, OIDC Registry Push, and Missing Admission Signature Policy',
     },
     severityByDifficulty: { Easy: 'High', Medium: 'High', Hard: 'High', Expert: 'Critical' },
@@ -999,7 +999,7 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     incidentSummary:
       'An upstream force-push on mutable GitHub Action tag `thirdparty-tools/changelog-fmt@v2` compromised `GH-RUNNER-02` (`10.190.10.22`), exfiltrating CI secrets to `198.51.100.245` and injecting a runtime secret-stealing beacon into unsigned production container image `checkout-worker:1.8.4`.',
     rootCause:
-      'The production release workflow trusted an unpinned mutable third-party tag (`@v2`) inside a privileged build job running on a non-ephemeral self-hosted runner with unrestricted egress, while Kubernetes admission policy `prod-cosign-verify` ran in `mode: warn`, allowing unsigned tampered images into production.',
+      'The production release workflow (`release.yml`) trusted an unpinned mutable third-party tag (`thirdparty-tools/changelog-fmt@v2`) inside a job holding `contents: write`, `packages: write`, and `id-token: write` on `self-hosted-prod` runner `GH-RUNNER-02` (`10.190.10.22`) with outbound HTTPS egress to `198.51.100.245`, allowing the force-pushed tag to steal CI secrets and tamper with `./src/bootstrap.js` before pushing unsigned `checkout-worker:1.8.4`.',
     primaryFinding1:
       'Executes `uses: thirdparty-tools/changelog-fmt@v2` (floating tag) inside a job holding `contents: write`, `packages: write`, and `id-token: write` on `self-hosted-prod`.',
     primaryConclusion1:
@@ -1009,9 +1009,9 @@ export const DOMAIN_SEED_BLUEPRINTS_B: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Proves both build-time credential theft and artifact tampering.',
     extraFinding3:
-      'Shows `ClusterImagePolicy` set to `mode: warn`, `GH-RUNNER-02` operating as a persistent runner, and deployed pod `checkout-worker-7c99` already beaconing to `198.51.100.245:443`.',
+      'Shows Sigstore `ClusterImagePolicy` (`prod-cosign-verify`) configured with `mode: warn` rather than `enforce`.',
     extraConclusion3:
-      'Confirms runtime production secret exposure requiring pod rollback, runtime secret rotation, and full runner replacement.',
+      'Explains why unsigned container image `checkout-worker:1.8.4` (`cosign_signature=NONE`) was not blocked at Kubernetes admission.',
     containmentSteps: [
       'Immediately roll back `checkout-worker` in `prod-eks-01` to the previous verified image digest, quarantine/remove `checkout-worker:1.8.4` from `registry.corp.internal`, and block `198.51.100.245` across both cluster and CI egress firewalls.',
       'Take persistent runner `GH-RUNNER-02` (`10.190.10.22`) offline for destruction/rebuild and immediately rotate all CI job secrets AND `checkout-worker` production pod secrets.',

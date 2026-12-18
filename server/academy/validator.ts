@@ -7,6 +7,8 @@ import {
 } from '../../shared/academy';
 import type { ChallengeDifficulty } from '../entitlements';
 import { validateScenarioQuality } from '../scenarioQuality';
+import { validateEvidenceGrounding } from '../evidenceGroundingValidator';
+import { validateChallengeConsistency } from '../challengeConsistencyValidator';
 import { gradeAcademySubmission, isCriticalInvestigationField } from './grader';
 import { toAcademyChallengePublic } from './index';
 import type { AcademyServerChallengeDefinition } from './types';
@@ -606,6 +608,114 @@ export function validateAcademyChallenges(
             message: `Canonical IP/CIDR "${canon}" for field "${field.id}" does not appear verbatim in evidence`,
           });
         }
+      }
+    }
+
+    // Comprehensive evidence-grounding audit (0 AI calls)
+    const grounding = validateEvidenceGrounding({
+      mode: 'academy',
+      id: cid,
+      title: ch.title,
+      domain: ch.topicSlug,
+      briefing: ch.briefing,
+      objective: ch.objective,
+      topology: ch.topology,
+      evidence: ch.evidence,
+      hints: ch.hints,
+      incidentSummary: ch.solution.incidentSummary,
+      rootCause: ch.solution.rootCause,
+      supportingEvidence: ch.solution.supportingEvidence,
+      stepByStepExplanation: ch.solution.stepByStepWalkthrough,
+      containmentSteps: ch.solution.containmentSteps,
+      remediationSteps: ch.solution.remediationSteps,
+      verificationSteps: ch.solution.verificationSteps,
+      keyTakeaways: ch.solution.keyTakeaways,
+      academyRules: ch.gradingRules.map((r) => {
+        const matchedField = ch.investigationFields.find((f) => f.id === r.fieldId);
+        return {
+          fieldId: r.fieldId,
+          fieldLabel: matchedField?.label,
+          fieldType: matchedField?.type,
+          canonicalAnswer: r.canonicalAnswer,
+          acceptedAlternatives: r.acceptedAlternatives,
+          requiredConceptGroups: r.requiredConceptGroups,
+        };
+      }),
+    });
+    for (const gIssue of grounding.issues) {
+      if (gIssue.severity === 'critical' || gIssue.severity === 'major') {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `[${gIssue.code}] ${gIssue.description}`,
+        });
+      } else {
+        warnings.push({
+          challengeId: cid,
+          severity: 'warning',
+          message: `[${gIssue.code}] ${gIssue.description}`,
+        });
+      }
+    }
+
+    // Cross-component & domain-specific technical consistency audit (0 AI calls)
+    const consistency = validateChallengeConsistency({
+      mode: 'academy',
+      id: cid,
+      difficulty: ch.difficulty,
+      title: ch.title,
+      domain: topicMeta?.title ?? ch.topicSlug,
+      briefing: ch.briefing,
+      objective: ch.objective,
+      topology: ch.topology,
+      evidence: ch.evidence,
+      hints: ch.hints,
+      incidentSummary: ch.solution.incidentSummary,
+      rootCause: ch.solution.rootCause,
+      supportingEvidence: ch.solution.supportingEvidence,
+      stepByStepExplanation: ch.solution.stepByStepWalkthrough,
+      containmentSteps: ch.solution.containmentSteps,
+      remediationSteps: ch.solution.remediationSteps,
+      verificationSteps: ch.solution.verificationSteps,
+      keyTakeaways: ch.solution.keyTakeaways,
+      investigationFields: ch.investigationFields.map((f) => ({
+        id: f.id,
+        label: f.label,
+        prompt: f.prompt,
+        type: f.type,
+        required: f.required,
+        weight: f.weight,
+        options: f.options,
+      })),
+      academyCanonicalAnswersByField: ch.solution.canonicalAnswersByField,
+      academyGradingRulesFull: ch.gradingRules.map((r) => {
+        const matchedField = ch.investigationFields.find((f) => f.id === r.fieldId);
+        return {
+          fieldId: r.fieldId,
+          fieldLabel: matchedField?.label,
+          fieldType: matchedField?.type,
+          canonicalAnswer: r.canonicalAnswer,
+          acceptedAlternatives: r.acceptedAlternatives,
+          requiredConceptGroups: r.requiredConceptGroups,
+          critical: r.critical,
+          acceptedPatterns: r.acceptedPatterns,
+          forbiddenPatterns: r.forbiddenPatterns,
+        };
+      }),
+    });
+    for (const cIssue of consistency.issues) {
+      if (cIssue.severity === 'critical' || cIssue.severity === 'major') {
+        errors.push({
+          challengeId: cid,
+          severity: 'error',
+          message: `[${cIssue.code}] ${cIssue.description}`,
+        });
+      } else {
+        warnings.push({
+          challengeId: cid,
+          severity: 'warning',
+          message: `[${cIssue.code}] ${cIssue.description}`,
+        });
       }
     }
 

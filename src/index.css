@@ -85,3 +85,13 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+.br-fullscreen-viewport {
+  height: 100vh;
+  height: 100dvh;
+}
+
+html[data-evidence-fullscreen="true"] [data-floating-workspace-actions="true"] {
+  display: none !important;
+}
+

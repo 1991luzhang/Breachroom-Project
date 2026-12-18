@@ -449,12 +449,12 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
       },
     ],
     topology: {
-      summary: 'DC-AGG-01 hosting VRF GUEST_WIFI (VLAN 90) and VRF PCI_CDE (VLAN 50) below FW-INTERNAL-01.',
+      summary: 'DC-AGG-01 hosting VRF GUEST_WIFI (VLAN 90, 10.90.10.0/24) and VRF PCI_CDE (VLAN 50, 10.50.30.0/24) below FW-INTERNAL-01.',
       nodes: [
         { id: 'agg1', label: 'DC-AGG-01', type: 'switch', ipOrCidr: '10.10.0.2', zone: 'DC Aggregation', evidenceIds: ['ev-1', 'ev-2'] },
         { id: 'fw1', label: 'FW-INTERNAL-01', type: 'firewall', ipOrCidr: '10.10.254.1', zone: 'Segmentation Edge', evidenceIds: ['ev-1'] },
-        { id: 'guest', label: 'Kiosk 10.90.10.45', type: 'endpoint', ipOrCidr: '10.90.10.45', zone: 'VRF GUEST_WIFI', evidenceIds: ['ev-2'] },
-        { id: 'pci', label: 'PCI-DB-01', type: 'server', ipOrCidr: '10.50.30.20', zone: 'VRF PCI_CDE', evidenceIds: ['ev-2'] },
+        { id: 'guest', label: 'Kiosk 10.90.10.45', type: 'endpoint', ipOrCidr: '10.90.10.45', zone: 'VRF GUEST_WIFI (10.90.10.0/24)', evidenceIds: ['ev-2'] },
+        { id: 'pci', label: 'PCI-DB-01', type: 'server', ipOrCidr: '10.50.30.20', zone: 'VRF PCI_CDE (10.50.30.0/24)', evidenceIds: ['ev-2'] },
       ],
       links: [
         { from: 'guest', to: 'agg1', label: 'VLAN 90 SVI', protocol: 'IPv4' },
@@ -636,9 +636,9 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Proves the two-stage attack chain from SNMP config exfiltration to unauthorized interactive VTY access.',
     extraFinding3:
-      'Reveals backup_ops stored as reversible Type-7 ciphertext and logs unauthorized static route injection by backup_ops after Telnet login.',
+      'Reveals `backup_ops` stored as reversible Cisco Type-7 password ciphertext (`password 7 0822455D0A160618`) alongside `netadmin` using modern `scrypt` (`secret 9`).',
     extraConclusion3:
-      'Explains how the exfiltrated config yielded instant plaintext credentials and confirms post-login tampering.',
+      'Explains how the TFTP-exfiltrated running configuration yielded instantly recoverable plaintext credentials for the subsequent Telnet login.',
     containmentSteps: [
       'Terminate active VTY sessions from 198.51.100.88, immediately remove the SNMPv2c RW/RO community lines, and apply an emergency VTY access-class ACL blocking external sources.',
       'Inspect and roll back unauthorized configuration changes (including static route modifications) against the golden config.',
@@ -918,7 +918,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     hints: [
       'Check the hit counters on OUTSIDE-IN lines 1 and 2 to see which ACE matched packets to 172.16.40.25:6379.',
       'Expand both object-groups referenced in OUTSIDE-IN line 1 (`OG-DMZ-PUBLIC-WEB` and `OG-WEB-PORTS`) and notice how Cisco ASA subnet masks define the DMZ scope.',
-      'Scope OG-DMZ-PUBLIC-WEB strictly to public web host 172.16.40.10 (and 172.16.40.12 if authorized), replace port range 6000-7000 with explicit ports, remove static outside NAT on 172.16.40.25, and place explicit denies before broad permits.',
+      'Scope OG-DMZ-PUBLIC-WEB strictly to authorized public web hosts (such as 172.16.40.10), replace port range 6000-7000 with explicit ports, remove static outside NAT on 172.16.40.25, and place explicit denies before broad permits.',
     ],
     expectedAnswer:
       'OUTSIDE-IN line 1 shadows line 2 because `OG-DMZ-PUBLIC-WEB` covers the entire `172.16.40.0 255.255.255.0` subnet (including 172.16.40.25) and `OG-WEB-PORTS` permits TCP `range 6000 7000` (which includes Redis TCP/6379), combined with an unnecessary static outside NAT (`203.0.113.25`) on DMZ-CACHE-02. Under top-down first-match ACL processing, line 1 permits 198.51.100.63 -> 172.16.40.25:6379 before line 2 (`hitcnt=0`) is ever evaluated. Restrict `OG-DMZ-PUBLIC-WEB` to explicit public web hosts (`network-object host 172.16.40.10`), remove `port-object range 6000 7000` from `OG-WEB-PORTS` in favor of explicit authorized ports, remove the static outside NAT on 172.16.40.25 if external reachability is unneeded, clear active connections (`clear conn address 172.16.40.25`), and verify TCP/6379 is denied.',
@@ -1090,9 +1090,9 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Confirms both internal topology disclosure and open-resolver abuse.',
     extraFinding3:
-      'Shows `198.51.100.211` immediately probing `stg-admin.corp.example.internal` on `203.0.113.84:443` within 31 seconds of the AXFR, where mTLS blocked access.',
+      'Lists only NS-EXT-02 (`203.0.113.54`, TSIG key `tsig-ext-sync`) and NS-INT-02 (`10.10.53.11`, TSIG key `tsig-int-sync`) as authorized zone-transfer secondaries and designates `NS-EXT-01` (`203.0.113.53`) for the public authoritative view only.',
     extraConclusion3:
-      'Demonstrates direct reconnaissance exploitation of the leaked DNS records while confirming mTLS prevented intrusion.',
+      'Confirms that `allow-transfer { any; }` and hosting `corp.example.internal` globally on `NS-EXT-01` violated the documented DNS architecture and identifies the exact TSIG-authenticated secondaries to allowlist.',
     containmentSteps: [
       'Update `named.conf` immediately to `allow-transfer { none; };` and `allow-recursion { internal-nets; };`, then run `rndc reconfig` on NS-EXT-01.',
       'Review all 148 records in `corp.example.internal` to verify no other internet-reachable endpoints lack mTLS or perimeter IP filtering.',
@@ -1226,7 +1226,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     incidentSummary:
       'Finance workstation FIN-WS-19 (10.40.15.19) used a custom ICMP tunneling channel to exfiltrate 48 chunks of `q4_payroll.csv` to 198.51.100.175, exploiting an unrestricted outbound ICMP rule on FW-EDGE-02.',
     rootCause:
-      'FW-EDGE-02 rule 25 permitted arbitrary outbound ICMP from Finance VLAN 40 (`10.40.0.0/16`) to `any` without payload inspection, and `/usr/bin/python3.11` on FIN-WS-19 carried `cap_net_raw=ep`, allowing unprivileged code to craft custom ICMP Echo Request frames when corporate proxy 10.40.0.80 blocked direct HTTPS to 198.51.100.175.',
+      'FW-EDGE-02 rule 25 permitted arbitrary outbound ICMP from Finance VLAN 40 (`10.40.0.0/16`) to `any` without payload inspection, allowing compromised workstation `FIN-WS-19` (`10.40.15.19`) to tunnel `q4_payroll.csv` chunks over custom ICMP Echo Requests to `198.51.100.175` despite TCP egress being restricted to corporate proxy `10.40.0.80`.',
     primaryFinding1:
       'Reveals 104-byte ICMP Echo Requests (`id 0x4242`) carrying `EXF1|q4_payroll.csv|chunk=001/04...` to `198.51.100.175` paired with 20-byte `ACK|001` Echo Replies instead of standard mirrored ping payloads.',
     primaryConclusion1:
@@ -1236,9 +1236,9 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Explains how the exfiltration bypassed TCP egress blocks and quantifies the completed transfer.',
     extraFinding3:
-      'Logs `/tmp/.sync_diag.py` invoked by `python3` using `cap_net_raw=ep` immediately after proxy `10.40.0.80` denied `CONNECT 198.51.100.175:443`.',
+      'Logs `python3 /tmp/.sync_diag.py --target 198.51.100.175 --file /home/mchen/exports/q4_payroll.csv` (PID 6612) opening `AF_INET/SOCK_RAW/IPPROTO_ICMP` via `cap_net_raw` granted on `python3`.',
     extraConclusion3:
-      'Pinpoints the host execution artifact and privilege misconfiguration enabling raw ICMP socket creation.',
+      'Pinpoints the host execution artifact and Linux raw-socket capability enabling custom ICMP framing.',
     containmentSteps: [
       'Quarantine FIN-WS-19 (10.40.15.19) from VLAN 40 while preserving memory/disk forensics and block `198.51.100.175` at FW-EDGE-02.',
       'Escalate confirmed exposure of `q4_payroll.csv` (all 48 chunks acknowledged) to Incident Response and Data Privacy teams.',
@@ -1385,9 +1385,9 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Proves that missing router-side command authorization bypassed the ISE read-only policy.',
     extraFinding3:
-      'Confirms TCP/49 to `10.10.50.10` had 0 socket failures and captures `noc_readonly` raising `Gi0/0/1` OSPF cost to 5000.',
+      'Confirms ISE ShellProfile `NOC_TIER1_SHELL` assigns `defaultPrivilege=15` expecting per-command authorization under `RO-SHOW-ONLY`, while reference router `DIST-RTR-01` enforces `aaa authorization config-commands` and `aaa authorization commands 15 default group GRP-ISE local`.',
     extraConclusion3:
-      'Rules out TACACS+ reachability failover and pinpoints the exact routing drift requiring rollback.',
+      'Highlights the exact baseline configuration delta between `DIST-RTR-02` and compliant peer `DIST-RTR-01`.',
     containmentSteps: [
       'Terminate `noc_readonly` VTY sessions on DIST-RTR-02 and restore the baseline OSPF cost (`ip ospf cost 10`) on `Gi0/0/1`.',
       'Audit all routers in the distribution tier for missing `aaa authorization commands` and `aaa authorization config-commands` stanzas.',
@@ -1707,9 +1707,9 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Proves cross-tenant/cross-audience JWT confusion elevated a basic customer into a production billing admin.',
     extraFinding3:
-      'Shows `uid-8841` holds only `customer:basic` on production `https://idp.corp.example` after self-assigning `billing:admin` in a sandbox workspace.',
+      'Shows both `prod-idp-2026-q4` (`https://idp.corp.example`) and `sandbox-idp-2026-q4` (`https://sandbox-idp.corp.example`) published together in the same shared JWKS directory.',
     extraConclusion3:
-      'Confirms the privilege elevation originated entirely from cross-environment token acceptance rather than production IAM compromise.',
+      'Confirms why `BILLING-API-01` cryptographically trusted signatures minted by the non-production sandbox IdP.',
     containmentSteps: [
       'Immediately remove non-production keys (`sandbox-idp-2026-q4`) from production trust stores and deploy emergency `issuer` and `audience` checks on BILLING-API-01.',
       'Suspend account `uid-8841`, block `198.51.100.92`, and audit/reverse all `/admin/refund` calls authenticated with non-production `iss` or `aud` claims.',
@@ -1851,7 +1851,7 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     incidentSummary:
       'Security audit of `AUTH-SVC-02` (`10.75.10.20`) uncovered unsalted single-pass SHA-256 password storage and hardcoded 12-byte AES-GCM nonce reuse (`STATIC_NONCE`) in PostgreSQL (`10.75.20.10`), exposing passwords to instant offline cracking and webhook secrets to XOR keystream recovery.',
     rootCause:
-      '`crypto_store.py` computed raw `hashlib.sha256` without a random salt or memory-hard work factor, and passed constant `STATIC_NONCE = b"corp_iv_2026"` into `AESGCM(master_key).encrypt()` for all records, producing identical keystreams across 18,420 ciphertexts and exposing credential columns to `analytics_etl` (`10.75.30.12`).',
+      '`crypto_store.py` computed raw `hashlib.sha256` without a random salt or memory-hard work factor, and passed constant `STATIC_NONCE = b"corp_iv_2026"` into `AESGCM(master_key).encrypt()` for every webhook secret, producing identical keystreams across records stored in PostgreSQL (`10.75.20.10`).',
     primaryFinding1:
       'Implements `hashlib.sha256(raw_password)` with no salt/work factor and calls `AESGCM(master_key).encrypt(STATIC_NONCE, ...)` with a constant 12-byte nonce.',
     primaryConclusion1:
@@ -1859,11 +1859,11 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     primaryFinding2:
       'Shows identical SHA-256 hashes across distinct users and identical `9a4f1c82b011` ciphertext prefixes on `"whsec_live_"` secrets.',
     primaryConclusion2:
-      'Empirically proves unsalted hash collisions and identical AES-CTR keystream reuse in production records.',
+      'Empirically proves unsalted duplicate password hashes and identical AES-CTR keystream reuse in production records.',
     extraFinding3:
-      'Shows `analytics_etl` (`10.75.30.12`) querying raw `password_digest` and `webhook_ct` across 18,420 single-nonce KMS encryptions.',
+      'Confirms `argon2-cffi==23.1.0` and `cryptography==43.0.1` are already installed in the `AUTH-SVC-02` production container image.',
     extraConclusion3:
-      'Requires rotating both the compromised AES-GCM master key (due to GHASH subkey recovery) and exposed secrets while restricting DB column privileges.',
+      'Verifies `AUTH-SVC-02` can immediately migrate `hash_password` to Argon2id and use per-encryption `os.urandom(12)` nonces with `AESGCM` without waiting on new runtime package dependencies.',
     containmentSteps: [
       'Immediately revoke `SELECT` on `password_digest` and `webhook_ct` from `analytics_etl` (`10.75.30.12`) and audit ETL worker storage for exported dumps.',
       'Force immediate password resets for accounts matching known common SHA-256 digests (such as users 1041 and 1098).',
@@ -1891,10 +1891,10 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     domain: 'Phishing & Email Auth',
     environment: 'Enterprise Secure Email Gateway & DNS Email Authentication (SPF / DKIM / DMARC)',
     titles: {
-      Easy: 'Permissive SPF `+all` and DMARC `p=none` Allowing Direct Domain Spoofing of Executive Mail',
+      Easy: 'Executive Impersonation Emails Passing Inbound Mail Gateway',
       Medium: 'Header-From Alignment Gap and Softfail SPF Bypass Delivering Spoofed Payroll Invoice',
       Hard: 'Third-Party Mail Relay SPF Include Drift and Disabled DKIM Verification Permitting BEC Spoofing',
-      Expert: 'Multi-Layer BEC Investigation: DMARC `p=none` Alignment Bypass, Cousin-Domain Reply-To Trap, and OAuth Consent Phish',
+      Expert: 'Multi-Layer Business Email Compromise Investigation Across Finance Mail and OAuth Telemetry',
     },
     severityByDifficulty: { Easy: 'Medium', Medium: 'High', Hard: 'High', Expert: 'Critical' },
     briefing:
@@ -2005,9 +2005,9 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Proves how the BEC lure bypassed enforcement while steering replies to an attacker-registered lookalike domain.',
     extraFinding3:
-      'Confirms 100% of legitimate senders already pass SPF/DKIM alignment and shows FIDO2 WebAuthn blocked credential theft when `ap_clerk02` clicked `portal-login.corp-fln.example` (`198.51.100.189`).',
+      'Confirms only on-prem Exchange egress (`203.0.113.24/29`, selector `s2026`) and transactional CRM (`_spf.mailvendor.example`, selector `mv1`) are authorized senders for `corp-fin.example`, and 30-day DMARC RUA reports show 100% of legitimate senders pass SPF and DKIM alignment.',
     extraConclusion3:
-      'Verifies `p=reject` and `-all` can be safely enforced immediately without breaking legitimate mail and confirms zero credential compromise.',
+      'Verifies `_dmarc.corp-fin.example` can be upgraded from `p=none` to `p=reject` and SPF tightened to `-all` without disrupting legitimate corporate or CRM mail.',
     containmentSteps: [
       'Retract/purge the spoofed message across all recipient mailboxes on the mail server and confirm zero wire transfers were initiated.',
       'Block `corp-fln.example`, `198.51.100.188`, and `198.51.100.189` on MX-GW-01, DNS resolvers, and web proxies.',
@@ -2286,9 +2286,9 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
       },
     ],
     topology: {
-      summary: 'CI-RUNNER-07 (10.150.80.77) routing through SNAT gateway EW-PROXY-01 (10.150.10.2) to reach LEDGER-SVC-01 (10.150.20.10).',
+      summary: 'CI-RUNNER-07 (10.150.80.77 in CI Build Zone 10.150.80.0/24) routing through SNAT gateway EW-PROXY-01 (10.150.10.2) to reach LEDGER-SVC-01 (10.150.20.10).',
       nodes: [
-        { id: 'ci7', label: 'CI-RUNNER-07', type: 'server', ipOrCidr: '10.150.80.77', zone: 'CI Build Zone', evidenceIds: ['ev-2'] },
+        { id: 'ci7', label: 'CI-RUNNER-07', type: 'server', ipOrCidr: '10.150.80.77', zone: 'CI Build Zone (10.150.80.0/24)', evidenceIds: ['ev-2'] },
         { id: 'ewp', label: 'EW-PROXY-01', type: 'firewall', ipOrCidr: '10.150.10.2', zone: 'Prod Subnet 10.150.10.0/24', evidenceIds: ['ev-1', 'ev-2'] },
         { id: 'chk', label: 'CHECKOUT-SVC-01', type: 'server', ipOrCidr: '10.150.10.15', zone: 'Prod Subnet 10.150.10.0/24', evidenceIds: ['ev-1'] },
         { id: 'ldg', label: 'LEDGER-SVC-01', type: 'server', ipOrCidr: '10.150.20.10', zone: 'Core Ledger Zone', evidenceIds: ['ev-1', 'ev-2'] },
@@ -2305,11 +2305,11 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
       'Require strict mTLS (`tls_require_client_cert: true`), remove `source_ip_cidr: "10.150.10.0/24"` from `principals_any` so only `spiffe://corp.internal/ns/prod/sa/checkout-svc` is authorized, and isolate CI runners from production internal subnets.',
     ],
     expectedAnswer:
-      'LEDGER-SVC-01 (`10.150.20.10`) configured optional mTLS (`tls_require_client_cert: false`) and an OR-based (`principals_any`) Envoy RBAC rule trusting either SPIFFE ID `spiffe://corp.internal/ns/prod/sa/checkout-svc` OR legacy `source_ip_cidr: "10.150.10.0/24"`. Because `EW-PROXY-01` (`10.150.10.2`) accepted connections from `10.150.0.0/16` (including CI build zone `10.150.80.77`) and performed TCP-passthrough SNAT to `10.150.10.2`, requests from `CI-RUNNER-07` arrived at `LEDGER-SVC-01` appearing to originate from trusted subnet `10.150.10.0/24` with `peer_spiffe="NONE"` and were authorized. Enforce mandatory mTLS (`tls_require_client_cert: true`) and remove `source_ip_cidr: "10.150.10.0/24"` from `ledger-internal-allow` so authorization requires `uri_san: "spiffe://corp.internal/ns/prod/sa/checkout-svc"`, isolate `10.150.80.0/24` CI runners from production east-west proxies and workloads via L3/L4 microsegmentation, and revert unauthorized transfer holds.',
+      'LEDGER-SVC-01 (`10.150.20.10`) configured optional mTLS (`tls_require_client_cert: false`) and an OR-based (`principals_any`) Envoy RBAC rule trusting either SPIFFE ID `spiffe://corp.internal/ns/prod/sa/checkout-svc` OR legacy `source_ip_cidr: "10.150.10.0/24"`. Because `EW-PROXY-01` (`10.150.10.2`) accepted connections from CI build zone `10.150.80.0/24` (`10.150.80.77`) and performed TCP-passthrough SNAT to `10.150.10.2`, requests from `CI-RUNNER-07` arrived at `LEDGER-SVC-01` appearing to originate from trusted subnet `10.150.10.0/24` with `peer_spiffe="NONE"` and were authorized. Enforce mandatory mTLS (`tls_require_client_cert: true`) and remove `source_ip_cidr: "10.150.10.0/24"` from `ledger-internal-allow` so authorization requires `uri_san: "spiffe://corp.internal/ns/prod/sa/checkout-svc"`, isolate `10.150.80.0/24` CI runners from production east-west proxies and workloads via L3/L4 microsegmentation, and revert unauthorized transfer holds.',
     evaluationCriteria: [
       'Explain how `EW-PROXY-01` (`10.150.10.2`) SNAT masqueraded `CI-RUNNER-07` (`10.150.80.77`) into `10.150.10.0/24`, matching the legacy `source_ip_cidr` fallback in `principals_any` while `tls_require_client_cert` was `false`.',
       'Specify enforcing strict cryptographic workload identity (`tls_require_client_cert: true` and removing `source_ip_cidr` so only `spiffe://corp.internal/ns/prod/sa/checkout-svc` is permitted).',
-      'Include isolating untrusted CI runners (`10.150.80.0/24`) from production subnets/proxies and rolling back unauthorized `ACC-992` transfer holds.',
+      'Include isolating untrusted CI runners (`10.150.80.0/24`) from production subnets/proxies and rolling back unauthorized `/internal/transfer-hold` requests.',
     ],
     incidentSummary:
       'Untrusted CI job traffic from `CI-RUNNER-07` (`10.150.80.77`) traversed SNAT proxy `EW-PROXY-01` (`10.150.10.2`) to invoke `POST /internal/transfer-hold` on `LEDGER-SVC-01` (`10.150.20.10`), bypassing Zero Trust controls via a stale `10.150.10.0/24` IP-based RBAC fallback and optional client-cert setting.',
@@ -2516,9 +2516,9 @@ export const DOMAIN_SEED_BLUEPRINTS_A: readonly DomainSeedBlueprint[] = [
     primaryConclusion2:
       'Proves cross-namespace TCP/5432 reachability from an untrusted media processing pod into `core-sec`.',
     extraFinding3:
-      'Reveals `allow-same-env-metrics` opening TCP/5432 to all `env=prod` namespaces and `vault-db-0` `pg_hba.conf` rejecting the unencrypted login attempt.',
+      'Reveals secondary policy `allow-same-env-metrics` (`podSelector: {}` in `core-sec`) permitting TCP `9100` and TCP `5432` from any namespace labeled `env: prod`.',
     extraConclusion3:
-      'Explains the additive cross-namespace permit path and confirms database authentication stopped data loss.',
+      'Demonstrates the additive cross-namespace permit path that exposed `vault-db-0:5432` to `media-workers` alongside the OR-selector flaw.',
     containmentSteps: [
       'Apply an immediate default-deny Egress `NetworkPolicy` in `media-workers` (or delete/isolate pod `img-resizer-6d8f`) and remove port `5432` from `allow-same-env-metrics` in `core-sec`.',
       'Inspect `img-resizer-6d8f` container filesystem and image processes to determine what triggered the `10.244.1.25:5432` probe.',

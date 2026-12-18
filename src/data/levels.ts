@@ -456,7 +456,7 @@ export const ROOMS: RoomDefinition[] = [
           supportsConclusion: 'Shows how operator precedence (AND binds tighter than OR) keeps locked admin excluded under \' OR \'1\'=\'1 (authenticating active j.miller without knowing a username), whereas admin\' -- or admin\' OR \'1\'=\'2 authenticates locked admin directly.',
         },
         {
-          artifactLabel: 'Unauthorized Retrieval vs. Authentication Bypass',
+          artifactLabel: 'Staging Login Query Snippet & Sandbox Users — Query Execution Semantics',
           finding: 'Inputs like j.miller\' OR \'1\'=\'1 return extra rows (unauthorized record retrieval) while keeping the already-active typed user j.miller first, whereas payloads returning a locked account, different active identity, or forged UNION row cause an authentication bypass.',
           supportsConclusion: 'Confirms why tautologies must be evaluated within the full SQL expression rather than treated uniformly.',
         },
@@ -497,8 +497,8 @@ export const ROOMS: RoomDefinition[] = [
     objective:
       'Independently determine the primary incident classification or trust action for Captures A, B, and C, then submit at least the first 8 hex characters (or full 64-hex digest) of the trusted certificate’s SHA-256 fingerprint for evidence verification.',
     hints: [
-      'Capture A resolves to the expected internal RFC 1918 IP, but presents an expired self-signed certificate with a mismatched SAN (*.evil-proxy.example) -> Reject Rogue Certificate.',
-      'Capture B shows corroborating DNS poisoning: vault.corp.internal is an internal-only split-horizon zone (10.20.4.15), yet an unauthorized forwarder (198.51.100.53) injected external documentation IP 198.51.100.44 with TTL 30s and an untrusted external CA cert -> Quarantine Poisoned DNS.',
+      'Compare each capture’s resolved IP against the internal RFC 1918 split-horizon baseline, then inspect certificate issuer trust, SAN matching, and validity dates against 2026-12-16.',
+      'Capture B shows corroborating DNS poisoning: vault.corp.internal is an internal-only split-horizon zone (10.20.4.15), yet an unauthorized forwarder (198.51.100.53) injected external documentation IP 198.51.100.44 with TTL 30s and an untrusted external CA cert.',
       'Capture C validates end-to-end against Acme Corp Internal Root CA v3, matching SAN, and validity window; copy at least the first 8 hex chars (7c4a8d09) from its 64-character SHA-256 fingerprint.',
     ],
     threatIntel: {
@@ -582,7 +582,7 @@ export const ROOMS: RoomDefinition[] = [
     objective:
       'Revoke only the compromised sessions while keeping legitimate access online, enforce JWT verification and claim validation compatible with the IdP/microservice architecture, mandate phishing-resistant MFA, and enable session/credential containment.',
     hints: [
-      'Decode each JWT and correlate signature verification status with IdP auth logs: sess-2 uses "alg": "none" with no cryptographic verification or IdP login event; sess-3 followed 14 denied MFA pushes from an external proxy.',
+      'Decode each session’s JWT header and claims, then correlate cryptographic signature verification status against the IdP authentication and MFA log entries.',
       'Keep sess-1 active—it has a cryptographically verified RS256 signature via JWKS, valid iss/aud/exp claims at 08:30 UTC, corporate VPN origin, and a FIDO2 hardware key assertion.',
       'Because multiple independent microservices verify IdP tokens via JWKS (published RSA key idp-2026-rsa-01), enforce the asymmetric RS256 JWKS allowlist (sharing an HS256 symmetric secret across verifiers breaks trust isolation), enforce phishing-resistant FIDO2/WebAuthn MFA, and enable refresh-token invalidation and credential rotation.',
     ],
@@ -843,8 +843,8 @@ export const ROOMS: RoomDefinition[] = [
     objective:
       'Identify the compromised build artifact and its tampered SHA-256 prefix, recover the suspected C2 domain from runtime DNS beacon telemetry, and execute complete supply-chain containment (DNS sinkhole, credential rotation, and trusted workload rebuilds).',
     hints: [
-      'Compare the full 64-character SHA-256 digests against the signed reference manifest and check the approved runner pool (runner-prod-01..03): auth-helper-2.4.1.tgz has a mismatched digest starting 9f8e7d, an unapproved runner (ci-runner-ext-09), and a new postinstall hook (whereas pino-logger lacks SLSA as a legacy mirror import but matches its signed SHA-256).',
-      'In the Runtime & DNS Telemetry tab, load the 28-character Base64 TXT subdomain (ZXhmaWwtdmF1bHQuYmFkYzIubmV0) into the decoder to recover exfil-vault.badc2.net.',
+      'Compare each package’s full 64-character SHA-256 digest against the signed reference manifest, then verify the build runner against the approved pool (runner-prod-01..03) and inspect lifecycle hooks (note that missing SLSA attestation alone on a legacy mirror import is not proof of tampering when its digest matches).',
+      'In the Runtime & DNS Telemetry tab, decode the 28-character Base64 TXT subdomain (ZXhmaWwtdmF1bHQuYmFkYzIubmV0) to recover the suspected C2 domain.',
       'DNS sinkholing alone does NOT contain a supply-chain compromise—also enable full containment (quarantine artifact, rotate CI/CD & runtime credentials, and rebuild affected deployments from verified provenance).',
     ],
     threatIntel: {

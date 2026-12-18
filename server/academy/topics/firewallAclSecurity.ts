@@ -489,7 +489,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
     topology: null,
     hints: [
       'Inspect IpRanges inside ev-1 for a rule allowing all IPv4 addresses on port 5432.',
-      'Check ev-3 VPC Flow Logs for ACCEPT traffic arriving from outside 10.42.0.0/16.',
+      'Check ev-3 VPC Flow Logs for ACCEPT traffic arriving from outside the internal 10.42.10.0/24 app subnet.',
       'Removing 0.0.0.0/0 from sg-0f81db22 leaves 10.42.10.0/24 operational; additionally, database subnets should not retain an IGW route.',
     ],
     investigationFields: [
@@ -1061,7 +1061,7 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         {
           artifactId: 'ev-1',
           artifactLabel: 'rtr-border-02 Ingress ACL',
-          finding: 'Line 20 permits tcp any 10.60.0.0/16 established.',
+          finding: 'Sequence 20 (line 7) permits tcp any 10.60.0.0/16 established.',
           supportsConclusion: 'Creates a blanket stateless pass-through for ACK/RST-flagged packets.',
         },
         {
@@ -1836,13 +1836,13 @@ export const FIREWALL_ACL_CHALLENGES: readonly AcademyServerChallengeDefinition[
         {
           artifactId: 'ev-1',
           artifactLabel: 'rtr-core-01 Ingress ACL MGMT_PROTECT',
-          finding: 'Line 10 permits all UDP fragments to 10.99.1.0/24 above line 20 (deny eq snmp).',
+          finding: 'Sequence 10 (line 6) permits all UDP fragments to 10.99.1.0/24 above sequence 20 (line 7, deny eq snmp).',
           supportsConclusion: 'Fragments hit seq 10 before port deny at seq 20.',
         },
         {
           artifactId: 'ev-2',
           artifactLabel: 'MGMT_PROTECT ACL Counters',
-          finding: 'Line 10 logged 318 fragment matches.',
+          finding: 'Sequence 10 (line 2) logged 318 fragment matches.',
           supportsConclusion: 'Confirms heavy fragmented pass-through.',
         },
         {

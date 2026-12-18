@@ -9,6 +9,14 @@ import {
   type ScenarioRubricCategory,
 } from './scenarioQuality';
 import type { DynamicEvidenceItem } from './store';
+import {
+  validateEvidenceGrounding,
+  type EvidenceGroundingIssue,
+} from './evidenceGroundingValidator';
+import {
+  validateChallengeConsistency,
+  type ChallengeConsistencyIssue,
+} from './challengeConsistencyValidator';
 
 export const QUALITY_GATE_CRITERIA = [
   'technical_accuracy',
@@ -1314,6 +1322,145 @@ export function runDeterministicQualityChecks(
       sIssue.description,
       sIssue.suggestedFix,
       sIssue.evidenceId
+    );
+  }
+
+  // 8. Comprehensive evidence-grounding validation (0 extra AI calls)
+  const groundingReport = validateEvidenceGrounding({
+    mode: 'dynamic',
+    id: candidate.incidentId,
+    title: candidate.title,
+    domain: candidate.domain,
+    briefing: candidate.briefing,
+    objective: candidate.objective,
+    topology: baseline.sanitizedTopology ?? candidate.topology,
+    evidence: candidate.evidence,
+    hints: candidate.hints,
+    incidentSummary: candidate.incidentSummary,
+    rootCause: candidate.rootCause,
+    explanation: candidate.explanation,
+    expectedAnswer: candidate.expectedAnswer,
+    supportingEvidence: candidate.supportingEvidence,
+    keyEvidenceSupportingSolution: candidate.keyEvidenceSupportingSolution,
+    stepByStepExplanation: candidate.stepByStepExplanation,
+    containmentSteps: candidate.containmentSteps,
+    remediationSteps: candidate.remediationSteps,
+    recoverySteps: candidate.recoverySteps,
+    verificationSteps: candidate.verificationSteps,
+    defensiveRecommendations: candidate.defensiveRecommendations,
+    keyTakeaways: candidate.keyTakeaways,
+    evaluationCriteria: candidate.evaluationCriteria,
+    rubric: candidate.rubric,
+  });
+
+  const mapGroundingCriterion = (
+    code: EvidenceGroundingIssue['code']
+  ): { criterion: QualityGateCriterion; targetSection: QualityIssueTargetSection } => {
+    switch (code) {
+      case 'UNGROUNDED_IP_ADDRESS':
+      case 'UNGROUNDED_DOMAIN_OR_HOSTNAME':
+      case 'UNGROUNDED_CONFIG_SETTING':
+      case 'FABRICATED_HISTORICAL_OR_EXTERNAL_SOURCE':
+      case 'NONEXISTENT_EVIDENCE_ARTIFACT':
+      case 'INVALID_LINE_REFERENCE':
+      case 'TRACEABILITY_GAP':
+        return { criterion: 'evidence_consistency', targetSection: 'solutionAnalysis' };
+      case 'EVIDENCE_CONTRADICTION':
+        return { criterion: 'technical_accuracy', targetSection: 'solutionAnalysis' };
+      case 'HYPOTHETICAL_AS_CONFIRMED_FACT':
+      case 'UNSUPPORTED_ROOT_CAUSE':
+        return { criterion: 'logical_reasoning', targetSection: 'solutionAnalysis' };
+      case 'RUBRIC_REQUIRES_UNAVAILABLE_EVIDENCE':
+        return { criterion: 'challenge_solvability', targetSection: 'rubric' };
+      case 'TITLE_OR_BRIEFING_ANSWER_LEAK':
+        return { criterion: 'question_clarity', targetSection: 'briefing' };
+      default:
+        return { criterion: 'evidence_consistency', targetSection: 'solutionAnalysis' };
+    }
+  };
+
+  for (const gIssue of groundingReport.issues) {
+    const mapped = mapGroundingCriterion(gIssue.code);
+    pushIssue(
+      gIssue.severity,
+      mapped.criterion,
+      mapped.targetSection,
+      `[${gIssue.code}] ${gIssue.description}`,
+      gIssue.suggestedFix,
+      gIssue.evidenceId
+    );
+  }
+
+  // 9. Comprehensive cross-component & domain-specific technical consistency validation (0 extra AI calls)
+  const consistencyReport = validateChallengeConsistency({
+    mode: 'dynamic',
+    id: candidate.incidentId,
+    difficulty: candidate.difficulty,
+    title: candidate.title,
+    domain: candidate.domain,
+    briefing: candidate.briefing,
+    objective: candidate.objective,
+    topology: baseline.sanitizedTopology ?? candidate.topology,
+    evidence: candidate.evidence,
+    hints: candidate.hints,
+    canonical: canonical ?? null,
+    incidentSummary: candidate.incidentSummary,
+    rootCause: candidate.rootCause,
+    explanation: candidate.explanation,
+    expectedAnswer: candidate.expectedAnswer,
+    supportingEvidence: candidate.supportingEvidence,
+    keyEvidenceSupportingSolution: candidate.keyEvidenceSupportingSolution,
+    stepByStepExplanation: candidate.stepByStepExplanation,
+    containmentSteps: candidate.containmentSteps,
+    remediationSteps: candidate.remediationSteps,
+    recoverySteps: candidate.recoverySteps,
+    verificationSteps: candidate.verificationSteps,
+    defensiveRecommendations: candidate.defensiveRecommendations,
+    keyTakeaways: candidate.keyTakeaways,
+    evaluationCriteria: candidate.evaluationCriteria,
+    rubric: candidate.rubric,
+  });
+
+  const mapConsistencyCriterion = (
+    code: ChallengeConsistencyIssue['code']
+  ): { criterion: QualityGateCriterion; targetSection: QualityIssueTargetSection } => {
+    switch (code) {
+      case 'TITLE_CONTRADICTS_EVIDENCE':
+      case 'TITLE_LEAKS_SOLUTION':
+        return { criterion: 'question_clarity', targetSection: 'briefing' };
+      case 'SUBNET_CIDR_MISMATCH':
+      case 'PROTOCOL_PORT_MISMATCH':
+      case 'FIREWALL_ACL_LOG_CONFLICT':
+      case 'AAA_FALLBACK_CONFLICT':
+      case 'DNS_EMAIL_RECORD_CONFLICT':
+      case 'CERTIFICATE_SOLUTION_CONFLICT':
+      case 'ROUTING_SWITCHING_CONFLICT':
+      case 'CLOUD_IAM_K8S_CONFLICT':
+        return { criterion: 'technical_accuracy', targetSection: 'evidence' };
+      case 'TOPOLOGY_CONFIG_CONFLICT':
+        return { criterion: 'evidence_consistency', targetSection: 'topology' };
+      case 'TIMELINE_CHRONOLOGY_CONFLICT':
+        return { criterion: 'evidence_consistency', targetSection: 'evidence' };
+      case 'RUBRIC_SOLUTION_CONTRADICTION':
+        return { criterion: 'answer_correctness', targetSection: 'rubric' };
+      case 'HINT_CONSISTENCY_ERROR':
+        return { criterion: 'question_clarity', targetSection: 'hints' };
+      case 'TASK_UNSOLVABLE_FROM_EVIDENCE':
+        return { criterion: 'challenge_solvability', targetSection: 'rubric' };
+      default:
+        return { criterion: 'evidence_consistency', targetSection: 'solutionAnalysis' };
+    }
+  };
+
+  for (const cIssue of consistencyReport.issues) {
+    const mapped = mapConsistencyCriterion(cIssue.code);
+    pushIssue(
+      cIssue.severity,
+      mapped.criterion,
+      mapped.targetSection,
+      `[${cIssue.code}] ${cIssue.description}`,
+      cIssue.suggestedFix,
+      cIssue.evidenceId
     );
   }
 
@@ -2894,8 +3041,9 @@ export function buildStage1DesignPrompt(params: {
     `- Use ONLY RFC 5737 public IPs (192.0.2.x, 198.51.100.x, 203.0.113.x), RFC 1918 private IPs, RFC 6598 (100.64.0.0/10), or 169.254.0.0/16, and fictional domains (.internal, .corp, .example).`,
     `- Every incidentTimeline timestamp MUST be valid ISO-8601 UTC in strict chronological order (3-6 events).`,
     `- Any cryptographic hash labeled SHA-256, SHA-1, or MD5 MUST use exact valid hex length (64, 40, or 32 hex chars) or append "..." when abbreviated (e.g., sha256: 7a8b9c0d1e2f...).`,
-    `- Keep every field crisp (1-2 sentences max, 2-4 devices, 2-4 remediation steps). Neutral topology labels and neutral artifact labels only (never "Compromised"/"Attacker"/"Malicious"/"Vulnerable"/"Recommended").`,
-    `- Actual device state MUST unambiguously cause the observed symptoms; remediation MUST use valid, safe vendor commands.`,
+    `- Keep every field crisp (1-2 sentences max, 2-4 devices, 2-4 remediation steps). Neutral topology labels, symptom-based title (never leak the answer, exact IP/domain, misconfigured rule, remediation command, or root cause in the title), and neutral artifact labels only (never "Compromised"/"Attacker"/"Malicious"/"Vulnerable"/"Recommended").`,
+    `- Single Source of Truth Consistency: Verify mathematically that every host IP belongs to its stated CIDR/subnet, every protocol/port pairing is accurate, top-down ACL ordering matches logged PERMIT/DENY decisions, AAA fallback only occurs on server unreachability (never explicit FAIL/REJECT), SPF/DKIM/DMARC and X.509 cert validity match incident dates, and IAM explicit Deny/K8s securityContext semantics are exact.`,
+    `- Actual device state MUST unambiguously cause the observed symptoms; every required finding MUST be backed by planned player-visible artifacts (no hidden logs, historical monitoring, or external audits); remediation MUST use valid, safe vendor commands.`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -2921,16 +3069,18 @@ export function buildStage2ContentPrompt(params: {
     `- Match exact vendor syntax (Cisco IOS ACLs = wildcard masks; Cisco ASA ACLs = subnet masks; JSON/NDJSON must parse cleanly with JSON.parse).`,
     `- Any cryptographic hash labeled SHA-256, SHA-1, or MD5 MUST use exact valid hex length (64, 40, or 32 hex chars) or append "..." when abbreviated (e.g., sha256: 7a8b9c0d1e2f...).`,
     `- Every IPv4 address, CIDR, hostname, or indicator mentioned in briefing MUST appear verbatim in at least one evidence[] artifact content or topology (never introduce an uncorroborated IP in briefing).`,
-    `- Keep text tight and high-signal: briefing 3-4 sentences, objective 2-3 neutral sentences (no spoilers), 3 progressive hints (1-2 sentences each; Hint 1/2 must NOT reveal root cause or fix), concise expectedAnswer.`,
-    `- Populate acceptableAlternativeAnswers, 3-4 evaluationCriteria, rubric (2-4 categories with positive integer weights summing to EXACTLY 100 and valid evidenceRefs), and concise Solution & Analysis fields (2-4 items per array, 1-2 sentences each):`,
-    `  1. incidentSummary: concise 2-3 sentence post-investigation summary of what occurred and confirmed findings (DO NOT copy the raw unresolved briefing).`,
-    `  2. rootCause: evidence-supported causal explanation of WHY the incident occurred (the underlying technical failure, vulnerability, or misconfiguration). NEVER put remediation instructions or commands in rootCause.`,
-    `  3. supportingEvidence: array of { evidenceId, artifactLabel, finding, supportsConclusion } using the exact human-readable label from evidence[] (NEVER write raw "ev-1"/"ev-2" inside artifactLabel, finding, or supportsConclusion).`,
+    `- Keep text tight and high-signal: briefing 3-4 sentences, objective 2-3 neutral sentences (no spoilers), 3 progressive hints referencing ONLY actual evidence labels/lines (1-2 sentences each; Hint 1/2 must NOT reveal root cause, exact command, or final answer), concise expectedAnswer.`,
+    `- Cross-Component Technical Consistency: Ensure title, briefing, topology, configs, logs, hints, rubric, and official solution describe the exact same incident facts (valid CIDR membership, accurate port/protocol pairings, first-match ACL rules matching logged PERMIT/DENY actions, accurate AAA/DNS/TLS/routing/IAM semantics, monotonic UTC timestamps, and official solution fully satisfying every rubric criterion).`,
+    `- Strict Evidence Grounding & Fact-vs-Inference Discipline: Every factual claim in incidentSummary, rootCause, supportingEvidence, stepByStepExplanation, expectedAnswer, and rubric MUST trace strictly to player-visible evidence, briefing, objective, or topology. NEVER introduce undisclosed IPs, hostnames, domains, existing config settings/rules, historical monitoring results, prior audit/compliance reports, or unverified attacker actions/compromises as confirmed facts. Clearly separate Observed Evidence (directly shown in artifacts), Technical Analysis (logical conclusions), Potential Impact (conditional phrasing like "could allow..." for unverified consequences), Recommended Remediation (proposed new config/controls), and Verification (future checks). Never treat log absence as definitive proof an event never occurred, and never leak the answer or root cause in the title or briefing.`,
+    `- Populate acceptableAlternativeAnswers, 3-4 evaluationCriteria (requiring ONLY evidence-supported facts or valid remediations), rubric (2-4 categories with positive integer weights summing to EXACTLY 100 and valid evidenceRefs), and concise Solution & Analysis fields (2-4 items per array, 1-2 sentences each):`,
+    `  1. incidentSummary: concise 2-3 sentence post-investigation summary of Observed Evidence and confirmed findings only (DO NOT copy the raw unresolved briefing or assert unverified downstream breaches).`,
+    `  2. rootCause: evidence-supported causal explanation of WHY the incident occurred (distinguishing primary root cause from contributing weaknesses). NEVER put remediation instructions or undisclosed entities in rootCause.`,
+    `  3. supportingEvidence: array of { evidenceId, artifactLabel, finding, supportsConclusion } using the exact human-readable label from evidence[] and citing the exact observed line/entry/timestamp/config statement (verify any cited line number exists and matches that exact line; NEVER write raw "ev-1"/"ev-2" inside artifactLabel, finding, or supportsConclusion).`,
     `  4. stepByStepExplanation: 2-4 concise steps showing the logical investigation workflow (triage -> correlation -> finding). Do NOT prefix items with "1." or "Step 1:" and do NOT dump fix steps here.`,
     `  5. containmentSteps: 2-3 immediate actions to limit ongoing damage or exposure (no leading numbers).`,
-    `  6. remediationSteps: 2-4 permanent changes correcting the underlying security control failures (no leading numbers).`,
+    `  6. remediationSteps: 2-4 permanent changes correcting the underlying security control failures (no leading numbers; proposed new configs belong here, not claimed as existing evidence).`,
     `  7. recoverySteps: safe restoration steps if needed, or [] if none.`,
-    `  8. verificationSteps: 2-3 concrete post-change checks confirming the remediation is effective (no leading numbers).`,
+    `  8. verificationSteps: 2-3 concrete future post-change checks confirming remediation effectiveness (no leading numbers).`,
     `  9. keyTakeaways: 2-3 complete, transferable cybersecurity lessons (full actionable sentences, NOT 1-3 word topic tags).`,
     params.canonical.networkTopology && params.canonical.networkTopology.nodes.length >= 2
       ? `- Topology is already anchored by Stage 1; do NOT emit a topology field. (${spec.minArtifacts}-${spec.maxArtifacts} artifacts total.)`
@@ -3043,15 +3193,15 @@ export function buildStage3BTechnicalReviewPrompt(params: {
     })}`,
     `AUDIT ALL 9 MANDATORY CRITERIA (keep rationales concise, <=1 sentence each):`,
     `1. technical_accuracy (vendor/OS syntax, IOS wildcard vs ASA subnet mask, protocols, ports, IPs, routing, ACLs, AAA/IAM, behavior matches config).`,
-    `2. evidence_consistency (IPs/hostnames/interfaces/timestamps/zones consistent across artifacts, briefing corroborated, canonical aligned).`,
-    `3. logical_reasoning (rootCause genuinely explains WHY the incident occurred based on evidence—NEVER remediation instructions—and supportingEvidence links concrete observations to the conclusion without exposing raw ev-N IDs).`,
-    `4. question_clarity (unambiguous objective, no self-revealing prompt or premature hint spoilers).`,
-    `5. answer_correctness (expectedAnswer, rubric, incidentSummary, rootCause, stepByStepExplanation, containmentSteps, remediationSteps, recoverySteps, verificationSteps, and keyTakeaways are semantically distinct, accurate, non-redundant, and aligned with blind solve; record valid alternatives in discoveredValidAlternatives).`,
+    `2. evidence_consistency (IPs/hostnames/domains/configs/rule numbers/timestamps/line numbers cited in solution and rubric exist verbatim in player-visible artifacts; NO fabricated historical monitoring/audits; NO contradictions between solution claims and displayed configs; briefing corroborated).`,
+    `3. logical_reasoning (rootCause genuinely caused the incident based on evidence—NEVER remediation commands, log-absence fallacies, or unverified hypothetical impacts stated as confirmed facts—and supportingEvidence traces concrete artifact observations accurately without exposing raw ev-N IDs).`,
+    `4. question_clarity (unambiguous objective, no self-revealing title/prompt or premature hint spoilers).`,
+    `5. answer_correctness (expectedAnswer, rubric, incidentSummary, rootCause, stepByStepExplanation, containmentSteps, remediationSteps, recoverySteps, verificationSteps, and keyTakeaways clearly distinguish observed facts from inferences/potential impact/remediation, never require unavailable evidence, and align with blind solve; record valid alternatives in discoveredValidAlternatives).`,
     `6. challenge_solvability (conclusively derivable from evidence alone).`,
     `7. operational_realism (authentic telemetry & environment).`,
     `8. difficulty_alignment (depth matches ${params.difficulty}).`,
-    `9. remediation_effectiveness (valid, safe containment/remediation/recovery/verification commands fixing true root cause without reckless outages).`,
-    `Severity: "critical" (wrong technical fact, unsolvable, contradictory evidence, broken syntax, harmful remediation, wrong answer, unsupported rootCause, or remediation placed in rootCause), "major" (ambiguity, missing corroboration, spoiler, difficulty mismatch, miscategorized Solution & Analysis sections, or raw ev-N IDs in user-facing labels/prose), "minor" (cosmetic). Use targetSection="solutionAnalysis" for Solution & Analysis semantic defects.`,
+    `9. remediation_effectiveness (valid, safe containment/remediation/recovery/verification commands fixing true root cause without reckless outages; proposed remediation configs do not need to pre-exist in broken evidence).`,
+    `Severity: "critical" (wrong technical fact, unsolvable, contradictory evidence, ungrounded IP/domain/config/historical-audit claim, invalid line reference, broken syntax, harmful remediation, wrong answer, unsupported rootCause, or remediation placed in rootCause), "major" (ambiguity, hypothetical impact stated as confirmed fact, missing corroboration, title/briefing spoiler, difficulty mismatch, miscategorized Solution & Analysis sections, or raw ev-N IDs in user-facing labels/prose), "minor" (cosmetic). Use targetSection="solutionAnalysis" for Solution & Analysis semantic defects.`,
     `Set approved=true ONLY if ZERO critical/major issues and confidenceLevel is "high" or "medium".`,
   ]
     .filter(Boolean)
@@ -3186,7 +3336,7 @@ export function buildStage4TargetedCorrectionPrompt(params: {
     params.discoveredValidAlternatives && params.discoveredValidAlternatives.length > 0
       ? `VALID ALTERNATIVE ANSWERS TO INCORPORATE:\n- ${params.discoveredValidAlternatives.join('\n- ')}`
       : '',
-    `Rules: if updating rubric, positive integer weights must sum to EXACTLY 100 with valid evidenceRefs. Format evidencePatches[*].content as 5-12 concise lines separated by \\n (or valid JSON / single-line NDJSON for JSON artifacts). Any hash labeled SHA-256, SHA-1, or MD5 must be full valid hex length (64, 40, or 32 hex chars) or suffixed with "...". When patching an evidence artifact, preserve ALL existing IP addresses, CIDRs, hostnames, ports, timestamps, and indicators referenced by briefing, expectedAnswer, or rootCause. Never delete an IP/CIDR/indicator from briefing/topology/evidence if expectedAnswer, rootCause, or rubric depends on it — corroborate it in evidence instead. Keep rootCause strictly causal (never remediation commands), use human-readable artifact labels in supportingEvidence (never raw ev-N IDs), and keep each Solution & Analysis section semantically distinct without leading step numbers.`,
+    `Rules: if updating rubric, positive integer weights must sum to EXACTLY 100 with valid evidenceRefs and NEVER require unavailable facts. Format evidencePatches[*].content as 5-12 concise lines separated by \\n (or valid JSON / single-line NDJSON for JSON artifacts). Any hash labeled SHA-256, SHA-1, or MD5 must be full valid hex length (64, 40, or 32 hex chars) or suffixed with "...". When patching an evidence artifact, preserve ALL existing IP addresses, CIDRs, hostnames, ports, timestamps, and indicators referenced by briefing, expectedAnswer, or rootCause. Never delete an IP/CIDR/indicator from briefing/topology/evidence if expectedAnswer, rootCause, or rubric depends on it — corroborate it in evidence instead. Remove any ungrounded IPs, domains, existing config claims, fabricated historical monitoring/audit claims, or out-of-range line references from factual solution sections; frame unverified consequences as potential impact rather than confirmed facts. Keep rootCause strictly causal (never remediation commands), use human-readable artifact labels in supportingEvidence (never raw ev-N IDs), and keep each Solution & Analysis section semantically distinct without leading step numbers.`,
   ]
     .filter(Boolean)
     .join('\n');

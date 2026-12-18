@@ -595,6 +595,18 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     topologySummary: 'External Relays -> Secure Email Gateway -> Corporate Executive Mailboxes -> SSO Identity Provider',
     visibleArtifacts: [
       {
+        id: 'corp-baseline',
+        label: 'Corporate Mail & Identity Baseline',
+        category: 'Corporate Reference',
+        formatHint: 'text',
+        content: [
+          'Primary corporate domain: acme-corp.com',
+          'Authorized outbound MTA subnet: 192.0.2.0/24',
+          'Internal HR portal: portal.acme-corp.com',
+          'Corporate SSO portal domain: microsoft-sso.com',
+        ].join('\n'),
+      },
+      {
         id: 'mail-1',
         label: 'Message 01 Headers & Body',
         category: 'Email Telemetry',
@@ -694,6 +706,19 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
           'a.chen     | bcrypt ($2b$12) | R9h/cIPz0gi.URNNX3kh2O | $2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW',
           's.patel    | MD5 (Unsalted)  | None                   | 5f4dcc3b5aa765d61d8327deb882cf99',
           'svc_backup | MD5 (Unsalted)  | None                   | e10adc3949ba59abbe56e057f20f883e',
+        ].join('\n'),
+      },
+      {
+        id: 'md5-hash-lookup',
+        label: 'MD5 Hash Lookup Analysis & SEC-STD-204 Reference',
+        category: 'Forensic Lookup & Standard',
+        formatHint: 'text',
+        content: [
+          'Interactive MD5 Lookup Results:',
+          '5f4dcc3b5aa765d61d8327deb882cf99 -> "password" (shared by j.miller and s.patel)',
+          'e10adc3949ba59abbe56e057f20f883e -> "123456" (svc_backup)',
+          '$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW -> No precomputed lookup match (salted bcrypt cost 12 for a.chen)',
+          'Acme Corp Password Storage Standard (SEC-STD-204): Unique per-user CSPRNG salt required; Argon2id OWASP profile (m>=46 MiB t>=1, m>=19 MiB t>=2, m>=12 MiB t>=3, m>=9 MiB t>=4, or m>=7 MiB t>=5, p>=1) OR bcrypt cost >= 12.',
         ].join('\n'),
       },
     ],
@@ -851,8 +876,8 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     objective:
       'Independently determine the primary incident classification or trust action for Captures A, B, and C, and submit at least the first 8 hex characters (or full 64-hex digest) of the trusted certificate’s SHA-256 fingerprint for evidence verification.',
     hints: [
-      'Capture A resolves to the expected internal RFC 1918 IP, but presents an expired self-signed certificate with a mismatched SAN (*.evil-proxy.example) -> Reject Rogue Certificate.',
-      'Capture B shows corroborating DNS poisoning: vault.corp.internal is an internal-only split-horizon zone (10.20.4.15), yet an unauthorized forwarder (198.51.100.53) injected external documentation IP 198.51.100.44 with TTL 30s and an untrusted external CA cert -> Quarantine Poisoned DNS.',
+      'Compare each capture’s resolved IP against the internal RFC 1918 split-horizon baseline, then inspect certificate issuer trust, SAN matching, and validity dates against 2026-12-16.',
+      'Capture B shows corroborating DNS poisoning: vault.corp.internal is an internal-only split-horizon zone (10.20.4.15), yet an unauthorized forwarder (198.51.100.53) injected external documentation IP 198.51.100.44 with TTL 30s and an untrusted external CA cert.',
       'Capture C validates end-to-end against Acme Corp Internal Root CA v3, matching SAN, and validity window; copy at least the first 8 hex chars (7c4a8d09) from its 64-character SHA-256 fingerprint.',
     ],
     visibleQuestions: [
@@ -889,9 +914,9 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     objective:
       'Revoke only compromised sessions while keeping legitimate access online, enforce JWT verification and claim validation compatible with the asymmetric IdP/JWKS architecture, enforce phishing-resistant MFA, and enable session/credential containment.',
     hints: [
-      'Decode each JWT and correlate signature verification status with IdP auth logs: sess-2 uses "alg": "none" with no cryptographic verification or IdP login event; sess-3 followed 14 denied MFA pushes from an external proxy.',
+      'Decode each session’s JWT header and claims, then correlate cryptographic signature verification status against the IdP authentication and MFA log entries.',
       'Keep sess-1 active—it has a cryptographically verified RS256 signature via JWKS, valid iss/aud/exp claims at 08:30 UTC, corporate VPN origin, and a FIDO2 hardware key assertion.',
-      'Because multiple independent microservices verify IdP tokens via JWKS (RSA key idp-2026-rsa-01), enforce the asymmetric RS256 JWKS allowlist (not symmetric HS256), require phishing-resistant FIDO2/WebAuthn MFA, and enable refresh-token invalidation and credential rotation.',
+      'Because multiple independent microservices verify IdP tokens via JWKS (published RSA key idp-2026-rsa-01), enforce the asymmetric RS256 JWKS allowlist (sharing an HS256 symmetric secret across verifiers breaks trust isolation), enforce phishing-resistant FIDO2/WebAuthn MFA, and enable refresh-token invalidation and credential rotation.',
     ],
     visibleQuestions: [
       'Select only compromised active sessions (sess-1, sess-2, sess-3) for revocation.',
@@ -989,7 +1014,7 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     hints: [
       'Inspect each host’s process tree chronologically: Workstation-04 (08:14) -> JumpHost-02 (08:19) -> FileShare-01 (08:22) -> DC-Primary (08:24).',
       'Web-DMZ shows routine nginx/logrotate maintenance and Backup-NAS runs read-only pull snapshots—neither has connections from JumpHost-02. Keep them online.',
-      'On FileShare-01, vssadmin.exe deletes Volume Shadow Copies. Isolate compromised hosts immediately via EDR (preserving volatile memory/logs via management channel without delaying containment) and validate clean immutable backups before restoration.',
+      'On FileShare-01, vssadmin.exe deletes Volume Shadow Copies. Isolate compromised hosts immediately via EDR (which keeps the management channel open for volatile memory/log collection without delaying containment) and validate immutable backups before restoration.',
     ],
     visibleQuestions: [
       'Select only compromised hosts from the 6 monitored systems to isolate via EDR.',
@@ -1091,8 +1116,8 @@ export const CAMPAIGN_TUTOR_SPECS: Record<number, CampaignTutorSpec> = {
     objective:
       'Identify the compromised build artifact and its tampered SHA-256 prefix, recover the suspected C2 domain from runtime DNS beacon telemetry, and execute complete supply-chain containment (DNS sinkhole, credential rotation, and trusted workload rebuilds).',
     hints: [
-      'Compare the full 64-character SHA-256 digests against the signed reference manifest and check the approved runner pool (runner-prod-01..03): auth-helper-2.4.1.tgz has a mismatched digest starting 9f8e7d, an unapproved runner (ci-runner-ext-09), and a new postinstall hook.',
-      'In the Runtime & DNS Telemetry tab, load the 28-character Base64 TXT subdomain (ZXhmaWwtdmF1bHQuYmFkYzIubmV0) into the decoder to recover exfil-vault.badc2.net.',
+      'Compare each package’s full 64-character SHA-256 digest against the signed reference manifest, then verify the build runner against the approved pool (runner-prod-01..03) and inspect lifecycle hooks (note that missing SLSA attestation alone on a legacy mirror import is not proof of tampering when its digest matches).',
+      'In the Runtime & DNS Telemetry tab, decode the 28-character Base64 TXT subdomain (ZXhmaWwtdmF1bHQuYmFkYzIubmV0) to recover the suspected C2 domain.',
       'DNS sinkholing alone does NOT contain a supply-chain compromise—also enable full containment (quarantine artifact, rotate CI/CD & runtime credentials, and rebuild affected deployments from verified provenance).',
     ],
     visibleQuestions: [

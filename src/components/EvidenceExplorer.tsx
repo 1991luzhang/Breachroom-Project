@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowUp,
@@ -15,6 +16,8 @@ import {
   Maximize2,
   Minimize2,
   MoreHorizontal,
+  PanelLeftClose,
+  PanelLeftOpen,
   RotateCcw,
   Search,
   SlidersHorizontal,
@@ -28,6 +31,7 @@ import {
   parseEvidenceArtifact,
   type LogSeverityLevel,
 } from '../utils/evidenceParser';
+import { acquireEvidenceFullscreen } from '../utils/evidenceFullscreen';
 import { soundFX } from '../utils/sound';
 import {
   ConfigRenderer,
@@ -40,6 +44,23 @@ import {
   YamlRenderer,
   type EvidenceFontSize,
 } from './evidence/EvidenceRenderers';
+
+const FOCUSABLE_SELECTOR = [
+  'a[href]',
+  'button:not([disabled])',
+  'input:not([disabled])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ');
+
+function isNarrowFullscreenViewport(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 1023px)').matches) {
+    return true;
+  }
+  return window.innerWidth < 1024;
+}
 
 interface EvidenceExplorerProps {
   evidence: DynamicEvidenceItem[];
@@ -114,14 +135,29 @@ export function EvidenceExplorer({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showSettingsDrawer, setShowSettingsDrawer] = useState(false);
   const [showMobileArtifacts, setShowMobileArtifacts] = useState(false);
+  const [showFullscreenSidebar, setShowFullscreenSidebar] = useState(true);
   const [showArtifactMenu, setShowArtifactMenu] = useState(false);
+  const [sectionStateByArtifact, setSectionStateByArtifact] = useState<
+    Record<string, Record<string, boolean>>
+  >({});
   const [citationHighlight, setCitationHighlight] = useState<{
     artifactId: string;
     lineNumber: number;
   } | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const savedScrollPositions = useRef<Record<string, number>>({});
+  const railScrollRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollPositions = useRef<Record<string, { top: number; left: number }>>({});
+  const savedRailScrollTopRef = useRef<number>(0);
   const artifactMenuRef = useRef<HTMLDivElement | null>(null);
+  const fullscreenSectionRef = useRef<HTMLElement | null>(null);
+  const openFullscreenButtonRef = useRef<HTMLButtonElement | null>(null);
+  const exitFullscreenButtonRef = useRef<HTMLButtonElement | null>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const savedPageScrollRef = useRef<{ x: number; y: number } | null>(null);
+  const restoreFocusOnExitRef = useRef<boolean>(true);
+  const activeArtifactIdRef = useRef<string | null>(null);
+  const showArtifactMenuRef = useRef<boolean>(false);
+  showArtifactMenuRef.current = showArtifactMenu;
 
   useEffect(() => {
     if (!showArtifactMenu) return;
@@ -153,6 +189,8 @@ export function EvidenceExplorer({
     return visibleArtifacts[0] ?? evidence[0];
   }, [evidence, visibleArtifacts, activeArtifactId]);
 
+  activeArtifactIdRef.current = activeArtifact?.id ?? null;
+
   const parsedEvidence = useMemo(
     () => (activeArtifact ? parseEvidenceArtifact(activeArtifact) : null),
     [activeArtifact]
@@ -173,6 +211,54 @@ export function EvidenceExplorer({
     [activeArtifact]
   );
 
+  const captureCurrentScroll = useCallback(() => {
+    const id = activeArtifactIdRef.current;
+    if (id && scrollContainerRef.current) {
+      savedScrollPositions.current[id] = {
+        top: scrollContainerRef.current.scrollTop,
+        left: scrollContainerRef.current.scrollLeft,
+      };
+    }
+    if (railScrollRef.current) {
+      savedRailScrollTopRef.current = railScrollRef.current.scrollTop;
+    }
+  }, []);
+
+  const enterFullscreen = useCallback(() => {
+    captureCurrentScroll();
+    if (typeof window !== 'undefined') {
+      savedPageScrollRef.current = { x: window.scrollX || 0, y: window.scrollY || 0 };
+    }
+    if (typeof document !== 'undefined' && document.activeElement instanceof HTMLElement) {
+      previouslyFocusedRef.current = document.activeElement;
+    }
+    restoreFocusOnExitRef.current = true;
+    setShowArtifactMenu(false);
+    setShowMobileArtifacts(false);
+    setShowFullscreenSidebar(!isNarrowFullscreenViewport());
+    setIsFullscreen(true);
+  }, [captureCurrentScroll]);
+
+  const exitFullscreen = useCallback(
+    (options?: { restoreFocus?: boolean }) => {
+      captureCurrentScroll();
+      restoreFocusOnExitRef.current = options?.restoreFocus ?? true;
+      setShowArtifactMenu(false);
+      setIsFullscreen(false);
+    },
+    [captureCurrentScroll]
+  );
+
+  const activeSectionState = activeArtifact ? sectionStateByArtifact[activeArtifact.id] : undefined;
+  const handleActiveSectionStateChange = useCallback(
+    (next: Record<string, boolean>) => {
+      const id = activeArtifactIdRef.current;
+      if (!id) return;
+      setSectionStateByArtifact((prev) => ({ ...prev, [id]: next }));
+    },
+    []
+  );
+
   // Reset per-artifact field filters when switching artifacts (bookmarks & markedLines are preserved)
   useEffect(() => {
     setHostnameFilter('');
@@ -184,13 +270,20 @@ export function EvidenceExplorer({
     setSortOrder('original');
     setActiveMatchIndex(0);
     setShowMarkedOnly(false);
+  }, [activeArtifact?.id]);
 
-    // Restore saved scroll position for this artifact
+  // Restore evidence surface & artifact rail scroll positions across artifact switches and fullscreen transitions
+  useLayoutEffect(() => {
     const id = activeArtifact?.id;
     if (id && scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = savedScrollPositions.current[id] ?? 0;
+      const saved = savedScrollPositions.current[id] ?? { top: 0, left: 0 };
+      scrollContainerRef.current.scrollTop = saved.top;
+      scrollContainerRef.current.scrollLeft = saved.left;
     }
-  }, [activeArtifact?.id]);
+    if (railScrollRef.current) {
+      railScrollRef.current.scrollTop = savedRailScrollTopRef.current;
+    }
+  }, [activeArtifact?.id, isFullscreen]);
 
   // Focus & scroll to an artifact/line when triggered from an Ask Gemini citation
   useEffect(() => {
@@ -228,17 +321,134 @@ export function EvidenceExplorer({
     }
   }, [focusTarget?.nonce, focusTarget?.artifactId, focusTarget?.lineNumber, evidence, activeArtifactId, onSelectArtifact]);
 
-  // Escape key exits fullscreen cleanly
+  // Fullscreen viewport isolation: lock background scroll, hide/inert sibling trees, trap focus, handle Escape, and restore cleanly on exit/unmount
   useEffect(() => {
-    if (!isFullscreen) return;
+    if (!isFullscreen || typeof document === 'undefined' || typeof window === 'undefined') return;
+
+    const releaseFullscreenLock = acquireEvidenceFullscreen();
+    const html = document.documentElement;
+    const body = document.body;
+    const prevHtmlOverflow = html.style.overflow;
+    const prevBodyOverflow = body.style.overflow;
+    const prevBodyPaddingRight = body.style.paddingRight;
+
+    const scrollbarWidth = Math.max(0, window.innerWidth - html.clientWidth);
+    html.style.overflow = 'hidden';
+    body.style.overflow = 'hidden';
+    if (scrollbarWidth > 0) {
+      body.style.paddingRight = `${scrollbarWidth}px`;
+    }
+
+    const portalNode = fullscreenSectionRef.current;
+    const skippedTags = new Set(['SCRIPT', 'STYLE', 'LINK', 'META', 'NOSCRIPT']);
+    const modifiedSiblings: Array<{
+      el: HTMLElement;
+      prevAriaHidden: string | null;
+      prevInert: boolean;
+    }> = [];
+
+    for (const child of Array.from(body.children)) {
+      if (!(child instanceof HTMLElement)) continue;
+      if (child === portalNode) continue;
+      if (skippedTags.has(child.tagName)) continue;
+
+      const prevAriaHidden = child.getAttribute('aria-hidden');
+      const prevInert = Boolean((child as HTMLElement & { inert?: boolean }).inert);
+      modifiedSiblings.push({ el: child, prevAriaHidden, prevInert });
+      child.setAttribute('aria-hidden', 'true');
+      (child as HTMLElement & { inert?: boolean }).inert = true;
+    }
+
+    const focusTargetEl = exitFullscreenButtonRef.current ?? portalNode;
+    focusTargetEl?.focus?.({ preventScroll: true });
+
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setIsFullscreen(false);
+        e.preventDefault();
+        e.stopPropagation();
+        if (showArtifactMenuRef.current) {
+          setShowArtifactMenu(false);
+          return;
+        }
+        exitFullscreen();
+        return;
+      }
+
+      if (e.key === 'Tab' && fullscreenSectionRef.current) {
+        const focusables = Array.from(
+          fullscreenSectionRef.current.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)
+        ).filter((el) => el.tabIndex !== -1 && !el.hasAttribute('disabled'));
+
+        if (focusables.length === 0) {
+          e.preventDefault();
+          fullscreenSectionRef.current.focus({ preventScroll: true });
+          return;
+        }
+
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement as HTMLElement | null;
+
+        if (e.shiftKey) {
+          if (!active || active === first || !fullscreenSectionRef.current.contains(active)) {
+            e.preventDefault();
+            last.focus();
+          }
+        } else if (!active || active === last || !fullscreenSectionRef.current.contains(active)) {
+          e.preventDefault();
+          first.focus();
+        }
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullscreen]);
+
+    window.addEventListener('keydown', handleKeyDown, true);
+
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      releaseFullscreenLock();
+
+      html.style.overflow = prevHtmlOverflow;
+      body.style.overflow = prevBodyOverflow;
+      body.style.paddingRight = prevBodyPaddingRight;
+
+      for (const { el, prevAriaHidden, prevInert } of modifiedSiblings) {
+        if (prevAriaHidden === null) {
+          el.removeAttribute('aria-hidden');
+        } else {
+          el.setAttribute('aria-hidden', prevAriaHidden);
+        }
+        (el as HTMLElement & { inert?: boolean }).inert = prevInert;
+      }
+
+      const savedScroll = savedPageScrollRef.current;
+      if (savedScroll) {
+        try {
+          window.scrollTo({
+            left: savedScroll.x,
+            top: savedScroll.y,
+            behavior: 'instant' as ScrollBehavior,
+          });
+        } catch {
+          try {
+            window.scrollTo(savedScroll.x, savedScroll.y);
+          } catch {
+            // scrollTo may be unimplemented in test environments
+          }
+        }
+      }
+
+      if (restoreFocusOnExitRef.current) {
+        const restoreEl = openFullscreenButtonRef.current ?? previouslyFocusedRef.current;
+        if (restoreEl && restoreEl.isConnected) {
+          window.requestAnimationFrame(() => {
+            if (restoreEl.isConnected) {
+              restoreEl.focus({ preventScroll: true });
+            }
+          });
+        }
+      }
+    };
+  }, [isFullscreen, exitFullscreen]);
 
   const rawLines = useMemo(
     () => (activeArtifact ? activeArtifact.content.split(/\r?\n/) : []),
@@ -427,6 +637,9 @@ export function EvidenceExplorer({
   const handleAskAboutLine = useCallback(
     (lineNumber: number, lineText: string) => {
       if (!activeArtifact || !onAskGeminiAboutEvidence) return;
+      if (isFullscreen) {
+        exitFullscreen({ restoreFocus: false });
+      }
       const start = Math.max(0, lineNumber - 2);
       const end = Math.min(rawLines.length, lineNumber + 1);
       const windowExcerpt = rawLines.slice(start, end).join('\n').trim() || lineText;
@@ -439,7 +652,7 @@ export function EvidenceExplorer({
         excerpt: windowExcerpt.slice(0, 1200),
       });
     },
-    [activeArtifact, onAskGeminiAboutEvidence, rawLines]
+    [activeArtifact, exitFullscreen, isFullscreen, onAskGeminiAboutEvidence, rawLines]
   );
 
   const activeDrawerFilterCount = [
@@ -524,7 +737,7 @@ export function EvidenceExplorer({
   const showDesktopRail = evidence.length > 1;
 
   const explorerShellClass = isFullscreen
-    ? 'fixed inset-0 z-50 bg-white dark:bg-slate-950 flex flex-col overflow-hidden'
+    ? 'fixed inset-0 z-[100] br-fullscreen-viewport w-screen bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 flex flex-col overflow-hidden isolate pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]'
     : 'bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 rounded-xl overflow-hidden flex flex-col shadow-xs dark:shadow-none';
 
   const viewerMaxHeightClass = isFullscreen
@@ -546,9 +759,13 @@ export function EvidenceExplorer({
         aria-selected={isSelected}
         onClick={() => {
           soundFX.click();
+          captureCurrentScroll();
           onSelectArtifact(item.id);
           if (closeDrawerOnSelect) {
             setShowMobileArtifacts(false);
+          }
+          if (isFullscreen && isNarrowFullscreenViewport()) {
+            setShowFullscreenSidebar(false);
           }
         }}
         className={`w-full text-left px-3 py-2.5 min-h-[44px] rounded-lg transition-colors flex items-start justify-between gap-2 ${
@@ -585,18 +802,82 @@ export function EvidenceExplorer({
     );
   };
 
-  return (
+  const explorerNode = (
     <section
+      ref={fullscreenSectionRef}
+      tabIndex={isFullscreen ? -1 : undefined}
       aria-label="Evidence Explorer"
       role={isFullscreen ? 'dialog' : 'region'}
       aria-modal={isFullscreen ? true : undefined}
+      data-evidence-fullscreen-dialog={isFullscreen ? 'true' : undefined}
       className={explorerShellClass}
     >
+      {/* Dedicated Fullscreen Header Bar with Collapsible Sidebar Toggle & Pinned Top-Right Exit Button */}
+      {isFullscreen && (
+        <div className="px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            {evidence.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setShowFullscreenSidebar((v) => !v);
+                }}
+                aria-label={showFullscreenSidebar ? 'Hide evidence list' : 'Show evidence list'}
+                aria-expanded={showFullscreenSidebar}
+                title={showFullscreenSidebar ? 'Hide evidence list' : 'Show evidence list'}
+                className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[40px] min-w-[40px] text-xs font-medium rounded-lg border transition-colors shrink-0 ${
+                  showFullscreenSidebar
+                    ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-300 dark:border-sky-500/50 text-sky-800 dark:text-sky-200'
+                    : 'bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {showFullscreenSidebar ? (
+                  <PanelLeftClose className="w-4 h-4 shrink-0" />
+                ) : (
+                  <PanelLeftOpen className="w-4 h-4 shrink-0" />
+                )}
+                <span className="hidden sm:inline">
+                  Evidence ({activeArtifactIndex + 1}/{evidence.length})
+                </span>
+              </button>
+            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <FileText className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" />
+                <h2 className="text-xs sm:text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                  {activeArtifact?.label ?? 'Evidence Viewer'}
+                </h2>
+              </div>
+            </div>
+          </div>
+
+          <button
+            ref={exitFullscreenButtonRef}
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              exitFullscreen();
+            }}
+            aria-label="Exit fullscreen view"
+            title="Exit fullscreen (Esc)"
+            className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] text-xs font-semibold rounded-lg border bg-sky-50 dark:bg-sky-500/20 border-sky-300 dark:border-sky-500/60 text-sky-900 dark:text-sky-100 hover:bg-sky-100 dark:hover:bg-sky-500/30 transition-colors shrink-0 cursor-pointer"
+          >
+            <Minimize2 className="w-3.5 h-3.5 shrink-0" />
+            <span>Exit Fullscreen</span>
+          </button>
+        </div>
+      )}
+
       {/* Essential Single-Tier Toolbar */}
-      <div className="px-3 py-2.5 border-b border-slate-200 dark:border-slate-800/90 bg-slate-50 dark:bg-slate-950/80 space-y-2 shrink-0">
+      <div
+        className={`px-3 py-2.5 border-b border-slate-200 dark:border-slate-800/90 space-y-2 shrink-0 ${
+          isFullscreen ? 'bg-slate-50 dark:bg-slate-950' : 'bg-slate-50 dark:bg-slate-950/80'
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2">
-          {/* Mobile Artifact Selector Trigger */}
-          {evidence.length > 1 && (
+          {/* Mobile Artifact Selector Trigger (inline mode only; fullscreen uses dedicated collapsible sidebar) */}
+          {!isFullscreen && evidence.length > 1 && (
             <button
               type="button"
               onClick={() => {
@@ -782,6 +1063,9 @@ export function EvidenceExplorer({
                       onClick={() => {
                         soundFX.click();
                         setShowArtifactMenu(false);
+                        if (isFullscreen) {
+                          exitFullscreen({ restoreFocus: false });
+                        }
                         onAskGeminiAboutEvidence({
                           artifactId: activeArtifact.id,
                           label: activeArtifact.label,
@@ -817,37 +1101,27 @@ export function EvidenceExplorer({
             </button>
           )}
 
-          {/* Fullscreen Button */}
-          <button
-            type="button"
-            onClick={() => {
-              soundFX.click();
-              setIsFullscreen((v) => !v);
-            }}
-            aria-label={isFullscreen ? 'Exit fullscreen view' : 'Open fullscreen view'}
-            title={isFullscreen ? 'Exit fullscreen (Esc)' : 'Open fullscreen view'}
-            className={`inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 text-xs font-medium rounded-lg border transition-colors shrink-0 ${
-              isFullscreen
-                ? 'bg-sky-50 dark:bg-sky-500/20 border-sky-300 dark:border-sky-500/60 text-sky-800 dark:text-sky-200 hover:bg-sky-100 dark:hover:bg-sky-500/30'
-                : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300'
-            }`}
-          >
-            {isFullscreen ? (
-              <>
-                <Minimize2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Exit</span>
-              </>
-            ) : (
-              <>
-                <Maximize2 className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Fullscreen</span>
-              </>
-            )}
-          </button>
+          {/* Fullscreen Button (shown inline; fullscreen mode pins Exit Fullscreen in the top-right header) */}
+          {!isFullscreen && (
+            <button
+              ref={openFullscreenButtonRef}
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                enterFullscreen();
+              }}
+              aria-label="Open fullscreen view"
+              title="Open fullscreen view"
+              className="inline-flex items-center justify-center gap-1.5 px-2.5 py-2 min-h-[44px] min-w-[44px] sm:min-h-[38px] sm:min-w-0 text-xs font-medium rounded-lg border transition-colors shrink-0 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-800 text-slate-700 dark:text-slate-300 cursor-pointer"
+            >
+              <Maximize2 className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Fullscreen</span>
+            </button>
+          )}
         </div>
 
-        {/* Mobile Expandable Artifact Selector Panel */}
-        {showMobileArtifacts && evidence.length > 1 && (
+        {/* Mobile Expandable Artifact Selector Panel (inline mode only) */}
+        {!isFullscreen && showMobileArtifacts && evidence.length > 1 && (
           <div
             role="tablist"
             aria-label="Forensic artifacts mobile selector"
@@ -1169,32 +1443,52 @@ export function EvidenceExplorer({
         )}
       </div>
 
-      {/* Main Content Area: Optional Desktop Artifact Rail + Spacious Active Viewer */}
-      <div className={`flex flex-1 min-w-0 ${isFullscreen ? 'min-h-0' : ''}`}>
-        {/* Desktop Artifact Rail (hidden on mobile; mobile uses compact selector above) */}
-        {showDesktopRail && (
-          <div
-            role="tablist"
-            aria-label="Forensic artifacts"
-            className={`hidden md:block md:w-56 lg:w-60 shrink-0 border-r border-slate-200 dark:border-slate-800/90 bg-slate-50/80 dark:bg-slate-950/50 p-2 space-y-1 overflow-y-auto overscroll-y-contain ${
-              isFullscreen ? 'h-full' : 'max-h-[66vh] lg:max-h-[calc(100vh-13.75rem)]'
-            }`}
-          >
-            {visibleArtifacts.length === 0 ? (
-              <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
-                No bookmarked artifacts yet.
-              </div>
-            ) : (
-              visibleArtifacts.map((item) => renderArtifactItem(item, false))
+      {/* Main Content Area: Artifact Rail / Fullscreen Collapsible Sidebar + Spacious Active Viewer */}
+      <div className={`relative flex flex-1 min-w-0 ${isFullscreen ? 'min-h-0 overflow-hidden' : ''}`}>
+        {/* Artifact Rail: collapsible across all viewports in fullscreen, desktop rail inline */}
+        {showDesktopRail && (!isFullscreen || showFullscreenSidebar) && (
+          <>
+            {isFullscreen && (
+              <div
+                aria-hidden="true"
+                onClick={() => setShowFullscreenSidebar(false)}
+                className="lg:hidden absolute inset-0 z-10 bg-slate-950/50"
+              />
             )}
-          </div>
+            <div
+              ref={railScrollRef}
+              role="tablist"
+              aria-label="Forensic artifacts"
+              data-fullscreen-evidence-sidebar={isFullscreen ? 'true' : undefined}
+              onScroll={(e) => {
+                savedRailScrollTopRef.current = e.currentTarget.scrollTop;
+              }}
+              className={
+                isFullscreen
+                  ? 'max-lg:absolute max-lg:inset-y-0 max-lg:left-0 max-lg:z-20 max-lg:w-72 max-lg:max-w-[85vw] max-lg:shadow-2xl lg:relative lg:w-64 shrink-0 border-r border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 p-2 space-y-1 overflow-y-auto overscroll-contain h-full'
+                  : 'hidden md:block md:w-56 lg:w-60 shrink-0 border-r border-slate-200 dark:border-slate-800/90 bg-slate-50/80 dark:bg-slate-950/50 p-2 space-y-1 overflow-y-auto overscroll-y-contain max-h-[66vh] lg:max-h-[calc(100vh-13.75rem)]'
+              }
+            >
+              {visibleArtifacts.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500 dark:text-slate-400">
+                  No bookmarked artifacts yet.
+                </div>
+              ) : (
+                visibleArtifacts.map((item) => renderArtifactItem(item, false))
+              )}
+            </div>
+          </>
         )}
 
         {/* Active Artifact Detail Viewer */}
         {activeArtifact && parsedEvidence && (
           <div className={`flex-1 flex flex-col min-w-0 ${isFullscreen ? 'min-h-0 h-full' : ''}`}>
             {/* Compact Single-Line Artifact Context Strip */}
-            <div className="px-3.5 py-2 border-b border-slate-200 dark:border-slate-800/80 bg-slate-50/70 dark:bg-slate-900/40 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0">
+            <div
+              className={`px-3.5 py-2 border-b border-slate-200 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+                isFullscreen ? 'bg-slate-50 dark:bg-slate-900' : 'bg-slate-50/70 dark:bg-slate-900/40'
+              }`}
+            >
               <div className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">{activeArtifact.label}</span>
                 <span aria-hidden="true" className="text-slate-400 dark:text-slate-600">·</span>
@@ -1244,15 +1538,19 @@ export function EvidenceExplorer({
               </div>
             </div>
 
-            {/* Evidence Viewer Surface (scroll position preserved per artifact) */}
+            {/* Evidence Viewer Surface (vertical & horizontal scroll position preserved per artifact) */}
             <div
               ref={scrollContainerRef}
+              data-evidence-scroll-surface="true"
               onScroll={(e) => {
                 if (activeArtifact) {
-                  savedScrollPositions.current[activeArtifact.id] = e.currentTarget.scrollTop;
+                  savedScrollPositions.current[activeArtifact.id] = {
+                    top: e.currentTarget.scrollTop,
+                    left: e.currentTarget.scrollLeft,
+                  };
                 }
               }}
-              className={`bg-white dark:bg-slate-950 overflow-x-auto overflow-y-auto overscroll-y-contain ${viewerMaxHeightClass}`}
+              className={`bg-white dark:bg-slate-950 overflow-x-auto overflow-y-auto overscroll-contain ${viewerMaxHeightClass}`}
             >
               {activeViewMode === 'raw' || parsedEvidence.format === 'raw' ? (
                 <RawEvidenceRenderer
@@ -1292,6 +1590,8 @@ export function EvidenceExplorer({
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
                   onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
+                  sectionState={activeSectionState}
+                  onSectionStateChange={handleActiveSectionStateChange}
                 />
               ) : parsedEvidence.format === 'config' ? (
                 <ConfigRenderer
@@ -1312,6 +1612,8 @@ export function EvidenceExplorer({
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
                   onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
+                  sectionState={activeSectionState}
+                  onSectionStateChange={handleActiveSectionStateChange}
                 />
               ) : parsedEvidence.format === 'firewall' ? (
                 <FirewallRenderer
@@ -1353,12 +1655,16 @@ export function EvidenceExplorer({
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
                   onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
+                  sectionState={activeSectionState}
+                  onSectionStateChange={handleActiveSectionStateChange}
                 />
               ) : parsedEvidence.format === 'json' ? (
                 <JsonRenderer
                   data={parsedEvidence}
                   searchQuery={searchQuery}
                   fontSize={fontSize}
+                  sectionState={activeSectionState}
+                  onSectionStateChange={handleActiveSectionStateChange}
                 />
               ) : parsedEvidence.format === 'yaml' ? (
                 <YamlRenderer
@@ -1379,6 +1685,8 @@ export function EvidenceExplorer({
                   onToggleMarkLine={onToggleMarkLine}
                   onCopyText={handleCopyText}
                   onAskAboutLine={onAskGeminiAboutEvidence ? handleAskAboutLine : undefined}
+                  sectionState={activeSectionState}
+                  onSectionStateChange={handleActiveSectionStateChange}
                 />
               ) : (
                 <GenericTableRenderer
@@ -1408,4 +1716,19 @@ export function EvidenceExplorer({
       </div>
     </section>
   );
+
+  if (isFullscreen && typeof document !== 'undefined' && document.body) {
+    return (
+      <>
+        <div
+          data-evidence-fullscreen-placeholder="true"
+          aria-hidden="true"
+          className="min-h-[320px] rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/40"
+        />
+        {createPortal(explorerNode, document.body)}
+      </>
+    );
+  }
+
+  return explorerNode;
 }

@@ -176,6 +176,8 @@ interface SyslogRendererProps {
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
   onAskAboutLine?: (lineNumber: number, lineText: string) => void;
+  sectionState?: Record<string, boolean>;
+  onSectionStateChange?: (next: Record<string, boolean>) => void;
 }
 
 export function SyslogRenderer({
@@ -192,10 +194,19 @@ export function SyslogRenderer({
   onToggleMarkLine,
   onCopyText,
   onAskAboutLine,
+  sectionState,
+  onSectionStateChange,
 }: SyslogRendererProps) {
-  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
-  const toggleRow = (id: string) =>
-    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  const [internalExpandedIds, setInternalExpandedIds] = useState<Record<string, boolean>>({});
+  const expandedIds = sectionState ?? internalExpandedIds;
+  const toggleRow = (id: string) => {
+    const next = { ...expandedIds, [id]: !expandedIds[id] };
+    if (onSectionStateChange) {
+      onSectionStateChange(next);
+    } else {
+      setInternalExpandedIds(next);
+    }
+  };
 
   if (entries.length === 0) {
     return (
@@ -573,6 +584,8 @@ interface ConfigRendererProps {
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
   onAskAboutLine?: (lineNumber: number, lineText: string) => void;
+  sectionState?: Record<string, boolean>;
+  onSectionStateChange?: (next: Record<string, boolean>) => void;
 }
 
 export function ConfigRenderer({
@@ -588,8 +601,23 @@ export function ConfigRenderer({
   onToggleMarkLine,
   onCopyText,
   onAskAboutLine,
+  sectionState,
+  onSectionStateChange,
 }: ConfigRendererProps) {
-  const [collapsedSections, setCollapsedSections] = useState<Record<string, boolean>>({});
+  const [internalCollapsedSections, setInternalCollapsedSections] = useState<Record<string, boolean>>({});
+  const collapsedSections = sectionState ?? internalCollapsedSections;
+  const setCollapsedSections = (
+    updater:
+      | Record<string, boolean>
+      | ((prev: Record<string, boolean>) => Record<string, boolean>)
+  ) => {
+    const next = typeof updater === 'function' ? updater(collapsedSections) : updater;
+    if (onSectionStateChange) {
+      onSectionStateChange(next);
+    } else {
+      setInternalCollapsedSections(next);
+    }
+  };
   const q = searchQuery.trim().toLowerCase();
   const fontCls = FONT_SIZE_CLASS[fontSize];
 
@@ -982,6 +1010,8 @@ interface PcapRendererProps {
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
   onAskAboutLine?: (lineNumber: number, lineText: string) => void;
+  sectionState?: Record<string, boolean>;
+  onSectionStateChange?: (next: Record<string, boolean>) => void;
 }
 
 export function PcapRenderer({
@@ -997,10 +1027,19 @@ export function PcapRenderer({
   onToggleMarkLine,
   onCopyText,
   onAskAboutLine,
+  sectionState,
+  onSectionStateChange,
 }: PcapRendererProps) {
-  const [expandedPkts, setExpandedPkts] = useState<Record<string, boolean>>({});
-  const togglePacket = (id: string) =>
-    setExpandedPkts((prev) => ({ ...prev, [id]: !prev[id] }));
+  const [internalExpandedPkts, setInternalExpandedPkts] = useState<Record<string, boolean>>({});
+  const expandedPkts = sectionState ?? internalExpandedPkts;
+  const togglePacket = (id: string) => {
+    const next = { ...expandedPkts, [id]: !expandedPkts[id] };
+    if (onSectionStateChange) {
+      onSectionStateChange(next);
+    } else {
+      setInternalExpandedPkts(next);
+    }
+  };
 
   if (packets.length === 0) {
     return (
@@ -1358,14 +1397,31 @@ interface JsonRendererProps {
   data: ParsedJsonData;
   searchQuery: string;
   fontSize: EvidenceFontSize;
+  sectionState?: Record<string, boolean>;
+  onSectionStateChange?: (next: Record<string, boolean>) => void;
 }
 
-export function JsonRenderer({ data, searchQuery, fontSize }: JsonRendererProps) {
-  const [collapsedMap, setCollapsedMap] = useState<Record<string, boolean>>({});
+export function JsonRenderer({
+  data,
+  searchQuery,
+  fontSize,
+  sectionState,
+  onSectionStateChange,
+}: JsonRendererProps) {
+  const [internalCollapsedMap, setInternalCollapsedMap] = useState<Record<string, boolean>>({});
+  const collapsedMap = sectionState ?? internalCollapsedMap;
   const fontCls = FONT_SIZE_CLASS[fontSize];
 
+  const updateCollapsedMap = (next: Record<string, boolean>) => {
+    if (onSectionStateChange) {
+      onSectionStateChange(next);
+    } else {
+      setInternalCollapsedMap(next);
+    }
+  };
+
   const togglePath = (path: string) =>
-    setCollapsedMap((prev) => ({ ...prev, [path]: !prev[path] }));
+    updateCollapsedMap({ ...collapsedMap, [path]: !collapsedMap[path] });
 
   return (
     <div className="bg-white dark:bg-slate-950">
@@ -1387,7 +1443,7 @@ export function JsonRenderer({ data, searchQuery, fontSize }: JsonRendererProps)
         <span>Formatted JSON Tree</span>
         <button
           type="button"
-          onClick={() => setCollapsedMap({})}
+          onClick={() => updateCollapsedMap({})}
           className="text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium"
         >
           Expand All
@@ -1425,6 +1481,8 @@ interface YamlTreeProps {
   onToggleMarkLine: (artifactId: string, lineNumber: number) => void;
   onCopyText: (key: string, text: string) => void;
   onAskAboutLine?: (lineNumber: number, lineText: string) => void;
+  sectionState?: Record<string, boolean>;
+  onSectionStateChange?: (next: Record<string, boolean>) => void;
 }
 
 export function YamlRenderer({
@@ -1440,8 +1498,23 @@ export function YamlRenderer({
   onToggleMarkLine,
   onCopyText,
   onAskAboutLine,
+  sectionState,
+  onSectionStateChange,
 }: YamlTreeProps) {
-  const [collapsedIds, setCollapsedIds] = useState<Record<string, boolean>>({});
+  const [internalCollapsedIds, setInternalCollapsedIds] = useState<Record<string, boolean>>({});
+  const collapsedIds = sectionState ?? internalCollapsedIds;
+  const setCollapsedIds = (
+    updater:
+      | Record<string, boolean>
+      | ((prev: Record<string, boolean>) => Record<string, boolean>)
+  ) => {
+    const next = typeof updater === 'function' ? updater(collapsedIds) : updater;
+    if (onSectionStateChange) {
+      onSectionStateChange(next);
+    } else {
+      setInternalCollapsedIds(next);
+    }
+  };
   const q = searchQuery.trim().toLowerCase();
   const fontCls = FONT_SIZE_CLASS[fontSize];
 

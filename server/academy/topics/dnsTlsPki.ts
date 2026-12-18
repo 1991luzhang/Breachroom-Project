@@ -1095,7 +1095,7 @@ export const DNS_TLS_PKI_CHALLENGES: readonly AcademyServerChallengeDefinition[]
     incidentId: 'INC-ACA-PKI-07',
     topicSlug: 'dns-tls-pki',
     orderInTopic: 7,
-    title: 'Revoked Leaked Client Certificate Still Accepted Due to Missing CRL Check',
+    title: 'Revoked Client Certificate Still Accepted by Internal mTLS Gateway',
     difficulty: 'Hard',
     severity: 'Critical',
     environment: 'Internal Service Mesh Ingress & Private PKI',

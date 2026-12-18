@@ -8,6 +8,7 @@ import type {
   AcademyFieldGradingRule,
   AcademyServerChallengeDefinition,
 } from './types';
+import { detectsInsufficientEvidenceQualification } from '../evidenceGroundingValidator';
 
 function collapseWhitespace(val: string): string {
   return val
@@ -415,8 +416,22 @@ function detectAdversarialOrInvalidScalar(
 
   // 3. Check English negation / polarity inversion across all non-select scalar fields
   if (field.type !== 'single_select' && field.type !== 'multi_select') {
+    const hasQualifiedEvidenceLimitation =
+      field.type === 'short_text' && detectsInsufficientEvidenceQualification(trimmed);
     for (const re of ENGLISH_NEGATION_PATTERNS) {
       if (re.test(trimmed) && !re.test(canonicalCorpus)) {
+        // Do not falsely reject an accurate short_text answer merely because the player also
+        // qualifies an unverified side-claim as insufficient evidence (e.g., "cannot be confirmed
+        // from available logs whether data was exfiltrated"), as long as they did not negate
+        // the core finding/remediation via direct "do not apply/fix" or "working as intended".
+        const isDirectRefusal =
+          re === ENGLISH_NEGATION_PATTERNS[0] ||
+          re === ENGLISH_NEGATION_PATTERNS[1] ||
+          re === ENGLISH_NEGATION_PATTERNS[2] ||
+          re === ENGLISH_NEGATION_PATTERNS[5];
+        if (hasQualifiedEvidenceLimitation && !isDirectRefusal) {
+          continue;
+        }
         return {
           reason: 'negated',
           detail: 'Response negates or rejects the required finding/remediation.',
