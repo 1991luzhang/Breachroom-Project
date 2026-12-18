@@ -7,6 +7,7 @@ import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWor
 import { LeaderboardView } from '../src/components/LeaderboardView';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import type { PlayerProgress } from '../src/types/game';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 const SAMPLE_MEDIUM_CHALLENGE = {
   sessionId: '33333333-3333-4333-8333-333333333333',
@@ -80,6 +81,7 @@ const SAMPLE_MEDIUM_CHALLENGE = {
   attemptsUsed: 0,
   maxAttempts: 3,
   attemptsRemaining: 3,
+  investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
 };
 
 describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Unified Untimed Mode', () => {
@@ -128,8 +130,11 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
           };
         }
         if (url.includes('/submit')) {
-          const body = JSON.parse(String(init?.body ?? '{}')) as { answer?: string };
-          lastSubmittedAnswer = body.answer ?? '';
+          const body = JSON.parse(String(init?.body ?? '{}')) as {
+            answer?: string;
+            answers?: Record<string, string | string[]>;
+          };
+          lastSubmittedAnswer = JSON.stringify(body);
           return {
             ok: true,
             json: async () => ({
@@ -246,7 +251,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     );
     expect(within(evidenceSection).getByText('aaa new-model')).toBeInTheDocument();
 
-    // 4. Structured Investigation Tasks (Free-Form toggle removed) + Private Notebook (notebook must NOT be submitted)
+    // 4. Selection Investigation Tasks (Free-Form toggle removed) + Private Notebook (notebook must NOT be submitted)
     const notebookInput = screen.getAllByLabelText(/Investigation Notebook/i)[0] as HTMLTextAreaElement;
     fireEvent.change(notebookInput, {
       target: { value: 'PRIVATE_NOTE_DO_NOT_SUBMIT' },
@@ -254,19 +259,25 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
 
     expect(screen.queryByRole('button', { name: /Free-Form/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Structured Report/i })).not.toBeInTheDocument();
-    fireEvent.change(screen.getByLabelText('Root Cause'), {
-      target: { value: 'if-authenticated fallback bypassed TACACS+ authorization' },
-    });
-    fireEvent.change(screen.getByLabelText('Remediation & Hardening'), {
-      target: { value: 'Enforce strict TACACS+ command authorization and retain console fallback' },
-    });
+    fireEvent.click(
+      document.querySelector('#dynamic-field-root_cause input[value="opt_a"]') as HTMLInputElement
+    );
+    fireEvent.click(
+      document.querySelector('#dynamic-field-remediation input[value="opt_a"]') as HTMLInputElement
+    );
+    fireEvent.click(
+      document.querySelector('#dynamic-field-remediation input[value="opt_b"]') as HTMLInputElement
+    );
 
     fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
 
-    // 5. Verify composed structured payload excludes private notebook and rubric breakdown + callouts render
+    // 5. Verify submitted payload sends deterministic selection answers, excludes private notebook, and rubric breakdown + callouts render
     expect(await screen.findByText('Rubric Breakdown')).toBeInTheDocument();
-    expect(lastSubmittedAnswer).toContain('Root Cause:');
-    expect(lastSubmittedAnswer).toContain('Remediation & Hardening:');
+    const submittedPayload = JSON.parse(lastSubmittedAnswer);
+    expect(submittedPayload.answers).toEqual({
+      root_cause: 'opt_a',
+      remediation: ['opt_a', 'opt_b'],
+    });
     expect(lastSubmittedAnswer).not.toContain('PRIVATE_NOTE_DO_NOT_SUBMIT');
     expect(screen.getByText('Root Cause Identification')).toBeInTheDocument();
     expect(screen.getByText('Unsupported Assumptions')).toBeInTheDocument();
@@ -356,8 +367,9 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
       await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
     ).toBeInTheDocument();
 
-    const answerInput = screen.getByLabelText('Root Cause') as HTMLTextAreaElement;
-    fireEvent.change(answerInput, { target: { value: 'Preserved investigation draft' } });
+    fireEvent.click(
+      document.querySelector('#dynamic-field-root_cause input[value="opt_b"]') as HTMLInputElement
+    );
     fireEvent.click(screen.getByRole('button', { name: 'Mark line 2 suspicious' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Challenge details and actions' }));
@@ -370,9 +382,11 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
 
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Explore Dynamic Mode' }));
+    await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation');
     expect(
-      ((await screen.findByLabelText('Root Cause')) as HTMLTextAreaElement).value
-    ).toBe('Preserved investigation draft');
+      (document.querySelector('#dynamic-field-root_cause input[value="opt_b"]') as HTMLInputElement)
+        .checked
+    ).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Filters and display settings' }));
     expect(screen.getByRole('button', { name: 'Marked (1)' })).toBeInTheDocument();
   });

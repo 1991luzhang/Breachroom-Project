@@ -405,7 +405,7 @@ function generateReport() {
   } else {
     md.push(`- **Executed At:** ${liveAi.executedAt}`);
     md.push(
-      `- **Models:** generate=\`${liveAi.modelConfig.generateModel}\`, review=\`${liveAi.modelConfig.reviewModel}\`, evaluate=\`${liveAi.modelConfig.evaluateModel}\``
+      `- **Models:** generate=\`${liveAi.modelConfig.generateModel}\`, review=\`${liveAi.modelConfig.reviewModel}\``
     );
     md.push(`- **Generated Successfully:** ${liveAi.totalGenerated} / ${liveAi.totalRequested}`);
     md.push('');

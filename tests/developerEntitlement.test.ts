@@ -127,16 +127,6 @@ function makeFakeGemini(tokensPerGenerate = 250): GeminiGateway & { generateCall
         tokensUsed: tokensPerGenerate,
       };
     },
-    async evaluateSubmission() {
-      return {
-        correct: true,
-        scorePercent: 100,
-        feedback: 'Complete analysis.',
-        keyPointsCovered: ['Root cause', 'Remediation'],
-        keyPointsMissed: [],
-        tokensUsed: 120,
-      };
-    },
   };
 }
 

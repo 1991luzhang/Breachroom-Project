@@ -10,6 +10,11 @@ import { loadServerConfig, StartupConfigurationError, validateStartupConfig } fr
 import { createGeminiGateway, type GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
+import {
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+  toRawSelectionTasks,
+} from './helpers/dynamicSelectionFixture';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-p3-test-'));
@@ -529,6 +534,10 @@ describe('Phase 3 Production Hardening: Campaign Integrity, AI Budgets, Persiste
               { category: 'Remediation', weight: 50, criteria: 'Specify safe fix', evidenceRefs: ['2'] },
             ],
             explanation: 'Exp',
+            selectionTasks: toRawSelectionTasks(
+              SAMPLE_DYNAMIC_SELECTION_FIELDS,
+              SAMPLE_DYNAMIC_SELECTION_RULES
+            ),
           }),
           usageMetadata: { promptTokenCount: 250, candidatesTokenCount: 250 },
         } as never;

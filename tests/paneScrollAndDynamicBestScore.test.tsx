@@ -24,6 +24,7 @@ import { Room07JwtMfa } from '../src/components/puzzles/Room07JwtMfa';
 import { Room08Ransomware } from '../src/components/puzzles/Room08Ransomware';
 import { Room09CloudSsrf } from '../src/components/puzzles/Room09CloudSsrf';
 import { Room10SupplyChain } from '../src/components/puzzles/Room10SupplyChain';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 const authState = {
   user: {
@@ -370,10 +371,15 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
               maxAttempts: 3,
               attemptsRemaining: 2,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             draftState: {
-              answer: 'Initial partial investigation answer looking at neighbor 198.51.100.2',
-              answerFormat: 'freeform',
+              answer: '',
+              answerFormat: 'selection',
+              selectedAnswers: {
+                root_cause: 'opt_a',
+                remediation: ['opt_a'],
+              },
               notes: '',
               bookmarkedEvidenceIds: [],
               markedLines: {},
@@ -441,6 +447,7 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
               maxAttempts: 3,
               attemptsRemaining: 2,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             entry: COMPLETED_SUMMARY,
             draftState: null,
@@ -507,6 +514,7 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
               isReplay: true,
               unrankedPractice: true,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             entry: COMPLETED_SUMMARY,
           }),
@@ -516,7 +524,7 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
 
-    render(
+    const { container } = render(
       <DynamicChallengeWorkspace
         muted={true}
         onToggleMute={vi.fn()}
@@ -544,13 +552,19 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
     expect(dynLeftWheel.defaultPrevented).toBe(true);
     expect(dynRightPane.scrollTop).toBe(180);
 
-    // Submit higher partial attempt (65%) -> updates Best Score to 65%
+    // Complete required selection count and submit higher partial attempt (65%) -> updates Best Score to 65%
+    fireEvent.click(
+      container.querySelector('#dynamic-field-remediation input[value="opt_b"]') as HTMLInputElement
+    );
     fireEvent.click(screen.getByRole('button', { name: /^Submit Answer$/i }));
     await waitFor(() => {
       expect(screen.getByTestId('dynamic-best-score-banner')).toHaveTextContent('Best Score: 65%');
     });
 
-    // Re-submit lower partial attempt (40%) -> preserves Best Score: 65%
+    // Change selection and re-submit lower partial attempt (40%) -> preserves Best Score: 65%
+    fireEvent.click(
+      container.querySelector('#dynamic-field-root_cause input[value="opt_b"]') as HTMLInputElement
+    );
     fireEvent.click(screen.getByRole('button', { name: /^Re-submit Answer$/i }));
     await waitFor(() => {
       expect(screen.getByText(/Partial finding \(40%\)\./i)).toBeInTheDocument();
@@ -976,6 +990,7 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
               isReplay: true,
               unrankedPractice: true,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             entry: {
               challengeId: viewSolChallengeId,
@@ -1041,7 +1056,7 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
       return new Response(JSON.stringify({ ok: true }), { status: 200 });
     });
 
-    render(
+    const { container } = render(
       <DynamicChallengeWorkspace
         muted={true}
         onToggleMute={vi.fn()}
@@ -1064,11 +1079,16 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
     expect(await screen.findByText(/Unranked Challenge Replay:/i)).toBeInTheDocument();
     expect(screen.getByText(/Best Score: 0%/i)).toBeInTheDocument();
 
-    // Fill structured root cause field and submit Replay scoring 88%
-    const rootCauseBox = screen.getByLabelText(/Root Cause/i);
-    fireEvent.change(rootCauseBox, {
-      target: { value: 'Anonymous authentication enabled on kubelet port 10250.' },
-    });
+    // Select answers across investigation tasks and submit Replay scoring 88%
+    fireEvent.click(
+      container.querySelector('#dynamic-field-root_cause input[value="opt_a"]') as HTMLInputElement
+    );
+    fireEvent.click(
+      container.querySelector('#dynamic-field-remediation input[value="opt_a"]') as HTMLInputElement
+    );
+    fireEvent.click(
+      container.querySelector('#dynamic-field-remediation input[value="opt_b"]') as HTMLInputElement
+    );
     fireEvent.click(screen.getByRole('button', { name: /^Submit Answer$/i }));
 
     await waitFor(() => {
@@ -1076,8 +1096,10 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
       expect(screen.getByText(/Best Score: 88%/i)).toBeInTheDocument();
     });
 
-    // Re-submit Replay scoring lower (40%) -> Best Score stays 88%
-    fireEvent.change(rootCauseBox, { target: { value: 'Incomplete answer' } });
+    // Change selection and re-submit Replay scoring lower (40%) -> Best Score stays 88%
+    fireEvent.click(
+      container.querySelector('#dynamic-field-root_cause input[value="opt_b"]') as HTMLInputElement
+    );
     fireEvent.click(screen.getByRole('button', { name: /^Re-submit Answer$/i }));
 
     await waitFor(() => {

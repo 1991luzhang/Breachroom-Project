@@ -30,6 +30,15 @@ import {
   ALL_DYNAMIC_DOMAINS as FRONTEND_DOMAINS,
   DYNAMIC_DOMAIN_CATEGORIES as FRONTEND_DOMAIN_CATEGORIES,
 } from '../src/data/dynamicDomains';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+  SAMPLE_PARTIAL_DYNAMIC_ANSWERS,
+  SAMPLE_WRONG_DYNAMIC_ANSWERS,
+  toRawSelectionTasks,
+  withRawSelectionTasks,
+} from './helpers/dynamicSelectionFixture';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-p4-stab-'));
@@ -379,101 +388,22 @@ describe('Phase 4 Stabilization — Authoritative Rubric Scoring & Strict Diffic
       maxDynamicAttempts: 3,
     });
     const store = new LocalAtomicStore(config);
-    let evalCall = 0;
 
     const sdkMock = vi.fn(async (params: { contents?: unknown; config?: { responseSchema?: { required?: string[] } } }) => {
       const req = params.config?.responseSchema?.required ?? [];
       if (req.includes('evidence')) {
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify({
+            ...easyRef,
+            selectionTasks: toRawSelectionTasks(
+              SAMPLE_DYNAMIC_SELECTION_FIELDS,
+              SAMPLE_DYNAMIC_SELECTION_RULES
+            ),
+          }),
           usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 200 },
         };
       }
-      evalCall += 1;
-      if (evalCall === 1) {
-        // Attempt 1: AI falsely claims 95% / correct=true, while rubric scores yield (50*40 + 50*60)/100 = 50%
-        return {
-          text: JSON.stringify({
-            resultStatus: 'correct',
-            correct: true,
-            scorePercent: 95,
-            feedback: 'Partial answer.',
-            whatYouGotRight: ['Noticed AAA issue'],
-            whatYouMissed: ['Missing local fallback recommendation'],
-            rubricBreakdown: [
-              {
-                category: 'Root-cause identification',
-                scorePercent: 50,
-                maxWeight: 40,
-                assessment: 'partial',
-                rationale: 'Mentioned AAA but not method none.',
-              },
-              {
-                category: 'Remediation & hardening',
-                scorePercent: 50,
-                maxWeight: 60,
-                assessment: 'partial',
-                rationale: 'Needs explicit local fallback and VTY ACL.',
-              },
-            ],
-            recommendedNextSteps: ['Inspect aaa authentication line.'],
-          }),
-          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 100 },
-        };
-      }
-      if (JSON.stringify(params.contents ?? '').includes('Second try.')) {
-        // Attempt 2 (internal retries across primary + fallbacks): Evaluator omits a rubric category -> must fail cleanly with 502 and unlock session!
-        return {
-          text: JSON.stringify({
-            resultStatus: 'correct',
-            correct: true,
-            scorePercent: 100,
-            feedback: 'Broken evaluator response.',
-            whatYouGotRight: ['Something'],
-            whatYouMissed: [],
-            rubricBreakdown: [
-              {
-                category: 'Root-cause identification',
-                scorePercent: 100,
-                maxWeight: 40,
-                assessment: 'strong',
-                rationale: 'Good.',
-              },
-            ],
-            recommendedNextSteps: [],
-          }),
-          usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 80 },
-        };
-      }
-      // Attempt 3: Full weighted solve: (100*40 + 90*60)/100 = 94%
-      return {
-        text: JSON.stringify({
-          resultStatus: 'partially_correct', // contradictory status overridden to 'correct'
-          correct: false,
-          scorePercent: 60, // contradictory percentage overridden to 94
-          feedback: 'Thorough analysis and hardening.',
-          whatYouGotRight: ['Identified none fallback', 'Replaced with local + VTY ACL'],
-          whatYouMissed: [],
-          rubricBreakdown: [
-            {
-              category: 'Root-cause identification',
-              scorePercent: 100,
-              maxWeight: 40,
-              assessment: 'strong',
-              rationale: 'Exact root cause identified.',
-            },
-            {
-              category: 'Remediation & hardening',
-              scorePercent: 90,
-              maxWeight: 60,
-              assessment: 'strong',
-              rationale: 'Strong remediation with VTY ACL.',
-            },
-          ],
-          recommendedNextSteps: ['Verify break-glass login.'],
-        }),
-        usageMetadata: { promptTokenCount: 130, candidatesTokenCount: 110 },
-      };
+      throw new Error('Unexpected Gemini call outside generation');
     });
 
     const gemini = createGeminiGateway(
@@ -497,35 +427,39 @@ describe('Phase 4 Stabilization — Authoritative Rubric Scoring & Strict Diffic
     expect(hintRes.status).toBe(200);
     expect(hintRes.body.hintPenalty).toBe(75);
 
-    // Attempt 1: authoritative 50% of 1000 = 500 - 75 hint penalty = 425 pts, partially_correct, retryable
+    // Attempt 1: Partial selection yields 70% of 1000 = 700 - 75 hint penalty = 625 pts, partially_correct, retryable
     const sub1 = await withCookie(
       request(app).post(`/api/dynamic-challenges/${sid}/submit`)
-    ).send({ answer: 'AAA fallback failed.' });
+    ).send({ answers: SAMPLE_PARTIAL_DYNAMIC_ANSWERS });
     expect(sub1.status).toBe(200);
-    expect(sub1.body.scorePercent).toBe(50);
+    expect(sub1.body.scorePercent).toBe(70);
     expect(sub1.body.resultStatus).toBe('partially_correct');
     expect(sub1.body.correct).toBe(false);
-    expect(sub1.body.score).toBe(425);
-    expect(sub1.body.pointsAwarded).toBe(425);
+    expect(sub1.body.score).toBe(625);
+    expect(sub1.body.pointsAwarded).toBe(625);
     expect(sub1.body.canRetry).toBe(true);
 
-    // Attempt 2: invalid evaluator breakdown fails with 502 and does not lock or award points
+    // Attempt 2: Incorrect selection yields 0% and 0 additional points without blocking retries
     const sub2 = await withCookie(
       request(app).post(`/api/dynamic-challenges/${sid}/submit`)
-    ).send({ answer: 'Second try.' });
-    expect(sub2.status).toBe(502);
+    ).send({ answers: SAMPLE_WRONG_DYNAMIC_ANSWERS });
+    expect(sub2.status).toBe(200);
+    expect(sub2.body.scorePercent).toBe(0);
+    expect(sub2.body.pointsAwarded).toBe(0);
+    expect(sub2.body.canRetry).toBe(true);
 
-    // Attempt 3: authoritative 94% of 1000 = 940 - 75 = 865; delta = 865 - 425 = 440 pts!
+    // Attempt 3: Full deterministic solve yields 100% of 1000 = 1000 - 75 = 925; delta = 925 - 625 = 300 pts (0 extra Gemini calls)
     const sub3 = await withCookie(
       request(app).post(`/api/dynamic-challenges/${sid}/submit`)
-    ).send({ answer: 'Replace none fallback with local encrypted secret and restrict VTY ACL.' });
+    ).send({ answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS });
     expect(sub3.status).toBe(200);
-    expect(sub3.body.scorePercent).toBe(94);
+    expect(sub3.body.scorePercent).toBe(100);
     expect(sub3.body.resultStatus).toBe('correct');
     expect(sub3.body.correct).toBe(true);
-    expect(sub3.body.score).toBe(865);
-    expect(sub3.body.pointsAwarded).toBe(440);
+    expect(sub3.body.score).toBe(925);
+    expect(sub3.body.pointsAwarded).toBe(300);
     expect(sub3.body.completed).toBe(true);
+    expect(sdkMock).toHaveBeenCalledTimes(1);
   });
 
   it('maintains backward compatibility for legacy sessions stored without a structured rubric', () => {
@@ -557,7 +491,6 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     const inherited = loadServerConfig({ geminiModel: 'gemini-2.5-flash' });
     expect(inherited.geminiModelGenerate).toBe('gemini-2.5-flash');
     expect(inherited.geminiModelReview).toBe('gemini-2.5-flash');
-    expect(inherited.geminiModelEvaluate).toBe('gemini-2.5-flash');
 
     // 2. Distinct per-stage model routing + global budget reservation/reconciliation
     const dataDir = createTempDir();
@@ -568,7 +501,6 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
       geminiModel: 'gemini-3.5-flash-lite',
       geminiModelGenerate: 'gemini-2.5-flash',
       geminiModelReview: 'gemini-3-flash-preview',
-      geminiModelEvaluate: 'gemini-2.5-pro',
       aiReviewMode: 'always',
       maxScenarioQcAttempts: 1,
     });
@@ -667,7 +599,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
         }
         if (req.includes('evidence')) {
           return {
-            text: JSON.stringify(easyRef),
+            text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
             usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 150 },
           };
         }
@@ -764,32 +696,19 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
     );
 
     const generated = await gw.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
-    const evaluated = await gw.evaluateSubmission({
-      title: generated.title,
-      difficulty: 'Easy',
-      domain: generated.domain,
-      briefing: generated.briefing,
-      objective: generated.objective,
-      evidence: generated.evidence,
-      expectedAnswer: generated.expectedAnswer,
-      acceptableAlternativeAnswers: generated.acceptableAlternativeAnswers,
-      evaluationCriteria: generated.evaluationCriteria,
-      rubric: generated.rubric,
-      playerAnswer: 'Replace none fallback with local and apply VTY ACL.',
-    });
+    expect(generated.title).toBeTruthy();
+    expect('evaluateSubmission' in gw).toBe(false);
 
-    expect(evaluated.scorePercent).toBe(90);
     expect(observedCalls).toEqual([
       { model: 'gemini-2.5-flash', hasThinkingConfig: false },
       { model: 'gemini-2.5-flash', hasThinkingConfig: false },
       { model: 'gemini-3-flash-preview', hasThinkingConfig: true },
       { model: 'gemini-3-flash-preview', hasThinkingConfig: true },
-      { model: 'gemini-2.5-pro', hasThinkingConfig: false },
     ]);
 
     const globalUsage = await store.getGlobalGeminiUsage();
-    expect(globalUsage.dailyRequests).toBe(5);
-    expect(globalUsage.dailyTokens).toBe(180 + 300 + 100 + 120 + 180);
+    expect(globalUsage.dailyRequests).toBe(4);
+    expect(globalUsage.dailyTokens).toBe(180 + 300 + 100 + 120);
   });
 
   it('consolidates frontend & backend Dynamic Challenge domains to a single canonical source while preserving legacy domain aliases', async () => {
@@ -835,7 +754,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
         throw err;
       }
       return {
-        text: JSON.stringify(refScenario),
+        text: JSON.stringify(withRawSelectionTasks(refScenario, 'Easy')),
         usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 200 },
       };
     });
@@ -878,7 +797,7 @@ describe('Phase 4 Stabilization — Separate Stage AI Models & Consolidated Cano
         throw err;
       }
       return {
-        text: JSON.stringify(refScenario),
+        text: JSON.stringify(withRawSelectionTasks(refScenario, 'Easy')),
         usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 200 },
       };
     });

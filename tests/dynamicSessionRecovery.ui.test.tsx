@@ -5,6 +5,10 @@ import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
 import type { DynamicSessionDraft, StructuredReportDraft } from '../src/types/game';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+} from './helpers/dynamicSelectionFixture';
 
 const EMPTY_STRUCTURED_REPORT: StructuredReportDraft = {
   rootCause: '',
@@ -98,9 +102,11 @@ function makeInitialDraft(sessionId: string, overrides: Partial<DynamicSessionDr
       servedFromFallbackPool: false,
       savedToLibrary: true,
       sealedScenario: 'brs1.mock.sealed.payload',
+      investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
     },
     answer: 'Root Cause: SSRF exposed IMDS credentials.',
-    answerFormat: 'structured',
+    answerFormat: 'selection',
+    selectedAnswers: SAMPLE_CORRECT_DYNAMIC_ANSWERS,
     structuredReport: {
       ...EMPTY_STRUCTURED_REPORT,
       rootCause: 'SSRF on web tier leaked IMDSv1 role credentials.',
@@ -283,7 +289,7 @@ describe('DynamicChallengeWorkspace automatic session recovery UX', () => {
     expect(latestDraft.notes).toBe('Preserved analyst notes');
     expect(latestDraft.bookmarkedEvidenceIds).toEqual(['ev-cloudtrail']);
     expect(latestDraft.challenge?.hintsRevealed).toBe(1);
-    expect(latestDraft.structuredReport?.rootCause).toContain('IMDSv1');
+    expect(latestDraft.selectedAnswers?.root_cause).toBe('opt_a');
 
     // Submit uses the recovered server UUID directly
     const submitBtn = screen.getByRole('button', { name: /submit/i });

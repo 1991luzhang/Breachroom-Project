@@ -29,6 +29,13 @@ import {
   validateScenarioQuality,
 } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+  withRawSelectionTasks,
+  withSelectionTasks,
+} from './helpers/dynamicSelectionFixture';
 
 function makeDailyQuotaError(): Error {
   const err = new Error(
@@ -130,25 +137,30 @@ function makeTokenLimitError(): Error {
 
 function makeValidLiveScenarioJson(title: string) {
   const ref = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
-  return JSON.stringify({
-    incidentId: 'INC-LIVE-901',
-    environment: ref.environment,
-    severity: ref.severity,
-    title,
-    domain: ref.domain,
-    briefing: ref.briefing,
-    objective: ref.objective,
-    evidence: ref.evidence,
-    hints: ref.hints,
-    expectedAnswer: ref.expectedAnswer,
-    evaluationCriteria: ref.evaluationCriteria,
-    rubric: ref.rubric,
-    explanation: ref.explanation,
-    stepByStepExplanation: ['Step 1: Inspect ev-1 AAA fallback', 'Step 2: Correlate ev-2 syslog'],
-    keyEvidenceSupportingSolution: ['ev-1: group tacacs+ none', 'ev-2: method: none login'],
-    cybersecurityConcepts: ['AAA Fail-Open'],
-    defensiveRecommendations: ['Replace none with local break-glass secret'],
-  });
+  return JSON.stringify(
+    withRawSelectionTasks(
+      {
+        incidentId: 'INC-LIVE-901',
+        environment: ref.environment,
+        severity: ref.severity,
+        title,
+        domain: ref.domain,
+        briefing: ref.briefing,
+        objective: ref.objective,
+        evidence: ref.evidence,
+        hints: ref.hints,
+        expectedAnswer: ref.expectedAnswer,
+        evaluationCriteria: ref.evaluationCriteria,
+        rubric: ref.rubric,
+        explanation: ref.explanation,
+        stepByStepExplanation: ['Step 1: Inspect ev-1 AAA fallback', 'Step 2: Correlate ev-2 syslog'],
+        keyEvidenceSupportingSolution: ['ev-1: group tacacs+ none', 'ev-2: method: none login'],
+        cybersecurityConcepts: ['AAA Fail-Open'],
+        defensiveRecommendations: ['Replace none with local break-glass secret'],
+      },
+      'Easy'
+    )
+  );
 }
 
 describe('Dynamic Challenge generation resilience, classification, backoff, fallback pool & quota safety (mocked Gemini)', () => {
@@ -338,25 +350,9 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
           ...ref,
           title: 'Live Validated BGP Hijack Cached Into Pool',
           domain: 'Routing Security and BGP',
+          investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
+          gradingRules: SAMPLE_DYNAMIC_SELECTION_RULES,
           tokensUsed: 320,
-        };
-      },
-      async evaluateSubmission({ rubric }) {
-        return {
-          resultStatus: 'correct',
-          correct: true,
-          scorePercent: 100,
-          feedback: 'Complete analysis.',
-          rubricBreakdown: (rubric ?? []).map((r) => ({
-            category: r.category,
-            scorePercent: 100,
-            maxWeight: r.weight,
-            assessment: 'strong' as const,
-            rationale: 'Fully addressed.',
-          })),
-          keyPointsCovered: ['Root cause', 'Remediation'],
-          keyPointsMissed: [],
-          tokensUsed: 150,
         };
       },
     };
@@ -383,11 +379,11 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
     expect(liveRes.body.servedFromFallbackPool).toBe(false);
     expect(liveRes.body.title).toBe('Live Validated BGP Hijack Cached Into Pool');
 
-    // Mark that live scenario completed by solving it
+    // Mark that live scenario completed by solving it deterministically
     const solveLive = await request(app)
       .post(`/api/dynamic-challenges/${liveRes.body.sessionId}/submit`)
       .set('Authorization', 'Bearer user-tok')
-      .send({ answer: 'Complete remediation applied and verified.' });
+      .send({ answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS });
     expect(solveLive.status).toBe(200);
     expect(solveLive.body.correct).toBe(true);
 
@@ -450,14 +446,11 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
         if (mode === 'slow_ok') {
           await new Promise((r) => setTimeout(r, 120));
           return {
-            ...DETERMINISTIC_REFERENCE_SCENARIOS[difficulty],
+            ...withSelectionTasks(DETERMINISTIC_REFERENCE_SCENARIOS[difficulty], difficulty),
             tokensUsed: 250,
           };
         }
         throw makeDailyQuotaError();
-      },
-      async evaluateSubmission() {
-        throw new Error('Unused');
       },
     };
 
@@ -586,7 +579,7 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
           };
         }
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
           usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 250 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3]
@@ -627,9 +620,6 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
       gemini: {
         generateScenario: async () => {
           throw new GeminiValidationError('Model response was malformed JSON.');
-        },
-        evaluateSubmission: async () => {
-          throw new Error('Not used');
         },
         askTutorStream: async () => {
           throw new Error('Not used');

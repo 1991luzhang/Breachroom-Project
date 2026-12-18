@@ -35,6 +35,7 @@ import {
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
 import { resolveCanonicalDynamicDomain } from '../shared/dynamicDomains';
 import { LocalAtomicStore } from '../server/store';
+import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 const tempDirs: string[] = [];
 
@@ -315,7 +316,6 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     const mockGenerate = vi.fn(async () => makeSampleGeneratedScenario());
     const fakeGemini: GeminiGateway = {
       generateScenario: mockGenerate,
-      evaluateSubmission: vi.fn(),
       askTutorStream: vi.fn(),
     };
 
@@ -402,7 +402,6 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
           },
         });
       }),
-      evaluateSubmission: vi.fn(),
       askTutorStream: vi.fn(),
     };
 
@@ -465,7 +464,6 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
         });
         return makeSampleGeneratedScenario();
       }),
-      evaluateSubmission: vi.fn(),
       askTutorStream: vi.fn(),
     };
 
@@ -561,7 +559,6 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     );
     const fakeGemini: GeminiGateway = {
       generateScenario: mockGenerate,
-      evaluateSubmission: vi.fn(),
       askTutorStream: vi.fn(),
     };
 
@@ -672,8 +669,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       store,
       gemini: {
         generateScenario: mockGenerate,
-        evaluateSubmission: vi.fn(),
-        askTutorStream: vi.fn(),
+          askTutorStream: vi.fn(),
       },
       logger: new StructuredLogger(true),
     });
@@ -815,7 +811,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
             };
           }
           return {
-            text: JSON.stringify(easyRef),
+            text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
             usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 800 },
           };
         }
@@ -968,7 +964,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
           };
         }
         return {
-          text: JSON.stringify(hardRef),
+          text: JSON.stringify(withRawSelectionTasks(hardRef, 'Hard')),
           usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 900 },
         };
       }
@@ -1080,7 +1076,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
         }
         yield {
           text: JSON.stringify({
-            ...easyRef,
+            ...withRawSelectionTasks(easyRef, 'Easy'),
             rubric: [
               {
                 category: 'Root Cause',
@@ -1418,6 +1414,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
             expectedAnswer: easyRef.expectedAnswer,
             evaluationCriteria: easyRef.evaluationCriteria,
             rubric: easyRef.rubric,
+            selectionTasks: withRawSelectionTasks(easyRef, 'Easy').selectionTasks,
             incidentSummary:
               'Confirmed unauthorized passwordless SSH access occurred on BR-RTR-01 while CORP-ISE-01 (10.10.50.10) was unreachable.',
             rootCause:
@@ -1634,7 +1631,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
             }
           }
           return {
-            text: JSON.stringify(easyRef),
+            text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
             usageMetadata: { promptTokenCount: 600, candidatesTokenCount: 800 },
           };
         }
@@ -1933,7 +1930,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
           // Stage 2 takes 8.5s and emits a single deterministic calendar typo (2026-02-30) in ev-3
           await waitWithAbort(8_500, params.config?.abortSignal);
           const flawedCandidate = {
-            ...mediumCandidate,
+            ...withRawSelectionTasks(mediumCandidate, 'Medium'),
             evidence: [
               mediumCandidate.evidence[0],
               mediumCandidate.evidence[1],
@@ -2180,7 +2177,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
           await waitWithAbort(7_500, params.config?.abortSignal);
           return {
             text: JSON.stringify({
-              ...expBase,
+              ...withRawSelectionTasks(expBase, 'Expert'),
               evidence: [
                 {
                   ...expBase.evidence[0],

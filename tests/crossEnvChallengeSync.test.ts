@@ -98,8 +98,50 @@ function makeScenarioData(index = 0): GeneratedScenarioData {
     keyEvidenceSupportingSolution: ['Artifact 1 Line 2'],
     cybersecurityConcepts: ['Least Privilege', 'Incident Containment'],
     defensiveRecommendations: ['Rotate compromised keys and restrict egress.'],
+    investigationFields: base.investigationFields,
+    gradingRules: base.gradingRules,
     tokensUsed: 850,
   };
+}
+
+function correctAnswersFor(scenario: GeneratedScenarioData): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const rule of scenario.gradingRules ?? []) {
+    out[rule.fieldId] = Array.isArray(rule.canonicalAnswer)
+      ? [...rule.canonicalAnswer]
+      : rule.canonicalAnswer;
+  }
+  return out;
+}
+
+function partialAnswersFor(scenario: GeneratedScenarioData): Record<string, string | string[]> {
+  const rules = scenario.gradingRules ?? [];
+  if (rules.length === 0) return {};
+  const first = rules[0];
+  return {
+    [first.fieldId]: Array.isArray(first.canonicalAnswer)
+      ? [...first.canonicalAnswer]
+      : first.canonicalAnswer,
+  };
+}
+
+function wrongAnswersFor(scenario: GeneratedScenarioData): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const field of scenario.investigationFields ?? []) {
+    const rule = scenario.gradingRules?.find((r) => r.fieldId === field.id);
+    const canonicalSet = new Set(
+      Array.isArray(rule?.canonicalAnswer)
+        ? rule.canonicalAnswer
+        : rule?.canonicalAnswer
+          ? [rule.canonicalAnswer]
+          : []
+    );
+    const wrongOpt = field.options.find((opt) => !canonicalSet.has(opt.id));
+    if (wrongOpt) {
+      out[field.id] = field.type === 'multi_select' ? [wrongOpt.id] : wrongOpt.id;
+    }
+  }
+  return out;
 }
 
 function makeScenarioRecord(uid = 'uid-alice', challengeId = '11111111-1111-4111-8111-111111111111'): SavedScenarioRecord {
@@ -206,25 +248,6 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
     const scenario = makeScenarioData(1);
 
     const generateSpyA = vi.fn(async () => scenario);
-    const evaluateSpyA = vi.fn(async () => ({
-      resultStatus: 'partially_correct' as const,
-      correct: false,
-      scorePercent: 55,
-      feedback: 'Good initial indicator check, add containment steps.',
-      whatYouGotRight: ['Spotted anomalous event.'],
-      whatYouMissed: ['Missing containment actions.'],
-      keyPointsCovered: ['Anomalous event'],
-      keyPointsMissed: ['Containment'],
-      recommendedNextSteps: ['Draft containment steps'],
-      rubricBreakdown: (scenario.rubric ?? []).map((r) => ({
-        category: r.category,
-        scorePercent: 55,
-        maxWeight: r.weight,
-        assessment: 'partial' as const,
-        rationale: 'Partially demonstrated.',
-      })),
-      tokensUsed: 200,
-    }));
 
     const configA = loadServerConfig({
       dataDir: dirA,
@@ -239,7 +262,6 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: generateSpyA,
-        evaluateSubmission: evaluateSpyA,
       },
       enableFrontendMiddleware: false,
     });
@@ -269,7 +291,7 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
     const submitPartial = await request(appA)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Partial finding from preview container' });
+      .send({ answers: partialAnswersFor(scenario) });
     expect(submitPartial.status).toBe(200);
     expect(submitPartial.body.canRetry).toBe(true);
 
@@ -295,25 +317,6 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
     const generateSpyB = vi.fn(async () => {
       throw new Error('Container B MUST NOT regenerate scenarios for saved Firestore challenges!');
     });
-    const evaluateSpyB = vi.fn(async () => ({
-      resultStatus: 'correct' as const,
-      correct: true,
-      scorePercent: 94,
-      feedback: 'Exact root cause and full containment verified.',
-      whatYouGotRight: ['Root cause', 'Containment'],
-      whatYouMissed: [],
-      keyPointsCovered: ['Root cause', 'Containment'],
-      keyPointsMissed: [],
-      recommendedNextSteps: ['Review solution'],
-      rubricBreakdown: (scenario.rubric ?? []).map((r) => ({
-        category: r.category,
-        scorePercent: 94,
-        maxWeight: r.weight,
-        assessment: 'strong' as const,
-        rationale: 'Fully demonstrated.',
-      })),
-      tokensUsed: 250,
-    }));
     const capturedTutorParams: TutorQuestionParams[] = [];
 
     const configB = loadServerConfig({
@@ -329,7 +332,6 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: generateSpyB,
-        evaluateSubmission: evaluateSpyB,
         askTutorStream: async (params, onDelta) => {
           capturedTutorParams.push(params);
           const reply =
@@ -428,7 +430,7 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
     const finalSubmitB = await request(appB)
       .post(`/api/dynamic-challenges/${resumeB.body.challenge.sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Complete root cause and containment remediation' });
+      .send({ answers: correctAnswersFor(scenario) });
 
     expect(finalSubmitB.status).toBe(200);
     expect(finalSubmitB.body.correct).toBe(true);
@@ -451,7 +453,6 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: generateSpyB,
-        evaluateSubmission: evaluateSpyB,
         askTutorStream: async (params, onDelta) => {
           capturedTutorParams.push(params);
           onDelta?.('Post-completion review insight.');
@@ -552,14 +553,6 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: async () => scenario,
-        evaluateSubmission: async () => ({
-          correct: false,
-          scorePercent: 25,
-          feedback: 'Needs work.',
-          keyPointsCovered: [],
-          keyPointsMissed: ['Root cause'],
-          tokensUsed: 50,
-        }),
       },
       enableFrontendMiddleware: false,
     });
@@ -597,14 +590,6 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
         generateScenario: async () => {
           throw new Error('Must not regenerate');
         },
-        evaluateSubmission: async () => ({
-          correct: true,
-          scorePercent: 100,
-          feedback: 'OK',
-          keyPointsCovered: [],
-          keyPointsMissed: [],
-          tokensUsed: 10,
-        }),
       },
       enableFrontendMiddleware: false,
     });
@@ -638,14 +623,6 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: async () => scenario,
-        evaluateSubmission: async () => ({
-          correct: false,
-          scorePercent: 25,
-          feedback: 'Needs work.',
-          keyPointsCovered: [],
-          keyPointsMissed: [],
-          tokensUsed: 50,
-        }),
       },
       enableFrontendMiddleware: false,
     });
@@ -883,18 +860,6 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
     const dir = createTempDir();
     const scenario = makeScenarioData(2);
     const generateSpy = vi.fn(async () => scenario);
-    const evaluateSpy = vi.fn(async () => ({
-      resultStatus: 'partially_correct' as const,
-      correct: false,
-      scorePercent: 50,
-      feedback: 'Good start.',
-      whatYouGotRight: ['Spotted indicator.'],
-      whatYouMissed: ['Need remediation.'],
-      keyPointsCovered: ['Indicator'],
-      keyPointsMissed: ['Remediation'],
-      recommendedNextSteps: ['Add containment'],
-      tokensUsed: 100,
-    }));
 
     const config = loadServerConfig({
       dataDir: dir,
@@ -910,7 +875,6 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: generateSpy,
-        evaluateSubmission: evaluateSpy,
       },
       enableFrontendMiddleware: false,
     });
@@ -960,7 +924,6 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
     const createSessionSpy = vi.spyOn(store, 'createDynamicSession');
     const linkSessionSpy = vi.spyOn(store, 'recordSavedChallengeSessionLink');
     generateSpy.mockClear();
-    evaluateSpy.mockClear();
 
     const libRes = await request(app)
       .get('/api/dynamic-challenges/library')
@@ -975,7 +938,6 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
     expect(createSessionSpy).not.toHaveBeenCalled();
     expect(linkSessionSpy).not.toHaveBeenCalled();
     expect(generateSpy).not.toHaveBeenCalled();
-    expect(evaluateSpy).not.toHaveBeenCalled();
 
     // Unrevealed solutions, private rubrics, and hints 2-3 must remain strictly protected
     expect(syncRes.body.challenge.expectedAnswer).toBeUndefined();
@@ -1008,14 +970,6 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: async () => makeScenarioData(0),
-        evaluateSubmission: async () => ({
-          correct: false,
-          scorePercent: 0,
-          feedback: 'nope',
-          keyPointsCovered: [],
-          keyPointsMissed: [],
-          tokensUsed: 1,
-        }),
       },
       enableFrontendMiddleware: false,
     });
@@ -1100,32 +1054,12 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
       quotaFreeMonthly: 50,
     });
     const store = new LocalAtomicStore(config);
-    let evalScorePercent = 45;
     const { app } = await createApp({
       config,
       store,
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: async () => scenario,
-        evaluateSubmission: async () => ({
-          resultStatus: (evalScorePercent >= 100 ? 'correct' : 'partially_correct') as 'correct' | 'partially_correct',
-          correct: evalScorePercent >= 100,
-          scorePercent: evalScorePercent,
-          feedback: `Evaluated at ${evalScorePercent}%.`,
-          whatYouGotRight: ['Evidence check'],
-          whatYouMissed: evalScorePercent >= 100 ? [] : ['Remediation'],
-          keyPointsCovered: ['Evidence check'],
-          keyPointsMissed: evalScorePercent >= 100 ? [] : ['Remediation'],
-          recommendedNextSteps: ['Review evidence'],
-          rubricBreakdown: (scenario.rubric ?? []).map((r) => ({
-            category: r.category,
-            scorePercent: evalScorePercent,
-            maxWeight: r.weight,
-            assessment: (evalScorePercent >= 80 ? 'strong' : 'partial') as 'strong' | 'partial',
-            rationale: 'Evaluated.',
-          })),
-          tokensUsed: 40,
-        }),
       },
       enableFrontendMiddleware: false,
     });
@@ -1137,23 +1071,24 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
     expect(genRes.status).toBe(200);
     const { challengeId, sessionId } = genRes.body as { challengeId: string; sessionId: string };
 
-    // 1. Primary partial attempt (45%)
-    evalScorePercent = 45;
+    // 1. Primary partial attempt (<100%)
     const sub1 = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Partial finding' });
+      .send({ answers: partialAnswersFor(scenario) });
     expect(sub1.status).toBe(200);
-    expect(sub1.body.scorePercent).toBe(45);
+    expect(sub1.body.scorePercent).toBeGreaterThan(0);
+    expect(sub1.body.scorePercent).toBeLessThan(80);
+    const partialPercent = sub1.body.scorePercent as number;
 
-    // 2. View Solution (0%) -> completes challenge, preserves 45% best
+    // 2. View Solution (0%) -> completes challenge, preserves partial best
     const giveUpRes = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/give-up`)
       .set('Authorization', 'Bearer token-alice')
       .send({});
     expect(giveUpRes.status).toBe(200);
 
-    // 3. Replay -> high score (90%), unranked (pointsAwarded: 0)
+    // 3. Replay -> high score (100%), unranked (pointsAwarded: 0)
     const replayRes = await request(app)
       .post(`/api/dynamic-challenges/library/${challengeId}/replay`)
       .set('Authorization', 'Bearer token-alice')
@@ -1161,24 +1096,29 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
     expect(replayRes.status).toBe(200);
     const replaySessionId = replayRes.body.challenge.sessionId as string;
 
-    evalScorePercent = 90;
     const replayHigh = await request(app)
       .post(`/api/dynamic-challenges/${replaySessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Much better replay answer' });
+      .send({ answers: correctAnswersFor(scenario) });
     expect(replayHigh.status).toBe(200);
     expect(replayHigh.body.isReplay).toBe(true);
     expect(replayHigh.body.unrankedPractice).toBe(true);
     expect(replayHigh.body.pointsAwarded).toBe(0);
+    expect(replayHigh.body.scorePercent).toBe(100);
     expect(replayHigh.body.dynamicStats.totalPoints).toBe(sub1.body.pointsAwarded);
 
-    // 4. Replay -> lower score (30%) retains 90% best
-    evalScorePercent = 30;
-    const replayLow = await request(app)
-      .post(`/api/dynamic-challenges/${replaySessionId}/submit`)
+    // 4. Second Replay -> lower score (0%) retains 100% best
+    const replayRes2 = await request(app)
+      .post(`/api/dynamic-challenges/library/${challengeId}/replay`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Weaker second replay answer' });
+      .send({});
+    expect(replayRes2.status).toBe(200);
+    const replayLow = await request(app)
+      .post(`/api/dynamic-challenges/${replayRes2.body.challenge.sessionId}/submit`)
+      .set('Authorization', 'Bearer token-alice')
+      .send({ answers: wrongAnswersFor(scenario) });
     expect(replayLow.status).toBe(200);
+    expect(replayLow.body.scorePercent).toBe(0);
     expect(replayLow.body.pointsAwarded).toBe(0);
 
     const libRes = await request(app)
@@ -1186,14 +1126,15 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
       .set('Authorization', 'Bearer token-alice');
     expect(libRes.status).toBe(200);
     expect(libRes.body.items[0].challengeId).toBe(challengeId);
-    expect(libRes.body.items[0].bestScorePercent).toBe(90);
+    expect(libRes.body.items[0].bestScorePercent).toBe(100);
+    expect(libRes.body.items[0].bestScorePercent).toBeGreaterThan(partialPercent);
     expect(libRes.body.items[0].gaveUp).toBe(true);
 
     const reviewRes = await request(app)
       .get(`/api/dynamic-challenges/library/${challengeId}/review`)
       .set('Authorization', 'Bearer token-alice');
     expect(reviewRes.status).toBe(200);
-    expect(reviewRes.body.entry.bestScorePercent).toBe(90);
+    expect(reviewRes.body.entry.bestScorePercent).toBe(100);
   });
 });
 

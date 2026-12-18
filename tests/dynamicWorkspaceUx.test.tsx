@@ -7,6 +7,7 @@ import {
   CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
   CUSTOMER_PROVIDER_LIMITATION_MESSAGE,
 } from '../src/utils/dynamicChallenges';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 const stableGetFreshToken = async () => 'mock-id-token';
 const defaultMockUser = {
@@ -63,6 +64,7 @@ function makeMockChallenge(overrides: Record<string, unknown> = {}) {
     maxAttempts: 3,
     attemptsRemaining: 3,
     servedFromFallbackPool: false,
+    investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
     ...overrides,
   };
 }
@@ -373,7 +375,7 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
       );
     });
 
-    render(
+    const { container } = render(
       <DynamicChallengeWorkspace
         muted={true}
         onToggleMute={vi.fn()}
@@ -386,10 +388,19 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     await screen.findByText('Unauthorized TACACS+ Fallback to Local Weak Admin');
 
-    // Enter notes and answer
-    const answerBox = screen.getByLabelText('Root Cause') as HTMLTextAreaElement;
-    const typedAnswer = 'Replace tacacs+ none fallback with group tacacs+ local and restrict VTY access.';
-    fireEvent.change(answerBox, { target: { value: typedAnswer } });
+    // Select answers across investigation tasks
+    const rootOptA = container.querySelector(
+      '#dynamic-field-root_cause input[value="opt_a"]'
+    ) as HTMLInputElement;
+    const remOptA = container.querySelector(
+      '#dynamic-field-remediation input[value="opt_a"]'
+    ) as HTMLInputElement;
+    const remOptB = container.querySelector(
+      '#dynamic-field-remediation input[value="opt_b"]'
+    ) as HTMLInputElement;
+    fireEvent.click(rootOptA);
+    fireEvent.click(remOptA);
+    fireEvent.click(remOptB);
 
     // Submit while grading models are unavailable
     fireEvent.click(screen.getByRole('button', { name: /Submit Answer/i }));
@@ -397,8 +408,10 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     expect(alert).toHaveTextContent(/AI grading is temporarily unavailable/i);
     expect(alert).toHaveTextContent(/preserved/i);
 
-    // Typed answer is fully preserved and no attempts counter is rendered in Dynamic Mode
-    expect(answerBox.value).toBe(typedAnswer);
+    // Player selections are fully preserved and no attempts counter is rendered in Dynamic Mode
+    expect(rootOptA.checked).toBe(true);
+    expect(remOptA.checked).toBe(true);
+    expect(remOptB.checked).toBe(true);
     expect(screen.queryByText(/Attempts remaining/i)).not.toBeInTheDocument();
     expect(screen.queryByText(/Attempt 1/i)).not.toBeInTheDocument();
 

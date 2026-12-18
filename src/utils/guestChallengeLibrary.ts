@@ -166,9 +166,16 @@ function writeRecords(records: GuestSavedChallengeRecord[]): void {
 
 function toSummary(rec: GuestSavedChallengeRecord): SavedChallengeSummary {
   const draft = rec.draftState;
+  const hasSelectedAnswers = Boolean(
+    draft?.selectedAnswers &&
+      Object.values(draft.selectedAnswers).some((val) =>
+        Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
+      )
+  );
   const hasDraft = Boolean(
     draft &&
       (draft.answer.trim().length > 0 ||
+        hasSelectedAnswers ||
         draft.notes.trim().length > 0 ||
         draft.bookmarkedEvidenceIds.length > 0 ||
         Object.keys(draft.markedLines ?? {}).length > 0)
@@ -472,12 +479,28 @@ function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDyna
       if (!key || !val || typeof val !== 'object' || Array.isArray(val)) continue;
       const entry = val as Partial<LocalDynamicSavedDraftEntry>;
       if (!entry.draft || typeof entry.draft !== 'object') continue;
+      const normalizedFormat =
+        entry.draft.answerFormat === 'selection'
+          ? 'selection'
+          : entry.draft.answerFormat === 'freeform'
+            ? 'freeform'
+            : 'structured';
       out[key] = {
         draft: {
           answer: typeof entry.draft.answer === 'string' ? entry.draft.answer : '',
-          answerFormat: entry.draft.answerFormat === 'freeform' ? 'freeform' : 'structured',
+          answerFormat: normalizedFormat,
           ...(entry.draft.structuredReport && typeof entry.draft.structuredReport === 'object'
             ? { structuredReport: entry.draft.structuredReport }
+            : {}),
+          ...(entry.draft.selectedAnswers &&
+          typeof entry.draft.selectedAnswers === 'object' &&
+          !Array.isArray(entry.draft.selectedAnswers)
+            ? { selectedAnswers: entry.draft.selectedAnswers }
+            : {}),
+          ...(entry.draft.optionOrderByField &&
+          typeof entry.draft.optionOrderByField === 'object' &&
+          !Array.isArray(entry.draft.optionOrderByField)
+            ? { optionOrderByField: entry.draft.optionOrderByField }
             : {}),
           notes: typeof entry.draft.notes === 'string' ? entry.draft.notes : '',
           bookmarkedEvidenceIds: Array.isArray(entry.draft.bookmarkedEvidenceIds)

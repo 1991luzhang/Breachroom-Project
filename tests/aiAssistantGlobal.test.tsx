@@ -141,16 +141,6 @@ function makeTestGateway(capturedTutorParams: TutorQuestionParams[]): GeminiGate
         tokensUsed: 120,
       };
     },
-    async evaluateSubmission() {
-      return {
-        correct: true,
-        scorePercent: 100,
-        feedback: 'Correct.',
-        keyPointsCovered: ['seq 15'],
-        keyPointsMissed: [],
-        tokensUsed: 90,
-      };
-    },
     async askTutorStream(params, onDelta) {
       capturedTutorParams.push(params);
       const reply =

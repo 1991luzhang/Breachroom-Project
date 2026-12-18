@@ -1,12 +1,14 @@
 import { EMPTY_STRUCTURED_REPORT } from '../InvestigationReportForm';
 import type {
   Difficulty,
+  DynamicInvestigationField,
   DynamicSessionDraft,
   EvaluationResultStatus,
   GenerationProgressEvent,
   RubricCategoryAssessment,
   SavedChallengeLibraryQuery,
 } from '../../types/game';
+import type { InvestigationTaskFieldEvalStatus } from '../workspace';
 
 export const DIFFICULTIES: Difficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 
@@ -28,8 +30,10 @@ export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   selectedDomain: 'Any Domain',
   challenge: null,
   answer: '',
-  answerFormat: 'structured',
+  answerFormat: 'selection',
   structuredReport: { ...EMPTY_STRUCTURED_REPORT },
+  selectedAnswers: {},
+  optionOrderByField: {},
   notes: '',
   bookmarkedEvidenceIds: [],
   markedLines: {},
@@ -38,6 +42,55 @@ export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   reviewEntry: null,
   attemptHistory: [],
 };
+
+export const DYNAMIC_FIELD_STATUS_LABELS: Partial<
+  Record<InvestigationTaskFieldEvalStatus, string>
+> = {
+  correct: 'Correct',
+  partial: 'Partially Correct',
+  incorrect: 'Incorrect',
+  missing: 'Incorrect',
+};
+
+export function hasSelectionAnswerInput(
+  answers: Record<string, string | string[]> | null | undefined
+): boolean {
+  if (!answers || typeof answers !== 'object') return false;
+  return Object.values(answers).some((val) =>
+    Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
+  );
+}
+
+export function formatDynamicSelectionLabels(
+  field: DynamicInvestigationField,
+  value: string | string[] | undefined
+): string {
+  const ids = Array.isArray(value)
+    ? value
+    : typeof value === 'string' && value.trim()
+      ? [value.trim()]
+      : [];
+  if (ids.length === 0) return 'No selection';
+  const labelMap = new Map(field.options.map((o) => [o.id, o.label]));
+  return ids.map((id) => labelMap.get(id) ?? id).join('; ');
+}
+
+export function formatDynamicSelectionAnswerSummary(
+  fields: DynamicInvestigationField[],
+  answers: Record<string, string | string[]> | null | undefined
+): string {
+  if (!Array.isArray(fields) || fields.length === 0 || !answers) return '';
+  const lines: string[] = [];
+  for (const field of fields) {
+    const val = answers[field.id];
+    const hasVal = Array.isArray(val)
+      ? val.length > 0
+      : typeof val === 'string' && val.trim().length > 0;
+    if (!hasVal) continue;
+    lines.push(`${field.label}: ${formatDynamicSelectionLabels(field, val)}`);
+  }
+  return lines.join('\n');
+}
 
 export function getResultMeta(
   status: EvaluationResultStatus,

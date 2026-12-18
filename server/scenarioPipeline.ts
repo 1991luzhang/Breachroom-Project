@@ -14,6 +14,12 @@ import {
   type EvidenceGroundingIssue,
 } from './evidenceGroundingValidator';
 import {
+  DYNAMIC_SELECTION_TASK_COUNTS,
+  validateDynamicSelectionTasks,
+  type DynamicFieldGradingRule,
+  type DynamicInvestigationField,
+} from './dynamicGrader';
+import {
   validateChallengeConsistency,
   type ChallengeConsistencyIssue,
 } from './challengeConsistencyValidator';
@@ -231,6 +237,8 @@ export interface TargetedCorrectionPatch {
   keyTakeaways?: string[];
   keyEvidenceSupportingSolution?: string[];
   defensiveRecommendations?: string[];
+  investigationFields?: DynamicInvestigationField[];
+  gradingRules?: DynamicFieldGradingRule[];
   tokensUsed: number;
 }
 
@@ -788,8 +796,11 @@ export function runDeterministicQualityChecks(
     keyTakeaways?: string[];
     keyEvidenceSupportingSolution?: string[];
     acceptableAlternativeAnswers?: string[];
+    investigationFields?: DynamicInvestigationField[];
+    gradingRules?: DynamicFieldGradingRule[];
   },
-  canonical?: CanonicalScenario | null
+  canonical?: CanonicalScenario | null,
+  options?: { requireSelectionTasks?: boolean }
 ): {
   issues: QualityIssue[];
   sanitizedTopology: NetworkTopologyData | null;
@@ -1462,6 +1473,27 @@ export function runDeterministicQualityChecks(
       cIssue.suggestedFix,
       cIssue.evidenceId
     );
+  }
+
+  // Validate selection-based investigation tasks whenever present or explicitly required
+  const hasSelectionTasks =
+    Array.isArray(candidate.investigationFields) && candidate.investigationFields.length > 0;
+  if (options?.requireSelectionTasks || hasSelectionTasks) {
+    const selValidation = validateDynamicSelectionTasks({
+      difficulty: candidate.difficulty,
+      investigationFields: candidate.investigationFields,
+      gradingRules: candidate.gradingRules,
+      evidenceTexts: candidate.evidence.map((e) => e.content),
+    });
+    for (const sIssue of selValidation.issues) {
+      pushIssue(
+        sIssue.severity === 'error' ? 'critical' : 'minor',
+        sIssue.code.includes('leak') ? 'question_clarity' : 'answer_correctness',
+        'rubric',
+        `[SELECTION_TASK:${sIssue.code}] ${sIssue.message}`,
+        `Regenerate valid selectionTasks (4-8 plausible options per task, exact single_select=1 / multi_select>=2 correct & >=2 incorrect, no lazy distractors, and technical explanations for every option).`
+      );
+    }
   }
 
   return {
@@ -2188,6 +2220,8 @@ export function mergeTargetedCorrectionPatch<
     keyTakeaways?: string[];
     keyEvidenceSupportingSolution?: string[];
     defensiveRecommendations?: string[];
+    investigationFields?: DynamicInvestigationField[];
+    gradingRules?: DynamicFieldGradingRule[];
   },
 >(candidate: T, patch: TargetedCorrectionPatch, maxArtifacts: number): T {
   const updatedEvidence = candidate.evidence.map((ev) => ({ ...ev }));
@@ -2276,6 +2310,15 @@ export function mergeTargetedCorrectionPatch<
       : {}),
     ...(patch.defensiveRecommendations && patch.defensiveRecommendations.length > 0
       ? { defensiveRecommendations: patch.defensiveRecommendations }
+      : {}),
+    ...(patch.investigationFields &&
+    patch.investigationFields.length > 0 &&
+    patch.gradingRules &&
+    patch.gradingRules.length > 0
+      ? {
+          investigationFields: patch.investigationFields,
+          gradingRules: patch.gradingRules,
+        }
       : {}),
   };
 }
@@ -2696,8 +2739,42 @@ export const TARGETED_CORRECTION_RESPONSE_SCHEMA = {
     keyTakeaways: { type: Type.ARRAY, items: { type: Type.STRING } },
     keyEvidenceSupportingSolution: { type: Type.ARRAY, items: { type: Type.STRING } },
     defensiveRecommendations: { type: Type.ARRAY, items: { type: Type.STRING } },
+    selectionTasks: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          id: { type: Type.STRING },
+          label: { type: Type.STRING },
+          prompt: { type: Type.STRING },
+          type: { type: Type.STRING },
+          weight: { type: Type.INTEGER },
+          critical: { type: Type.BOOLEAN },
+          missedGuidance: { type: Type.STRING },
+          correctFeedback: { type: Type.STRING },
+          options: {
+            type: Type.ARRAY,
+            items: {
+              type: Type.OBJECT,
+              properties: {
+                id: { type: Type.STRING },
+                label: { type: Type.STRING },
+                description: { type: Type.STRING },
+                isCorrect: { type: Type.BOOLEAN },
+                explanation: { type: Type.STRING },
+              },
+              required: ['id', 'label', 'isCorrect', 'explanation'],
+            },
+          },
+        },
+        required: ['id', 'label', 'prompt', 'type', 'weight', 'missedGuidance', 'options'],
+      },
+    },
   },
 };
+
+export const DYNAMIC_SELECTION_TASKS_SCHEMA =
+  TARGETED_CORRECTION_RESPONSE_SCHEMA.properties.selectionTasks;
 
 type TargetedCorrectionPropertyKey = keyof typeof TARGETED_CORRECTION_RESPONSE_SCHEMA.properties;
 
@@ -2743,11 +2820,13 @@ export function buildTargetedCorrectionSchema(
         wantedKeys.add('acceptableAlternativeAnswers');
         wantedKeys.add('evaluationCriteria');
         wantedKeys.add('rubric');
+        wantedKeys.add('selectionTasks');
         wantedKeys.add('explanation');
         wantedKeys.add('rootCause');
         break;
       case 'rubric':
         wantedKeys.add('rubric');
+        wantedKeys.add('selectionTasks');
         wantedKeys.add('evaluationCriteria');
         wantedKeys.add('expectedAnswer');
         wantedKeys.add('acceptableAlternativeAnswers');
@@ -3082,6 +3161,12 @@ export function buildStage2ContentPrompt(params: {
     `  7. recoverySteps: safe restoration steps if needed, or [] if none.`,
     `  8. verificationSteps: 2-3 concrete future post-change checks confirming remediation effectiveness (no leading numbers).`,
     `  9. keyTakeaways: 2-3 complete, transferable cybersecurity lessons (full actionable sentences, NOT 1-3 word topic tags).`,
+    `- SELECTION-BASED INVESTIGATION TASKS (MANDATORY — deterministic server-side grading): Emit "selectionTasks" containing ${DYNAMIC_SELECTION_TASK_COUNTS[params.difficulty].min}-${DYNAMIC_SELECTION_TASK_COUNTS[params.difficulty].max} structured investigation questions scaled to ${params.difficulty} difficulty (integer weights summing to EXACTLY 100):`,
+    `  * Include BOTH "single_select" (exact 1 correct option) and "multi_select" (>=2 correct options AND >=2 incorrect distractor options).`,
+    `  * Every task MUST have 4-8 technically plausible, evidence-correlated options (never generic trivia, never "All of the above"/"None of the above", never duplicate labels, and NEVER leak correctness markers in labels or prompts).`,
+    `  * Mark core root-cause and remediation tasks with critical: true so passing requires accurately solving them.`,
+    `  * Every option (BOTH correct AND incorrect) MUST include a concise technical "explanation" (>=20 chars) grounded strictly in visible artifacts explaining why that option is correct or incorrect.`,
+    `  * Every task must be conclusively answerable from the player-visible evidence artifacts and sound cybersecurity knowledge.`,
     params.canonical.networkTopology && params.canonical.networkTopology.nodes.length >= 2
       ? `- Topology is already anchored by Stage 1; do NOT emit a topology field. (${spec.minArtifacts}-${spec.maxArtifacts} artifacts total.)`
       : `- Neutral topology linked to valid evidenceIds. (${spec.minArtifacts}-${spec.maxArtifacts} artifacts total.)`,

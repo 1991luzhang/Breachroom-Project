@@ -44,9 +44,6 @@ function makeFakeGemini(): GeminiGateway {
     async generateScenario() {
       throw new Error('Not used');
     },
-    async evaluateSubmission() {
-      throw new Error('Not used');
-    },
   };
 }
 

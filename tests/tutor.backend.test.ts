@@ -62,16 +62,6 @@ function makeFakeDynamicGateway(capturedTutorParams: TutorQuestionParams[] = [])
         tokensUsed: 120,
       };
     },
-    async evaluateSubmission() {
-      return {
-        correct: true,
-        scorePercent: 100,
-        feedback: 'Complete remediation.',
-        keyPointsCovered: ['Configured DHCP snooping'],
-        keyPointsMissed: [],
-        tokensUsed: 90,
-      };
-    },
     async askTutorStream(params, onDelta) {
       capturedTutorParams.push(params);
       const chunks =

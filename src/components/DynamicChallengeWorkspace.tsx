@@ -23,6 +23,7 @@ import type {
   Difficulty,
   DynamicChallengeEvaluation,
   DynamicChallengeStats,
+  DynamicInvestigationField,
   DynamicSessionDraft,
   EvaluationResultStatus,
   GenerationProgressEvent,
@@ -38,6 +39,10 @@ import type {
   TutorCitationTarget,
   TutorSelectedEvidence,
 } from '../types/game';
+import {
+  resolveChallengeOptionOrders,
+  sanitizeSelectionAnswers,
+} from '../utils/academyOptionOrder';
 import {
   type ClassifiedDynamicGenerationUiError,
   classifyDynamicGenerationError,
@@ -114,21 +119,26 @@ import { buildDynamicTutorThreadKey, clearLocalTutorThread } from '../utils/tuto
 import { useIsolatedPaneScroll } from '../utils/useIsolatedPaneScroll';
 import { DynamicChallengeSetup } from './dynamic/DynamicChallengeSetup';
 import {
+  DYNAMIC_FIELD_STATUS_LABELS,
+  formatDynamicSelectionAnswerSummary,
+  formatDynamicSelectionLabels,
   getResultMeta,
   getRubricAssessmentStyles,
   getSimpleLoadingStatus,
+  hasSelectionAnswerInput,
   INITIAL_DYNAMIC_DRAFT,
   INITIAL_LIBRARY_QUERY,
 } from './dynamic/dynamicWorkspaceHelpers';
 import {
   composeStructuredReport,
-  DynamicInvestigationTaskInputs,
   EMPTY_STRUCTURED_REPORT,
   hydrateStructuredReportFromAnswer,
 } from './InvestigationReportForm';
 import {
   buildDynamicSolutionAnalysis,
+  replaceRawEvidenceIds,
   SolutionAndAnalysisSection,
+  type OptionExplanationGroup,
 } from './SolutionAndAnalysisSection';
 import {
   ChallengeBriefingAndObjective,
@@ -138,6 +148,7 @@ import {
   FloatingWorkspaceActions,
   hasMeaningfulTopology,
   InvestigationNotebookSection,
+  InvestigationTaskField,
   InvestigationTasksSection,
   LoadingStateCard,
   StatusBanner,
@@ -215,7 +226,14 @@ export function DynamicChallengeWorkspace({
     answer,
     evaluation,
   } = activeDraft;
-  const answerFormat = 'structured' as const;
+  const hasSelectionTasks = Boolean(
+    challenge?.investigationFields &&
+      challenge.investigationFields.length > 0 &&
+      !challenge.isLegacyFreeText
+  );
+  const isLegacyFreeTextChallenge = Boolean(challenge && !hasSelectionTasks);
+  const answerFormat: 'selection' | 'structured' = hasSelectionTasks ? 'selection' : 'structured';
+  const selectedAnswers: Record<string, string | string[]> = activeDraft.selectedAnswers ?? {};
   const structuredReport: StructuredReportDraft = useMemo(
     () => hydrateStructuredReportFromAnswer(activeDraft.answer, activeDraft.structuredReport),
     [activeDraft.answer, activeDraft.structuredReport]
@@ -315,9 +333,7 @@ export function DynamicChallengeWorkspace({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [replayingActive, setReplayingActive] = useState(false);
   const [replayError, setReplayError] = useState<string | null>(null);
-  const [modifiedAfterEvalKeys, setModifiedAfterEvalKeys] = useState<
-    Array<keyof StructuredReportDraft>
-  >([]);
+  const [modifiedAfterEvalIds, setModifiedAfterEvalIds] = useState<string[]>([]);
   const [sessionBestPercentByKey, setSessionBestPercentByKey] = useState<Record<string, number>>(
     {}
   );
@@ -326,9 +342,65 @@ export function DynamicChallengeWorkspace({
 
   const challengeIdentity = challenge?.challengeId || challenge?.sessionId || null;
   const hydratedLocalDraftKeyRef = useRef<string | null>(null);
+  const computedOrderByChallengeRef = useRef<Record<string, Record<string, string[]>>>({});
+  const persistedInitialOrderKeyRef = useRef<string | null>(null);
+
+  const storedOptionOrderSig = useMemo(
+    () =>
+      activeDraft.optionOrderByField && Object.keys(activeDraft.optionOrderByField).length > 0
+        ? JSON.stringify(activeDraft.optionOrderByField)
+        : '',
+    [activeDraft.optionOrderByField]
+  );
+
+  const resolvedOptionOrders = useMemo(() => {
+    if (
+      !hasSelectionTasks ||
+      !challenge?.investigationFields ||
+      challenge.investigationFields.length === 0 ||
+      !challengeIdentity
+    ) {
+      return null;
+    }
+    const orderCacheKey = `${uidScope ?? 'guest'}:${challengeIdentity}:${
+      challenge.isReplay ? 'replay' : 'primary'
+    }`;
+    const storedOrder =
+      storedOptionOrderSig && activeDraft.optionOrderByField
+        ? activeDraft.optionOrderByField
+        : undefined;
+    const savedLocalOrder =
+      !storedOrder && !computedOrderByChallengeRef.current[orderCacheKey]
+        ? (loadLocalDynamicDraft(uidScope, challenge.challengeId)?.draft.optionOrderByField ??
+            loadLocalDynamicDraft(uidScope, challenge.sessionId)?.draft.optionOrderByField)
+        : undefined;
+    const seedOrder =
+      storedOrder ?? computedOrderByChallengeRef.current[orderCacheKey] ?? savedLocalOrder;
+    const resolved = resolveChallengeOptionOrders(
+      challenge.investigationFields,
+      seedOrder,
+      uidScope,
+      challengeIdentity
+    );
+    computedOrderByChallengeRef.current[orderCacheKey] = resolved.optionOrderByField;
+    return resolved;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    hasSelectionTasks,
+    challengeIdentity,
+    challenge?.isReplay,
+    challenge?.investigationFields,
+    uidScope,
+    storedOptionOrderSig,
+  ]);
+
+  const effectiveOptionOrderByField = useMemo(
+    () => resolvedOptionOrders?.optionOrderByField ?? activeDraft.optionOrderByField ?? {},
+    [resolvedOptionOrders, activeDraft.optionOrderByField]
+  );
 
   useEffect(() => {
-    setModifiedAfterEvalKeys([]);
+    setModifiedAfterEvalIds([]);
     setReplayError(null);
     setSaveButtonState('idle');
   }, [challengeIdentity]);
@@ -420,6 +492,7 @@ export function DynamicChallengeWorkspace({
     hydratedLocalDraftKeyRef.current = hydrationKey;
 
     const hasExistingInput =
+      hasSelectionAnswerInput(activeDraft.selectedAnswers) ||
       Boolean(activeDraft.answer && activeDraft.answer.trim().length > 0) ||
       Boolean(activeDraft.notes && activeDraft.notes.trim().length > 0) ||
       (activeDraft.bookmarkedEvidenceIds?.length ?? 0) > 0 ||
@@ -434,6 +507,15 @@ export function DynamicChallengeWorkspace({
     if (!savedLocal || savedLocal.isReplay !== Boolean(challenge.isReplay)) {
       return;
     }
+    const restoredSelections =
+      hasSelectionTasks && challenge.investigationFields && savedLocal.draft.selectedAnswers
+        ? sanitizeSelectionAnswers(challenge.investigationFields, savedLocal.draft.selectedAnswers)
+        : {};
+    const restoredOptionOrder =
+      savedLocal.draft.optionOrderByField &&
+      typeof savedLocal.draft.optionOrderByField === 'object'
+        ? savedLocal.draft.optionOrderByField
+        : undefined;
     const restoredReport = hydrateStructuredReportFromAnswer(
       savedLocal.draft.answer,
       savedLocal.draft.structuredReport
@@ -444,9 +526,16 @@ export function DynamicChallengeWorkspace({
       if (prevId !== challengeIdentity) return prev;
       return {
         ...prev,
-        answerFormat: 'structured',
+        answerFormat: hasSelectionTasks ? 'selection' : 'structured',
+        selectedAnswers: restoredSelections,
+        ...(restoredOptionOrder ? { optionOrderByField: restoredOptionOrder } : {}),
         structuredReport: restoredReport,
-        answer: composeStructuredReport(restoredReport) || savedLocal.draft.answer,
+        answer: hasSelectionTasks
+          ? formatDynamicSelectionAnswerSummary(
+              prev.challenge.investigationFields ?? [],
+              restoredSelections
+            ) || savedLocal.draft.answer
+          : composeStructuredReport(restoredReport) || savedLocal.draft.answer,
         notes: savedLocal.draft.notes ?? '',
         bookmarkedEvidenceIds: savedLocal.draft.bookmarkedEvidenceIds ?? [],
         markedLines: savedLocal.draft.markedLines ?? {},
@@ -456,13 +545,68 @@ export function DynamicChallengeWorkspace({
     uidScope,
     challenge,
     challengeIdentity,
+    hasSelectionTasks,
     isReviewMode,
     isCompleted,
+    activeDraft.selectedAnswers,
     activeDraft.answer,
     activeDraft.notes,
     activeDraft.bookmarkedEvidenceIds,
     activeDraft.markedLines,
     setActiveDraft,
+  ]);
+
+  // Persist initial randomized option order to local draft once per challenge session so zero-edit refreshes keep order
+  useEffect(() => {
+    if (
+      !hasSelectionTasks ||
+      !challenge ||
+      !challengeIdentity ||
+      isReviewMode ||
+      isCompleted ||
+      !resolvedOptionOrders
+    ) {
+      return;
+    }
+    const key = `${uidScope ?? 'guest'}:${challengeIdentity}:${challenge.isReplay ? 'replay' : 'primary'}`;
+    if (persistedInitialOrderKeyRef.current === key) {
+      return;
+    }
+    persistedInitialOrderKeyRef.current = key;
+    const existingLocal =
+      loadLocalDynamicDraft(uidScope, challenge.challengeId) ??
+      loadLocalDynamicDraft(uidScope, challenge.sessionId);
+    if (existingLocal?.draft.optionOrderByField && Object.keys(existingLocal.draft.optionOrderByField).length > 0) {
+      return;
+    }
+    const seedPayload: SavedInvestigationDraft = {
+      answer: hasSelectionTasks
+        ? formatDynamicSelectionAnswerSummary(challenge.investigationFields ?? [], selectedAnswers)
+        : answer,
+      answerFormat: 'selection',
+      selectedAnswers,
+      optionOrderByField: resolvedOptionOrders.optionOrderByField,
+      notes,
+      bookmarkedEvidenceIds,
+      markedLines,
+      updatedAt: new Date().toISOString(),
+    };
+    saveLocalDynamicDraft(uidScope, challengeIdentity, seedPayload, {
+      isReplay: Boolean(challenge.isReplay),
+    });
+  }, [
+    hasSelectionTasks,
+    challenge,
+    challengeIdentity,
+    isReviewMode,
+    isCompleted,
+    resolvedOptionOrders,
+    uidScope,
+    selectedAnswers,
+    answer,
+    notes,
+    bookmarkedEvidenceIds,
+    markedLines,
   ]);
 
   const canReplayActiveChallenge = Boolean(
@@ -1099,18 +1243,26 @@ export function DynamicChallengeWorkspace({
             attemptHistory,
           });
         } else {
+          const retryDraftAnswer = hasSelectionTasks
+            ? formatDynamicSelectionAnswerSummary(challenge.investigationFields ?? [], selectedAnswers)
+            : answer;
           await saveChallengeToFirestore(user, {
             challenge,
             draftState: {
-              answer,
+              answer: retryDraftAnswer,
               answerFormat,
-              structuredReport,
+              ...(hasSelectionTasks
+                ? {
+                    selectedAnswers,
+                    optionOrderByField: effectiveOptionOrderByField,
+                  }
+                : { structuredReport }),
               notes,
               bookmarkedEvidenceIds,
               markedLines,
             },
             latestEvaluation: evaluation ?? null,
-            lastSubmittedAnswer: answer.trim() ? answer : null,
+            lastSubmittedAnswer: retryDraftAnswer.trim() ? retryDraftAnswer : null,
             solutionBreakdown: evaluation?.solutionBreakdown ?? null,
             attemptHistory,
             completionProof: evaluation?.completionProof ?? null,
@@ -1132,6 +1284,9 @@ export function DynamicChallengeWorkspace({
     recordCloudSyncFailure,
     challenge,
     isReviewMode,
+    hasSelectionTasks,
+    selectedAnswers,
+    effectiveOptionOrderByField,
     answer,
     answerFormat,
     structuredReport,
@@ -1140,6 +1295,8 @@ export function DynamicChallengeWorkspace({
     markedLines,
     evaluation,
     attemptHistory,
+    activeDraft.reviewEntry,
+    sessionBestPercentByKey,
   ]);
 
   const refreshDynamicMetadata = useCallback(async () => {
@@ -1217,12 +1374,129 @@ export function DynamicChallengeWorkspace({
     }
   }, [uidScope, libraryQuery, rawLibrarySummaries]);
 
+  const buildCurrentDraftPayload = useCallback(
+    (nowIso?: string): SavedInvestigationDraft => {
+      const effectiveAnswer = hasSelectionTasks
+        ? formatDynamicSelectionAnswerSummary(challenge?.investigationFields ?? [], selectedAnswers)
+        : composeStructuredReport(structuredReport) || answer;
+      return {
+        answer: effectiveAnswer,
+        answerFormat,
+        ...(hasSelectionTasks
+          ? {
+              selectedAnswers,
+              ...(Object.keys(effectiveOptionOrderByField).length > 0
+                ? { optionOrderByField: effectiveOptionOrderByField }
+                : {}),
+            }
+          : { structuredReport }),
+        notes,
+        bookmarkedEvidenceIds,
+        markedLines,
+        ...(nowIso ? { updatedAt: nowIso } : {}),
+      };
+    },
+    [
+      hasSelectionTasks,
+      challenge?.investigationFields,
+      selectedAnswers,
+      structuredReport,
+      answer,
+      answerFormat,
+      effectiveOptionOrderByField,
+      notes,
+      bookmarkedEvidenceIds,
+      markedLines,
+    ]
+  );
+
+  // Ref-stabilized flush on pagehide / visibilitychange / unmount so selections and option order survive abrupt navigation
+  const latestFlushStateRef = useRef<{
+    challenge: DynamicSessionDraft['challenge'];
+    challengeIdentity: string | null;
+    uidScope: string | null;
+    isReviewMode: boolean;
+    isCompleted: boolean;
+    buildPayload: (nowIso?: string) => SavedInvestigationDraft;
+  }>({
+    challenge,
+    challengeIdentity,
+    uidScope,
+    isReviewMode,
+    isCompleted,
+    buildPayload: buildCurrentDraftPayload,
+  });
+  latestFlushStateRef.current = {
+    challenge,
+    challengeIdentity,
+    uidScope,
+    isReviewMode,
+    isCompleted,
+    buildPayload: buildCurrentDraftPayload,
+  };
+
+  useEffect(() => {
+    const flushLocalDraftNow = () => {
+      const st = latestFlushStateRef.current;
+      if (!st.challenge || !st.challengeIdentity || st.isReviewMode || st.isCompleted) {
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const payload = st.buildPayload(nowIso);
+      const hasContent =
+        hasSelectionAnswerInput(payload.selectedAnswers) ||
+        payload.answer.trim().length > 0 ||
+        payload.notes.trim().length > 0 ||
+        payload.bookmarkedEvidenceIds.length > 0 ||
+        Object.keys(payload.markedLines ?? {}).length > 0 ||
+        Object.keys(payload.optionOrderByField ?? {}).length > 0;
+      if (!hasContent) return;
+      saveLocalDynamicDraft(st.uidScope, st.challengeIdentity, payload, {
+        isReplay: Boolean(st.challenge.isReplay),
+      });
+      if (
+        st.challenge.challengeId &&
+        st.challenge.sessionId &&
+        st.challenge.challengeId !== st.challenge.sessionId
+      ) {
+        saveLocalDynamicDraft(st.uidScope, st.challenge.sessionId, payload, {
+          isReplay: Boolean(st.challenge.isReplay),
+        });
+      }
+      if (!st.uidScope && !st.challenge.isReplay) {
+        updateGuestChallengeDraft(st.challengeIdentity, payload);
+      }
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        flushLocalDraftNow();
+      }
+    };
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', flushLocalDraftNow);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    return () => {
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', flushLocalDraftNow);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      flushLocalDraftNow();
+    };
+  }, []);
+
   // Debounced auto-save for investigation drafts (works even when Gemini quota is exhausted)
   const draftSignature = useMemo(() => {
     if (!challenge || isReviewMode || challenge.isReplay || isCompleted) return null;
     return JSON.stringify({
       answer,
       answerFormat,
+      selectedAnswers,
+      optionOrderByField: effectiveOptionOrderByField,
       structuredReport,
       notes,
       bookmarkedEvidenceIds,
@@ -1235,6 +1509,8 @@ export function DynamicChallengeWorkspace({
     isCompleted,
     answer,
     answerFormat,
+    selectedAnswers,
+    effectiveOptionOrderByField,
     structuredReport,
     notes,
     bookmarkedEvidenceIds,
@@ -1270,14 +1546,10 @@ export function DynamicChallengeWorkspace({
         return;
       }
       lastSavedDraftRef.current = { challengeKey: challengeKeyAtEffect, sig: signatureAtEffect };
-      const payload = {
-        answer,
-        answerFormat,
-        structuredReport,
-        notes,
-        bookmarkedEvidenceIds,
-        markedLines,
-      };
+      const payload = buildCurrentDraftPayload(new Date().toISOString());
+      if (challengeKeyAtEffect) {
+        saveLocalDynamicDraft(scopeAtEffect, challengeKeyAtEffect, payload, { isReplay: false });
+      }
       if (scopeAtEffect && challengeIdAtEffect && challenge.savedToLibrary !== false) {
         setDraftSyncState('saving');
         const opUser = user;
@@ -1327,18 +1599,14 @@ export function DynamicChallengeWorkspace({
     authReady,
     draftSignature,
     challenge,
+    challengeIdentity,
     isReviewMode,
     isCompleted,
     uidScope,
     user,
     getFreshToken,
     runTrackedFirestoreWrite,
-    answer,
-    answerFormat,
-    structuredReport,
-    notes,
-    bookmarkedEvidenceIds,
-    markedLines,
+    buildCurrentDraftPayload,
   ]);
 
   const handleSaveProgress = async () => {
@@ -1346,6 +1614,7 @@ export function DynamicChallengeWorkspace({
       !challenge ||
       isCompleted ||
       isReviewMode ||
+      isLegacyFreeTextChallenge ||
       submittingRef.current ||
       viewingSolutionRef.current
     ) {
@@ -1356,16 +1625,8 @@ export function DynamicChallengeWorkspace({
     const epochAtSave = authEpochRef.current;
     const challengeKey = challenge.challengeId || challenge.sessionId;
     const nowIso = new Date().toISOString();
-    const effectiveAnswer = composeStructuredReport(structuredReport) || answer;
-    const payload: SavedInvestigationDraft = {
-      answer: effectiveAnswer,
-      answerFormat,
-      structuredReport,
-      notes,
-      bookmarkedEvidenceIds,
-      markedLines,
-      updatedAt: nowIso,
-    };
+    const payload = buildCurrentDraftPayload(nowIso);
+    const effectiveAnswer = payload.answer;
 
     if (draftSignature) {
       lastSavedDraftRef.current = { challengeKey: challengeIdentity, sig: draftSignature };
@@ -1750,13 +2011,18 @@ export function DynamicChallengeWorkspace({
         }
       }
       setDraftSyncState('idle');
+      const nextHasSelection = Boolean(
+        next.investigationFields && next.investigationFields.length > 0 && !next.isLegacyFreeText
+      );
       setActiveDraft((prev) => ({
         ...prev,
         selectedDomain:
           prev.selectedDomain === 'Random Domain' ? 'Any Domain' : prev.selectedDomain,
         challenge: next,
         answer: '',
-        answerFormat: 'structured',
+        answerFormat: nextHasSelection ? 'selection' : 'structured',
+        selectedAnswers: {},
+        optionOrderByField: {},
         structuredReport: { ...EMPTY_STRUCTURED_REPORT },
         notes: '',
         bookmarkedEvidenceIds: [],
@@ -1856,14 +2122,7 @@ export function DynamicChallengeWorkspace({
               ...baseSnap,
               hintsRevealed: Math.max(baseSnap.hintsRevealed, challenge.hintsRevealed ?? 0),
               attemptsCount: baseSnap.attemptsCount,
-              draftState: {
-                answer,
-                answerFormat,
-                structuredReport,
-                notes,
-                bookmarkedEvidenceIds,
-                markedLines,
-              },
+              draftState: buildCurrentDraftPayload(),
               latestEvaluation: evaluation ?? baseSnap.latestEvaluation,
             }
           : baseSnap;
@@ -1886,12 +2145,7 @@ export function DynamicChallengeWorkspace({
       evaluation,
       activeDraft.reviewEntry,
       attemptHistory,
-      answer,
-      answerFormat,
-      structuredReport,
-      notes,
-      bookmarkedEvidenceIds,
-      markedLines,
+      buildCurrentDraftPayload,
     ]
   );
 
@@ -2230,12 +2484,69 @@ export function DynamicChallengeWorkspace({
     }
   };
 
-  const getEffectiveSubmissionAnswer = () => composeStructuredReport(structuredReport);
+  const handleSelectSingleOption = (fieldId: string, optionId: string) => {
+    setSaveButtonState('idle');
+    setActiveDraft((prev) => {
+      const nextSelections = {
+        ...(prev.selectedAnswers ?? {}),
+        [fieldId]: optionId,
+      };
+      const fields = prev.challenge?.investigationFields ?? [];
+      return {
+        ...prev,
+        answerFormat: 'selection',
+        selectedAnswers: nextSelections,
+        ...(Object.keys(effectiveOptionOrderByField).length > 0
+          ? { optionOrderByField: effectiveOptionOrderByField }
+          : {}),
+        answer: formatDynamicSelectionAnswerSummary(fields, nextSelections),
+      };
+    });
+    if (evaluation) {
+      setModifiedAfterEvalIds((prev) => (prev.includes(fieldId) ? prev : [...prev, fieldId]));
+    }
+    if (submitError) setSubmitError(null);
+  };
+
+  const handleToggleMultiOption = (fieldId: string, optionId: string) => {
+    setSaveButtonState('idle');
+    setActiveDraft((prev) => {
+      const current = prev.selectedAnswers?.[fieldId];
+      const list = Array.isArray(current) ? current : [];
+      const nextList = list.includes(optionId)
+        ? list.filter((id) => id !== optionId)
+        : [...list, optionId];
+      const nextSelections = {
+        ...(prev.selectedAnswers ?? {}),
+        [fieldId]: nextList,
+      };
+      const fields = prev.challenge?.investigationFields ?? [];
+      return {
+        ...prev,
+        answerFormat: 'selection',
+        selectedAnswers: nextSelections,
+        ...(Object.keys(effectiveOptionOrderByField).length > 0
+          ? { optionOrderByField: effectiveOptionOrderByField }
+          : {}),
+        answer: formatDynamicSelectionAnswerSummary(fields, nextSelections),
+      };
+    });
+    if (evaluation) {
+      setModifiedAfterEvalIds((prev) => (prev.includes(fieldId) ? prev : [...prev, fieldId]));
+    }
+    if (submitError) setSubmitError(null);
+  };
+
+  const getEffectiveSubmissionAnswer = () =>
+    hasSelectionTasks
+      ? formatDynamicSelectionAnswerSummary(challenge?.investigationFields ?? [], selectedAnswers)
+      : composeStructuredReport(structuredReport);
 
   const performSubmit = async () => {
     if (
       !challenge ||
       isCompleted ||
+      isLegacyFreeTextChallenge ||
       submittingRef.current ||
       submitting ||
       viewingSolutionRef.current ||
@@ -2244,8 +2555,18 @@ export function DynamicChallengeWorkspace({
     ) {
       return;
     }
+    const sanitizedSelections =
+      hasSelectionTasks && challenge.investigationFields
+        ? sanitizeSelectionAnswers(challenge.investigationFields, selectedAnswers)
+        : undefined;
     const trimmed = getEffectiveSubmissionAnswer();
-    if (!trimmed) {
+    if (hasSelectionTasks) {
+      if (!sanitizedSelections || !hasSelectionAnswerInput(sanitizedSelections)) {
+        soundFX.error();
+        setSubmitError('Select at least one investigation answer option before submitting.');
+        return;
+      }
+    } else if (!trimmed) {
       soundFX.error();
       setSubmitError('Write your investigation findings before submitting.');
       return;
@@ -2266,7 +2587,13 @@ export function DynamicChallengeWorkspace({
     const isStale = () =>
       isChallengeStale() || activeSessionIdRef.current !== expectedSessionId;
 
-    const submitFingerprint = `${expectedChallengeKey}|${trimmed}`;
+    const submitPayload =
+      hasSelectionTasks && sanitizedSelections
+        ? { answers: sanitizedSelections, answer: trimmed }
+        : { answer: trimmed };
+    const submitFingerprint = hasSelectionTasks
+      ? `${expectedChallengeKey}|${JSON.stringify(sanitizedSelections ?? {})}`
+      : `${expectedChallengeKey}|${trimmed}`;
     const idempotencyKey =
       pendingSubmitKeyRef.current?.fingerprint === submitFingerprint
         ? pendingSubmitKeyRef.current.key
@@ -2315,7 +2642,7 @@ export function DynamicChallengeWorkspace({
       try {
         result = await submitDynamicChallengeAnswer(
           expectedSessionId,
-          { answer: trimmed },
+          submitPayload,
           token,
           { idempotencyKey }
         );
@@ -2333,7 +2660,7 @@ export function DynamicChallengeWorkspace({
           activeSessionIdRef.current = freshSessionId;
           result = await submitDynamicChallengeAnswer(
             freshSessionId,
-            { answer: trimmed },
+            submitPayload,
             token,
             { idempotencyKey }
           );
@@ -2359,7 +2686,7 @@ export function DynamicChallengeWorkspace({
       }
       if (isStale()) return;
       pendingSubmitKeyRef.current = null;
-      setModifiedAfterEvalKeys([]);
+      setModifiedAfterEvalIds([]);
       const isReplaySubmission = Boolean(
         challenge.isReplay ||
           challenge.unrankedPractice ||
@@ -2441,6 +2768,7 @@ export function DynamicChallengeWorkspace({
         });
       }
 
+      const submittedDraftSnapshot = buildCurrentDraftPayload(nowIso);
       const completedResultNow = Boolean(
         result.completed || result.gaveUp || result.canRetry === false
       );
@@ -2448,14 +2776,19 @@ export function DynamicChallengeWorkspace({
         clearLocalDynamicDraft(scopeAtStart, challenge.challengeId);
         clearLocalDynamicDraft(scopeAtStart, expectedSessionId);
         setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
+      } else {
+        const draftKey = challenge.challengeId || expectedSessionId;
+        saveLocalDynamicDraft(scopeAtStart, draftKey, submittedDraftSnapshot, {
+          isReplay: Boolean(challenge.isReplay),
+        });
       }
 
       if (!scopeAtStart) {
-        recordGuestChallengeEvaluation(
-          challenge.challengeId || expectedSessionId,
-          trimmed,
-          result
-        );
+        const guestKey = challenge.challengeId || expectedSessionId;
+        if (!challenge.isReplay) {
+          updateGuestChallengeDraft(guestKey, submittedDraftSnapshot);
+        }
+        recordGuestChallengeEvaluation(guestKey, trimmed, result);
       } else if (user && challenge.challengeId) {
         const targetId = challenge.challengeId;
         const cachedHydrationBefore = hydrationCacheRef.current.get(targetId);
@@ -2523,6 +2856,17 @@ export function DynamicChallengeWorkspace({
               !isReplaySubmission && result.completionProof
                 ? result.completionProof
                 : cachedHydration.completionProof,
+            reviewResponse: {
+              ...cachedHydration.reviewResponse,
+              draftState: !isReplaySubmission
+                ? submittedDraftSnapshot
+                : cachedHydration.reviewResponse.draftState,
+              latestEvaluation:
+                !isReplaySubmission || !cachedHydration.reviewResponse.latestEvaluation
+                  ? result
+                  : cachedHydration.reviewResponse.latestEvaluation,
+              attemptHistory: nextAttemptHistory,
+            },
             clientSnapshot: {
               ...cachedHydration.clientSnapshot,
               status:
@@ -2549,6 +2893,7 @@ export function DynamicChallengeWorkspace({
                   ? cachedHydration.clientSnapshot.completedAt ?? nowIso
                   : cachedHydration.clientSnapshot.completedAt,
               attemptHistory: nextAttemptHistory,
+              ...(!isReplaySubmission ? { draftState: submittedDraftSnapshot } : {}),
               ...(!isReplaySubmission || !cachedHydration.clientSnapshot.latestEvaluation
                 ? { latestEvaluation: result, lastSubmittedAnswer: trimmed }
                 : {}),
@@ -2602,6 +2947,7 @@ export function DynamicChallengeWorkspace({
               saveChallengeToFirestore(user, {
                 challenge: updatedChallenge,
                 ...(replaySummaryPatch ? { summary: replaySummaryPatch } : {}),
+                ...(!isReplaySubmission ? { draftState: submittedDraftSnapshot } : {}),
                 latestEvaluation: result,
                 ...(isReplaySubmission ? {} : { lastSubmittedAnswer: trimmed }),
                 ...(!isReplaySubmission
@@ -2781,17 +3127,9 @@ export function DynamicChallengeWorkspace({
           : prev
       );
 
-      const currentDraftAnswer = getEffectiveSubmissionAnswer();
       const nowIso = new Date().toISOString();
-      const currentDraftState: SavedInvestigationDraft = {
-        answer: currentDraftAnswer,
-        answerFormat,
-        structuredReport,
-        notes,
-        bookmarkedEvidenceIds,
-        markedLines,
-        updatedAt: nowIso,
-      };
+      const currentDraftState = buildCurrentDraftPayload(nowIso);
+      const currentDraftAnswer = currentDraftState.answer;
 
       clearLocalDynamicDraft(scopeAtStart, challenge.challengeId);
       clearLocalDynamicDraft(scopeAtStart, expectedSessionId);
@@ -2927,17 +3265,43 @@ export function DynamicChallengeWorkspace({
         localRec.draftState,
         loadLocalDynamicDraft(null, challengeId)
       );
+      const guestHasSelection = Boolean(
+        localRec.challenge.investigationFields &&
+          localRec.challenge.investigationFields.length > 0 &&
+          !localRec.challenge.isLegacyFreeText
+      );
+      const restoredGuestSelections =
+        guestHasSelection && localRec.challenge.investigationFields && mergedGuestDraft?.selectedAnswers
+          ? sanitizeSelectionAnswers(
+              localRec.challenge.investigationFields,
+              mergedGuestDraft.selectedAnswers
+            )
+          : {};
+      const restoredGuestOptionOrder =
+        mergedGuestDraft?.optionOrderByField &&
+        typeof mergedGuestDraft.optionOrderByField === 'object'
+          ? mergedGuestDraft.optionOrderByField
+          : {};
       const resumedGuestAnswer = mergedGuestDraft?.answer ?? localRec.lastSubmittedAnswer ?? '';
       const resumedGuestReport = hydrateStructuredReportFromAnswer(
         resumedGuestAnswer,
         mergedGuestDraft?.structuredReport
       );
+      hydratedLocalDraftKeyRef.current = null;
+      persistedInitialOrderKeyRef.current = null;
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: localRec.challenge.difficulty,
         challenge: localRec.challenge,
-        answer: composeStructuredReport(resumedGuestReport) || resumedGuestAnswer,
-        answerFormat: 'structured',
+        answer: guestHasSelection
+          ? formatDynamicSelectionAnswerSummary(
+              localRec.challenge.investigationFields ?? [],
+              restoredGuestSelections
+            ) || resumedGuestAnswer
+          : composeStructuredReport(resumedGuestReport) || resumedGuestAnswer,
+        answerFormat: guestHasSelection ? 'selection' : 'structured',
+        selectedAnswers: restoredGuestSelections,
+        optionOrderByField: restoredGuestOptionOrder,
         structuredReport: resumedGuestReport,
         notes: mergedGuestDraft?.notes ?? '',
         bookmarkedEvidenceIds: mergedGuestDraft?.bookmarkedEvidenceIds ?? [],
@@ -3059,17 +3423,43 @@ export function DynamicChallengeWorkspace({
         data.draftState,
         loadLocalDynamicDraft(scopeAtStart, challengeId)
       );
+      const resumedHasSelection = Boolean(
+        data.challenge.investigationFields &&
+          data.challenge.investigationFields.length > 0 &&
+          !data.challenge.isLegacyFreeText
+      );
+      const restoredSignedInSelections =
+        resumedHasSelection && data.challenge.investigationFields && mergedSignedInDraft?.selectedAnswers
+          ? sanitizeSelectionAnswers(
+              data.challenge.investigationFields,
+              mergedSignedInDraft.selectedAnswers
+            )
+          : {};
+      const restoredSignedInOptionOrder =
+        mergedSignedInDraft?.optionOrderByField &&
+        typeof mergedSignedInDraft.optionOrderByField === 'object'
+          ? mergedSignedInDraft.optionOrderByField
+          : {};
       const resumedAnswer = mergedSignedInDraft?.answer ?? data.lastSubmittedAnswer ?? '';
       const resumedReport = hydrateStructuredReportFromAnswer(
         resumedAnswer,
         mergedSignedInDraft?.structuredReport
       );
+      hydratedLocalDraftKeyRef.current = null;
+      persistedInitialOrderKeyRef.current = null;
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
         challenge: data.challenge,
-        answer: composeStructuredReport(resumedReport) || resumedAnswer,
-        answerFormat: 'structured',
+        answer: resumedHasSelection
+          ? formatDynamicSelectionAnswerSummary(
+              data.challenge.investigationFields ?? [],
+              restoredSignedInSelections
+            ) || resumedAnswer
+          : composeStructuredReport(resumedReport) || resumedAnswer,
+        answerFormat: resumedHasSelection ? 'selection' : 'structured',
+        selectedAnswers: restoredSignedInSelections,
+        optionOrderByField: restoredSignedInOptionOrder,
         structuredReport: resumedReport,
         notes: mergedSignedInDraft?.notes ?? '',
         bookmarkedEvidenceIds: mergedSignedInDraft?.bookmarkedEvidenceIds ?? [],
@@ -3141,9 +3531,24 @@ export function DynamicChallengeWorkspace({
           setReplayDraftIds(listLocalDynamicReplayDraftIds(null));
         }
         const replayDraft = preservedReplayDraft?.isReplay ? preservedReplayDraft.draft : null;
+        const replayHasSelection = Boolean(
+          data.challenge.investigationFields &&
+            data.challenge.investigationFields.length > 0 &&
+            !data.challenge.isLegacyFreeText
+        );
+        const replaySelections =
+          replayHasSelection && data.challenge.investigationFields && replayDraft?.selectedAnswers
+            ? sanitizeSelectionAnswers(data.challenge.investigationFields, replayDraft.selectedAnswers)
+            : {};
+        const replayOptionOrder =
+          replayDraft?.optionOrderByField && typeof replayDraft.optionOrderByField === 'object'
+            ? replayDraft.optionOrderByField
+            : {};
         const replayReport = replayDraft
           ? hydrateStructuredReportFromAnswer(replayDraft.answer, replayDraft.structuredReport)
           : { ...EMPTY_STRUCTURED_REPORT };
+        hydratedLocalDraftKeyRef.current = null;
+        persistedInitialOrderKeyRef.current = null;
         pendingSubmitKeyRef.current = null;
         pendingHintKeyRef.current = null;
         pendingGiveUpKeyRef.current = null;
@@ -3170,8 +3575,17 @@ export function DynamicChallengeWorkspace({
             ...data.challenge,
             challengeId: data.challenge.challengeId ?? localRec.challengeId,
           },
-          answer: replayDraft ? composeStructuredReport(replayReport) || replayDraft.answer : '',
-          answerFormat: 'structured',
+          answer: replayHasSelection
+            ? formatDynamicSelectionAnswerSummary(
+                data.challenge.investigationFields ?? [],
+                replaySelections
+              )
+            : replayDraft
+              ? composeStructuredReport(replayReport) || replayDraft.answer
+              : '',
+          answerFormat: replayHasSelection ? 'selection' : 'structured',
+          selectedAnswers: replaySelections,
+          optionOrderByField: replayOptionOrder,
           structuredReport: replayReport,
           notes: replayDraft?.notes ?? '',
           bookmarkedEvidenceIds: replayDraft?.bookmarkedEvidenceIds ?? [],
@@ -3238,9 +3652,24 @@ export function DynamicChallengeWorkspace({
         setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
       }
       const replayDraft = preservedReplayDraft?.isReplay ? preservedReplayDraft.draft : null;
+      const replayHasSelection = Boolean(
+        data.challenge.investigationFields &&
+          data.challenge.investigationFields.length > 0 &&
+          !data.challenge.isLegacyFreeText
+      );
+      const replaySelections =
+        replayHasSelection && data.challenge.investigationFields && replayDraft?.selectedAnswers
+          ? sanitizeSelectionAnswers(data.challenge.investigationFields, replayDraft.selectedAnswers)
+          : {};
+      const replayOptionOrder =
+        replayDraft?.optionOrderByField && typeof replayDraft.optionOrderByField === 'object'
+          ? replayDraft.optionOrderByField
+          : {};
       const replayReport = replayDraft
         ? hydrateStructuredReportFromAnswer(replayDraft.answer, replayDraft.structuredReport)
         : { ...EMPTY_STRUCTURED_REPORT };
+      hydratedLocalDraftKeyRef.current = null;
+      persistedInitialOrderKeyRef.current = null;
       pendingSubmitKeyRef.current = null;
       pendingHintKeyRef.current = null;
       pendingGiveUpKeyRef.current = null;
@@ -3305,8 +3734,17 @@ export function DynamicChallengeWorkspace({
         ...prev,
         difficulty: data.challenge.difficulty,
         challenge: data.challenge,
-        answer: replayDraft ? composeStructuredReport(replayReport) || replayDraft.answer : '',
-        answerFormat: 'structured',
+        answer: replayHasSelection
+          ? formatDynamicSelectionAnswerSummary(
+              data.challenge.investigationFields ?? [],
+              replaySelections
+            )
+          : replayDraft
+            ? composeStructuredReport(replayReport) || replayDraft.answer
+            : '',
+        answerFormat: replayHasSelection ? 'selection' : 'structured',
+        selectedAnswers: replaySelections,
+        optionOrderByField: replayOptionOrder,
         structuredReport: replayReport,
         notes: replayDraft?.notes ?? '',
         bookmarkedEvidenceIds: replayDraft?.bookmarkedEvidenceIds ?? [],
@@ -3409,6 +3847,13 @@ export function DynamicChallengeWorkspace({
           return next;
         });
       }
+      const activeReplayHasSelection = Boolean(
+        data.challenge.investigationFields &&
+          data.challenge.investigationFields.length > 0 &&
+          !data.challenge.isLegacyFreeText
+      );
+      hydratedLocalDraftKeyRef.current = null;
+      persistedInitialOrderKeyRef.current = null;
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
@@ -3417,7 +3862,9 @@ export function DynamicChallengeWorkspace({
           challengeId: data.challenge.challengeId ?? challenge.challengeId,
         },
         answer: '',
-        answerFormat: 'structured',
+        answerFormat: activeReplayHasSelection ? 'selection' : 'structured',
+        selectedAnswers: {},
+        optionOrderByField: {},
         structuredReport: { ...EMPTY_STRUCTURED_REPORT },
         notes: '',
         bookmarkedEvidenceIds: [],
@@ -3464,17 +3911,45 @@ export function DynamicChallengeWorkspace({
       pendingSubmitKeyRef.current = null;
       pendingHintKeyRef.current = null;
       pendingGiveUpKeyRef.current = null;
+      const reviewedGuestHasSelection = Boolean(
+        localRec.challenge.investigationFields &&
+          localRec.challenge.investigationFields.length > 0 &&
+          !localRec.challenge.isLegacyFreeText
+      );
+      const reviewedGuestSelections =
+        reviewedGuestHasSelection &&
+        localRec.challenge.investigationFields &&
+        localRec.draftState?.selectedAnswers
+          ? sanitizeSelectionAnswers(
+              localRec.challenge.investigationFields,
+              localRec.draftState.selectedAnswers
+            )
+          : {};
+      const reviewedGuestOptionOrder =
+        localRec.draftState?.optionOrderByField &&
+        typeof localRec.draftState.optionOrderByField === 'object'
+          ? localRec.draftState.optionOrderByField
+          : {};
       const reviewedGuestAnswer = localRec.draftState?.answer ?? localRec.lastSubmittedAnswer ?? '';
       const reviewedGuestReport = hydrateStructuredReportFromAnswer(
         reviewedGuestAnswer,
         localRec.draftState?.structuredReport
       );
+      hydratedLocalDraftKeyRef.current = null;
+      persistedInitialOrderKeyRef.current = null;
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: localRec.challenge.difficulty,
         challenge: localRec.challenge,
-        answer: composeStructuredReport(reviewedGuestReport) || reviewedGuestAnswer,
-        answerFormat: 'structured',
+        answer: reviewedGuestHasSelection
+          ? formatDynamicSelectionAnswerSummary(
+              localRec.challenge.investigationFields ?? [],
+              reviewedGuestSelections
+            ) || reviewedGuestAnswer
+          : composeStructuredReport(reviewedGuestReport) || reviewedGuestAnswer,
+        answerFormat: reviewedGuestHasSelection ? 'selection' : 'structured',
+        selectedAnswers: reviewedGuestSelections,
+        optionOrderByField: reviewedGuestOptionOrder,
         structuredReport: reviewedGuestReport,
         notes: localRec.draftState?.notes ?? '',
         bookmarkedEvidenceIds: localRec.draftState?.bookmarkedEvidenceIds ?? [],
@@ -3588,17 +4063,43 @@ export function DynamicChallengeWorkspace({
           }
         : null;
 
+      const reviewedHasSelection = Boolean(
+        data.challenge.investigationFields &&
+          data.challenge.investigationFields.length > 0 &&
+          !data.challenge.isLegacyFreeText
+      );
+      const reviewedSelections =
+        reviewedHasSelection && data.challenge.investigationFields && data.draftState?.selectedAnswers
+          ? sanitizeSelectionAnswers(
+              data.challenge.investigationFields,
+              data.draftState.selectedAnswers
+            )
+          : {};
+      const reviewedOptionOrder =
+        data.draftState?.optionOrderByField &&
+        typeof data.draftState.optionOrderByField === 'object'
+          ? data.draftState.optionOrderByField
+          : {};
       const reviewedAnswer = data.draftState?.answer ?? data.lastSubmittedAnswer ?? '';
       const reviewedReport = hydrateStructuredReportFromAnswer(
         reviewedAnswer,
         data.draftState?.structuredReport
       );
+      hydratedLocalDraftKeyRef.current = null;
+      persistedInitialOrderKeyRef.current = null;
       setActiveDraft((prev) => ({
         ...prev,
         difficulty: data.challenge.difficulty,
         challenge: data.challenge,
-        answer: composeStructuredReport(reviewedReport) || reviewedAnswer,
-        answerFormat: 'structured',
+        answer: reviewedHasSelection
+          ? formatDynamicSelectionAnswerSummary(
+              data.challenge.investigationFields ?? [],
+              reviewedSelections
+            ) || reviewedAnswer
+          : composeStructuredReport(reviewedReport) || reviewedAnswer,
+        answerFormat: reviewedHasSelection ? 'selection' : 'structured',
+        selectedAnswers: reviewedSelections,
+        optionOrderByField: reviewedOptionOrder,
         structuredReport: reviewedReport,
         notes: data.draftState?.notes ?? '',
         bookmarkedEvidenceIds: data.draftState?.bookmarkedEvidenceIds ?? [],
@@ -3907,6 +4408,9 @@ export function DynamicChallengeWorkspace({
       (entitlement && !isDifficultyAllowed)
   );
   const currentAnswerLength = getEffectiveSubmissionAnswer().length;
+  const hasAnswerInput = hasSelectionTasks
+    ? hasSelectionAnswerInput(selectedAnswers)
+    : currentAnswerLength > 0 && currentAnswerLength <= 6000;
 
   const activeChallengeFavoriteKey = challenge
     ? challenge.challengeId || challenge.sessionId
@@ -4227,8 +4731,11 @@ export function DynamicChallengeWorkspace({
   };
 
   const dynamicAnswerDraft = useMemo(
-    () => composeStructuredReport(structuredReport),
-    [structuredReport]
+    () =>
+      hasSelectionTasks
+        ? formatDynamicSelectionAnswerSummary(challenge?.investigationFields ?? [], selectedAnswers)
+        : composeStructuredReport(structuredReport),
+    [hasSelectionTasks, challenge?.investigationFields, selectedAnswers, structuredReport]
   );
 
   useEffect(() => {
@@ -4429,7 +4936,7 @@ export function DynamicChallengeWorkspace({
                     Open Challenge Library
                   </button>
 
-                  {!isCompleted && (
+                  {!isCompleted && !isLegacyFreeTextChallenge && (
                     <button
                       type="button"
                       role="menuitem"
@@ -4790,41 +5297,178 @@ export function DynamicChallengeWorkspace({
                 className="lg:col-span-5 min-w-0 space-y-5 lg:sticky lg:top-20 lg:max-h-[calc(100vh-6rem)] lg:overflow-y-auto lg:overscroll-y-contain lg:pr-1"
               >
                 <InvestigationTasksSection
-                  subtitle="Graded against the scenario rubric; vendor-equivalent solutions earn full credit."
+                  subtitle={
+                    hasSelectionTasks
+                      ? `Passing score: ${challenge.passingScorePercent ?? 80}%+ · Unlimited attempts · Deterministic grading`
+                      : 'Archived free-text challenge (read-only)'
+                  }
                 >
-                  <DynamicInvestigationTaskInputs
-                    structuredReport={structuredReport}
-                    onChangeStructuredField={(key, value) => {
-                      setSaveButtonState('idle');
-                      setActiveDraft((prev) => {
-                        const baseReport = hydrateStructuredReportFromAnswer(
-                          prev.answer,
-                          prev.structuredReport
-                        );
-                        const nextReport: StructuredReportDraft = {
-                          ...baseReport,
-                          [key]: value,
-                        };
-                        return {
-                          ...prev,
-                          answerFormat: 'structured',
-                          structuredReport: nextReport,
-                          answer: composeStructuredReport(nextReport),
-                        };
-                      });
-                      if (evaluation) {
-                        setModifiedAfterEvalKeys((prev) =>
-                          prev.includes(key) ? prev : [...prev, key]
-                        );
-                      }
-                      if (submitError) setSubmitError(null);
-                    }}
-                    recommendedSections={challenge.recommendedReportSections}
-                    rubricBreakdown={evaluation?.rubricBreakdown}
-                    modifiedAfterEvalKeys={modifiedAfterEvalKeys}
-                    isCompleted={isCompleted}
-                    disabled={submitting || viewingSolution}
-                  />
+                  {hasSelectionTasks && challenge.investigationFields ? (
+                    challenge.investigationFields.map((field: DynamicInvestigationField) => {
+                      const val = selectedAnswers[field.id];
+                      const stringVal = typeof val === 'string' ? val : '';
+                      const arrayVal = Array.isArray(val) ? val : [];
+                      const fieldEval = evaluation?.fieldResults?.find(
+                        (r) => r.fieldId === field.id
+                      );
+                      const fieldDisabled = isCompleted || submitting || viewingSolution;
+                      const orderedOptions =
+                        resolvedOptionOrders?.orderedOptionsByField[field.id] ?? field.options;
+                      const expectedCount =
+                        field.type === 'multi_select'
+                          ? Math.max(1, field.expectedSelectionCount ?? 2)
+                          : 1;
+                      const selectionHint =
+                        field.type === 'single_select'
+                          ? 'Select 1 option'
+                          : `Select ${expectedCount} option${expectedCount === 1 ? '' : 's'}`;
+                      const selectionCounter =
+                        field.type === 'multi_select'
+                          ? `${arrayVal.length} of ${expectedCount} selected`
+                          : undefined;
+                      const normalizedEvalStatus =
+                        fieldEval?.status === 'missing' ? 'incorrect' : fieldEval?.status;
+
+                      return (
+                        <InvestigationTaskField
+                          key={field.id}
+                          id={field.id}
+                          inputId={`dynamic-field-${field.id}`}
+                          label={field.label}
+                          prompt={field.prompt}
+                          metaText={
+                            fieldEval
+                              ? `${fieldEval.scorePercent}%`
+                              : `${field.weight} pts`
+                          }
+                          selectionHint={selectionHint}
+                          selectionCounter={selectionCounter}
+                          statusLabels={DYNAMIC_FIELD_STATUS_LABELS}
+                          evaluation={
+                            fieldEval && normalizedEvalStatus
+                              ? {
+                                  status: normalizedEvalStatus,
+                                  feedback: fieldEval.feedback,
+                                }
+                              : null
+                          }
+                          modifiedSinceEvaluation={modifiedAfterEvalIds.includes(field.id)}
+                        >
+                          {field.type === 'single_select' ? (
+                            <div
+                              id={`dynamic-field-${field.id}`}
+                              className="space-y-1.5"
+                              role="radiogroup"
+                              aria-label={field.label}
+                            >
+                              {orderedOptions.map((opt) => {
+                                const selected = stringVal === opt.id;
+                                return (
+                                  <label
+                                    key={opt.id}
+                                    data-option-id={opt.id}
+                                    className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                                      fieldDisabled
+                                        ? 'cursor-default opacity-80'
+                                        : 'cursor-pointer'
+                                    } ${
+                                      selected
+                                        ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-400 dark:border-sky-500/60 text-slate-900 dark:text-slate-100'
+                                        : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                                    }`}
+                                  >
+                                    <input
+                                      type="radio"
+                                      name={`dynamic-radio-${field.id}`}
+                                      value={opt.id}
+                                      disabled={fieldDisabled}
+                                      checked={selected}
+                                      onChange={() => handleSelectSingleOption(field.id, opt.id)}
+                                      className="mt-0.5 accent-sky-600 dark:accent-sky-400 shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <span className="font-medium block">{opt.label}</span>
+                                      {opt.description && (
+                                        <span className="text-[11px] text-slate-600 dark:text-slate-400 block mt-0.5">
+                                          {opt.description}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          ) : (
+                            <div
+                              id={`dynamic-field-${field.id}`}
+                              className="space-y-1.5"
+                              role="group"
+                              aria-label={field.label}
+                            >
+                              {orderedOptions.map((opt) => {
+                                const checked = arrayVal.includes(opt.id);
+                                return (
+                                  <label
+                                    key={opt.id}
+                                    data-option-id={opt.id}
+                                    className={`flex items-start gap-2.5 px-3 py-2 rounded-lg border text-xs transition-colors ${
+                                      fieldDisabled
+                                        ? 'cursor-default opacity-80'
+                                        : 'cursor-pointer'
+                                    } ${
+                                      checked
+                                        ? 'bg-sky-50 dark:bg-sky-500/15 border-sky-400 dark:border-sky-500/60 text-slate-900 dark:text-slate-100'
+                                        : 'bg-slate-50 dark:bg-slate-950/70 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
+                                    }`}
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      value={opt.id}
+                                      disabled={fieldDisabled}
+                                      checked={checked}
+                                      onChange={() => handleToggleMultiOption(field.id, opt.id)}
+                                      className="mt-0.5 accent-sky-600 dark:accent-sky-400 shrink-0"
+                                    />
+                                    <div className="min-w-0">
+                                      <span className="font-medium block">{opt.label}</span>
+                                      {opt.description && (
+                                        <span className="text-[11px] text-slate-600 dark:text-slate-400 block mt-0.5">
+                                          {opt.description}
+                                        </span>
+                                      )}
+                                    </div>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </InvestigationTaskField>
+                      );
+                    })
+                  ) : (
+                    <div
+                      data-testid="legacy-dynamic-readonly-notice"
+                      className="rounded-lg border border-amber-300 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/25 p-3.5 space-y-2.5 text-xs text-amber-950 dark:text-amber-100"
+                    >
+                      <p className="font-semibold">Archived Free-Text Challenge (Read-Only)</p>
+                      <p className="text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                        This challenge was created under the legacy free-text format. Your notes,
+                        evidence, best score, and prior evaluation remain preserved, while new
+                        grading is retired. Start a new Dynamic Challenge for selection-based
+                        deterministic grading.
+                      </p>
+                      {answer.trim() && (
+                        <div className="pt-2 border-t border-amber-200 dark:border-amber-800/50 space-y-1">
+                          <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-800 dark:text-amber-300">
+                            Saved Submission / Draft
+                          </div>
+                          <pre className="whitespace-pre-wrap font-mono text-[11px] text-slate-800 dark:text-slate-200 bg-white/80 dark:bg-slate-950/70 border border-amber-200 dark:border-amber-900/60 rounded p-2.5">
+                            {answer}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </InvestigationTasksSection>
 
                 <InvestigationNotebookSection
@@ -4838,11 +5482,12 @@ export function DynamicChallengeWorkspace({
                 />
 
                 <SubmissionControlsSection
-                  isResubmit={Boolean(evaluation?.canRetry)}
+                  isResubmit={Boolean(evaluation && !isCompleted && evaluation.canRetry)}
                   canSubmit={
+                    hasSelectionTasks &&
                     !isCompleted &&
-                    currentAnswerLength > 0 &&
-                    currentAnswerLength <= 6000 &&
+                    !isLegacyFreeTextChallenge &&
+                    hasAnswerInput &&
                     !viewingSolution
                   }
                   isSubmitting={submitting}
@@ -4850,25 +5495,27 @@ export function DynamicChallengeWorkspace({
                   submittingDetail={
                     viewingSolution
                       ? 'Loading the official solution guide and technical explanation...'
-                      : 'Grading your submission against the original scenario rubric...'
+                      : 'Grading your selections against deterministic scenario criteria...'
                   }
                   submitButtonType="submit"
                   error={submitError}
                   onRetry={
-                    !isCompleted && currentAnswerLength > 0
+                    hasSelectionTasks && !isCompleted && hasAnswerInput
                       ? () => void performSubmit()
                       : undefined
                   }
                   helperText={
-                    isCompleted
-                      ? 'Challenge review complete.'
-                      : 'Graded against the scenario rubric; vendor-equivalent solutions earn full credit.'
+                    isLegacyFreeTextChallenge
+                      ? 'Legacy free-text challenges are archived in read-only mode.'
+                      : isCompleted
+                        ? 'Challenge review complete.'
+                        : 'Instant deterministic validation against scenario criteria.'
                   }
-                  showSaveButton={!isCompleted && !isReviewMode}
+                  showSaveButton={!isCompleted && !isReviewMode && !isLegacyFreeTextChallenge}
                   canSave={!submitting && !viewingSolution}
                   saveState={saveButtonState}
                   onSave={() => void handleSaveProgress()}
-                  showViewSolutionButton={!isCompleted}
+                  showViewSolutionButton={!isCompleted && !isLegacyFreeTextChallenge}
                   canRevealSolution={!submitting && !viewingSolution && !confirmViewSolution}
                   isRevealingSolution={viewingSolution}
                   viewSolutionLabel={viewingSolution ? 'Loading Solution...' : 'View Solution'}
@@ -4908,13 +5555,84 @@ export function DynamicChallengeWorkspace({
             )}
 
             {/* 9. Solution & Analysis (when unlocked) */}
-            {solutionBreakdown && (
-              <SolutionAndAnalysisSection
-                analysis={buildDynamicSolutionAnalysis(challenge, solutionBreakdown)}
-                variant="standalone"
-                onSelectEvidence={handleSelectEvidenceFromAnalysis}
-              />
-            )}
+            {solutionBreakdown && (() => {
+              const dynamicCanonicalAnswers =
+                hasSelectionTasks &&
+                challenge.investigationFields &&
+                solutionBreakdown.canonicalAnswersByField
+                  ? challenge.investigationFields.map((field) => ({
+                      id: field.id,
+                      label: field.label,
+                      answer: formatDynamicSelectionLabels(
+                        field,
+                        solutionBreakdown.canonicalAnswersByField?.[field.id]
+                      ),
+                    }))
+                  : undefined;
+
+              const dynamicOptionExplanations: OptionExplanationGroup[] | undefined =
+                hasSelectionTasks &&
+                challenge.investigationFields &&
+                solutionBreakdown.optionExplanationsByField
+                  ? (() => {
+                      const explanationsByField = solutionBreakdown.optionExplanationsByField;
+                      const evidenceMap = new Map<string, string>();
+                      for (const ev of challenge.evidence) {
+                        if (ev.id && ev.label) {
+                          evidenceMap.set(ev.id.trim().toLowerCase(), ev.label.trim());
+                        }
+                      }
+                      return challenge.investigationFields
+                        .map((field) => {
+                          const rawList = explanationsByField[field.id];
+                          if (!Array.isArray(rawList) || rawList.length === 0) return null;
+                          const byId = new Map(rawList.map((item) => [item.optionId, item]));
+                          const orderedOpts =
+                            resolvedOptionOrders?.orderedOptionsByField[field.id] ?? field.options;
+                          const seenIds = new Set<string>();
+                          const orderedExplanations: OptionExplanationGroup['options'] = [];
+                          for (const opt of orderedOpts) {
+                            const match = byId.get(opt.id);
+                            if (match) {
+                              seenIds.add(opt.id);
+                              orderedExplanations.push({
+                                optionId: match.optionId,
+                                label: match.label || opt.label,
+                                correct: match.correct,
+                                explanation: replaceRawEvidenceIds(match.explanation, evidenceMap),
+                              });
+                            }
+                          }
+                          for (const item of rawList) {
+                            if (!seenIds.has(item.optionId)) {
+                              orderedExplanations.push({
+                                optionId: item.optionId,
+                                label: item.label,
+                                correct: item.correct,
+                                explanation: replaceRawEvidenceIds(item.explanation, evidenceMap),
+                              });
+                            }
+                          }
+                          return {
+                            fieldId: field.id,
+                            fieldLabel: field.label,
+                            options: orderedExplanations,
+                          };
+                        })
+                        .filter((group): group is OptionExplanationGroup => Boolean(group));
+                    })()
+                  : undefined;
+
+              return (
+                <SolutionAndAnalysisSection
+                  analysis={buildDynamicSolutionAnalysis(challenge, solutionBreakdown)}
+                  variant="standalone"
+                  canonicalAnswers={dynamicCanonicalAnswers}
+                  optionExplanations={dynamicOptionExplanations}
+                  onSelectEvidence={handleSelectEvidenceFromAnalysis}
+                />
+              );
+            })()}
 
             {/* Post-Evaluation / Post-Solution Navigation */}
             {(evaluation || solutionBreakdown) && (
@@ -5029,7 +5747,7 @@ export function DynamicChallengeWorkspace({
                       clientSnapshot={dynamicClientSnapshot}
                       revealedHintsCount={challenge.hintsRevealed ?? 0}
                       notes={notes}
-                      answerDraft={getEffectiveSubmissionAnswer()}
+                      answerDraft={dynamicAnswerDraft}
                       knownArtifactIds={dynamicKnownArtifactIds}
                       selectedEvidence={tutorSelectedEvidence}
                       onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}

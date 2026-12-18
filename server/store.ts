@@ -32,6 +32,13 @@ import {
   type ValidatedPoolScenario,
 } from './fallbackPool';
 import {
+  buildDynamicUnlockedOptionAnalysis,
+  type DynamicFieldEvaluation,
+  type DynamicFieldGradingRule,
+  type DynamicInvestigationField,
+  type DynamicOptionExplanation,
+} from './dynamicGrader';
+import {
   buildScenarioSignature,
   findDuplicateInHistory,
   legacyScenarioKeyToSignature,
@@ -109,6 +116,8 @@ export interface DynamicSolutionBreakdown {
   correctSolution: string;
   incidentSummary?: string;
   rootCause?: string | null;
+  canonicalAnswersByField?: Record<string, string | string[]>;
+  optionExplanationsByField?: Record<string, DynamicOptionExplanation[]>;
   supportingEvidence?: SupportingEvidenceFinding[];
   stepByStepExplanation: string[];
   containmentSteps?: string[];
@@ -128,6 +137,10 @@ export interface DynamicEvaluationPayload {
   resultStatus?: EvaluationResultStatus;
   correct: boolean;
   scorePercent?: number;
+  passingScorePercent?: number;
+  criticalGateFailed?: boolean;
+  criticalRequirementsFailed?: string[];
+  fieldResults?: DynamicFieldEvaluation[];
   score: number;
   pointsAwarded: number;
   maxScore: number;
@@ -169,7 +182,9 @@ export interface SavedStructuredReport {
 
 export interface SavedInvestigationDraft {
   answer: string;
-  answerFormat: 'freeform' | 'structured';
+  answerFormat: 'freeform' | 'structured' | 'selection';
+  selectedAnswers?: Record<string, string | string[]>;
+  optionOrderByField?: Record<string, string[]>;
   structuredReport?: SavedStructuredReport;
   notes: string;
   bookmarkedEvidenceIds: string[];
@@ -195,6 +210,8 @@ export interface SavedScenarioRecord {
   objective: string;
   evidence: DynamicEvidenceItem[];
   topology?: NetworkTopologyData | null;
+  investigationFields?: DynamicInvestigationField[];
+  gradingRules?: DynamicFieldGradingRule[];
   recommendedReportSections?: string[];
   maxScore: number;
   hints: [string, string, string];
@@ -351,6 +368,8 @@ export interface DynamicChallengeSession {
   objective: string;
   evidence: DynamicEvidenceItem[];
   topology?: NetworkTopologyData | null;
+  investigationFields?: DynamicInvestigationField[];
+  gradingRules?: DynamicFieldGradingRule[];
   recommendedReportSections?: string[];
   hints: [string, string, string];
   hintsRevealed: number;
@@ -1397,6 +1416,8 @@ export function buildSessionSolutionBreakdown(
     | 'cybersecurityConcepts'
     | 'defensiveRecommendations'
     | 'canonicalScenario'
+    | 'investigationFields'
+    | 'gradingRules'
   >
 ): DynamicSolutionBreakdown {
   const safeEvidence = Array.isArray(session.evidence) ? session.evidence : [];
@@ -1526,10 +1547,37 @@ export function buildSessionSolutionBreakdown(
 
   const expectedAnswerText = typeof session.expectedAnswer === 'string' ? session.expectedAnswer : '';
 
+  const hasSelectionTasks =
+    Array.isArray(session.investigationFields) &&
+    session.investigationFields.length > 0 &&
+    Array.isArray(session.gradingRules) &&
+    session.gradingRules.length > 0;
+
+  let canonicalAnswersByField: Record<string, string | string[]> | undefined;
+  let optionExplanationsByField: Record<string, DynamicOptionExplanation[]> | undefined;
+  if (hasSelectionTasks) {
+    const unlockedAnalysis = buildDynamicUnlockedOptionAnalysis(
+      session.investigationFields!,
+      session.gradingRules!
+    );
+    canonicalAnswersByField = unlockedAnalysis.canonicalAnswersByField;
+    optionExplanationsByField = Object.fromEntries(
+      Object.entries(unlockedAnalysis.optionExplanationsByField).map(([fieldId, items]) => [
+        fieldId,
+        items.map((item) => ({
+          ...item,
+          explanation: replaceInlineEvidenceIdsWithLabels(item.explanation, evidenceById),
+        })),
+      ])
+    );
+  }
+
   return {
     correctSolution: expectedAnswerText,
     ...(incidentSummary ? { incidentSummary } : {}),
     rootCause: resolvedRootCause,
+    ...(canonicalAnswersByField ? { canonicalAnswersByField } : {}),
+    ...(optionExplanationsByField ? { optionExplanationsByField } : {}),
     supportingEvidence,
     stepByStepExplanation,
     ...(containmentSteps.length > 0 ? { containmentSteps } : {}),
@@ -1572,9 +1620,19 @@ export function summarizeSavedChallengeEntry(
     !Array.isArray(draft.structuredReport)
       ? Object.values(draft.structuredReport)
       : [];
+  const selectedAnswerValues =
+    draft?.selectedAnswers &&
+    typeof draft.selectedAnswers === 'object' &&
+    !Array.isArray(draft.selectedAnswers)
+      ? Object.values(draft.selectedAnswers)
+      : [];
+  const hasSelectedAnswers = selectedAnswerValues.some((v) =>
+    Array.isArray(v) ? v.length > 0 : typeof v === 'string' && v.trim().length > 0
+  );
   const hasDraft = Boolean(
     draft &&
       ((typeof draft.answer === 'string' && draft.answer.trim().length > 0) ||
+        hasSelectedAnswers ||
         (typeof draft.notes === 'string' && draft.notes.trim().length > 0) ||
         (Array.isArray(draft.bookmarkedEvidenceIds) && draft.bookmarkedEvidenceIds.length > 0) ||
         markedLinesCount > 0 ||

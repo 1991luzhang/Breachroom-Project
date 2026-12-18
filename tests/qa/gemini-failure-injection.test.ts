@@ -333,22 +333,25 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
     expect(hintRes.status).toBe(200);
     expect(hintRes.body.hintsRevealed).toBe(1);
 
-    // Grading when Gemini is down must NOT leak internal error and must NOT deduct an attempt
+    // Deterministic grading works offline during complete Gemini outage with 0 AI calls!
+    const fallbackAnswers: Record<string, string | string[]> = {};
+    for (const field of (genRes.body.investigationFields ?? []) as Array<{
+      id: string;
+      type: string;
+      options: Array<{ id: string }>;
+    }>) {
+      if (field.options.length > 0) {
+        fallbackAnswers[field.id] =
+          field.type === 'multi_select' ? [field.options[0].id] : field.options[0].id;
+      }
+    }
     const subRes = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
-      .send({ answer: 'Root cause is an exposed endpoint with misconfigured ACL.' });
+      .send({ answers: fallbackAnswers });
 
-    if (subRes.status >= 500) {
-      expect(subRes.body.attemptConsumed).toBe(false);
-      expect(subRes.body.answerPreserved).toBe(true);
-      expect(typeof subRes.body.error).toBe('string');
-      expect(subRes.body.error.length).toBeGreaterThan(10);
-      expect(subRes.body.error).not.toMatch(/test-gemini-key|AIza|503 UNAVAILABLE|stack/i);
-    } else {
-      // If deterministic fallback grading handles it cleanly, verify valid structured response
-      expect(subRes.status).toBe(200);
-      expect(typeof subRes.body.scorePercent).toBe('number');
-    }
+    expect(subRes.status).toBe(200);
+    expect(typeof subRes.body.scorePercent).toBe('number');
+    expect(Array.isArray(subRes.body.fieldResults)).toBe(true);
 
     // Tutor streaming during complete outage returns clean user-facing error without leaking secrets
     const tutorRes = await request(app)

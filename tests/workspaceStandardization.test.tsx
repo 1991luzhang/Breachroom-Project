@@ -16,6 +16,7 @@ import type {
   DynamicSessionDraft,
   NetworkTopologyData,
 } from '../src/types/game';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 // Stable hoisted mock references so useEffect / useCallback deps never churn in jsdom
 const mockGetFreshToken = vi.fn(async () => null);
@@ -154,6 +155,7 @@ function makeDynamicChallenge(topology: NetworkTopologyData | null): DynamicChal
     maxAttempts: 3,
     attemptsUsed: 0,
     attemptsRemaining: 3,
+    investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
   };
 }
 
@@ -410,18 +412,38 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
               recommendedNextSteps: ['Explain how rule 10 shadows rule 20.'],
               rubricBreakdown: [
                 {
-                  category: 'Root Cause',
+                  category: 'Primary Root Cause',
                   assessment: 'partial',
                   scorePercent: 60,
-                  maxWeight: 30,
+                  maxWeight: 40,
                   rationale: 'Mention sequence 10 shadowing sequence 20 explicitly.',
                 },
                 {
-                  category: 'Remediation & Hardening',
+                  category: 'Remediation Controls',
                   assessment: 'missing',
                   scorePercent: 0,
-                  maxWeight: 30,
+                  maxWeight: 60,
                   rationale: 'Specify reordering sequence 20 deny before sequence 10 permit.',
+                },
+              ],
+              fieldResults: [
+                {
+                  fieldId: 'root_cause',
+                  label: 'Primary Root Cause',
+                  earnedWeight: 40,
+                  maxWeight: 40,
+                  scorePercent: 100,
+                  status: 'correct',
+                  feedback: 'Identified ACL shadowing.',
+                },
+                {
+                  fieldId: 'remediation',
+                  label: 'Remediation Controls',
+                  earnedWeight: 0,
+                  maxWeight: 60,
+                  scorePercent: 0,
+                  status: 'partial',
+                  feedback: 'Mention sequence 10 shadowing sequence 20 explicitly.',
                 },
               ],
               attemptsUsed: 1,
@@ -559,19 +581,28 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
     fireEvent.click(screen.getByRole('tab', { name: /Evidence/i }));
     expect(notesInput.value).toBe('Line 10 permits 10.20.0.0/16');
 
-    // Free-form mode & format toggle are completely removed; Academy-style structured task fields render directly
+    // Free-form mode & format toggle are completely removed; selection-based Investigation Task fields render directly
     expect(screen.queryByRole('button', { name: /Free-Form/i })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Structured Report/i })).not.toBeInTheDocument();
     expect(screen.queryByLabelText(/Your Investigation Answer/i)).not.toBeInTheDocument();
-    expect(container.querySelectorAll('[data-investigation-task-field]').length).toBeGreaterThanOrEqual(6);
+    expect(container.querySelectorAll('[data-investigation-task-field]').length).toBeGreaterThanOrEqual(2);
 
-    // Submit Answer -> partial result -> button becomes "Re-submit Answer", inline per-field rubric feedback renders, & answer is preserved
-    const rootCauseBox = screen.getByLabelText('Root Cause') as HTMLTextAreaElement;
-    fireEvent.change(rootCauseBox, { target: { value: 'ACL shadowing on fw-edge-01' } });
+    // Submit Answer -> partial result -> button becomes "Re-submit Answer", inline per-field feedback renders, & selection is preserved
+    const rootCauseOptA = document.querySelector(
+      '#dynamic-field-root_cause input[value="opt_a"]'
+    ) as HTMLInputElement;
+    const remediationOptA = document.querySelector(
+      '#dynamic-field-remediation input[value="opt_a"]'
+    ) as HTMLInputElement;
+    fireEvent.click(rootCauseOptA);
+    fireEvent.click(remediationOptA);
     fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
 
     expect(await screen.findByRole('heading', { name: 'Evaluation Feedback' })).toBeInTheDocument();
-    expect(rootCauseBox.value).toBe('ACL shadowing on fw-edge-01');
+    expect(
+      (document.querySelector('#dynamic-field-root_cause input[value="opt_a"]') as HTMLInputElement)
+        .checked
+    ).toBe(true);
     const tasksSection = container.querySelector(
       '[data-workspace-section="investigation-tasks"]'
     ) as HTMLElement;
@@ -582,9 +613,10 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
     expect(resubmitBtn).toBeEnabled();
 
     // Editing a graded task field marks it as modified since last check (matching Academy behavior)
-    fireEvent.change(rootCauseBox, {
-      target: { value: 'Sequence 10 permit shadows sequence 20 deny; move deny before permit.' },
-    });
+    const remediationOptB = document.querySelector(
+      '#dynamic-field-remediation input[value="opt_b"]'
+    ) as HTMLInputElement;
+    fireEvent.click(remediationOptB);
     expect(
       screen.getByText(/Modified since last check — re-submit to verify your updated response\./i)
     ).toBeInTheDocument();
@@ -817,8 +849,11 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
     expect(document.body.querySelector('button[data-hint-floating="true"]')).toBeTruthy();
   });
 
-  it('hydrates legacy free-form Dynamic drafts into structured Investigation Tasks without data loss', async () => {
-    const legacyChallenge = makeDynamicChallenge(SHARED_TOPOLOGY);
+  it('preserves legacy free-form Dynamic drafts in read-only archive mode without data loss', async () => {
+    const legacyChallenge: DynamicChallengePublic = {
+      ...makeDynamicChallenge(SHARED_TOPOLOGY),
+      investigationFields: undefined,
+    };
     render(
       <DynamicChallengeWorkspace
         muted={true}
@@ -842,8 +877,9 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
 
     expect(await screen.findByText(legacyChallenge.title)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Free-Form/i })).not.toBeInTheDocument();
-    expect((screen.getByLabelText('Root Cause') as HTMLTextAreaElement).value).toBe(
-      'Legacy free-form finding from an earlier saved session'
-    );
+    expect(screen.getByTestId('legacy-dynamic-readonly-notice')).toBeInTheDocument();
+    expect(
+      screen.getByText('Legacy free-form finding from an earlier saved session')
+    ).toBeInTheDocument();
   });
 });

@@ -8,6 +8,10 @@ import {
   INITIAL_DYNAMIC_DRAFT,
 } from '../../src/components/DynamicChallengeWorkspace';
 import type { DynamicSessionDraft } from '../../src/types/game';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+} from '../helpers/dynamicSelectionFixture';
 
 const authMockState: {
   authReady: boolean;
@@ -71,6 +75,7 @@ function makeMockChallenge(overrides: Record<string, unknown> = {}) {
     maxAttempts: 3,
     attemptsRemaining: 3,
     servedFromFallbackPool: false,
+    investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
     ...overrides,
   };
 }
@@ -257,6 +262,8 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
       ...INITIAL_DYNAMIC_DRAFT,
       challenge: makeMockChallenge({ sessionId: 'sess-a', title: 'Challenge A' }),
       answer: 'Root cause A with verified evidence.',
+      answerFormat: 'selection',
+      selectedAnswers: SAMPLE_CORRECT_DYNAMIC_ANSWERS,
     };
     const draftB: DynamicSessionDraft = {
       ...INITIAL_DYNAMIC_DRAFT,

@@ -38,10 +38,6 @@ function createUnusedGeminiStub(): GeminiGateway & { callCount: () => number } {
       calls += 1;
       throw new Error('Gemini should never be called for feedback');
     },
-    evaluateSubmission: async () => {
-      calls += 1;
-      throw new Error('Gemini should never be called for feedback');
-    },
     askTutorStream: async () => {
       calls += 1;
       throw new Error('Gemini should never be called for feedback');

@@ -225,10 +225,49 @@ export interface DynamicEvidenceItem {
 
 export type EvaluationResultStatus = 'correct' | 'partially_correct' | 'incorrect';
 
+export type DynamicFieldType = 'single_select' | 'multi_select';
+
+export interface DynamicFieldOption {
+  id: string;
+  label: string;
+  description?: string;
+}
+
+export interface DynamicInvestigationField {
+  id: string;
+  label: string;
+  prompt: string;
+  type: DynamicFieldType;
+  weight: number;
+  required?: boolean;
+  options: DynamicFieldOption[];
+  expectedSelectionCount: number;
+}
+
+export interface DynamicFieldEvaluation {
+  fieldId: string;
+  label: string;
+  earnedWeight: number;
+  maxWeight: number;
+  scorePercent: number;
+  status: 'correct' | 'partial' | 'incorrect' | 'missing';
+  feedback: string;
+  critical?: boolean;
+}
+
+export interface DynamicOptionExplanation {
+  optionId: string;
+  label: string;
+  correct: boolean;
+  explanation: string;
+}
+
 export interface DynamicSolutionBreakdown {
   correctSolution: string;
   incidentSummary?: string;
   rootCause?: string | null;
+  canonicalAnswersByField?: Record<string, string | string[]>;
+  optionExplanationsByField?: Record<string, DynamicOptionExplanation[]>;
   supportingEvidence?: Array<{
     evidenceId?: string;
     artifactLabel: string;
@@ -261,6 +300,9 @@ export interface DynamicChallengePublic {
   objective: string;
   evidence: DynamicEvidenceItem[];
   topology?: NetworkTopologyData | null;
+  investigationFields?: DynamicInvestigationField[];
+  passingScorePercent?: number;
+  isLegacyFreeText?: boolean;
   recommendedReportSections?: string[];
   hintsTotal: number;
   hintsRevealed: number;
@@ -312,6 +354,10 @@ export interface DynamicChallengeEvaluation {
   resultStatus?: EvaluationResultStatus;
   correct: boolean;
   scorePercent?: number;
+  passingScorePercent?: number;
+  criticalGateFailed?: boolean;
+  criticalRequirementsFailed?: string[];
+  fieldResults?: DynamicFieldEvaluation[];
   score: number;
   pointsAwarded: number;
   maxScore: number;
@@ -355,7 +401,9 @@ export type SavedChallengeSource = 'live_generated' | 'offline_practice';
 
 export interface SavedInvestigationDraft {
   answer: string;
-  answerFormat: 'freeform' | 'structured';
+  answerFormat: 'freeform' | 'structured' | 'selection';
+  selectedAnswers?: Record<string, string | string[]>;
+  optionOrderByField?: Record<string, string[]>;
   structuredReport?: StructuredReportDraft;
   notes: string;
   bookmarkedEvidenceIds: string[];
@@ -488,7 +536,9 @@ export interface DynamicSessionDraft {
   playMode?: PlayMode;
   challenge: DynamicChallengePublic | null;
   answer: string;
-  answerFormat?: 'freeform' | 'structured';
+  answerFormat?: 'freeform' | 'structured' | 'selection';
+  selectedAnswers?: Record<string, string | string[]>;
+  optionOrderByField?: Record<string, string[]>;
   structuredReport?: StructuredReportDraft;
   notes?: string;
   bookmarkedEvidenceIds?: string[];
@@ -546,7 +596,8 @@ export interface GenerateDynamicChallengeRequest {
 }
 
 export interface SubmitDynamicChallengeRequest {
-  answer: string;
+  answers?: Record<string, string | string[]>;
+  answer?: string;
 }
 
 export interface TutorQuotaSummary {

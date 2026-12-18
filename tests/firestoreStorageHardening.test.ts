@@ -8,6 +8,11 @@ import type { TokenVerifier } from '../server/auth';
 import { loadServerConfig } from '../server/config';
 import type { GeneratedScenarioData } from '../server/gemini';
 import { StructuredLogger } from '../server/logger';
+import {
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+  SAMPLE_PARTIAL_DYNAMIC_ANSWERS,
+} from './helpers/dynamicSelectionFixture';
 import { createPersistenceStore, stripUndefinedForFirestore } from '../server/store';
 
 type DocMap = Map<string, Record<string, unknown>>;
@@ -274,6 +279,8 @@ function makeMinimalScenarioWithUndefinedOptionals(): GeneratedScenarioData {
     keyEvidenceSupportingSolution: ['ev-1 line 1'],
     cybersecurityConcepts: ['OAuth Scope Hygiene'],
     defensiveRecommendations: ['Restrict unverified third-party OAuth apps'],
+    investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
+    gradingRules: SAMPLE_DYNAMIC_SELECTION_RULES,
     tokensUsed: 500,
   };
 }
@@ -350,18 +357,6 @@ describe('Firestore Storage Hardening & Undefined-Property Rejection Prevention'
       tokenVerifier: createVerifier(),
       gemini: {
         generateScenario: async () => makeMinimalScenarioWithUndefinedOptionals(),
-        evaluateSubmission: async () => ({
-          resultStatus: 'partially_correct',
-          correct: false,
-          scorePercent: 60,
-          feedback: 'Identified client; add rotation.',
-          whatYouGotRight: ['Identified rogue-cli-app'],
-          whatYouMissed: ['Rotate svc-ci'],
-          keyPointsCovered: ['rogue-cli-app'],
-          keyPointsMissed: ['secret rotation'],
-          recommendedNextSteps: ['Rotate svc-ci credentials'],
-          tokensUsed: 120,
-        }),
       },
       enableFrontendMiddleware: false,
     });
@@ -388,7 +383,7 @@ describe('Firestore Storage Hardening & Undefined-Property Rejection Prevention'
     const submitRes = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Observed rogue-cli-app OAuth grant in Cloud Audit Log.' });
+      .send({ answers: SAMPLE_PARTIAL_DYNAMIC_ANSWERS });
     expect(submitRes.status).toBe(200);
     expect(submitRes.body.canRetry).toBe(true);
 
@@ -465,14 +460,6 @@ describe('Firestore Storage Hardening & Undefined-Property Rejection Prevention'
       tokenVerifier: createVerifier(),
       gemini: {
         generateScenario: async () => makeMinimalScenarioWithUndefinedOptionals(),
-        evaluateSubmission: async () => ({
-          correct: true,
-          scorePercent: 100,
-          feedback: 'OK',
-          keyPointsCovered: [],
-          keyPointsMissed: [],
-          tokensUsed: 50,
-        }),
       },
       enableFrontendMiddleware: false,
     });

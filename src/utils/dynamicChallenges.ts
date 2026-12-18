@@ -122,6 +122,12 @@ function normalizeSolutionBreakdown(raw: unknown): DynamicSolutionBreakdown | nu
     defensiveRecommendations: Array.isArray(obj.defensiveRecommendations)
       ? obj.defensiveRecommendations
       : [],
+    ...(obj.canonicalAnswersByField && typeof obj.canonicalAnswersByField === 'object'
+      ? { canonicalAnswersByField: obj.canonicalAnswersByField }
+      : {}),
+    ...(obj.optionExplanationsByField && typeof obj.optionExplanationsByField === 'object'
+      ? { optionExplanationsByField: obj.optionExplanationsByField }
+      : {}),
   };
 }
 
@@ -209,6 +215,16 @@ function normalizeEvaluationResponse(data: DynamicChallengeEvaluation): DynamicC
     unsupportedAssumptions,
     dangerousRecommendations,
     rubricBreakdown,
+    ...(Array.isArray(data.fieldResults) ? { fieldResults: data.fieldResults } : {}),
+    ...(typeof data.passingScorePercent === 'number'
+      ? { passingScorePercent: data.passingScorePercent }
+      : {}),
+    ...(typeof data.criticalGateFailed === 'boolean'
+      ? { criticalGateFailed: data.criticalGateFailed }
+      : {}),
+    ...(Array.isArray(data.criticalRequirementsFailed)
+      ? { criticalRequirementsFailed: data.criticalRequirementsFailed }
+      : {}),
     keyPointsCovered: whatYouGotRight,
     keyPointsMissed: whatYouMissed,
     recommendedNextSteps,
@@ -1223,11 +1239,14 @@ export async function submitDynamicChallengeAnswer(
     >(`/api/dynamic-challenges/${encodeURIComponent(sessionId)}/submit`, {
       method: 'POST',
       headers: buildHeaders(idToken, resolved.idempotencyKey),
-      body: JSON.stringify({ answer: payload.answer }),
+      body: JSON.stringify({
+        ...(payload.answers && typeof payload.answers === 'object' ? { answers: payload.answers } : {}),
+        ...(typeof payload.answer === 'string' ? { answer: payload.answer } : {}),
+      }),
       signal: resolved.signal,
       timeoutMs: DYNAMIC_MUTATION_TIMEOUT_MS,
       timeoutMessage:
-        'Evaluation timed out before receiving the full result. Your answer is preserved—retrying will reuse this submission safely without consuming an extra attempt.',
+        'Evaluation timed out before receiving the full result. Your selections are preserved—retrying will reuse this submission safely.',
     });
 
     if (!response.ok) {
@@ -1364,6 +1383,15 @@ function normalizeChallengePublic(data: DynamicChallengePublic): DynamicChalleng
     isOfflinePractice: Boolean(data.isOfflinePractice ?? data.servedFromFallbackPool),
     isReplay: Boolean(data.isReplay),
     unrankedPractice: Boolean(data.unrankedPractice ?? data.isReplay),
+    ...(Array.isArray(data.investigationFields)
+      ? { investigationFields: data.investigationFields }
+      : {}),
+    ...(typeof data.passingScorePercent === 'number'
+      ? { passingScorePercent: data.passingScorePercent }
+      : {}),
+    ...(typeof data.isLegacyFreeText === 'boolean'
+      ? { isLegacyFreeText: data.isLegacyFreeText }
+      : {}),
   };
 }
 

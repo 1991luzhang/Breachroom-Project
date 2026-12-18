@@ -25,6 +25,7 @@ import {
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
+import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-failover-'));
@@ -204,10 +205,6 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       'gemini-3.1-flash-lite',
       'gemini-4-hydrogen',
     ]);
-    expect(defaultCfg.geminiFallbackModelsEvaluate).toEqual([
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-flash-lite',
-    ]);
 
     // Filters out unsupported/deprecated/duplicate/primary models cleanly
     const resolved = resolveFallbackModelList(
@@ -245,7 +242,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
         throw makeDailyQuotaError('gemini-4-hydrogen', '300s');
       }
       return {
-        text: JSON.stringify(easyRef),
+        text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
         usageMetadata: { promptTokenCount: 180, candidatesTokenCount: 220 },
       };
     });
@@ -295,7 +292,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     sdkMock.mockImplementationOnce(async (params: { model: string }) => {
       modelCalls.push(params.model);
       return {
-        text: JSON.stringify(easyRef),
+        text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
         usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 250 },
       };
     });
@@ -338,7 +335,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
         throw makeTokenLimitError('gemini-3.5-flash-lite', '2s');
       }
       return {
-        text: JSON.stringify(easyRef),
+        text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
         usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 150 },
       };
     });
@@ -381,8 +378,6 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       geminiFallbackModelsGenerate: ['gemini-3.5-flash-lite'],
       geminiModelReview: 'gemini-2.5-pro',
       geminiFallbackModelsReview: ['gemini-2.5-flash'],
-      geminiModelEvaluate: 'gemini-4-hydrogen',
-      geminiFallbackModelsEvaluate: ['gemini-3.5-flash-lite'],
       geminiTimeoutMs: 500,
       aiReviewMode: 'always',
       generationPipelineMode: 'single_pass',
@@ -414,7 +409,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
         }
         if (req.includes('evidence')) {
           return {
-            text: JSON.stringify(easyRef),
+            text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
             usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 160 },
           };
         }
@@ -436,21 +431,21 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     const generated = await gateway.generateScenario({ difficulty: 'Easy', avoidTitles: [] });
     expect(generated.title).toBe(easyRef.title);
 
-    // Evaluate immediately skips cooled-down hydrogen and succeeds directly on flash-lite!
-    const evalRes = await gateway.evaluateSubmission({
-      title: generated.title,
-      difficulty: 'Easy',
+    // Subsequent tutor call immediately skips cooled-down hydrogen and succeeds directly on flash-lite!
+    const tutorRes = await gateway.askTutorStream!({
+      challengeType: 'dynamic',
+      challengeTitle: generated.title,
       domain: generated.domain,
+      difficulty: 'Easy',
+      mode: 'active_learning',
       briefing: generated.briefing,
       objective: generated.objective,
       evidence: generated.evidence,
-      expectedAnswer: generated.expectedAnswer,
-      evaluationCriteria: generated.evaluationCriteria,
-      rubric: generated.rubric,
-      playerAnswer: 'Replace none fallback with local and apply VTY ACL.',
+      revealedHints: [],
+      history: [],
+      question: 'Explain what aaa authentication login default does in this config.',
     });
-    expect(evalRes.correct).toBe(true);
-    expect(evalRes.scorePercent).toBeGreaterThanOrEqual(85);
+    expect(tutorRes.reply.length).toBeGreaterThan(0);
     expect(calls).toEqual([
       'gemini-4-hydrogen',
       'gemini-3.5-flash-lite',
@@ -671,31 +666,36 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       .send({ difficulty: 'Easy' });
     expect(genRes.status).toBe(200);
     const sessionId = genRes.body.sessionId as string;
+    const fields = genRes.body.investigationFields as Array<{
+      id: string;
+      type: 'single_select' | 'multi_select';
+      expectedSelectionCount: number;
+      options: Array<{ id: string }>;
+    }>;
+    expect(fields.length).toBeGreaterThanOrEqual(2);
+    const callsBeforeSubmit = sdkMock.mock.calls.length;
+    void nowMs;
+    void evalModelsHealthy;
+    void CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE;
 
-    // Submit 3 consecutive times while all evaluation models are unavailable (> maxGradingRetries: 1!)
-    for (let i = 0; i < 3; i++) {
-      const failRes = await request(app)
-        .post(`/api/dynamic-challenges/${sessionId}/submit`)
-        .send({ answer: 'Replace none fallback with local authentication and apply VTY ACL.' });
-      expect(failRes.status).toBe(503);
-      expect(failRes.body.error).toBe(CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE);
-      expect(failRes.body.attemptConsumed).toBe(false);
-      expect(failRes.body.answerPreserved).toBe(true);
-      expect(failRes.body.retryable).toBe(true);
-    }
+    const sampleAnswers = Object.fromEntries(
+      fields.map((field) => [
+        field.id,
+        field.type === 'single_select'
+          ? field.options[0].id
+          : field.options.slice(0, field.expectedSelectionCount).map((o) => o.id),
+      ])
+    );
 
-    // Advance clock past the 120s cooldown and restore model health
-    nowMs += 130_000;
-    evalModelsHealthy = true;
-
-    // Retrying evaluation on the exact same session now succeeds cleanly on Attempt #1 (0 attempts consumed earlier!)
-    const okRes = await request(app)
+    // Deterministic grading succeeds immediately with 0 Gemini API calls even while all AI models are exhausted!
+    const submitRes = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
-      .send({ answer: 'Replace none fallback with local authentication and apply VTY ACL.' });
-    expect(okRes.status).toBe(200);
-    expect(okRes.body.correct).toBe(true);
-    expect(okRes.body.attemptsUsed).toBe(0);
-    expect(okRes.body.attemptsRemaining).toBe(0);
+      .send({ answers: sampleAnswers });
+    expect(submitRes.status).toBe(200);
+    expect(typeof submitRes.body.scorePercent).toBe('number');
+    expect(submitRes.body.attemptsUsed).toBe(0);
+    expect(submitRes.body.attemptsRemaining).toBe(0);
+    expect(sdkMock.mock.calls.length).toBe(callsBeforeSubmit);
   });
 
   it('keeps original 10-room Campaign completely playable when all Gemini models are exhausted', async () => {
@@ -784,7 +784,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     expect(metrics.getModelMetrics('gemini-4-hydrogen')?.cooldownUntil).toBeNull();
 
     const allUnavailable = new AllModelsUnavailableError({
-      stage: 'evaluate',
+      stage: 'generate',
       category: 'provider_daily_quota',
       attemptedModels: ['gemini-4-hydrogen', 'gemini-3.5-flash-lite'],
       skippedModels: [],
@@ -933,7 +933,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
           await new Promise((resolve) => setTimeout(resolve, 160));
         }
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
           usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 160 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3],
@@ -1092,7 +1092,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
           stageCalls.push(`${params.model}:${req.join(',')}`);
           if (req.includes('evidence')) {
             return {
-              text: JSON.stringify(easyRef),
+              text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
               usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 200 },
             };
           }
@@ -1150,10 +1150,12 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       geminiTimeoutMs: 500,
     });
 
-    const evalInput = {
-      title: 'Branch Router AAA Fallback Bypass',
-      difficulty: 'Easy' as const,
+    const tutorInput = {
+      challengeType: 'dynamic' as const,
+      challengeTitle: 'Branch Router AAA Fallback Bypass',
       domain: 'Network Device Hardening',
+      difficulty: 'Easy' as const,
+      mode: 'active_learning' as const,
       briefing: 'Branch router allowed passwordless SSH when TACACS+ went down.',
       objective: 'Identify the AAA misconfiguration and remediation.',
       evidence: [
@@ -1164,15 +1166,22 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
           content: 'aaa authentication login default group tacacs+ none',
         },
       ],
-      expectedAnswer: 'Replace none fallback with local and apply a VTY access-class ACL.',
-      evaluationCriteria: ['Identifies group tacacs+ none fallback', 'Replaces none with local'],
-      playerAnswer: 'Replace aaa fallback none with local and restrict VTY access.',
+      revealedHints: [] as string[],
+      history: [],
+      question: 'What does group tacacs+ none allow when TACACS+ is unreachable?',
     };
+    const tutorConfig = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key',
+      geminiModelTutor: 'gemini-4-hydrogen',
+      geminiFallbackModelsTutor: ['gemini-3.5-flash-lite'],
+      geminiTimeoutMs: 500,
+    });
 
     // Case 1: Primary hits 503 -> switches to healthy fallback -> fallback recovers on its 1 bounded retry
     let fallbackAttempts = 0;
     const burstGateway = createGeminiGateway(
-      config,
+      tutorConfig,
       new StructuredLogger(true),
       new MetricsRegistry(),
       vi.fn(async (params: { model: string }) => {
@@ -1184,7 +1193,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
           throw makeServiceUnavailableError(params.model);
         }
         return {
-          text: JSON.stringify(makeValidEvaluationResponse()),
+          text: 'The none fallback method allows login without authentication if TACACS+ servers do not respond.',
           usageMetadata: { promptTokenCount: 110, candidatesTokenCount: 90 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3],
@@ -1192,8 +1201,8 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       { nowFn: () => nowMs }
     );
 
-    const burstRes = await burstGateway.evaluateSubmission(evalInput);
-    expect(burstRes.correct).toBe(true);
+    const burstRes = await burstGateway.askTutorStream!(tutorInput);
+    expect(burstRes.reply).toContain('none fallback');
     expect(fallbackAttempts).toBe(2);
 
     // Case 2: Both models enter 15s service_outage cooldown -> cooldown is strictly respected (0 upstream calls)
@@ -1201,7 +1210,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     let upstreamRecovered = false;
     const cooldownCalls: string[] = [];
     const cooldownGateway = createGeminiGateway(
-      config,
+      tutorConfig,
       new StructuredLogger(true),
       new MetricsRegistry(),
       vi.fn(async (params: { model: string }) => {
@@ -1210,7 +1219,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
           throw makeServiceUnavailableError(params.model);
         }
         return {
-          text: JSON.stringify(makeValidEvaluationResponse()),
+          text: 'Recovered reply explaining the AAA none fallback behavior.',
           usageMetadata: { promptTokenCount: 110, candidatesTokenCount: 90 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3],
@@ -1218,7 +1227,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       { nowFn: () => nowMs }
     );
 
-    await expect(cooldownGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
+    await expect(cooldownGateway.askTutorStream!(tutorInput)).rejects.toBeInstanceOf(
       AllModelsUnavailableError
     );
     const callsAfterOutage = cooldownCalls.length;
@@ -1229,19 +1238,19 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     // +1s and +6s: still inside 15s cooldown -> strictly 0 upstream calls
     nowMs += 1_000;
     upstreamRecovered = true;
-    await expect(cooldownGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
+    await expect(cooldownGateway.askTutorStream!(tutorInput)).rejects.toBeInstanceOf(
       AllModelsUnavailableError
     );
     nowMs += 5_000;
-    await expect(cooldownGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
+    await expect(cooldownGateway.askTutorStream!(tutorInput)).rejects.toBeInstanceOf(
       AllModelsUnavailableError
     );
     expect(cooldownCalls.length).toBe(callsAfterOutage);
 
     // +10s more (total +16s > 15s cooldown): cooldown expired -> cleanly calls and recovers via fallback
     nowMs += 10_000;
-    const recoveredEval = await cooldownGateway.evaluateSubmission(evalInput);
-    expect(recoveredEval.correct).toBe(true);
+    const recoveredTutor = await cooldownGateway.askTutorStream!(tutorInput);
+    expect(recoveredTutor.reply).toContain('Recovered reply');
     expect(cooldownCalls[cooldownCalls.length - 1]).toBe('gemini-3.5-flash-lite');
     expect(cooldownGateway.getModelHealthSnapshot?.()['gemini-3.5-flash-lite']).toBeUndefined();
 
@@ -1250,8 +1259,8 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     const recoveryConfig = loadServerConfig({
       dataDir,
       geminiApiKey: 'test-key',
-      geminiModelEvaluate: 'gemini-3.5-flash-lite',
-      geminiFallbackModelsEvaluate: ['gemini-4-hydrogen'],
+      geminiModelTutor: 'gemini-3.5-flash-lite',
+      geminiFallbackModelsTutor: ['gemini-4-hydrogen'],
       geminiTimeoutMs: 500,
     });
     const forwardOnlyCalls: string[] = [];
@@ -1270,7 +1279,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       { nowFn: () => nowMs }
     );
 
-    await expect(forwardOnlyGateway.evaluateSubmission(evalInput)).rejects.toBeInstanceOf(
+    await expect(forwardOnlyGateway.askTutorStream!(tutorInput)).rejects.toBeInstanceOf(
       AllModelsUnavailableError
     );
     expect(forwardOnlyCalls).toEqual([

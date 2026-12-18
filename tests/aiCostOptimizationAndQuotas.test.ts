@@ -19,6 +19,11 @@ import {
 } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+} from './helpers/dynamicSelectionFixture';
 
 function makeAuthVerifier(): TokenVerifier {
   return async (token: string) => {
@@ -71,6 +76,8 @@ function makeSampleScenario(title = 'BGP Hijack Over Edge Transit'): GeneratedSc
       'Recommends RPKI ROV invalid-route drop and inbound prefix filtering',
     ],
     explanation: 'Neighbor 198.51.100.2 leaked an unauthorized /24 with ROA=Invalid.',
+    investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
+    gradingRules: SAMPLE_DYNAMIC_SELECTION_RULES,
     tokensUsed: 1200,
   };
 }
@@ -255,17 +262,6 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
         genCount += 1;
         return makeSampleScenario(`Unique Scenario #${genCount}`);
       },
-      async evaluateSubmission() {
-        return {
-          resultStatus: 'correct',
-          correct: true,
-          scorePercent: 100,
-          feedback: 'Well done.',
-          keyPointsCovered: ['All points'],
-          keyPointsMissed: [],
-          tokensUsed: 150,
-        };
-      },
     };
 
     const { app } = await createApp({
@@ -325,12 +321,12 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
 
     const activeSessionId =
       replayRes.body.session?.sessionId ?? replayRes.body.sessionId ?? freeGen.body.sessionId;
-    // Completing via evaluation also consumes 0 personal generation quota, then /review unlocks (200)
+    // Completing via deterministic grading also consumes 0 personal generation quota and 0 Gemini calls, then /review unlocks (200)
     const evalRes = await request(app)
       .post(`/api/dynamic-challenges/${activeSessionId}/submit`)
       .set('Authorization', 'Bearer free-user-token')
       .send({
-        answer: 'Drop invalid RPKI /24 route from AS 65099 on neighbor 198.51.100.2.',
+        answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS,
       });
     expect(evalRes.status).toBe(200);
 
@@ -362,17 +358,6 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     const mockGemini: GeminiGateway = {
       async generateScenario() {
         return makeSampleScenario('Dynamic Shared Quota Lab');
-      },
-      async evaluateSubmission() {
-        return {
-          resultStatus: 'correct',
-          correct: true,
-          scorePercent: 100,
-          feedback: 'Correct.',
-          keyPointsCovered: ['Done'],
-          keyPointsMissed: [],
-          tokensUsed: 100,
-        };
       },
       async askTutorStream(_params, onDelta) {
         tutorCalls += 1;
@@ -509,17 +494,6 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
         liveGenCalls += 1;
         throw new Error('503 UNAVAILABLE');
       },
-      async evaluateSubmission() {
-        return {
-          resultStatus: 'correct',
-          correct: true,
-          scorePercent: 100,
-          feedback: 'Ok',
-          keyPointsCovered: [],
-          keyPointsMissed: [],
-          tokensUsed: 50,
-        };
-      },
     };
 
     const { app } = await createApp({
@@ -576,17 +550,6 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     const mockGemini: GeminiGateway = {
       async generateScenario() {
         return makeSampleScenario();
-      },
-      async evaluateSubmission() {
-        return {
-          resultStatus: 'correct',
-          correct: true,
-          scorePercent: 100,
-          feedback: 'Ok',
-          keyPointsCovered: [],
-          keyPointsMissed: [],
-          tokensUsed: 50,
-        };
       },
       async askTutorStream(_params, onDelta) {
         if (mode === 'early_abort') {
@@ -766,7 +729,7 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       globalGeminiMonthlyRequests: 100,
       globalGeminiDailyTokens: 100_000,
       globalGeminiMonthlyTokens: 1_000_000,
-      geminiReserveTokensEvaluate: 1500,
+      geminiReserveTokensReview: 1500,
       geminiReserveTokensTutor: 900,
     });
     const store = new LocalAtomicStore(config);
@@ -840,17 +803,6 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
     const mockGemini: GeminiGateway = {
       async generateScenario() {
         return makeSampleScenario();
-      },
-      async evaluateSubmission() {
-        return {
-          resultStatus: 'correct',
-          correct: true,
-          scorePercent: 100,
-          feedback: 'Ok',
-          keyPointsCovered: [],
-          keyPointsMissed: [],
-          tokensUsed: 100,
-        };
       },
       async askTutorStream() {
         return {

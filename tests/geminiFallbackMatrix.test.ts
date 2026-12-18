@@ -15,6 +15,7 @@ import {
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { DETERMINISTIC_REFERENCE_SCENARIOS, validateScenarioQuality } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
+import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-fallback-matrix-'));
@@ -196,7 +197,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
         throw makeServiceUnavailableError(params.model);
       }
       return {
-        text: JSON.stringify(easyRef),
+        text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
         usageMetadata: { promptTokenCount: 200, candidatesTokenCount: 300 },
       };
     });
@@ -259,7 +260,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
         });
       }
       return {
-        text: JSON.stringify(easyRef),
+        text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
         usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 250 },
       };
     });
@@ -358,7 +359,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
           throw makeModelNotFoundError(params.model);
         }
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
           usageMetadata: { promptTokenCount: 180, candidatesTokenCount: 220 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3],
@@ -421,7 +422,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
           throw makeModelDailyQuotaError(params.model, '420s');
         }
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
           usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 200 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3],
@@ -556,7 +557,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
           };
         }
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
           candidates: [{ finishReason: 'STOP' }],
           usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 300 },
         };
@@ -666,7 +667,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
           throw makeServiceUnavailableError(params.model, '20s');
         }
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
           usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 250 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3],

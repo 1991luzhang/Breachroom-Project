@@ -31,6 +31,7 @@ import {
   classifyDynamicGenerationError,
   GenerateChallengeError,
 } from '../src/utils/dynamicChallenges';
+import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-audit-'));
@@ -146,7 +147,6 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
     const logger = new StructuredLogger(true);
     const fakeGemini = {
       generateScenario: vi.fn(),
-      evaluateSubmission: vi.fn(),
       askTutorStream: vi.fn(),
     };
     const poolManager = new ValidatedPoolManager({ config, store, gemini: fakeGemini, logger });
@@ -272,7 +272,7 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
           throw makeUnsupportedModelError(params.model);
         }
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
           usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 200 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3]
@@ -362,7 +362,7 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
           };
         }
         return {
-          text: JSON.stringify(easyRef),
+          text: JSON.stringify(withRawSelectionTasks(easyRef, 'Easy')),
           usageMetadata: { promptTokenCount: 150, candidatesTokenCount: 220 },
         };
       }) as unknown as Parameters<typeof createGeminiGateway>[3]
@@ -661,25 +661,6 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
     const storeA = new LocalAtomicStore(configA);
     const fakeGeminiA = {
       generateScenario: vi.fn(),
-      evaluateSubmission: vi.fn(async (input: { rubric?: Array<{ category: string; weight: number }> }) => ({
-        resultStatus: 'partially_correct' as const,
-        correct: false,
-        scorePercent: 55,
-        feedback: 'Identified root cause; add concrete containment steps.',
-        whatYouGotRight: ['Pinpointed misconfiguration'],
-        whatYouMissed: ['Containment steps'],
-        keyPointsCovered: ['Pinpointed misconfiguration'],
-        keyPointsMissed: ['Containment steps'],
-        recommendedNextSteps: ['Specify ACL remediation'],
-        rubricBreakdown: (input.rubric ?? []).map((r) => ({
-          category: r.category,
-          scorePercent: 55,
-          maxWeight: r.weight,
-          assessment: 'partial' as const,
-          rationale: 'Partially demonstrated.',
-        })),
-        tokensUsed: 200,
-      })),
       askTutorStream: vi.fn(),
     };
     const { app: appA } = await createApp({
@@ -716,9 +697,18 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
     expect(hintRes.status).toBe(200);
     expect(hintRes.body.hintsRevealed).toBe(1);
 
+    const firstSelections: Record<string, string | string[]> = {};
+    for (const field of genRes.body.investigationFields ?? []) {
+      if (field.type === 'multi_select') {
+        firstSelections[field.id] = [field.options[0].id];
+      } else {
+        firstSelections[field.id] = field.options[0].id;
+      }
+    }
+
     const draftPayload = {
-      answer: 'Root Cause: overly permissive management ACL.',
-      answerFormat: 'structured',
+      selectedAnswers: firstSelections,
+      answerFormat: 'selection',
       notes: 'Artifact ev-1 line 12 exposes TCP/22.',
       bookmarkedEvidenceIds: [genRes.body.evidence[0].id],
       markedLines: { [genRes.body.evidence[0].id]: [1] },
@@ -732,7 +722,7 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
     const subRes = await request(appA)
       .post(`/api/dynamic-challenges/${sessionA}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Initial partial investigation report citing management ACL exposure.' });
+      .send({ answers: firstSelections });
     expect(subRes.status).toBe(200);
     expect(subRes.body.attemptsUsed).toBe(0);
 

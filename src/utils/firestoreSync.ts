@@ -943,9 +943,16 @@ function hasDraftContent(draft: SavedInvestigationDraft | null | undefined): boo
     sr &&
       Object.values(sr).some((v) => typeof v === 'string' && v.trim().length > 0)
   );
+  const hasSelections = Boolean(
+    draft.selectedAnswers &&
+      Object.values(draft.selectedAnswers).some((val) =>
+        Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
+      )
+  );
   return Boolean(
     (draft.answer && draft.answer.trim().length > 0) ||
       hasStructured ||
+      hasSelections ||
       (draft.notes && draft.notes.trim().length > 0) ||
       (Array.isArray(draft.bookmarkedEvidenceIds) && draft.bookmarkedEvidenceIds.length > 0) ||
       (draft.markedLines && Object.keys(draft.markedLines).length > 0)
@@ -1040,7 +1047,7 @@ function docToSavedSummary(data: Record<string, unknown>, docId: string): SavedC
     solutionUnlocked: Boolean(data.solutionUnlocked),
     bestScore,
     bestScorePercent: deriveDocBestScorePercent(data, maxScore, bestScore),
-    attemptsCount: clampInt(data.attemptsCount, 0, 20, 0),
+    attemptsCount: clampInt(data.attemptsCount, 0, 500, 0),
     maxAttempts: clampInt(data.maxAttempts, 1, 10, 3),
     replayCount: clampInt(data.replayCount, 0, 500, 0),
     hintsRevealed: clampInt(data.hintsRevealed, 0, 3, 0),
@@ -1115,6 +1122,20 @@ function docToReviewChallengeResponse(
     savedToLibrary: true,
     generatedAt: summary.generatedAt,
     version: summary.version,
+    ...(Array.isArray(data.investigationFields)
+      ? {
+          investigationFields:
+            data.investigationFields as DynamicChallengePublic['investigationFields'],
+        }
+      : {}),
+    ...(typeof data.passingScorePercent === 'number'
+      ? { passingScorePercent: data.passingScorePercent }
+      : {}),
+    ...(typeof data.isLegacyFreeText === 'boolean'
+      ? { isLegacyFreeText: data.isLegacyFreeText }
+      : !Array.isArray(data.investigationFields) || data.investigationFields.length === 0
+        ? { isLegacyFreeText: true }
+        : {}),
     ...(typeof data.sealedScenario === 'string' && data.sealedScenario.trim()
       ? { sealedScenario: data.sealedScenario }
       : {}),
@@ -1365,7 +1386,7 @@ export function mergeSavedChallengeDocMonotonically(
   const prevMaxScore = clampInt(existingData?.maxScore, 250, 5000, 1000);
   const prevBestScore = clampInt(existingData?.bestScore, 0, 5000, 0);
   const prevBestPercent = deriveDocBestScorePercent(existingData, prevMaxScore, prevBestScore);
-  const prevAttempts = clampInt(existingData?.attemptsCount, 0, 20, 0);
+  const prevAttempts = clampInt(existingData?.attemptsCount, 0, 500, 0);
   const prevHints = clampInt(existingData?.hintsRevealed, 0, 3, 0);
   const prevFavorite = Boolean(existingData?.favorite);
   const prevReplay = clampInt(existingData?.replayCount, 0, 500, 0);
@@ -1397,7 +1418,7 @@ export function mergeSavedChallengeDocMonotonically(
       status === 'completed' && (prevSolutionUnlocked || incoming.solutionUnlocked),
     bestScore: clampInt(Math.max(prevBestScore, incoming.bestScore), 0, 5000, 0),
     bestScorePercent: clampInt(Math.max(prevBestPercent, incoming.bestScorePercent), 0, 100, 0),
-    attemptsCount: clampInt(Math.max(prevAttempts, incoming.attemptsCount), 0, 20, 0),
+    attemptsCount: clampInt(Math.max(prevAttempts, incoming.attemptsCount), 0, 500, 0),
     replayCount: clampInt(Math.max(prevReplay, incoming.replayCount), 0, 500, 0),
     hintsRevealed: clampInt(Math.max(prevHints, incoming.hintsRevealed, revealedHints.length), 0, 3, 0),
     revealedHints,
@@ -1579,7 +1600,8 @@ const SAVED_CHALLENGE_ALLOWED_KEYS = new Set([
   'bestScore', 'bestScorePercent', 'attemptsCount', 'maxAttempts', 'replayCount',
   'hintsRevealed', 'favorite', 'hasDraft', 'generatedAt', 'lastPlayedAt', 'completedAt',
   'briefing', 'objective', 'lastSubmittedAnswer', 'evidence', 'topology',
-  'recommendedReportSections', 'revealedHints', 'draftState', 'latestEvaluation',
+  'recommendedReportSections', 'investigationFields', 'passingScorePercent', 'isLegacyFreeText',
+  'revealedHints', 'draftState', 'latestEvaluation',
   'solutionBreakdown', 'attemptHistory', 'sealedScenario', 'completionProof',
   'version', 'createdAt', 'updatedAt',
 ]);
@@ -1711,7 +1733,7 @@ function diagnoseSavedChallengeRuleFailure(params: {
   if ('bestScorePercent' in mergedDoc && !isRuleInt(mergedDoc.bestScorePercent, 0, 100)) {
     violations.push('invalid_bestScorePercent');
   }
-  if (!isRuleInt(mergedDoc.attemptsCount, 0, 20)) violations.push('invalid_attemptsCount');
+  if (!isRuleInt(mergedDoc.attemptsCount, 0, 500)) violations.push('invalid_attemptsCount');
   if ('maxAttempts' in mergedDoc && !isRuleInt(mergedDoc.maxAttempts, 1, 10)) {
     violations.push('invalid_maxAttempts');
   }
@@ -2211,6 +2233,15 @@ export async function saveChallengeToFirestore(
           evidence,
           topology,
           recommendedReportSections,
+          ...(Array.isArray(ch.investigationFields) && ch.investigationFields.length > 0
+            ? { investigationFields: stripUndefinedDeep(ch.investigationFields.slice(0, 10)) }
+            : {}),
+          ...(typeof ch.passingScorePercent === 'number'
+            ? { passingScorePercent: clampInt(ch.passingScorePercent, 50, 100, 80) }
+            : {}),
+          ...(typeof ch.isLegacyFreeText === 'boolean'
+            ? { isLegacyFreeText: ch.isLegacyFreeText }
+            : {}),
           revealedHints: merged.revealedHints,
           draftState: draftState ? stripUndefinedDeep(draftState) : null,
           latestEvaluation: latestEvaluationWithProof,

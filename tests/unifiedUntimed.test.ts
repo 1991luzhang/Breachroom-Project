@@ -10,6 +10,11 @@ import { loadServerConfig } from '../server/config';
 import type { GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+} from './helpers/dynamicSelectionFixture';
 
 const ROOM_1_VALID_SOLUTION = {
   verdicts: {
@@ -70,17 +75,9 @@ function makeFakeGateway(): GeminiGateway {
         explanation: 'An unvalidated BGP network statement advertised an unowned prefix.',
         stepByStepExplanation: ['Inspect router bgp 65100.', 'Verify outbound prefix-list.'],
         defensiveRecommendations: ['Enforce RPKI origin validation and strict outbound prefix-lists.'],
+        investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
+        gradingRules: SAMPLE_DYNAMIC_SELECTION_RULES,
         tokensUsed: 110,
-      };
-    },
-    async evaluateSubmission() {
-      return {
-        correct: true,
-        scorePercent: 95,
-        feedback: 'Accurate identification and safe BGP prefix-list remediation.',
-        keyPointsCovered: ['Identified unauthorized prefix 198.51.100.0/24', 'Recommended outbound prefix-list'],
-        keyPointsMissed: [],
-        tokensUsed: 80,
       };
     },
   };
@@ -232,6 +229,7 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
       .set('Authorization', 'Bearer token-alpha')
       .send({
         answer: 'Remove unauthorized BGP prefix 198.51.100.0/24 and apply outbound prefix-list.',
+        selectedAnswers: SAMPLE_CORRECT_DYNAMIC_ANSWERS,
         notes: 'Verified router bgp 65100',
         playMode: 'timed',
         elapsedSeconds: 420,
@@ -246,7 +244,7 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
       .post(`/api/dynamic-challenges/${expiredSessionId}/submit`)
       .set('Authorization', 'Bearer token-alpha')
       .send({
-        answer: 'Remove unauthorized BGP prefix 198.51.100.0/24 and apply outbound prefix-list.',
+        answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS,
       });
     expect(expiredSubmit.status).toBe(410);
     expect(expiredSubmit.body.errorCode).toBe('session_expired');
@@ -262,6 +260,7 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
     expect(resumeRes.body.challenge.sessionId).not.toBe(expiredSessionId);
     expect(resumeRes.body.challenge.attemptsUsed).toBe(0);
     expect(resumeRes.body.draftState.answer).toContain('198.51.100.0/24');
+    expect(resumeRes.body.draftState.selectedAnswers).toEqual(SAMPLE_CORRECT_DYNAMIC_ANSWERS);
     expect(resumeRes.body.draftState.notes).toBe('Verified router bgp 65100');
 
     // Submitting on the fresh resumed session succeeds cleanly
@@ -269,7 +268,7 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
       .post(`/api/dynamic-challenges/${resumeRes.body.challenge.sessionId}/submit`)
       .set('Authorization', 'Bearer token-alpha')
       .send({
-        answer: resumeRes.body.draftState.answer,
+        answers: resumeRes.body.draftState.selectedAnswers,
       });
     expect(freshSubmit.status).toBe(200);
     expect(freshSubmit.body.correct).toBe(true);

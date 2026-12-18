@@ -61,51 +61,30 @@ function makeGeneratedScenario(index = 0): GeneratedScenarioData {
     keyEvidenceSupportingSolution: base.keyEvidenceSupportingSolution,
     cybersecurityConcepts: base.cybersecurityConcepts,
     defensiveRecommendations: base.defensiveRecommendations,
+    investigationFields: base.investigationFields,
+    gradingRules: base.gradingRules,
     tokensUsed: 900,
   };
 }
 
-function makeCorrectEvaluation(rubric?: GeneratedScenarioData['rubric']) {
-  return {
-    resultStatus: 'correct' as const,
-    correct: true,
-    scorePercent: 95,
-    feedback: 'Accurate root-cause diagnosis and complete remediation plan.',
-    whatYouGotRight: ['Correctly identified root cause and supporting artifacts.'],
-    whatYouMissed: [],
-    keyPointsCovered: ['Root cause', 'Remediation'],
-    keyPointsMissed: [],
-    recommendedNextSteps: ['Review official debrief.'],
-    rubricBreakdown: (rubric ?? []).map((r) => ({
-      category: r.category,
-      scorePercent: 95,
-      maxWeight: r.weight,
-      assessment: 'strong' as const,
-      rationale: 'Fully demonstrated with cited evidence.',
-    })),
-    tokensUsed: 420,
-  };
+function correctAnswersFor(scenario: GeneratedScenarioData): Record<string, string | string[]> {
+  const answers: Record<string, string | string[]> = {};
+  for (const rule of scenario.gradingRules ?? []) {
+    answers[rule.fieldId] = Array.isArray(rule.canonicalAnswer)
+      ? [...rule.canonicalAnswer]
+      : rule.canonicalAnswer;
+  }
+  return answers;
 }
 
-function makePartialEvaluation(rubric?: GeneratedScenarioData['rubric']) {
+function partialAnswersFor(scenario: GeneratedScenarioData): Record<string, string | string[]> {
+  const rules = scenario.gradingRules ?? [];
+  if (rules.length === 0) return {};
+  const first = rules[0];
   return {
-    resultStatus: 'partially_correct' as const,
-    correct: false,
-    scorePercent: 45,
-    feedback: 'Identified initial symptom but missed concrete remediation steps.',
-    whatYouGotRight: ['Identified suspicious device activity.'],
-    whatYouMissed: ['Missing specific containment and remediation steps.'],
-    keyPointsCovered: ['Symptom'],
-    keyPointsMissed: ['Remediation'],
-    recommendedNextSteps: ['Re-inspect configuration artifacts.'],
-    rubricBreakdown: (rubric ?? []).map((r) => ({
-      category: r.category,
-      scorePercent: 45,
-      maxWeight: r.weight,
-      assessment: 'partial' as const,
-      rationale: 'Partially addressed.',
-    })),
-    tokensUsed: 380,
+    [first.fieldId]: Array.isArray(first.canonicalAnswer)
+      ? [...first.canonicalAnswer]
+      : first.canonicalAnswer,
   };
 }
 
@@ -162,7 +141,6 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
         }
         return scenario;
       }),
-      evaluateSubmission: vi.fn(async () => makeCorrectEvaluation(scenario.rubric)),
     };
 
     const config = loadServerConfig({
@@ -237,10 +215,8 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     const dataDir = createTempDir();
     const scenario = makeGeneratedScenario(1);
     const generateSpy = vi.fn(async () => scenario);
-    const evaluateSpy = vi.fn(async () => makePartialEvaluation(scenario.rubric));
     const gemini: GeminiGateway = {
       generateScenario: generateSpy,
-      evaluateSubmission: evaluateSpy,
     };
 
     // Use a short session TTL (60s) so the temporary session expires cleanly under test clock advance
@@ -279,7 +255,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     const submitRes = await request(app1)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Initial draft diagnosis citing artifact evidence' });
+      .send({ answers: partialAnswersFor(scenario) });
     expect(submitRes.status).toBe(200);
     expect(submitRes.body.canRetry).toBe(true);
 
@@ -325,7 +301,6 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
         tokenVerifier: createTokenVerifier(),
         gemini: {
           generateScenario: generateSpyAfterRestart,
-          evaluateSubmission: evaluateSpy,
         },
         enableFrontendMiddleware: false,
       })
@@ -361,7 +336,6 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     const dataDir = createTempDir();
     const scenario = makeGeneratedScenario(2);
     const generateSpy = vi.fn(async () => scenario);
-    const evaluateSpy = vi.fn(async () => makeCorrectEvaluation(scenario.rubric));
 
     const config = loadServerConfig({
       dataDir,
@@ -372,7 +346,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       config,
       store: new LocalAtomicStore(config),
       tokenVerifier: createTokenVerifier(),
-      gemini: { generateScenario: generateSpy, evaluateSubmission: evaluateSpy },
+      gemini: { generateScenario: generateSpy },
       enableFrontendMiddleware: false,
     });
 
@@ -398,7 +372,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     const primarySubmit = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Complete primary solution with evidence and remediation' });
+      .send({ answers: correctAnswersFor(scenario) });
     expect(primarySubmit.status).toBe(200);
     expect(primarySubmit.body.correct).toBe(true);
     expect(primarySubmit.body.isReplay).toBe(false);
@@ -408,14 +382,12 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     expect(statsAfterPrimary.totalPoints).toBeGreaterThan(0);
 
     // Review completed challenge: 0 additional Gemini calls
-    const evalCallsBeforeReview = evaluateSpy.mock.calls.length;
     const genCallsBeforeReview = generateSpy.mock.calls.length;
     const reviewRes = await request(app)
       .get(`/api/dynamic-challenges/library/${challengeId}/review`)
       .set('Authorization', 'Bearer token-alice');
     expect(reviewRes.status).toBe(200);
     expect(generateSpy.mock.calls.length).toBe(genCallsBeforeReview);
-    expect(evaluateSpy.mock.calls.length).toBe(evalCallsBeforeReview);
     expect(reviewRes.body.challenge.evidence).toEqual(scenario.evidence);
     expect(reviewRes.body.solutionBreakdown.correctSolution).toBe(scenario.expectedAnswer);
     expect(reviewRes.body.attemptHistory).toHaveLength(1);
@@ -438,7 +410,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     const replaySubmit = await request(app)
       .post(`/api/dynamic-challenges/${replayRes.body.challenge.sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Replay practice answer without hints' });
+      .send({ answers: correctAnswersFor(scenario) });
     expect(replaySubmit.status).toBe(200);
     expect(replaySubmit.body.isReplay).toBe(true);
     expect(replaySubmit.body.unrankedPractice).toBe(true);
@@ -479,7 +451,6 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: vi.fn(async () => scenario),
-        evaluateSubmission: vi.fn(async () => makeCorrectEvaluation(scenario.rubric)),
       },
       enableFrontendMiddleware: false,
     });
@@ -566,19 +537,16 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       dataDir,
       fallbackChallengePoolEnabled: false,
     });
+    const generateSpy = vi.fn(async () => {
+      if (quotaExhausted) throw makeDailyQuotaError();
+      return scenario;
+    });
     const { app } = await createApp({
       config,
       store: new LocalAtomicStore(config),
       tokenVerifier: createTokenVerifier(),
       gemini: {
-        generateScenario: vi.fn(async () => {
-          if (quotaExhausted) throw makeDailyQuotaError();
-          return scenario;
-        }),
-        evaluateSubmission: vi.fn(async () => {
-          if (quotaExhausted) throw makeDailyQuotaError();
-          return makeCorrectEvaluation(scenario.rubric);
-        }),
+        generateScenario: generateSpy,
       },
       enableFrontendMiddleware: false,
     });
@@ -591,8 +559,9 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
 
     // Now exhaust Gemini daily quota completely
     quotaExhausted = true;
+    const genCallsAfterCreate = generateSpy.mock.calls.length;
 
-    // Library list, resume, and draft saving all continue working cleanly
+    // Library list, resume, draft saving, and deterministic grading all continue working cleanly (0 Gemini calls)
     const listRes = await request(app)
       .get('/api/dynamic-challenges/library')
       .set('Authorization', 'Bearer token-alice');
@@ -609,8 +578,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       .put(`/api/dynamic-challenges/library/${challengeId}/draft`)
       .set('Authorization', 'Bearer token-alice')
       .send({
-        answer: 'Saved while Gemini quota is exhausted',
-        answerFormat: 'freeform',
+        selectedAnswers: partialAnswersFor(scenario),
         notes: 'Offline investigation notes',
         bookmarkedEvidenceIds: [],
         markedLines: {},
@@ -619,20 +587,14 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       });
     expect(draftRes.status).toBe(200);
 
-    // Submitting during Gemini outage preserves answer and does NOT consume a gameplay attempt
+    // Deterministic grading succeeds cleanly with 0 Gemini calls even during Gemini quota exhaustion
     const submitRes = await request(app)
       .post(`/api/dynamic-challenges/${resumeRes.body.challenge.sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
-      .send({ answer: 'Saved while Gemini quota is exhausted' });
-    expect(submitRes.status).toBe(503);
-    expect(submitRes.body.attemptConsumed).toBe(false);
-    expect(submitRes.body.answerPreserved).toBe(true);
-
-    // Verify attempts count is still 0
-    const libAfter = await request(app)
-      .get('/api/dynamic-challenges/library')
-      .set('Authorization', 'Bearer token-alice');
-    expect(libAfter.body.items[0].attemptsCount).toBe(0);
+      .send({ answers: partialAnswersFor(scenario) });
+    expect(submitRes.status).toBe(200);
+    expect(submitRes.body.canRetry).toBe(true);
+    expect(generateSpy.mock.calls.length).toBe(genCallsAfterCreate);
   });
 
   it('recovers cleanly from storage write failures and enforces storage limit without silent deletion', async () => {
@@ -651,7 +613,6 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: vi.fn(async () => makeGeneratedScenario(idx++)),
-        evaluateSubmission: vi.fn(async () => makeCorrectEvaluation()),
       },
       enableFrontendMiddleware: false,
     });
@@ -714,7 +675,6 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       tokenVerifier: createTokenVerifier(),
       gemini: {
         generateScenario: vi.fn(async () => makeGeneratedScenario(idx++)),
-        evaluateSubmission: vi.fn(async () => makeCorrectEvaluation()),
       },
       enableFrontendMiddleware: false,
     });
@@ -763,7 +723,6 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     const dataDir = createTempDir();
     const scenario = makeGeneratedScenario(0);
     const generateScenario = vi.fn(async () => scenario);
-    const evaluateSubmission = vi.fn(async () => makeCorrectEvaluation(scenario.rubric));
     const config = loadServerConfig({
       dataDir,
       fallbackChallengePoolEnabled: false,
@@ -772,7 +731,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       config,
       store: new LocalAtomicStore(config),
       tokenVerifier: createTokenVerifier(),
-      gemini: { generateScenario, evaluateSubmission },
+      gemini: { generateScenario },
       enableFrontendMiddleware: false,
     });
 
@@ -834,8 +793,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       .post(`/api/dynamic-challenges/${replayRes.body.challenge.sessionId}/submit`)
       .set('X-Forwarded-For', '198.51.100.10')
       .send({
-        answer:
-          'Identified the TACACS+ fallback none misconfiguration and replaced it with local fallback.',
+        answers: correctAnswersFor(scenario),
       });
     expect(replaySubmitRes.status).toBe(200);
     expect(replaySubmitRes.body.isReplay).toBe(true);

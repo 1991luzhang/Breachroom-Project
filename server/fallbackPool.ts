@@ -19,6 +19,11 @@ import {
 } from './scenarioQuality';
 import type { SupportingEvidenceFinding } from './scenarioPipeline';
 import { buildExpandedSeedScenarioEntries } from './seedPoolCatalog';
+import { buildSeedSelectionTasks } from './seedPoolSelectionBuilder';
+import type {
+  DynamicFieldGradingRule,
+  DynamicInvestigationField,
+} from './dynamicGrader';
 import {
   buildScenarioSignature,
   findDuplicateInHistory,
@@ -38,6 +43,8 @@ export interface ValidatedPoolScenario {
   objective: string;
   evidence: DynamicEvidenceItem[];
   topology?: NetworkTopologyData | null;
+  investigationFields?: DynamicInvestigationField[];
+  gradingRules?: DynamicFieldGradingRule[];
   recommendedReportSections?: string[];
   hints: [string, string, string];
   expectedAnswer: string;
@@ -91,6 +98,10 @@ export function buildPoolScenarioFromGenerated(
     objective: generated.objective,
     evidence: generated.evidence,
     topology: generated.topology ?? null,
+    ...(generated.investigationFields?.length
+      ? { investigationFields: generated.investigationFields }
+      : {}),
+    ...(generated.gradingRules?.length ? { gradingRules: generated.gradingRules } : {}),
     recommendedReportSections:
       generated.recommendedReportSections ?? [...DIFFICULTY_STANDARDS[difficulty].recommendedSections],
     hints: generated.hints,
@@ -132,6 +143,10 @@ export function poolScenarioToGeneratedData(scenario: ValidatedPoolScenario): Ge
     objective: scenario.objective,
     evidence: scenario.evidence,
     topology: scenario.topology ?? null,
+    ...(scenario.investigationFields?.length
+      ? { investigationFields: scenario.investigationFields }
+      : {}),
+    ...(scenario.gradingRules?.length ? { gradingRules: scenario.gradingRules } : {}),
     recommendedReportSections:
       scenario.recommendedReportSections ??
       [...DIFFICULTY_STANDARDS[scenario.difficulty].recommendedSections],
@@ -1301,17 +1316,53 @@ const EXISTING_SEED_DIFFICULTY_DOMAIN_PAIRS = new Set(
   )
 );
 
+function hydratePoolScenarioSelectionTasks(
+  item: ValidatedPoolScenario
+): ValidatedPoolScenario {
+  if (
+    Array.isArray(item.investigationFields) &&
+    item.investigationFields.length > 0 &&
+    Array.isArray(item.gradingRules) &&
+    item.gradingRules.length > 0
+  ) {
+    return item;
+  }
+  const selection = buildSeedSelectionTasks({
+    difficulty: item.difficulty,
+    title: item.title,
+    domain: item.domain,
+    briefing: item.briefing,
+    objective: item.objective,
+    evidence: item.evidence,
+    rootCause: item.rootCause,
+    expectedAnswer: item.expectedAnswer,
+    evaluationCriteria: item.evaluationCriteria,
+    supportingEvidence: item.supportingEvidence,
+    containmentSteps: item.containmentSteps,
+    remediationSteps: item.remediationSteps,
+    verificationSteps: item.verificationSteps,
+    defensiveRecommendations: item.defensiveRecommendations,
+  });
+  return {
+    ...item,
+    investigationFields: selection.investigationFields,
+    gradingRules: selection.gradingRules,
+  };
+}
+
 export const SEED_FALLBACK_POOL_SCENARIOS: ValidatedPoolScenario[] = [
-  ...BASE_SEED_FALLBACK_POOL_SCENARIOS,
-  ...buildExpandedSeedScenarioEntries(EXISTING_SEED_DIFFICULTY_DOMAIN_PAIRS).map((entry) => ({
-    ...buildPoolScenarioFromGenerated(
-      entry.difficulty,
-      entry.scenario,
-      'seed',
-      entry.contentVersion
-    ),
-    validatedAt: '2026-01-01T00:00:00.000Z',
-  })),
+  ...BASE_SEED_FALLBACK_POOL_SCENARIOS.map(hydratePoolScenarioSelectionTasks),
+  ...buildExpandedSeedScenarioEntries(EXISTING_SEED_DIFFICULTY_DOMAIN_PAIRS).map((entry) =>
+    hydratePoolScenarioSelectionTasks({
+      ...buildPoolScenarioFromGenerated(
+        entry.difficulty,
+        entry.scenario,
+        'seed',
+        entry.contentVersion
+      ),
+      validatedAt: '2026-01-01T00:00:00.000Z',
+    })
+  ),
 ];
 
 export interface FallbackSelectionParams {

@@ -11,6 +11,7 @@ import { EvidenceExplorer } from '../src/components/EvidenceExplorer';
 import { FloatingWorkspaceActions } from '../src/components/workspace/FloatingWorkspaceActions';
 import { AiAssistantProvider } from '../src/contexts/AiAssistantContext';
 import type { DynamicEvidenceItem } from '../src/types/game';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 const authState = {
   user: {
@@ -611,18 +612,14 @@ describe('Fullscreen Evidence Viewer Isolation & Regression Suite', () => {
               maxAttempts: 3,
               attemptsRemaining: 2,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             draftState: {
-              answer: 'Missing inbound BGP prefix-list on neighbor 198.51.100.2',
-              answerFormat: 'structured',
-              structuredAnswer: {
-                rootCause: 'Missing inbound BGP prefix-list on neighbor 198.51.100.2',
-                supportingEvidence: 'Edge BGP Config lacks prefix-list filter',
-                impactAssessment: '',
-                containment: '',
-                remediation: '',
-                verification: '',
+              selectedAnswers: {
+                root_cause: 'opt_a',
+                remediation: ['opt_a'],
               },
+              answerFormat: 'selection',
               notes: 'Check AS65099 route policy',
               bookmarkedEvidenceIds: [],
               markedLines: {},
@@ -667,6 +664,7 @@ describe('Fullscreen Evidence Viewer Isolation & Regression Suite', () => {
               maxAttempts: 3,
               attemptsRemaining: 2,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             entry: COMPLETED_DYNAMIC_SUMMARY,
             draftState: null,
@@ -734,6 +732,7 @@ describe('Fullscreen Evidence Viewer Isolation & Regression Suite', () => {
               isReplay: true,
               unrankedPractice: true,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             entry: COMPLETED_DYNAMIC_SUMMARY,
           }),
@@ -761,9 +760,11 @@ describe('Fullscreen Evidence Viewer Isolation & Regression Suite', () => {
     fireEvent.click(await screen.findByRole('button', { name: /^Resume$/i }));
     await screen.findByTestId('workspace-left-scroll-pane');
 
-    const rootCauseInput = document.getElementById('structured-rootCause') as HTMLTextAreaElement;
+    const rootCauseOptA = document.querySelector(
+      '#dynamic-field-root_cause input[value="opt_a"]'
+    ) as HTMLInputElement;
     const dynamicNotesInput = document.getElementById('investigation-notebook-input') as HTMLTextAreaElement;
-    expect(rootCauseInput).toHaveValue('Missing inbound BGP prefix-list on neighbor 198.51.100.2');
+    expect(rootCauseOptA.checked).toBe(true);
     expect(dynamicNotesInput).toHaveValue('Check AS65099 route policy');
 
     // Open fullscreen -> verify isolation & switch artifact
@@ -780,9 +781,10 @@ describe('Fullscreen Evidence Viewer Isolation & Regression Suite', () => {
     // Exit via Escape -> answer, notes, and selected artifact remain intact
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Evidence Explorer' })).not.toBeInTheDocument();
-    expect(document.getElementById('structured-rootCause')).toHaveValue(
-      'Missing inbound BGP prefix-list on neighbor 198.51.100.2'
-    );
+    expect(
+      (document.querySelector('#dynamic-field-root_cause input[value="opt_a"]') as HTMLInputElement)
+        .checked
+    ).toBe(true);
     expect(document.getElementById('investigation-notebook-input')).toHaveValue(
       'Check AS65099 route policy'
     );

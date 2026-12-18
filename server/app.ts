@@ -100,6 +100,14 @@ import {
   unsealScenarioRecord,
   verifyCompletionProof,
 } from './sealedScenario';
+import {
+  DYNAMIC_PASSING_SCORE_PERCENT,
+  formatDynamicSelectionSummary,
+  gradeDynamicSelectionSubmission,
+  sanitizeDynamicAnswersMap,
+  stripPrivateDynamicFieldData,
+  type DynamicInvestigationField,
+} from './dynamicGrader';
 
 const VALID_DIFFICULTIES: readonly ChallengeDifficulty[] = ['Easy', 'Medium', 'Hard', 'Expert'];
 const DIFFICULTY_MAX_SCORE: Record<ChallengeDifficulty, number> = {
@@ -118,8 +126,66 @@ function sanitizeDraftPayload(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const answer = sanitizeText(obj.answer ?? '', maxAnswerChars);
-  const answerFormat = obj.answerFormat === 'structured' ? 'structured' : 'freeform';
+  const answerFormat: SavedInvestigationDraft['answerFormat'] =
+    obj.answerFormat === 'selection'
+      ? 'selection'
+      : obj.answerFormat === 'structured'
+        ? 'structured'
+        : 'freeform';
   const notes = sanitizeText(obj.notes ?? '', 6000);
+  let selectedAnswers: Record<string, string | string[]> | undefined;
+  if (
+    obj.selectedAnswers &&
+    typeof obj.selectedAnswers === 'object' &&
+    !Array.isArray(obj.selectedAnswers)
+  ) {
+    const cleanSelected: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(obj.selectedAnswers as Record<string, unknown>).slice(0, 20)) {
+      const safeKey = sanitizeText(k, 64);
+      if (!safeKey) continue;
+      if (typeof v === 'string') {
+        cleanSelected[safeKey] = sanitizeText(v, 128);
+      } else if (Array.isArray(v)) {
+        cleanSelected[safeKey] = Array.from(
+          new Set(
+            v
+              .filter((item): item is string => typeof item === 'string')
+              .map((item) => sanitizeText(item, 128))
+              .filter(Boolean)
+          )
+        ).slice(0, 16);
+      }
+    }
+    if (Object.keys(cleanSelected).length > 0) {
+      selectedAnswers = cleanSelected;
+    }
+  }
+  let optionOrderByField: Record<string, string[]> | undefined;
+  if (
+    obj.optionOrderByField &&
+    typeof obj.optionOrderByField === 'object' &&
+    !Array.isArray(obj.optionOrderByField)
+  ) {
+    const cleanOrder: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(obj.optionOrderByField as Record<string, unknown>).slice(0, 20)) {
+      const safeKey = sanitizeText(k, 64);
+      if (!safeKey || !Array.isArray(v)) continue;
+      const ids = Array.from(
+        new Set(
+          v
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => sanitizeText(item, 128))
+            .filter(Boolean)
+        )
+      ).slice(0, 16);
+      if (ids.length > 0) {
+        cleanOrder[safeKey] = ids;
+      }
+    }
+    if (Object.keys(cleanOrder).length > 0) {
+      optionOrderByField = cleanOrder;
+    }
+  }
   // Preserve backward compatibility with legacy clients/drafts that send optional playMode/elapsedSeconds
   const playMode = obj.playMode === 'timed' || obj.playMode === 'learning' ? obj.playMode : undefined;
   const rawElapsed = obj.elapsedSeconds !== undefined ? Number(obj.elapsedSeconds) : undefined;
@@ -179,6 +245,8 @@ function sanitizeDraftPayload(
   return {
     answer,
     answerFormat,
+    ...(selectedAnswers ? { selectedAnswers } : {}),
+    ...(optionOrderByField ? { optionOrderByField } : {}),
     structuredReport,
     notes,
     bookmarkedEvidenceIds,
@@ -209,6 +277,8 @@ function buildPublicChallengePayload(
   const safeEvidence = Array.isArray(session.evidence) ? session.evidence : [];
   const safeHints = Array.isArray(session.hints) ? session.hints : [];
   const safeHintsRevealed = Math.min(safeHints.length, Math.max(0, session.hintsRevealed ?? 0));
+  const publicFields = stripPrivateDynamicFieldData(session.investigationFields);
+  const isLegacyFreeText = publicFields.length === 0;
   return {
     sessionId: session.sessionId,
     challengeId: session.challengeId ?? null,
@@ -222,6 +292,9 @@ function buildPublicChallengePayload(
     objective: session.objective,
     evidence: safeEvidence,
     topology: session.topology ?? null,
+    ...(publicFields.length > 0 ? { investigationFields: publicFields } : {}),
+    passingScorePercent: DYNAMIC_PASSING_SCORE_PERCENT,
+    ...(isLegacyFreeText ? { isLegacyFreeText: true } : {}),
     recommendedReportSections: Array.isArray(session.recommendedReportSections)
       ? session.recommendedReportSections
       : [],
@@ -380,8 +453,8 @@ export async function createApp(deps: AppDependencies = {}) {
                   ? Math.min(10, Math.max(1, Math.floor(config.globalGeminiDailyRequests * 0.05)))
                   : 0,
               reserveTokenHeadroom:
-                config.globalGeminiDailyTokens >= config.geminiReserveTokensEvaluate * 4
-                  ? config.geminiReserveTokensEvaluate
+                config.globalGeminiDailyTokens >= config.geminiReserveTokensReview * 4
+                  ? config.geminiReserveTokensReview
                   : 0,
             }
           : undefined;
@@ -818,8 +891,6 @@ export async function createApp(deps: AppDependencies = {}) {
             generateFallbacks: config.geminiFallbackModelsGenerate,
             review: config.geminiModelReview,
             reviewFallbacks: config.geminiFallbackModelsReview,
-            evaluate: config.geminiModelEvaluate,
-            evaluateFallbacks: config.geminiFallbackModelsEvaluate,
             tutor: config.geminiModelTutor,
             tutorFallbacks: config.geminiFallbackModelsTutor,
           },
@@ -2098,6 +2169,12 @@ export async function createApp(deps: AppDependencies = {}) {
           objective: scenarioData.objective,
           evidence: scenarioData.evidence,
           topology: scenarioData.topology ?? null,
+          ...(scenarioData.investigationFields?.length
+            ? { investigationFields: scenarioData.investigationFields }
+            : {}),
+          ...(scenarioData.gradingRules?.length
+            ? { gradingRules: scenarioData.gradingRules }
+            : {}),
           ...(Array.isArray(scenarioData.recommendedReportSections)
             ? { recommendedReportSections: scenarioData.recommendedReportSections }
             : {}),
@@ -2180,6 +2257,12 @@ export async function createApp(deps: AppDependencies = {}) {
             objective: scenarioData.objective,
             evidence: scenarioData.evidence,
             topology: scenarioData.topology ?? null,
+            ...(scenarioData.investigationFields?.length
+              ? { investigationFields: scenarioData.investigationFields }
+              : {}),
+            ...(scenarioData.gradingRules?.length
+              ? { gradingRules: scenarioData.gradingRules }
+              : {}),
             ...(Array.isArray(scenarioData.recommendedReportSections)
               ? { recommendedReportSections: scenarioData.recommendedReportSections }
               : {}),
@@ -3295,6 +3378,10 @@ export async function createApp(deps: AppDependencies = {}) {
             objective: scenario.objective,
             evidence: safeEvidence,
             topology: scenario.topology ?? null,
+            ...(stripPrivateDynamicFieldData(scenario.investigationFields).length > 0
+              ? { investigationFields: stripPrivateDynamicFieldData(scenario.investigationFields) }
+              : { isLegacyFreeText: true }),
+            passingScorePercent: DYNAMIC_PASSING_SCORE_PERCENT,
             recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
               ? scenario.recommendedReportSections
               : [],
@@ -3456,6 +3543,10 @@ export async function createApp(deps: AppDependencies = {}) {
           objective: scenario.objective,
           evidence: safeEvidence,
           topology: scenario.topology ?? null,
+          ...(scenario.investigationFields?.length
+            ? { investigationFields: scenario.investigationFields }
+            : {}),
+          ...(scenario.gradingRules?.length ? { gradingRules: scenario.gradingRules } : {}),
           ...(Array.isArray(scenario.recommendedReportSections)
             ? { recommendedReportSections: scenario.recommendedReportSections }
             : {}),
@@ -3652,6 +3743,10 @@ export async function createApp(deps: AppDependencies = {}) {
         objective: scenario.objective,
         evidence: safeReplayEvidence,
         topology: scenario.topology ?? null,
+        ...(scenario.investigationFields?.length
+          ? { investigationFields: scenario.investigationFields }
+          : {}),
+        ...(scenario.gradingRules?.length ? { gradingRules: scenario.gradingRules } : {}),
         ...(Array.isArray(scenario.recommendedReportSections)
           ? { recommendedReportSections: scenario.recommendedReportSections }
           : {}),
@@ -3851,6 +3946,10 @@ export async function createApp(deps: AppDependencies = {}) {
         objective: scenario.objective,
         evidence: safeEvidence,
         topology: scenario.topology ?? null,
+        ...(stripPrivateDynamicFieldData(scenario.investigationFields).length > 0
+          ? { investigationFields: stripPrivateDynamicFieldData(scenario.investigationFields) }
+          : { isLegacyFreeText: true }),
+        passingScorePercent: DYNAMIC_PASSING_SCORE_PERCENT,
         recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
           ? scenario.recommendedReportSections
           : [],
@@ -4156,9 +4255,19 @@ export async function createApp(deps: AppDependencies = {}) {
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const answer = sanitizeText(body.answer, config.maxAnswerChars);
-    if (answer.length < 1) {
-      res.status(400).json({ error: 'Answer cannot be empty.' });
+    const rawAnswers =
+      body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers)
+        ? (body.answers as Record<string, unknown>)
+        : null;
+    const rawTextAnswer = sanitizeText(body.answer ?? '', config.maxAnswerChars);
+    const hasSelectionPayload = Boolean(
+      rawAnswers &&
+        Object.values(rawAnswers).some((val) =>
+          Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
+        )
+    );
+    if (!hasSelectionPayload && !rawTextAnswer) {
+      res.status(400).json({ error: 'Select or provide at least one investigation answer.' });
       return;
     }
 
@@ -4215,76 +4324,61 @@ export async function createApp(deps: AppDependencies = {}) {
     const session = lockResult.session!;
     const lockId = lockResult.lockId!;
 
-    let manualReservation: { reservedDailyTokens: number; reservedMonthlyTokens: number } | null =
-      null;
-    if (!usingBuiltinGemini) {
-      const globalQuota = await budgetGuard.reserveAttempt(config.geminiReserveTokensEvaluate);
-      if (!globalQuota.allowed) {
-        await store
-          .failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId, {
-            countAsRetry: false,
-          })
-          .catch(() => {});
-        res.status(429).json({
-          error: globalQuota.reason,
-          errorCode: 'app_quota',
-          retryable: true,
-          attemptConsumed: false,
-          answerPreserved: true,
-        });
-        return;
-      }
-      manualReservation = {
-        reservedDailyTokens: globalQuota.reservedDailyTokens,
-        reservedMonthlyTokens: globalQuota.reservedMonthlyTokens,
-      };
+    const hasSelectionTasks =
+      Array.isArray(session.investigationFields) &&
+      session.investigationFields.length > 0 &&
+      Array.isArray(session.gradingRules) &&
+      session.gradingRules.length > 0;
+
+    if (!hasSelectionTasks) {
+      await store
+        .failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId, {
+          countAsRetry: false,
+        })
+        .catch(() => {});
+      res.status(400).json({
+        error:
+          'This previously saved challenge uses the legacy free-text format and is archived in read-only mode. Review its artifacts, notes, and solution, or generate a new selection-based challenge.',
+        errorCode: 'legacy_challenge_read_only',
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
+      return;
+    }
+
+    const sanitizedAnswers = sanitizeDynamicAnswersMap(session.investigationFields!, rawAnswers);
+    const hasAtLeastOneSelection = Object.values(sanitizedAnswers).some((val) =>
+      Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
+    );
+    if (!hasAtLeastOneSelection) {
+      await store
+        .failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId, {
+          countAsRetry: false,
+        })
+        .catch(() => {});
+      res.status(400).json({
+        error: 'Select at least one answer option before submitting.',
+        errorCode: 'empty_selection_submission',
+        attemptConsumed: false,
+        answerPreserved: true,
+      });
+      return;
     }
 
     try {
       const maxAttempts = session.maxAttempts ?? config.maxDynamicAttempts;
 
-      const graded = await gemini.evaluateSubmission({
-        title: session.title,
-        difficulty: session.difficulty,
-        domain: session.domain,
-        briefing: session.briefing,
-        objective: session.objective,
-        evidence: session.evidence,
-        expectedAnswer: session.expectedAnswer,
-        acceptableAlternativeAnswers: session.acceptableAlternativeAnswers,
-        evaluationCriteria: session.evaluationCriteria,
-        rubric: session.rubric,
-        playerAnswer: answer,
+      // Deterministic server-side grading — ZERO Gemini API calls and ZERO token usage.
+      const deterministic = gradeDynamicSelectionSubmission({
+        investigationFields: session.investigationFields!,
+        gradingRules: session.gradingRules!,
+        submittedAnswers: sanitizedAnswers,
+        passingScorePercent: DYNAMIC_PASSING_SCORE_PERCENT,
       });
 
-      await store.recordTokenUsage(actor.subjectKey, graded.tokensUsed);
-      if (manualReservation) {
-        await budgetGuard.reconcileAttempt({
-          ...manualReservation,
-          chargedTokens: graded.tokensUsed,
-        });
-      }
-
-      // Authoritative server-only rubric validation & scoring (ignores client hintsUsed/score and AI overall score contradictions)
-      const fallbackPercent = Number.isFinite(graded.scorePercent)
-        ? Math.min(100, Math.max(0, Math.round(graded.scorePercent)))
-        : graded.correct
-        ? 100
-        : 0;
-      const authoritativeEval = computeAuthoritativeRubricEvaluation({
-        storedRubric: session.rubric,
-        rawBreakdown: graded.rubricBreakdown,
-        fallbackScorePercent: fallbackPercent,
-      });
-      if (!authoritativeEval.valid) {
-        throw new GeminiValidationError(
-          'Evaluator response did not match the stored grading rubric. Please try submitting again.'
-        );
-      }
-
-      const clampedPercent = authoritativeEval.scorePercent;
-      const resultStatus: EvaluationResultStatus = authoritativeEval.resultStatus;
-      const isCorrect = authoritativeEval.correct;
+      const clampedPercent = deterministic.scorePercent;
+      const resultStatus: EvaluationResultStatus = deterministic.resultStatus;
+      const isCorrect = deterministic.correct;
 
       const grossScore = Math.round((clampedPercent / 100) * session.maxScore);
       const hintPenalty = session.hintsRevealed * HINT_PENALTY_POINTS;
@@ -4292,92 +4386,37 @@ export async function createApp(deps: AppDependencies = {}) {
       const prevBest = session.bestPointsAwarded ?? 0;
       const deltaAwarded = Math.max(0, finalScore - prevBest);
       const isFinal = Boolean(isCorrect);
-
-      const rawRight = graded.whatYouGotRight ?? graded.keyPointsCovered ?? [];
-      const rawMissed = graded.whatYouMissed ?? graded.keyPointsMissed ?? [];
-      const evidenceLabels =
-        session.evidence.length > 0
-          ? session.evidence.map((ev) => ev.label).join(', ')
-          : 'the scenario artifacts';
-
-      const whatYouGotRight = sanitizeScrubbedBullets(
-        rawRight,
-        session.expectedAnswer,
-        session.evaluationCriteria,
-        'Identified relevant incident indicators from the evidence.'
-      );
-      const rawSanitizedMissed = sanitizeScrubbedBullets(
-        rawMissed,
-        session.expectedAnswer,
-        session.evaluationCriteria,
-        `Re-examine ${evidenceLabels} to identify the specific attack vector and required remediation step.`
-      );
-      const whatYouMissed = reconcileEvaluationFeedback({
-        userAnswer: answer,
-        scorePercent: clampedPercent,
-        correct: isCorrect,
-        whatYouGotRight,
-        whatYouMissed: rawSanitizedMissed,
-      }).whatYouMissed;
-      const unsupportedAssumptions = sanitizeScrubbedBullets(
-        graded.unsupportedAssumptions ?? [],
-        session.expectedAnswer,
-        session.evaluationCriteria,
-        'Ensure all claims cite observed evidence.'
-      );
-      const dangerousRecommendations = sanitizeScrubbedBullets(
-        graded.dangerousRecommendations ?? [],
-        session.expectedAnswer,
-        session.evaluationCriteria,
-        'Ensure containment preserves unaffected critical services.'
-      );
-      const rubricBreakdown = authoritativeEval.rubricBreakdown?.map((item) => ({
-        ...item,
-        rationale: scrubPrivateCriteriaLeak(
-          item.rationale,
-          session.expectedAnswer,
-          session.evaluationCriteria
-        ),
-      }));
-      const rawNextSteps =
-        graded.recommendedNextSteps && graded.recommendedNextSteps.length > 0
-          ? graded.recommendedNextSteps
-          : isCorrect
-          ? ['Review the official technical debrief and defensive controls below.']
-          : [
-              `Cross-check ${evidenceLabels} to pinpoint the exact technical mechanism and state a concrete fix.`,
-            ];
-      const recommendedNextSteps = sanitizeScrubbedBullets(
-        rawNextSteps,
-        session.expectedAnswer,
-        session.evaluationCriteria,
-        `Inspect ${evidenceLabels} carefully and refine both root-cause analysis and defensive controls.`
-      );
-
       const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
+      const submittedAnswerSummary =
+        formatDynamicSelectionSummary(session.investigationFields!, sanitizedAnswers) ||
+        rawTextAnswer ||
+        'Selection submission';
+
       const evaluation: DynamicEvaluationPayload = {
         sessionId: session.sessionId,
         resultStatus,
         correct: isCorrect,
         scorePercent: clampedPercent,
+        passingScorePercent: deterministic.passingScorePercent,
+        ...(deterministic.criticalGateFailed
+          ? {
+              criticalGateFailed: true,
+              criticalRequirementsFailed: deterministic.criticalRequirementsFailed,
+            }
+          : {}),
+        fieldResults: deterministic.fieldResults,
         score: isReplay ? finalScore : Math.max(prevBest, finalScore),
         pointsAwarded: isReplay ? 0 : deltaAwarded,
         maxScore: session.maxScore,
         hintsUsed: session.hintsRevealed,
         hintPenalty,
-        feedback: scrubPrivateCriteriaLeak(
-          graded.feedback,
-          session.expectedAnswer,
-          session.evaluationCriteria
-        ),
-        whatYouGotRight,
-        whatYouMissed,
-        unsupportedAssumptions: unsupportedAssumptions.length > 0 ? unsupportedAssumptions : undefined,
-        dangerousRecommendations: dangerousRecommendations.length > 0 ? dangerousRecommendations : undefined,
-        rubricBreakdown: rubricBreakdown && rubricBreakdown.length > 0 ? rubricBreakdown : undefined,
-        keyPointsCovered: whatYouGotRight,
-        keyPointsMissed: whatYouMissed,
-        recommendedNextSteps,
+        feedback: deterministic.feedback,
+        whatYouGotRight: deterministic.whatYouGotRight,
+        whatYouMissed: deterministic.whatYouMissed,
+        rubricBreakdown: deterministic.rubricBreakdown,
+        keyPointsCovered: deterministic.keyPointsCovered,
+        keyPointsMissed: deterministic.keyPointsMissed,
+        recommendedNextSteps: deterministic.recommendedNextSteps,
         attemptsUsed: 0,
         maxAttempts,
         attemptsRemaining: 0,
@@ -4417,7 +4456,7 @@ export async function createApp(deps: AppDependencies = {}) {
             sessionId: session.sessionId,
             runMode: isReplay ? 'replay' : 'primary',
             attemptNumber: 0,
-            submittedAnswer: answer,
+            submittedAnswer: submittedAnswerSummary,
             evaluation,
             isFinal,
             gaveUp: false,
@@ -4443,78 +4482,23 @@ export async function createApp(deps: AppDependencies = {}) {
       }
       res.json(responsePayload);
     } catch (err) {
-      if (manualReservation) {
-        metrics.geminiConservativeTokensCharged += config.geminiFailureTokenFloor;
-        await budgetGuard
-          .reconcileAttempt({
-            ...manualReservation,
-            chargedTokens: config.geminiFailureTokenFloor,
-          })
-          .catch(() => {});
-      }
-      const upstream = classifyGeminiError(err, [config.geminiApiKey]);
-      const isProviderAvailabilityFault =
-        upstream.category === 'provider_daily_quota' ||
-        upstream.category === 'provider_rpm_limit' ||
-        upstream.category === 'provider_token_limit' ||
-        upstream.category === 'app_quota' ||
-        upstream.category === 'auth_error' ||
-        Boolean(upstream.allModelsUnavailable);
-
       await store
         .failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId, {
-          countAsRetry: !isProviderAvailabilityFault,
+          countAsRetry: false,
         })
         .catch(() => {});
 
-      if (upstream.retryAfterSeconds && upstream.retryAfterSeconds > 0) {
-        res.setHeader('Retry-After', String(Math.min(upstream.retryAfterSeconds, 60)));
-      }
-
-      const isSubmitQuotaOrOutage =
-        upstream.category === 'provider_daily_quota' ||
-        upstream.category === 'provider_rpm_limit' ||
-        upstream.category === 'provider_token_limit' ||
-        upstream.category === 'app_quota' ||
-        upstream.category === 'service_outage';
-      const submitErrorLogPayload = {
+      logger.error('dynamic_submit_route_error', {
         requestId: req.requestId,
-        status: upstream.status,
-        category: upstream.category,
-        providerCode: upstream.providerCode,
-        providerStatus: upstream.providerStatus,
-        quotaId: upstream.quotaId,
-        quotaMetric: upstream.quotaMetric,
-        quotaModel: upstream.quotaModel,
-        quotaLimit: upstream.quotaLimit,
-        retryAfterSeconds: upstream.retryAfterSeconds,
-        allModelsUnavailable: Boolean(upstream.allModelsUnavailable),
-        attemptedModels: upstream.attemptedModels,
-        skippedModels: upstream.skippedModels,
-        attemptConsumed: false,
-        retryCountIncremented: !isProviderAvailabilityFault,
         sessionId,
         actorType: actor.ownerType,
-      };
-      if (isSubmitQuotaOrOutage) {
-        logger.warn('dynamic_submit_route_error', submitErrorLogPayload);
-      } else {
-        logger.error('dynamic_submit_route_error', submitErrorLogPayload);
-      }
+        error: err instanceof Error ? err.message : 'Unknown deterministic grading error',
+      });
 
-      const responseError = upstream.isTimeout
-        ? upstream.message
-        : upstream.category === 'app_quota'
-          ? upstream.message
-          : isProviderAvailabilityFault
-            ? CUSTOMER_EVALUATION_UNAVAILABLE_MESSAGE
-            : upstream.message;
-
-      res.status(upstream.status).json({
-        error: responseError,
-        errorCode: upstream.category,
+      res.status(500).json({
+        error: 'Unable to grade your submission right now. Your selections are preserved; please try again.',
+        errorCode: 'deterministic_grading_error',
         retryable: true,
-        retryAfterSeconds: upstream.retryAfterSeconds ?? null,
         attemptConsumed: false,
         answerPreserved: true,
       });
@@ -4979,7 +4963,19 @@ export async function createApp(deps: AppDependencies = {}) {
           severity = session.severity;
           briefing = session.briefing;
           objective = session.objective;
-          visibleQuestions = session.recommendedReportSections?.map((s) => `Report section: ${s}`) ?? [];
+          visibleQuestions =
+            Array.isArray(session.investigationFields) && session.investigationFields.length > 0
+              ? stripPrivateDynamicFieldData(session.investigationFields).map(
+                  (f: DynamicInvestigationField) => {
+                    const opts = f.options.map((o) => o.label).join(' | ');
+                    const selGuide =
+                      f.type === 'multi_select'
+                        ? `multi_select (select ${f.expectedSelectionCount})`
+                        : 'single_select (select 1)';
+                    return `${f.label} [${selGuide}]: ${f.prompt} Options: ${opts}`;
+                  }
+                )
+              : session.recommendedReportSections?.map((s) => `Report section: ${s}`) ?? [];
           evidence = session.evidence.map((e) => ({
             id: e.id,
             label: e.label,
@@ -5026,7 +5022,19 @@ export async function createApp(deps: AppDependencies = {}) {
           briefing = savedScenario.briefing;
           objective = savedScenario.objective;
           visibleQuestions =
-            savedScenario.recommendedReportSections?.map((s) => `Report section: ${s}`) ?? [];
+            Array.isArray(savedScenario.investigationFields) &&
+            savedScenario.investigationFields.length > 0
+              ? stripPrivateDynamicFieldData(savedScenario.investigationFields).map(
+                  (f: DynamicInvestigationField) => {
+                    const opts = f.options.map((o) => o.label).join(' | ');
+                    const selGuide =
+                      f.type === 'multi_select'
+                        ? `multi_select (select ${f.expectedSelectionCount})`
+                        : 'single_select (select 1)';
+                    return `${f.label} [${selGuide}]: ${f.prompt} Options: ${opts}`;
+                  }
+                )
+              : savedScenario.recommendedReportSections?.map((s) => `Report section: ${s}`) ?? [];
           evidence = savedScenario.evidence.map((e) => ({
             id: e.id,
             label: e.label,

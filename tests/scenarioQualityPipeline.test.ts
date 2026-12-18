@@ -29,6 +29,13 @@ import {
   type ScenarioQualityCandidate,
 } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+  toRawSelectionTasks,
+  withRawSelectionTasks,
+} from './helpers/dynamicSelectionFixture';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-qa-pipeline-'));
@@ -621,7 +628,7 @@ describe('Dynamic Challenge AI Technical Accuracy & Multi-Stage Quality Assuranc
                 '2026-02-30T09:14:18Z BR-RTR-01 %SEC_LOGIN-5-LOGIN_SUCCESS: Login Success [user: ops_temp] [Source: 198.51.100.22] [method: none]',
             };
             return {
-              text: JSON.stringify(flawed),
+              text: JSON.stringify(withRawSelectionTasks(flawed, 'Easy')),
               usageMetadata: { totalTokenCount: 400 },
             };
           }
@@ -790,7 +797,16 @@ describe('Dynamic Challenge AI Technical Accuracy & Multi-Stage Quality Assuranc
             return { text: JSON.stringify(canonical), usageMetadata: { totalTokenCount: 200 } };
           }
           if (req.includes('evidence')) {
-            return { text: JSON.stringify(easyRef), usageMetadata: { totalTokenCount: 300 } };
+            return {
+              text: JSON.stringify({
+                ...easyRef,
+                selectionTasks: toRawSelectionTasks(
+                  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+                  SAMPLE_DYNAMIC_SELECTION_RULES
+                ),
+              }),
+              usageMetadata: { totalTokenCount: 300 },
+            };
           }
           if (params.config?.systemInstruction?.includes('surgical QA corrections')) {
             return {
@@ -931,21 +947,16 @@ describe('Dynamic Challenge AI Technical Accuracy & Multi-Stage Quality Assuranc
         'Alternate valid TACACS+ local-case break-glass fix'
       );
 
-      // Verify grading receives the alternative answers cleanly and /resume never leaks private data
-      const evalSpy = vi.spyOn(gateway, 'evaluateSubmission');
+      // Verify deterministic grading solves with 0 additional Gemini calls and /resume never leaks private data
+      const callsBeforeSubmit = sdkMock.mock.calls.length;
       const submitRes = await request(app)
         .post(`/api/dynamic-challenges/${acceptedRes.body.sessionId}/submit`)
         .set('Authorization', 'Bearer valid-token')
-        .send({ answer: 'Replace none with local-case and add a redundant TACACS+ server.' });
+        .send({ answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS });
 
       expect(submitRes.status).toBe(200);
-      expect(evalSpy).toHaveBeenCalledWith(
-        expect.objectContaining({
-          acceptableAlternativeAnswers: expect.arrayContaining([
-            'Alternate valid TACACS+ local-case break-glass fix',
-          ]),
-        })
-      );
+      expect(submitRes.body.correct).toBe(true);
+      expect(sdkMock.mock.calls.length).toBe(callsBeforeSubmit);
 
       const replayRes = await request(app)
         .post(`/api/dynamic-challenges/library/${acceptedRes.body.challengeId}/replay`)

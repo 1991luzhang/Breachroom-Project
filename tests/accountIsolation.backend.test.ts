@@ -96,16 +96,6 @@ function makeFakeGemini(): GeminiGateway {
         tokensUsed: 250,
       };
     },
-    async evaluateSubmission() {
-      return {
-        correct: true,
-        scorePercent: 92,
-        feedback: 'Accurate isolation and remediation plan.',
-        keyPointsCovered: ['Identified compromised host', 'Revoked token'],
-        keyPointsMissed: [],
-        tokensUsed: 120,
-      };
-    },
   };
 }
 

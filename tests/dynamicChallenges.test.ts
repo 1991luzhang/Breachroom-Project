@@ -19,6 +19,71 @@ function makeAuth(): TokenVerifier {
   };
 }
 
+const MOCK_SELECTION_TASKS = {
+  investigationFields: [
+    {
+      id: 'root_cause',
+      label: 'Primary Root Cause',
+      prompt: 'Which mechanism explains the anomalous outbound UDP/53 transfer?',
+      type: 'single_select' as const,
+      weight: 50,
+      required: true,
+      expectedSelectionCount: 1,
+      options: [
+        { id: 'opt_a', label: 'Data exfiltration encoded inside outbound DNS TXT lookups to c2-tunnel.example' },
+        { id: 'opt_b', label: 'Standard NTP clock synchronization bursts over UDP port 53' },
+        { id: 'opt_c', label: 'Routine internal DHCP lease renewals from the resolver subnet' },
+        { id: 'opt_d', label: 'Transient BGP route flap causing duplicate ICMP redirects' },
+      ],
+    },
+    {
+      id: 'remediation',
+      label: 'Remediation Controls',
+      prompt: 'Select the two controls that directly block and detect this channel.',
+      type: 'multi_select' as const,
+      weight: 50,
+      required: true,
+      expectedSelectionCount: 2,
+      options: [
+        { id: 'opt_a', label: 'Block direct outbound UDP/53 egress and force traffic through internal recursive resolvers' },
+        { id: 'opt_b', label: 'Alert on high-volume DNS TXT queries targeting external domains' },
+        { id: 'opt_c', label: 'Disable internal DNS caching across all workstation NICs' },
+        { id: 'opt_d', label: 'Increase UDP session idle timeouts on perimeter firewalls' },
+      ],
+    },
+  ],
+  gradingRules: [
+    {
+      fieldId: 'root_cause',
+      type: 'single_select' as const,
+      weight: 50,
+      critical: true,
+      canonicalAnswer: 'opt_a',
+      missedGuidance: 'Correlate the Netflow Export UDP/53 transfer with the Resolver Cache TXT query.',
+      optionExplanations: {
+        opt_a: 'Netflow Export and Resolver Cache confirm 48KB UDP/53 traffic with TXT exfil-chunk-1.c2-tunnel.example.',
+        opt_b: 'NTP runs over UDP/123, not DNS TXT records over UDP/53.',
+        opt_c: 'DHCP uses UDP/67-68 and does not generate external TXT queries.',
+        opt_d: 'No BGP or ICMP evidence appears in the artifacts.',
+      },
+    },
+    {
+      fieldId: 'remediation',
+      type: 'multi_select' as const,
+      weight: 50,
+      critical: true,
+      canonicalAnswer: ['opt_a', 'opt_b'],
+      missedGuidance: 'Select both the egress control and TXT anomaly detection measure.',
+      optionExplanations: {
+        opt_a: 'Blocking direct UDP/53 egress prevents hosts from reaching unauthorized external resolvers.',
+        opt_b: 'Monitoring abnormal TXT query volumes surfaces DNS tunneling channels early.',
+        opt_c: 'Disabling local caching increases query volume without blocking tunneling.',
+        opt_d: 'Longer UDP timeouts do not restrict or detect DNS exfiltration.',
+      },
+    },
+  ],
+};
+
 function makeGateway(): GeminiGateway {
   let seq = 0;
   return {
@@ -51,17 +116,8 @@ function makeGateway(): GeminiGateway {
         expectedAnswer: 'PRIVATE_ANSWER_DNS_TUNNELING_EGRESS_BLOCK',
         evaluationCriteria: ['PRIVATE_CRITERION_DETECT_TXT_BEACON', 'PRIVATE_CRITERION_EGRESS_DNS'],
         explanation: 'PRIVATE_EXPLANATION_NEVER_SENT_ON_GENERATE',
+        ...MOCK_SELECTION_TASKS,
         tokensUsed: 250,
-      };
-    },
-    async evaluateSubmission() {
-      return {
-        correct: true,
-        scorePercent: 100,
-        feedback: 'Accurate forensic analysis and containment plan.',
-        keyPointsCovered: ['Identified DNS TXT exfiltration'],
-        keyPointsMissed: [],
-        tokensUsed: 150,
       };
     },
   };
@@ -193,7 +249,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
 
     const submitAfterExpiry = await request(app)
       .post(`/api/dynamic-challenges/${gen2.body.sessionId}/submit`)
-      .send({ answer: 'Too late' });
+      .send({ answers: { root_cause: 'opt_a', remediation: ['opt_a', 'opt_b'] } });
     expect(submitAfterExpiry.status).toBe(410);
   });
 
@@ -208,7 +264,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     });
     const store = new LocalAtomicStore(config);
 
-    let attemptNum = 0;
+    let aiGradingCalls = 0;
     const multiGateway: GeminiGateway = {
       async generateScenario({ difficulty }) {
         return {
@@ -228,36 +284,8 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
           keyEvidenceSupportingSolution: ['Netflow shows 48KB UDP/53 transfer', 'DNS Log shows TXT chunk1.c2.example'],
           cybersecurityConcepts: ['DNS Tunneling', 'Egress Filtering'],
           defensiveRecommendations: ['Force internal recursive resolver', 'Inspect DNS TXT volume anomalies'],
+          ...MOCK_SELECTION_TASKS,
           tokensUsed: 200,
-        };
-      },
-      async evaluateSubmission() {
-        attemptNum += 1;
-        if (attemptNum === 1) {
-          return {
-            resultStatus: 'partially_correct',
-            correct: false,
-            scorePercent: 50,
-            feedback: 'You spotted UDP/53 anomalies, but did not explain the TXT payload encoding or egress fix.',
-            whatYouGotRight: ['Identified abnormal UDP port 53 volume'],
-            whatYouMissed: ['Missed TXT record payload structure in DNS Log'],
-            keyPointsCovered: ['Identified abnormal UDP port 53 volume'],
-            keyPointsMissed: ['Missed TXT record payload structure in DNS Log'],
-            recommendedNextSteps: ['Inspect the DNS Log artifact for unusual record types.'],
-            tokensUsed: 120,
-          };
-        }
-        return {
-          resultStatus: 'correct',
-          correct: true,
-          scorePercent: 90,
-          feedback: 'Complete analysis and containment plan.',
-          whatYouGotRight: ['Identified DNS TXT exfiltration', 'Recommended internal resolver egress lockdown'],
-          whatYouMissed: [],
-          keyPointsCovered: ['Identified DNS TXT exfiltration', 'Recommended internal resolver egress lockdown'],
-          keyPointsMissed: [],
-          recommendedNextSteps: ['Review defensive recommendations below.'],
-          tokensUsed: 130,
         };
       },
     };
@@ -279,13 +307,15 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     expect(gen.status).toBe(200);
     expect(gen.body.maxAttempts).toBe(3);
     expect(gen.body.attemptsRemaining).toBe(0);
+    expect(gen.body.investigationFields).toHaveLength(2);
+    expect(gen.body.gradingRules).toBeUndefined();
     const sid = gen.body.sessionId;
 
-    // Partial submissions (even >3 times) allow unlimited retries with no attempts counting or solution leakage
+    // Partial submissions (even >3 times) allow unlimited retries with zero Gemini calls and no solution leakage
     let a1 = await request(app)
       .post(`/api/dynamic-challenges/${sid}/submit`)
       .set('Authorization', 'Bearer signed-in-token')
-      .send({ answer: 'Port 53 UDP spike looks suspicious' });
+      .send({ answers: { root_cause: 'opt_a', remediation: ['opt_c'] } });
     expect(a1.status).toBe(200);
     expect(a1.body.resultStatus).toBe('partially_correct');
     expect(a1.body.correct).toBe(false);
@@ -296,19 +326,16 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     expect(a1.body.completed).toBe(false);
     expect(a1.body.attemptsUsed).toBe(0);
     expect(a1.body.attemptsRemaining).toBe(0);
-    expect(a1.body.whatYouGotRight).toContain('Identified abnormal UDP port 53 volume');
-    expect(a1.body.whatYouMissed).toContain('Missed TXT record payload structure in DNS Log');
-    expect(a1.body.recommendedNextSteps).toContain('Inspect the DNS Log artifact for unusual record types.');
+    expect(a1.body.fieldResults).toHaveLength(2);
     expect(a1.body.solutionBreakdown).toBeNull();
     expect(JSON.stringify(a1.body)).not.toContain('PRIVATE_SOLUTION_DNS_TXT_EXFIL_BLOCK_EGRESS');
 
     // Submit 3 more partial answers (4 total) -> still retryable and NOT terminated by a 3-attempt cap!
     for (let i = 2; i <= 4; i++) {
-      attemptNum = 0; // keep mock returning partial evaluation
       a1 = await request(app)
         .post(`/api/dynamic-challenges/${sid}/submit`)
         .set('Authorization', 'Bearer signed-in-token')
-        .send({ answer: `Port 53 UDP follow-up check #${i}` });
+        .send({ answers: { root_cause: 'opt_a', remediation: ['opt_a', 'opt_c'] } });
       expect(a1.status).toBe(200);
       expect(a1.body.canRetry).toBe(true);
       expect(a1.body.completed).toBe(false);
@@ -317,18 +344,17 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       expect(a1.body.solutionBreakdown).toBeNull();
     }
 
-    // Correct submission -> only delta points awarded (900 - 500 = 400), full debrief unlocked
-    attemptNum = 1; // next call becomes attemptNum === 2 in mock -> correct
+    // Correct submission -> only delta points awarded (1000 - 500 = 500), full debrief & option explanations unlocked
     const a2 = await request(app)
       .post(`/api/dynamic-challenges/${sid}/submit`)
       .set('Authorization', 'Bearer signed-in-token')
-      .send({ answer: 'DNS TXT tunneling exfiltration; block direct egress UDP/53.' });
+      .send({ answers: { root_cause: 'opt_a', remediation: ['opt_a', 'opt_b'] } });
     expect(a2.status).toBe(200);
     expect(a2.body.resultStatus).toBe('correct');
     expect(a2.body.correct).toBe(true);
-    expect(a2.body.scorePercent).toBe(90);
-    expect(a2.body.score).toBe(900);
-    expect(a2.body.pointsAwarded).toBe(400);
+    expect(a2.body.scorePercent).toBe(100);
+    expect(a2.body.score).toBe(1000);
+    expect(a2.body.pointsAwarded).toBe(500);
     expect(a2.body.canRetry).toBe(false);
     expect(a2.body.completed).toBe(true);
     expect(a2.body.solutionBreakdown).toMatchObject({
@@ -338,16 +364,22 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       cybersecurityConcepts: ['DNS Tunneling', 'Egress Filtering'],
       defensiveRecommendations: ['Force internal recursive resolver', 'Inspect DNS TXT volume anomalies'],
     });
+    expect(a2.body.solutionBreakdown.canonicalAnswersByField).toEqual({
+      root_cause: 'opt_a',
+      remediation: ['opt_a', 'opt_b'],
+    });
+    expect(a2.body.solutionBreakdown.optionExplanationsByField.root_cause).toHaveLength(4);
+    expect(a2.body.solutionBreakdown.optionExplanationsByField.remediation).toHaveLength(4);
 
     // Post-solve duplicate submission blocked with cached result & 0 extra points
     const a3 = await request(app)
       .post(`/api/dynamic-challenges/${sid}/submit`)
       .set('Authorization', 'Bearer signed-in-token')
-      .send({ answer: 'Replay attempt' });
+      .send({ answers: { root_cause: 'opt_a', remediation: ['opt_a', 'opt_b'] } });
     expect(a3.status).toBe(200);
     expect(a3.body.alreadySubmitted).toBe(true);
     expect(a3.body.pointsAwarded).toBe(0);
-    expect(attemptNum).toBe(2);
+    expect(aiGradingCalls).toBe(0);
   });
 
   it('enforces ownership and reveals the full official solution when a player chooses give-up', async () => {
@@ -401,71 +433,25 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     const postGiveUpSubmit = await request(app)
       .post(`/api/dynamic-challenges/${sid}/submit`)
       .set('Authorization', 'Bearer signed-in-token')
-      .send({ answer: 'PRIVATE_ANSWER_DNS_TUNNELING_EGRESS_BLOCK' });
+      .send({ answers: { root_cause: 'opt_a', remediation: ['opt_a', 'opt_b'] } });
     expect(postGiveUpSubmit.status).toBe(200);
     expect(postGiveUpSubmit.body.alreadySubmitted).toBe(true);
     expect(postGiveUpSubmit.body.pointsAwarded).toBe(0);
     expect(postGiveUpSubmit.body.gaveUp).toBe(true);
   });
 
-  it('grounds createGeminiGateway evaluation against original evidence and replaces redacted bullet leaks cleanly', async () => {
+  it('does not expose evaluateSubmission on createGeminiGateway and grades Dynamic submissions deterministically', async () => {
     const { createGeminiGateway } = await import('../server/gemini');
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-gem-gateway-'));
     dirs.push(dataDir);
     const config = loadServerConfig({ dataDir, geminiApiKey: 'test-key' });
 
-    let capturedPrompt = '';
     const gateway = createGeminiGateway(
       config,
       new StructuredLogger(true),
-      new MetricsRegistry(),
-      async (params) => {
-        capturedPrompt = JSON.stringify(params.contents);
-        return {
-          text: `Here is the evaluation JSON:\n\`\`\`json\n${JSON.stringify({
-            resultStatus: 'partially_correct',
-            correct: false,
-            scorePercent: 55,
-            feedback: 'Your answer identified the spoofed sender but missed the DMARC failure.',
-            whatYouGotRight: ['Recognized spoofed Display Name'],
-            whatYouMissed: ['EXACT_PRIVATE_CRITERION_CHECKPOINT_OVER_24_CHARS'],
-            recommendedNextSteps: ['Inspect the Authentication-Results header carefully.'],
-          })}\n\`\`\``,
-          usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 80 },
-        } as unknown as Awaited<ReturnType<import('@google/genai').GoogleGenAI['models']['generateContent']>>;
-      }
+      new MetricsRegistry()
     );
-
-    const evaluated = await gateway.evaluateSubmission({
-      title: 'Spoofed Invoice Investigation',
-      difficulty: 'Easy',
-      domain: 'Phishing & Email Auth',
-      briefing: 'Payroll received an urgent wire request.',
-      objective: 'Analyze the headers and block the attack.',
-      evidence: [
-        {
-          id: 'ev-1',
-          label: 'Email Headers',
-          category: 'SMTP',
-          content: 'Authentication-Results: dmarc=fail spf=fail',
-        },
-      ],
-      expectedAnswer: 'PRIVATE_EXPECTED_ANSWER_OVER_24_CHARS_LONG',
-      evaluationCriteria: ['EXACT_PRIVATE_CRITERION_CHECKPOINT_OVER_24_CHARS'],
-      playerAnswer: 'Display name looks spoofed.',
-      attemptsRemainingAfterThis: 2,
-    });
-
-    expect(capturedPrompt).toContain('Authentication-Results: dmarc=fail spf=fail');
-    expect(capturedPrompt).toContain('Payroll received an urgent wire request.');
-    expect(evaluated.resultStatus).toBe('partially_correct');
-    expect(evaluated.scorePercent).toBe(55);
-    expect(evaluated.whatYouGotRight).toEqual(['Recognized spoofed Display Name']);
-    // Must replace pure leaked criterion bullet with constructive evidence-grounded guidance
-    expect(evaluated.whatYouMissed?.[0]).not.toBe('[protected evaluation criterion]');
-    expect(evaluated.whatYouMissed?.[0]).toContain('Email Headers');
-    expect(evaluated.recommendedNextSteps).toEqual([
-      'Inspect the Authentication-Results header carefully.',
-    ]);
+    expect('evaluateSubmission' in gateway).toBe(false);
+    expect((gateway as unknown as Record<string, unknown>).evaluateSubmission).toBeUndefined();
   });
 });

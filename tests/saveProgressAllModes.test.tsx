@@ -15,6 +15,7 @@ import {
   saveLocalAcademyProgressMap,
 } from '../src/utils/academyStorage';
 import { saveGuestChallengeToLocalLibrary } from '../src/utils/guestChallengeLibrary';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 const authMock = vi.hoisted(() => ({
   user: null as null | {
@@ -125,6 +126,7 @@ const SAMPLE_DYNAMIC_CHALLENGE: DynamicChallengePublic = {
   maxAttempts: 3,
   attemptsRemaining: 3,
   savedToLibrary: true,
+  investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
 };
 
 const CAMPAIGN_SUBMIT_LABELS: Record<number, RegExp | string> = {
@@ -321,23 +323,19 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     expect(saveBtn).toHaveTextContent('Save Progress');
     assertButtonPrecedesInDom(saveBtn, submitBtn);
 
-    const rootCauseInput = document.getElementById('structured-rootCause') as HTMLTextAreaElement;
-    const evidenceInput = document.getElementById(
-      'structured-supportingEvidence'
-    ) as HTMLTextAreaElement;
-    const remediationInput = document.getElementById(
-      'structured-remediation'
-    ) as HTMLTextAreaElement;
+    const rootCauseOptA = document.querySelector(
+      '#dynamic-field-root_cause input[value="opt_a"]'
+    ) as HTMLInputElement;
+    const remediationOptA = document.querySelector(
+      '#dynamic-field-remediation input[value="opt_a"]'
+    ) as HTMLInputElement;
+    const remediationOptB = document.querySelector(
+      '#dynamic-field-remediation input[value="opt_b"]'
+    ) as HTMLInputElement;
 
-    fireEvent.change(rootCauseInput, {
-      target: { value: 'Rogue OSPF adjacency on unauthenticated VLAN 40' },
-    });
-    fireEvent.change(evidenceInput, {
-      target: { value: 'Nbr 10.40.0.99 transitioned to FULL with ip ospf authentication null' },
-    });
-    fireEvent.change(remediationInput, {
-      target: { value: 'Configure passive-interface default and OSPF cryptographic authentication' },
-    });
+    fireEvent.click(rootCauseOptA);
+    fireEvent.click(remediationOptA);
+    fireEvent.click(remediationOptB);
 
     const dynNotesToggle = screen.queryByRole('button', { name: /Investigation Notes/i });
     if (dynNotesToggle && dynNotesToggle.getAttribute('aria-expanded') === 'false') {
@@ -363,14 +361,17 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
 
     await screen.findByText(SAMPLE_DYNAMIC_CHALLENGE.title);
     expect(
-      (document.getElementById('structured-rootCause') as HTMLTextAreaElement).value
-    ).toBe('Rogue OSPF adjacency on unauthenticated VLAN 40');
+      (document.querySelector('#dynamic-field-root_cause input[value="opt_a"]') as HTMLInputElement)
+        .checked
+    ).toBe(true);
     expect(
-      (document.getElementById('structured-supportingEvidence') as HTMLTextAreaElement).value
-    ).toBe('Nbr 10.40.0.99 transitioned to FULL with ip ospf authentication null');
+      (document.querySelector('#dynamic-field-remediation input[value="opt_a"]') as HTMLInputElement)
+        .checked
+    ).toBe(true);
     expect(
-      (document.getElementById('structured-remediation') as HTMLTextAreaElement).value
-    ).toBe('Configure passive-interface default and OSPF cryptographic authentication');
+      (document.querySelector('#dynamic-field-remediation input[value="opt_b"]') as HTMLInputElement)
+        .checked
+    ).toBe(true);
     expect(
       (document.getElementById('investigation-notebook-input') as HTMLTextAreaElement).value
     ).toBe('Correlate MAC of 10.40.0.99 on access switch CAM table');

@@ -101,14 +101,25 @@ function makeScenarioData(index = 0): GeneratedScenarioData {
     keyEvidenceSupportingSolution: ['Artifact 1 Line 2'],
     cybersecurityConcepts: ['Least Privilege', 'Incident Containment'],
     defensiveRecommendations: ['Rotate compromised credentials and tighten IAM policy.'],
+    investigationFields: base.investigationFields,
+    gradingRules: base.gradingRules,
     tokensUsed: 750,
   };
+}
+
+function correctAnswersFor(scenario: GeneratedScenarioData): Record<string, string | string[]> {
+  const out: Record<string, string | string[]> = {};
+  for (const rule of scenario.gradingRules ?? []) {
+    out[rule.fieldId] = Array.isArray(rule.canonicalAnswer)
+      ? [...rule.canonicalAnswer]
+      : rule.canonicalAnswer;
+  }
+  return out;
 }
 
 async function buildContainer(options: {
   geminiApiKey?: string;
   dynamicSessionTtlMs?: number;
-  evaluateImpl?: GeminiGateway['evaluateSubmission'];
 } = {}) {
   const dir = createTempDir();
   const config = loadServerConfig({
@@ -123,31 +134,8 @@ async function buildContainer(options: {
   const store = new LocalAtomicStore(config);
   const scenario = makeScenarioData(0);
   const generateScenario = vi.fn(async () => scenario);
-  const evaluateSubmission = vi.fn(
-    options.evaluateImpl ??
-      (async () => ({
-        resultStatus: 'correct' as const,
-        correct: true,
-        scorePercent: 95,
-        feedback: 'Accurate root cause and containment steps.',
-        whatYouGotRight: ['Identified root cause', 'Proposed safe containment'],
-        whatYouMissed: [],
-        keyPointsCovered: ['Identified root cause'],
-        keyPointsMissed: [],
-        recommendedNextSteps: ['Monitor IAM logs'],
-        rubricBreakdown: (scenario.rubric ?? []).map((cat) => ({
-          category: cat.category,
-          maxWeight: cat.weight,
-          scorePercent: 95,
-          assessment: 'strong' as const,
-          rationale: 'Supported by evidence.',
-        })),
-        tokensUsed: 320,
-      }))
-  );
   const gemini: GeminiGateway = {
     generateScenario,
-    evaluateSubmission,
     askTutorStream: vi.fn(async (_params, onChunk) => {
       const reply = 'Inspect artifact 1 carefully.';
       onChunk?.(reply);
@@ -169,7 +157,7 @@ async function buildContainer(options: {
     logger,
     enableFrontendMiddleware: false,
   });
-  return { app, store, config, gemini, generateScenario, evaluateSubmission };
+  return { app, store, config, gemini, generateScenario, scenario };
 }
 
 describe('Dynamic Challenge Library session recovery across restarts, deployments, and malformed session IDs', () => {
@@ -399,11 +387,12 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
 
     // Submit answer on fresh sessionB with idempotency key
     const idemKey = 'idem-submit-after-restart-001';
+    const completeSpy = vi.spyOn(containerB.store, 'completeSessionGrading');
     const submitB = await request(containerB.app)
       .post(`/api/dynamic-challenges/${sessionB}/submit`)
       .set('Authorization', 'Bearer token-alice')
       .set('X-Idempotency-Key', idemKey)
-      .send({ answer: 'Compromised credential vector contained via key rotation.' });
+      .send({ answers: correctAnswersFor(containerB.scenario) });
     expect(submitB.status).toBe(200);
     expect(submitB.body.correct).toBe(true);
     expect(submitB.body.hintsUsed).toBe(1);
@@ -417,10 +406,10 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
       .post(`/api/dynamic-challenges/${sessionB}/submit`)
       .set('Authorization', 'Bearer token-alice')
       .set('X-Idempotency-Key', idemKey)
-      .send({ answer: 'Compromised credential vector contained via key rotation.' });
+      .send({ answers: correctAnswersFor(containerB.scenario) });
     expect(dupSubmitB.status).toBe(200);
     expect(dupSubmitB.body.score).toBe(submitB.body.score);
-    expect(containerB.evaluateSubmission).toHaveBeenCalledTimes(1);
+    expect(completeSpy).toHaveBeenCalledTimes(1);
 
     // Container C: Second redeployment — completed challenge remains reviewable & replayable
     const containerC = await buildContainer();
@@ -448,35 +437,7 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
   });
 
   it('coalesces concurrent /resume calls and prevents duplicate grading on concurrent submissions', async () => {
-    let releaseEval!: () => void;
-    const evalGate = new Promise<void>((resolve) => {
-      releaseEval = resolve;
-    });
-    const scenario = makeScenarioData(0);
-    const { app } = await buildContainer({
-      evaluateImpl: async () => {
-        await evalGate;
-        return {
-          resultStatus: 'partially_correct',
-          correct: false,
-          scorePercent: 55,
-          feedback: 'Partial containment noted.',
-          whatYouGotRight: ['Spotted anomaly'],
-          whatYouMissed: ['Missed containment step'],
-          keyPointsCovered: ['Spotted anomaly'],
-          keyPointsMissed: ['Missed containment step'],
-          recommendedNextSteps: ['Detail remediation'],
-          rubricBreakdown: (scenario.rubric ?? []).map((cat) => ({
-            category: cat.category,
-            maxWeight: cat.weight,
-            scorePercent: 55,
-            assessment: 'partial' as const,
-            rationale: 'Partial coverage.',
-          })),
-          tokensUsed: 250,
-        };
-      },
-    });
+    const { app, store, scenario } = await buildContainer();
 
     const genRes = await request(app)
       .post('/api/dynamic-challenges/generate')
@@ -502,12 +463,29 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
     expect(r1.body.challenge.sessionId).toBe(r2.body.challenge.sessionId);
 
     // Concurrent submissions on the same session: second request must receive 409 (in progress) instead of double-grading
+    let releaseCommit!: () => void;
+    const commitGate = new Promise<void>((resolve) => {
+      releaseCommit = resolve;
+    });
+    const origComplete = store.completeSessionGrading.bind(store);
+    vi.spyOn(store, 'completeSessionGrading').mockImplementationOnce(async (...args) => {
+      await commitGate;
+      return origComplete(...args);
+    });
+
     const sessionId = genRes.body.sessionId as string;
+    const partialField = scenario.investigationFields![0];
+    const partialRule = scenario.gradingRules![0];
+    const partialAnswers = {
+      [partialField.id]: Array.isArray(partialRule.canonicalAnswer)
+        ? [...partialRule.canonicalAnswer]
+        : partialRule.canonicalAnswer,
+    };
     const req1Promise = request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
       .set('X-Idempotency-Key', 'idem-concurrent-a')
-      .send({ answer: 'First concurrent answer' })
+      .send({ answers: partialAnswers })
       .then((res) => res);
     // Give req1 a brief tick to acquire grading lock
     await new Promise((r) => setTimeout(r, 40));
@@ -515,9 +493,9 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer token-alice')
       .set('X-Idempotency-Key', 'idem-concurrent-b')
-      .send({ answer: 'Second concurrent answer' });
+      .send({ answers: correctAnswersFor(scenario) });
 
-    releaseEval();
+    releaseCommit();
     const res1 = await req1Promise;
 
     expect(res1.status).toBe(200);

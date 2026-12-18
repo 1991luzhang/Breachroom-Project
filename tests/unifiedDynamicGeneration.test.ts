@@ -82,7 +82,6 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     });
     const fakeGemini: GeminiGateway = {
       generateScenario: mockGenerate,
-      evaluateSubmission: vi.fn(),
       askTutorStream: vi.fn(),
     };
 
@@ -177,8 +176,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
       store,
       gemini: {
         generateScenario: mockGenerate,
-        evaluateSubmission: vi.fn(),
-        askTutorStream: vi.fn(),
+          askTutorStream: vi.fn(),
       },
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
@@ -328,8 +326,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
       store,
       gemini: {
         generateScenario: mockGenerate,
-        evaluateSubmission: vi.fn(),
-        askTutorStream: vi.fn(),
+          askTutorStream: vi.fn(),
       },
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,

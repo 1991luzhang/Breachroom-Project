@@ -4,6 +4,7 @@ import { DIFFICULTY_STANDARDS, type ScenarioRubricCategory } from './scenarioQua
 import type { SupportingEvidenceFinding } from './scenarioPipeline';
 import { DOMAIN_SEED_BLUEPRINTS_A, type DomainSeedBlueprint } from './seedPoolBlueprintsA';
 import { DOMAIN_SEED_BLUEPRINTS_B } from './seedPoolBlueprintsB';
+import { buildSeedSelectionTasks } from './seedPoolSelectionBuilder';
 import type { DynamicEvidenceItem } from './store';
 
 export interface ExpandedSeedScenarioEntry {
@@ -158,6 +159,23 @@ function buildScenarioFromBlueprint(
     ...(evidence.length >= 3 ? [`${evidence[2].label}: ${bp.extraFinding3}`] : []),
   ];
 
+  const selectionTasks = buildSeedSelectionTasks({
+    difficulty,
+    title: bp.titles[difficulty],
+    domain: bp.domain,
+    briefing: bp.briefing,
+    objective: bp.objective,
+    evidence,
+    rootCause: bp.rootCause,
+    expectedAnswer: bp.expectedAnswer,
+    evaluationCriteria: bp.evaluationCriteria,
+    supportingEvidence,
+    containmentSteps: bp.containmentSteps,
+    remediationSteps: bp.remediationSteps,
+    verificationSteps: bp.verificationSteps,
+    defensiveRecommendations: bp.remediationSteps,
+  });
+
   return {
     incidentId: `INC-SEED-${bp.code}-${DIFFICULTY_CODE[difficulty]}`,
     environment: bp.environment,
@@ -168,6 +186,8 @@ function buildScenarioFromBlueprint(
     objective: bp.objective,
     evidence,
     topology,
+    investigationFields: selectionTasks.investigationFields,
+    gradingRules: selectionTasks.gradingRules,
     recommendedReportSections: [...DIFFICULTY_STANDARDS[difficulty].recommendedSections],
     hints: [...bp.hints] as [string, string, string],
     expectedAnswer: bp.expectedAnswer,

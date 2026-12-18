@@ -71,16 +71,6 @@ function makeFakeTutorGateway(captured: TutorQuestionParams[]): GeminiGateway {
         tokensUsed: 50,
       };
     },
-    async evaluateSubmission() {
-      return {
-        correct: true,
-        scorePercent: 100,
-        feedback: 'Accurate analysis.',
-        keyPointsCovered: ['Identified SMB'],
-        keyPointsMissed: [],
-        tokensUsed: 40,
-      };
-    },
     async askTutorStream(params, onDelta) {
       captured.push(params);
       const reply =

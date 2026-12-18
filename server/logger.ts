@@ -145,7 +145,7 @@ export interface PerModelMetrics {
   cooldownReason: string | null;
 }
 
-export type MetricsAiStageKey = 'generation' | 'review' | 'evaluation' | 'tutoring';
+export type MetricsAiStageKey = 'generation' | 'review' | 'tutoring';
 
 export interface PerStageMetrics {
   requests: number;
@@ -173,9 +173,6 @@ export function normalizeMetricsStageKey(stage: string): MetricsAiStageKey {
   switch (stage) {
     case 'review':
       return 'review';
-    case 'evaluate':
-    case 'evaluation':
-      return 'evaluation';
     case 'tutor':
     case 'tutoring':
       return 'tutoring';
@@ -243,8 +240,6 @@ export class MetricsRegistry {
   public rateLimitBlocked = 0;
   public geminiGenerateSuccess = 0;
   public geminiGenerateFailure = 0;
-  public geminiEvaluateSuccess = 0;
-  public geminiEvaluateFailure = 0;
   public geminiTutorSuccess = 0;
   public geminiTutorFailure = 0;
   public geminiPromptTokens = 0;
@@ -267,7 +262,6 @@ export class MetricsRegistry {
   private readonly perStage: Record<MetricsAiStageKey, PerStageMetrics> = {
     generation: createEmptyPerStageMetrics(),
     review: createEmptyPerStageMetrics(),
-    evaluation: createEmptyPerStageMetrics(),
     tutoring: createEmptyPerStageMetrics(),
   };
   private readonly recentGenerationProfiles: GenerationProfileSample[] = [];
@@ -452,7 +446,6 @@ export class MetricsRegistry {
     const stages: Record<MetricsAiStageKey, PerStageMetrics> = {
       generation: { ...this.perStage.generation },
       review: { ...this.perStage.review },
-      evaluation: { ...this.perStage.evaluation },
       tutoring: { ...this.perStage.tutoring },
     };
 
@@ -489,8 +482,6 @@ export class MetricsRegistry {
         generateSuccess: this.geminiGenerateSuccess,
         generateFailure: this.geminiGenerateFailure,
         generationSuccessRate,
-        evaluateSuccess: this.geminiEvaluateSuccess,
-        evaluateFailure: this.geminiEvaluateFailure,
         tutorSuccess: this.geminiTutorSuccess,
         tutorFailure: this.geminiTutorFailure,
         promptTokens: this.geminiPromptTokens,

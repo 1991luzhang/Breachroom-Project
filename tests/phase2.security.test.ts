@@ -9,6 +9,11 @@ import { loadServerConfig } from '../server/config';
 import { createGeminiGateway, type GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+} from './helpers/dynamicSelectionFixture';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-p2-test-'));
@@ -35,18 +40,13 @@ function makeVerifier(): TokenVerifier {
 function makeFakeGemini(options: {
   failGenerateTimes?: number;
   tokensPerGenerate?: number;
-  tokensPerEvaluate?: number;
-} = {}): GeminiGateway & { generateCalls: number; evaluateCalls: number } {
+} = {}): GeminiGateway & { generateCalls: number } {
   let generateCalls = 0;
-  let evaluateCalls = 0;
   let remainingGenerateFailures = options.failGenerateTimes ?? 0;
 
   return {
     get generateCalls() {
       return generateCalls;
-    },
-    get evaluateCalls() {
-      return evaluateCalls;
     },
     async generateScenario({ domain }) {
       generateCalls += 1;
@@ -69,18 +69,9 @@ function makeFakeGemini(options: {
         expectedAnswer: 'Revoke leaked refresh token and enforce scoped credentials.',
         evaluationCriteria: ['Identify leaked refresh token', 'Recommend key rotation'],
         explanation: 'Private explanation.',
+        investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
+        gradingRules: SAMPLE_DYNAMIC_SELECTION_RULES,
         tokensUsed: options.tokensPerGenerate ?? 200,
-      };
-    },
-    async evaluateSubmission() {
-      evaluateCalls += 1;
-      return {
-        correct: true,
-        scorePercent: 95,
-        feedback: 'Accurate analysis and remediation.',
-        keyPointsCovered: ['Token revocation'],
-        keyPointsMissed: [],
-        tokensUsed: options.tokensPerEvaluate ?? 150,
       };
     },
   };
@@ -176,12 +167,13 @@ describe('Phase 2 Security & Reliability Hardening', () => {
     expect(r3.status).toBe(429);
     expect(r3.body.error).toContain('Application-wide daily AI request ceiling');
 
-    // Also blocks submission evaluation when global ceiling is reached
-    const subBlocked = await request(app)
+    // Deterministic submission evaluation consumes 0 Gemini calls and still works when global AI ceiling is reached
+    const subOk = await request(app)
       .post(`/api/dynamic-challenges/${r1.body.sessionId}/submit`)
       .set('Authorization', 'Bearer valid-user-1')
-      .send({ answer: 'Contain token leak.' });
-    expect(subBlocked.status).toBe(429);
+      .send({ answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS });
+    expect(subOk.status).toBe(200);
+    expect(subOk.body.correct).toBe(true);
 
     // Personal quota for guest was NOT consumed when blocked by global ceiling
     const guestQuota = await store.getUsageQuota((await store.getGlobalGeminiUsage()).dailyDate ? 'guest:unknown' : 'guest:none');
@@ -268,6 +260,28 @@ describe('Phase 2 Security & Reliability Hardening', () => {
             { category: 'Remediation', weight: 50, criteria: 'Specify safe fix', evidenceRefs: ['2'] },
           ],
           explanation: 'Explanation',
+          selectionTasks: SAMPLE_DYNAMIC_SELECTION_FIELDS.map((field) => {
+            const rule = SAMPLE_DYNAMIC_SELECTION_RULES.find((r) => r.fieldId === field.id)!;
+            const correctSet = new Set(
+              Array.isArray(rule.canonicalAnswer) ? rule.canonicalAnswer : [rule.canonicalAnswer]
+            );
+            return {
+              id: field.id,
+              label: field.label,
+              prompt: field.prompt,
+              type: field.type,
+              weight: field.weight,
+              required: true,
+              critical: true,
+              missedGuidance: rule.missedGuidance,
+              options: field.options.map((opt) => ({
+                id: opt.id,
+                label: opt.label,
+                isCorrect: correctSet.has(opt.id),
+                explanation: rule.optionExplanations[opt.id],
+              })),
+            };
+          }),
         }),
         usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 10 },
       } as never;

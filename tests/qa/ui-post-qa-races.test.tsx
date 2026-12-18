@@ -20,6 +20,10 @@ import {
   type AcademyChallengeSummary,
 } from '../../shared/academy';
 import { TimeoutError } from '../../src/utils/fetchWithTimeout';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+} from '../helpers/dynamicSelectionFixture';
 
 const authMockState: {
   authReady: boolean;
@@ -83,6 +87,7 @@ function makeMockChallenge(overrides: Record<string, unknown> = {}) {
     maxAttempts: 3,
     attemptsRemaining: 3,
     servedFromFallbackPool: false,
+    investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
     ...overrides,
   };
 }
@@ -256,6 +261,8 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
       ...INITIAL_DYNAMIC_DRAFT,
       challenge: makeMockChallenge({ sessionId: 'sess-alice', challengeId: 'ch-alice' }) as DynamicSessionDraft['challenge'],
       answer: 'Alice detailed findings for BGP hijack investigation.',
+      answerFormat: 'selection',
+      selectedAnswers: SAMPLE_CORRECT_DYNAMIC_ANSWERS,
     };
 
     const { rerender } = render(
@@ -474,6 +481,8 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
       ...INITIAL_DYNAMIC_DRAFT,
       challenge: makeMockChallenge({ sessionId: 'sess-idemp', challengeId: 'ch-idemp' }) as DynamicSessionDraft['challenge'],
       answer: 'Root cause is BGP hijack AS 64599 with RPKI ROA remediation.',
+      answerFormat: 'selection',
+      selectedAnswers: SAMPLE_CORRECT_DYNAMIC_ANSWERS,
     };
 
     render(

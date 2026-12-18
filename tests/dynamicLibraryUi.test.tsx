@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
 import type { DynamicSessionDraft } from '../src/types/game';
 import * as firestoreSync from '../src/utils/firestoreSync';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 const authState = {
   user: {
@@ -189,10 +190,14 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
               maxAttempts: 3,
               attemptsRemaining: 2,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             draftState: {
-              answer: 'Restored draft BGP root cause findings',
-              answerFormat: 'freeform',
+              selectedAnswers: {
+                root_cause: 'opt_b',
+                remediation: ['opt_a'],
+              },
+              answerFormat: 'selection',
               notes: 'Restored analyst note about AS 65002',
               bookmarkedEvidenceIds: ['ev-bgp-1'],
               markedLines: { 'ev-bgp-1': [2] },
@@ -238,6 +243,7 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
               maxAttempts: 3,
               attemptsRemaining: 2,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             entry: SAMPLE_COMPLETED_SUMMARY,
             draftState: null,
@@ -329,6 +335,7 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
               isReplay: true,
               unrankedPractice: true,
               savedToLibrary: true,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             },
             entry: { ...SAMPLE_COMPLETED_SUMMARY, replayCount: 3 },
           }),
@@ -369,13 +376,15 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
       screen.getByText('Weak TACACS+ Fallback to Local None Authentication')
     ).toBeInTheDocument();
 
-    // 1. Resume unfinished challenge -> restores draft answer, notes, and hint (legacy timed draft loads cleanly with no timer)
+    // 1. Resume unfinished challenge -> restores draft selections, notes, and hint (legacy timed draft loads cleanly with no timer)
     fireEvent.click(screen.getByRole('button', { name: /^Resume$/i }));
     await waitFor(() => {
-      expect(
-        screen.getByDisplayValue('Restored draft BGP root cause findings')
-      ).toBeInTheDocument();
+      const radio = document.querySelector(
+        '#dynamic-field-root_cause input[value="opt_b"]'
+      ) as HTMLInputElement | null;
+      expect(radio?.checked).toBe(true);
     });
+    expect(screen.getByDisplayValue('Restored analyst note about AS 65002')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Hint.*\(1\/3\)/i }));
     expect(screen.getByText(/Inspect outbound route-map on neighbor 198.51.100.2/i)).toBeInTheDocument();
     expect(screen.queryByLabelText('Elapsed challenge timer')).not.toBeInTheDocument();
@@ -665,6 +674,7 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
       maxAttempts: 3,
       attemptsRemaining: 3,
       savedToLibrary: false,
+      investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
     };
 
     const initialEvaluation = {

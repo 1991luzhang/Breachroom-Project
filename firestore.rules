@@ -184,7 +184,8 @@ service cloud.firestore {
           'bestScore', 'bestScorePercent', 'attemptsCount', 'maxAttempts', 'replayCount',
           'hintsRevealed', 'favorite', 'hasDraft', 'generatedAt', 'lastPlayedAt', 'completedAt',
           'briefing', 'objective', 'lastSubmittedAnswer', 'evidence', 'topology',
-          'recommendedReportSections', 'revealedHints', 'draftState', 'latestEvaluation',
+          'recommendedReportSections', 'investigationFields', 'passingScorePercent', 'isLegacyFreeText',
+          'revealedHints', 'draftState', 'latestEvaluation',
           'solutionBreakdown', 'attemptHistory', 'sealedScenario', 'completionProof',
           'version', 'createdAt', 'updatedAt'
         ])
@@ -203,7 +204,7 @@ service cloud.firestore {
         && (!('bestScorePercent' in data) || (data.bestScorePercent is int && data.bestScorePercent >= 0 && data.bestScorePercent <= 100))
         && data.attemptsCount is int
         && data.attemptsCount >= 0
-        && data.attemptsCount <= 20
+        && data.attemptsCount <= 500
         && (!('replayCount' in data) || (data.replayCount is int && data.replayCount >= 0 && data.replayCount <= 500))
         && (!('hintsRevealed' in data) || (data.hintsRevealed is int && data.hintsRevealed >= 0 && data.hintsRevealed <= 3))
         && (!('favorite' in data) || data.favorite is bool)
@@ -252,6 +253,9 @@ service cloud.firestore {
         && (!('evidence' in data) || data.evidence == null || (data.evidence is list && data.evidence.size() <= 12 && (data.evidence.size() == 0 || data.evidence[0] is map)))
         && (!('topology' in data) || data.topology == null || data.topology is map)
         && (!('recommendedReportSections' in data) || data.recommendedReportSections == null || (data.recommendedReportSections is list && data.recommendedReportSections.size() <= 10 && (data.recommendedReportSections.size() == 0 || (data.recommendedReportSections[0] is string && data.recommendedReportSections[0].size() <= 120))))
+        && (!('investigationFields' in data) || data.investigationFields == null || (data.investigationFields is list && data.investigationFields.size() <= 10 && (data.investigationFields.size() == 0 || data.investigationFields[0] is map)))
+        && (!('passingScorePercent' in data) || data.passingScorePercent == null || (data.passingScorePercent is int && data.passingScorePercent >= 50 && data.passingScorePercent <= 100))
+        && (!('isLegacyFreeText' in data) || data.isLegacyFreeText == null || data.isLegacyFreeText is bool)
         && (!('version' in data) || data.version == null || (data.version is int && data.version >= 1 && data.version <= 10));
     }
 

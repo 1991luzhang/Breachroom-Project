@@ -15,6 +15,7 @@ import { Room10SupplyChain } from '../src/components/puzzles/Room10SupplyChain';
 import { RoomWorkspace } from '../src/components/RoomWorkspace';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', () => {
   beforeEach(() => {
@@ -581,6 +582,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
               attemptsUsed: 0,
               maxAttempts: 3,
               attemptsRemaining: 3,
+              investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             }),
           };
         }
@@ -679,20 +681,33 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
     expect(await screen.findByText('IAM Metadata Leak')).toBeInTheDocument();
 
-    const textarea = screen.getByLabelText('Root Cause') as HTMLTextAreaElement;
-    fireEvent.change(textarea, { target: { value: 'SSRF reached 169.254.169.254' } });
+    const rootCauseOptA = document.querySelector(
+      '#dynamic-field-root_cause input[value="opt_a"]'
+    ) as HTMLInputElement;
+    const remediationOptA = document.querySelector(
+      '#dynamic-field-remediation input[value="opt_a"]'
+    ) as HTMLInputElement;
+    fireEvent.click(rootCauseOptA);
+    fireEvent.click(remediationOptA);
     fireEvent.click(screen.getByRole('button', { name: 'Submit Answer' }));
 
     // 1. Actionable error banner preserves user answer & offers Retry Evaluation button
     expect(
       await screen.findByText(/Gemini request timed out\. Please try again\. Your answer has been preserved/)
     ).toBeInTheDocument();
-    expect(textarea.value).toBe('SSRF reached 169.254.169.254');
+    expect(
+      (document.querySelector('#dynamic-field-root_cause input[value="opt_a"]') as HTMLInputElement)
+        .checked
+    ).toBe(true);
+    expect(
+      (document.querySelector('#dynamic-field-remediation input[value="opt_a"]') as HTMLInputElement)
+        .checked
+    ).toBe(true);
 
     // 2. Click Retry Evaluation -> verifies grading loading indicator appears
     fireEvent.click(screen.getByRole('button', { name: 'Retry Evaluation' }));
     expect(
-      await screen.findByText(/Grading your submission against the original scenario rubric/)
+      await screen.findByText(/Grading your selections against deterministic scenario criteria/)
     ).toBeInTheDocument();
 
     // Resolve with partial credit (canRetry: true -> NO official solution breakdown yet)

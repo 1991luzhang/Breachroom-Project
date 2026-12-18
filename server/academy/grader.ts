@@ -106,7 +106,7 @@ function gradeSingleField(
     const expectedSet = new Set(
       (Array.isArray(rule.canonicalAnswer) ? rule.canonicalAnswer : [rule.canonicalAnswer])
         .map(normalizeOptionId)
-        .filter(Boolean)
+        .filter((id) => id.length > 0 && validOptionIds.has(id))
     );
     const totalCorrectOptions = expectedSet.size;
     const totalIncorrectOptions = Math.max(1, validOptionIds.size - totalCorrectOptions);

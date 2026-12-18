@@ -96,12 +96,10 @@ export interface ServerConfig {
   geminiModel: string;
   geminiModelGenerate: string;
   geminiModelReview: string;
-  geminiModelEvaluate: string;
   geminiModelTutor: string;
   geminiFallbackModels: string[];
   geminiFallbackModelsGenerate: string[];
   geminiFallbackModelsReview: string[];
-  geminiFallbackModelsEvaluate: string[];
   geminiFallbackModelsTutor: string[];
   geminiDailyQuotaCooldownMs: number;
   geminiTransientCooldownMs: number;
@@ -113,7 +111,6 @@ export interface ServerConfig {
   geminiReserveTokensDesign: number;
   geminiReserveTokensGenerate: number;
   geminiReserveTokensCorrect: number;
-  geminiReserveTokensEvaluate: number;
   geminiReserveTokensReview: number;
   geminiReserveTokensTutor: number;
   geminiFailureTokenFloor: number;
@@ -292,10 +289,6 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     overrides?.geminiModelReview?.trim() ||
     process.env.GEMINI_MODEL_REVIEW?.trim() ||
     (hasExplicitDefaultModel ? defaultGeminiModel : 'gemini-3.5-flash-lite');
-  const geminiModelEvaluate =
-    overrides?.geminiModelEvaluate?.trim() ||
-    process.env.GEMINI_MODEL_EVALUATE?.trim() ||
-    defaultGeminiModel;
   // Default Ask Gemini tutor independently to a live-verified, cost-efficient Flash-Lite model
   // so tutoring does not consume higher-cost/stricter-quota flagship generation capacity.
   const geminiModelTutor =
@@ -337,18 +330,6 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
           : undefined
   ).models;
 
-  const geminiFallbackModelsEvaluate = resolveFallbackModelList(
-    geminiModelEvaluate,
-    overrides?.geminiFallbackModelsEvaluate !== undefined
-      ? overrides.geminiFallbackModelsEvaluate
-      : process.env.GEMINI_FALLBACK_MODELS_EVALUATE !== undefined &&
-          process.env.GEMINI_FALLBACK_MODELS_EVALUATE.trim() !== ''
-        ? process.env.GEMINI_FALLBACK_MODELS_EVALUATE
-        : sharedFallbackInput !== undefined
-          ? sharedFallbacks
-          : undefined
-  ).models;
-
   const geminiFallbackModelsTutor = resolveFallbackModelList(
     geminiModelTutor,
     overrides?.geminiFallbackModelsTutor !== undefined
@@ -368,12 +349,10 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiModel: defaultGeminiModel,
     geminiModelGenerate,
     geminiModelReview,
-    geminiModelEvaluate,
     geminiModelTutor,
     geminiFallbackModels: sharedFallbacks,
     geminiFallbackModelsGenerate,
     geminiFallbackModelsReview,
-    geminiFallbackModelsEvaluate,
     geminiFallbackModelsTutor,
     geminiDailyQuotaCooldownMs: parsePositiveInt(
       process.env.GEMINI_DAILY_QUOTA_COOLDOWN_MS,
@@ -405,7 +384,6 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiReserveTokensDesign: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_DESIGN, 1800, 100, 100_000),
     geminiReserveTokensGenerate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_GENERATE, 3400, 100, 100_000),
     geminiReserveTokensCorrect: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_CORRECT, 2800, 100, 100_000),
-    geminiReserveTokensEvaluate: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_EVALUATE, 2000, 100, 100_000),
     geminiReserveTokensReview: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_REVIEW, 1800, 100, 100_000),
     geminiReserveTokensTutor: parsePositiveInt(process.env.GEMINI_RESERVE_TOKENS_TUTOR, 900, 100, 100_000),
     geminiFailureTokenFloor: parsePositiveInt(process.env.GEMINI_FAILURE_TOKEN_FLOOR, 400, 50, 50_000),
@@ -544,12 +522,10 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     geminiModel: defaultGeminiModel,
     geminiModelGenerate,
     geminiModelReview,
-    geminiModelEvaluate,
     geminiModelTutor,
     geminiFallbackModels: sharedFallbacks,
     geminiFallbackModelsGenerate,
     geminiFallbackModelsReview,
-    geminiFallbackModelsEvaluate,
     geminiFallbackModelsTutor,
   };
 }

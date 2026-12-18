@@ -51,10 +51,6 @@ function makeAcademyTutorOnlyGateway(
       spies.generateCalls += 1;
       throw new Error('Academy must never call Gemini generateScenario');
     },
-    async evaluateSubmission() {
-      spies.evaluateCalls += 1;
-      throw new Error('Academy must never call Gemini evaluateSubmission');
-    },
     async askTutorStream(params, onDelta) {
       spies.tutorParams.push(params);
       const reply =

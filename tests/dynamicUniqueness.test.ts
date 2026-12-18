@@ -35,6 +35,7 @@ import {
   queryGuestChallengeLibrary,
   saveGuestChallengeToLocalLibrary,
 } from '../src/utils/guestChallengeLibrary';
+import { withRawSelectionTasks, withSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 const TEST_USERS: Record<
   string,
@@ -657,7 +658,7 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
           }
 
           return {
-            text: JSON.stringify(payload),
+            text: JSON.stringify(withRawSelectionTasks(payload, 'Medium')),
             usageMetadata: { promptTokenCount: 400, candidatesTokenCount: 800 },
           } as never;
         }
@@ -789,9 +790,6 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
             skippedModels: [],
           });
         },
-        async evaluateSubmission() {
-          throw new Error('Not used');
-        },
       };
 
       const { app } = await createApp({
@@ -914,9 +912,6 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
             skippedModels: [],
           });
         },
-        async evaluateSubmission() {
-          throw new Error('Not used');
-        },
       };
 
       const { app } = await createApp({
@@ -986,7 +981,7 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
             incidentId: `INC-DUP-${attemptsMade}`,
           });
           return {
-            text: JSON.stringify(clone),
+            text: JSON.stringify(withRawSelectionTasks(clone, 'Easy')),
             usageMetadata: { promptTokenCount: 300, candidatesTokenCount: 600 },
           } as never;
         }
@@ -1241,7 +1236,7 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
 
           // Call 3 is Stage 2 content generation for the accepted Stage 1 GRE blueprint!
           return {
-            text: JSON.stringify(greDistinct),
+            text: JSON.stringify(withRawSelectionTasks(greDistinct, 'Medium')),
             usageMetadata: { promptTokenCount: 500, candidatesTokenCount: 950 },
           } as never;
         }
@@ -1294,10 +1289,7 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
         async generateScenario() {
           markFirstEntered();
           await gate;
-          return buildDistinctFreshScenarioForDomain(targetDomain, 'Medium', 1);
-        },
-        async evaluateSubmission() {
-          throw new Error('Not used');
+          return withSelectionTasks(buildDistinctFreshScenarioForDomain(targetDomain, 'Medium', 1), 'Medium');
         },
       };
 

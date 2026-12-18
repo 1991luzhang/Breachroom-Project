@@ -10,6 +10,12 @@ import type {
   SavedStructuredReport,
   UserSavedChallengeEntry,
 } from './store';
+import {
+  normalizeRawDynamicSelectionTasks,
+  type DynamicFieldEvaluation,
+  type DynamicFieldGradingRule,
+  type DynamicInvestigationField,
+} from './dynamicGrader';
 
 const SEALED_SCENARIO_PREFIX = 'brs1';
 const MAX_SEALED_TOKEN_CHARS = 65_536;
@@ -219,6 +225,39 @@ function normalizeUnsealedScenarioRecord(
     rawHints[2] ?? rawHints[rawHints.length - 1] ?? 'Verify containment and remediation steps.',
   ];
 
+  let investigationFields: DynamicInvestigationField[] | undefined;
+  let gradingRules: DynamicFieldGradingRule[] | undefined;
+  if (Array.isArray(rec.investigationFields) && rec.investigationFields.length > 0) {
+    const rawRules = Array.isArray(rec.gradingRules)
+      ? (rec.gradingRules as DynamicFieldGradingRule[])
+      : [];
+    const ruleMap = new Map(
+      rawRules
+        .filter((r): r is DynamicFieldGradingRule => Boolean(r && typeof r.fieldId === 'string'))
+        .map((r) => [r.fieldId, r])
+    );
+    const mergedRaw = (rec.investigationFields as Array<Record<string, unknown>>).map((field) => {
+      const rule = typeof field.id === 'string' ? ruleMap.get(field.id) : undefined;
+      return {
+        ...field,
+        ...(rule
+          ? {
+              canonicalAnswer: rule.canonicalAnswer,
+              optionExplanations: rule.optionExplanations,
+              missedGuidance: rule.missedGuidance,
+              correctFeedback: rule.correctFeedback,
+              critical: rule.critical,
+            }
+          : {}),
+      };
+    });
+    const normalizedTasks = normalizeRawDynamicSelectionTasks(mergedRaw);
+    if (normalizedTasks.investigationFields.length > 0) {
+      investigationFields = normalizedTasks.investigationFields;
+      gradingRules = normalizedTasks.gradingRules;
+    }
+  }
+
   return {
     ...(rec as unknown as SavedScenarioRecord),
     ownerUid: expectedUid,
@@ -233,6 +272,8 @@ function normalizeUnsealedScenarioRecord(
     objective: rec.objective,
     evidence: rec.evidence as SavedScenarioRecord['evidence'],
     topology: (rec.topology as SavedScenarioRecord['topology']) ?? null,
+    ...(investigationFields ? { investigationFields } : {}),
+    ...(gradingRules ? { gradingRules } : {}),
     hints: normalizedHints,
     expectedAnswer: rec.expectedAnswer,
     evaluationCriteria: sanitizeStrings(rec.evaluationCriteria),
@@ -427,7 +468,57 @@ function sanitizeRehydrationDraft(
   const obj = raw as Record<string, unknown>;
   const answer = typeof obj.answer === 'string' ? obj.answer.slice(0, maxAnswerChars) : '';
   const notes = typeof obj.notes === 'string' ? obj.notes.slice(0, maxAnswerChars) : '';
-  const answerFormat = obj.answerFormat === 'structured' ? 'structured' : 'freeform';
+  const answerFormat: SavedInvestigationDraft['answerFormat'] =
+    obj.answerFormat === 'selection'
+      ? 'selection'
+      : obj.answerFormat === 'structured'
+        ? 'structured'
+        : 'freeform';
+  let selectedAnswers: Record<string, string | string[]> | undefined;
+  if (
+    obj.selectedAnswers &&
+    typeof obj.selectedAnswers === 'object' &&
+    !Array.isArray(obj.selectedAnswers)
+  ) {
+    const cleanSelected: Record<string, string | string[]> = {};
+    for (const [k, v] of Object.entries(obj.selectedAnswers as Record<string, unknown>).slice(0, 20)) {
+      const key = k.trim().slice(0, 64);
+      if (!key) continue;
+      if (typeof v === 'string') {
+        cleanSelected[key] = v.trim().slice(0, 128);
+      } else if (Array.isArray(v)) {
+        cleanSelected[key] = v
+          .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          .map((item) => item.trim().slice(0, 128))
+          .slice(0, 16);
+      }
+    }
+    if (Object.keys(cleanSelected).length > 0) {
+      selectedAnswers = cleanSelected;
+    }
+  }
+  let optionOrderByField: Record<string, string[]> | undefined;
+  if (
+    obj.optionOrderByField &&
+    typeof obj.optionOrderByField === 'object' &&
+    !Array.isArray(obj.optionOrderByField)
+  ) {
+    const cleanOrder: Record<string, string[]> = {};
+    for (const [k, v] of Object.entries(obj.optionOrderByField as Record<string, unknown>).slice(0, 20)) {
+      const key = k.trim().slice(0, 64);
+      if (!key || !Array.isArray(v)) continue;
+      const ids = v
+        .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+        .map((item) => item.trim().slice(0, 128))
+        .slice(0, 16);
+      if (ids.length > 0) {
+        cleanOrder[key] = ids;
+      }
+    }
+    if (Object.keys(cleanOrder).length > 0) {
+      optionOrderByField = cleanOrder;
+    }
+  }
   const bookmarkedEvidenceIds = Array.isArray(obj.bookmarkedEvidenceIds)
     ? obj.bookmarkedEvidenceIds
         .filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
@@ -475,6 +566,8 @@ function sanitizeRehydrationDraft(
   return {
     answer,
     answerFormat,
+    ...(selectedAnswers ? { selectedAnswers } : {}),
+    ...(optionOrderByField ? { optionOrderByField } : {}),
     ...(structuredReport ? { structuredReport } : {}),
     notes,
     bookmarkedEvidenceIds,
@@ -541,6 +634,42 @@ function sanitizeRehydrationEvaluation(
         })
         .filter((item): item is NonNullable<typeof item> => item !== null)
     : [];
+  const fieldResults: DynamicFieldEvaluation[] = Array.isArray(obj.fieldResults)
+    ? obj.fieldResults
+        .filter((item): item is Record<string, unknown> =>
+          Boolean(item && typeof item === 'object' && !Array.isArray(item))
+        )
+        .slice(0, 12)
+        .map((item) => {
+          const fieldId =
+            typeof item.fieldId === 'string' && item.fieldId.trim()
+              ? item.fieldId.trim().slice(0, 64)
+              : null;
+          const label =
+            typeof item.label === 'string' && item.label.trim()
+              ? item.label.trim().slice(0, 120)
+              : null;
+          if (!fieldId || !label) return null;
+          const status: DynamicFieldEvaluation['status'] =
+            item.status === 'correct' ||
+            item.status === 'partial' ||
+            item.status === 'incorrect' ||
+            item.status === 'missing'
+              ? item.status
+              : 'incorrect';
+          return {
+            fieldId,
+            label,
+            earnedWeight: Number.isFinite(Number(item.earnedWeight)) ? Number(item.earnedWeight) : 0,
+            maxWeight: clampInt(item.maxWeight, 0, 100, 0),
+            scorePercent: clampInt(item.scorePercent, 0, 100, 0),
+            status,
+            feedback: typeof item.feedback === 'string' ? item.feedback.slice(0, 800) : '',
+            ...(typeof item.critical === 'boolean' ? { critical: item.critical } : {}),
+          };
+        })
+        .filter((item): item is NonNullable<typeof item> => item !== null)
+    : [];
   const feedback =
     typeof obj.feedback === 'string' && obj.feedback.trim()
       ? obj.feedback.slice(0, 4000)
@@ -551,6 +680,14 @@ function sanitizeRehydrationEvaluation(
     resultStatus,
     correct: resultStatus === 'correct' && Boolean(obj.correct),
     scorePercent,
+    ...(typeof obj.passingScorePercent === 'number'
+      ? { passingScorePercent: clampInt(obj.passingScorePercent, 1, 100, 80) }
+      : {}),
+    ...(obj.criticalGateFailed === true ? { criticalGateFailed: true } : {}),
+    ...(Array.isArray(obj.criticalRequirementsFailed) && obj.criticalRequirementsFailed.length > 0
+      ? { criticalRequirementsFailed: sanitizeStrList(obj.criticalRequirementsFailed) }
+      : {}),
+    ...(fieldResults.length > 0 ? { fieldResults } : {}),
     score,
     pointsAwarded,
     maxScore: scenario.maxScore,

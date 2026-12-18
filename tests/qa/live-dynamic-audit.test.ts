@@ -66,7 +66,6 @@ export interface LiveAiAuditReportArtifact {
     defaultModel: string;
     generateModel: string;
     reviewModel: string;
-    evaluateModel: string;
   };
   totalRequested: number;
   totalGenerated: number;
@@ -131,7 +130,6 @@ describe.skipIf(!RUN_LIVE)(
           defaultModel: config.geminiModel,
           generateModel: config.geminiModelGenerate,
           reviewModel: config.geminiModelReview,
-          evaluateModel: config.geminiModelEvaluate,
         },
         totalRequested: FIVE_SCENARIO_PLAN.length,
         totalGenerated: auditRecords.filter((r) => r.generationSucceeded).length,

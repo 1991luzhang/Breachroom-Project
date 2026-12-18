@@ -24,6 +24,11 @@ import { mergeAcademyProgressAuthoritatively } from '../../src/utils/academySync
 import { createEmptyAcademyProgress } from '../../shared/academy';
 import type { FeedbackMailer } from '../../server/feedback';
 import type { DynamicChallengeEvaluation } from '../../src/types/game';
+import {
+  SAMPLE_CORRECT_DYNAMIC_ANSWERS,
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+} from '../helpers/dynamicSelectionFixture';
 
 const tempDirs: string[] = [];
 const openServers: http.Server[] = [];
@@ -136,6 +141,8 @@ function makeValidScenario(titleSuffix = 'Primary') {
     ],
     verificationSteps: ['Verify SSH from untrusted hosts is denied and logged'],
     recommendedReportSections: ['Root Cause', 'Evidence', 'Remediation'],
+    investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
+    gradingRules: SAMPLE_DYNAMIC_SELECTION_RULES,
     tokensUsed: 120,
     modelUsed: 'gemini-2.5-flash',
   };
@@ -144,15 +151,6 @@ function makeValidScenario(titleSuffix = 'Primary') {
 function makeFakeGateway(overrides: Partial<GeminiGateway> = {}): GeminiGateway {
   return {
     generateScenario: vi.fn(async () => makeValidScenario()),
-    evaluateSubmission: vi.fn(async () => ({
-      resultStatus: 'correct' as const,
-      correct: true,
-      scorePercent: 92,
-      feedback: 'Accurate root cause and remediation.',
-      keyPointsCovered: ['AAA none fallback', 'WAN-IN seq 10', '198.51.100.22'],
-      keyPointsMissed: [],
-      tokensUsed: 85,
-    })),
     ...overrides,
   } as unknown as GeminiGateway;
 }
@@ -424,24 +422,25 @@ describe('BUG-10 & BUG-11: Server-Side Idempotency, In-Flight Deduplication & Ca
     expect(h1.body.hintsRevealed).toBe(1);
     expect(h2.body.hintsRevealed).toBe(1);
 
-    // 2) Submit idempotency: retry with same key replays evaluation & calls Gemini evaluateAnswer ONLY ONCE
+    // 2) Submit idempotency: retry with same key replays evaluation & completes deterministic grading ONLY ONCE
     const subKey = 'dsub_retry_key_12345678';
     const s1 = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer bob')
       .set('X-Idempotency-Key', subKey)
-      .send({ answer: 'AAA fallback none and WAN-IN permit tcp any any eq 22 from 198.51.100.22' });
+      .send({ answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS });
     const s2 = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
       .set('Authorization', 'Bearer bob')
       .set('X-Idempotency-Key', subKey)
-      .send({ answer: 'AAA fallback none and WAN-IN permit tcp any any eq 22 from 198.51.100.22' });
+      .send({ answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS });
     expect(s1.status).toBe(200);
     expect(s2.status).toBe(200);
     expect(s2.headers['x-idempotent-replay']).toBe('true');
     expect(s1.body.attemptsUsed).toBe(0);
     expect(s2.body.attemptsUsed).toBe(0);
-    expect(gateway.evaluateSubmission).toHaveBeenCalledTimes(1);
+    expect(s2.body.score).toBe(s1.body.score);
+    expect('evaluateSubmission' in gateway).toBe(false);
   });
 
   it('keeps Campaign hints idempotent on duplicate X-Idempotency-Key and targetHintsRevealed, and prevents double attempt deduction on Campaign complete retry', async () => {
