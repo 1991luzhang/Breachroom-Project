@@ -358,8 +358,15 @@ describe('Training Academy & Three-Mode UI Flows', () => {
   });
 
   it('migrates legacy Independent and Assisted records to Completed in AcademyHubView and filters cleanly across Not Started, In Progress, and Completed', async () => {
+    authMockState.user = {
+      uid: 'uid-academy-migration',
+      email: 'academy-mig@example.com',
+      emailVerified: true,
+      displayName: 'AcademyTester',
+    };
+    authMockState.token = 'mock-academy-mig-token';
     window.localStorage.setItem(
-      'breachroom_academy_progress_v1:guest',
+      'breachroom_academy_progress_v1:uid-academy-migration',
       JSON.stringify({
         'aaa-01': {
           challengeId: 'aaa-01',

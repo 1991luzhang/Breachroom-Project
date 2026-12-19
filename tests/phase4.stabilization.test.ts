@@ -412,13 +412,21 @@ describe('Phase 4 Stabilization — Authoritative Rubric Scoring & Strict Diffic
       new MetricsRegistry(),
       sdkMock as unknown as Parameters<typeof createGeminiGateway>[3]
     );
-    const { app } = await createApp({ config, store, gemini, enableFrontendMiddleware: false });
+    const { app } = await createApp({
+      config,
+      store,
+      gemini,
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
+      enableFrontendMiddleware: false,
+    });
 
-    const gen = await request(app).post('/api/dynamic-challenges/generate').send({ difficulty: 'Easy' });
+    const gen = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer p4-stab-user')
+      .send({ difficulty: 'Easy' });
     expect(gen.status).toBe(200);
-    const cookie = gen.headers['set-cookie'];
     const sid = gen.body.sessionId as string;
-    const withCookie = (req: request.Test) => (cookie ? req.set('Cookie', cookie) : req);
+    const withCookie = (req: request.Test) => req.set('Authorization', 'Bearer p4-stab-user');
 
     // Reveal 1 hint (-75 pts penalty)
     const hintRes = await withCookie(

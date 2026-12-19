@@ -195,6 +195,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
 
     const gen = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer signed-in-token')
       .send({ difficulty: 'Easy' });
     expect(gen.status).toBe(200);
     const sid = gen.body.sessionId;
@@ -203,6 +204,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     for (let step = 1; step <= 4; step++) {
       const h = await request(app)
         .post(`/api/dynamic-challenges/${sid}/hints`)
+        .set('Authorization', 'Bearer signed-in-token')
         .send({});
       expect(h.status).toBe(200);
       const expectedCount = Math.min(3, step);
@@ -220,7 +222,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     const config = loadServerConfig({
       dataDir,
       dynamicSessionTtlMs: 25,
-      quotaGuestDaily: 5,
+      quotaFreeDaily: 5,
     });
     const store = new LocalAtomicStore(config);
     const { app } = await createApp({
@@ -235,20 +237,24 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
 
     const gen1 = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer signed-in-token')
       .send({ difficulty: 'Easy' });
     const gen2 = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer signed-in-token')
       .send({ difficulty: 'Easy' });
 
     await new Promise((r) => setTimeout(r, 40));
 
     const hintAfterExpiry = await request(app)
       .post(`/api/dynamic-challenges/${gen1.body.sessionId}/hints`)
+      .set('Authorization', 'Bearer signed-in-token')
       .send({});
     expect(hintAfterExpiry.status).toBe(410);
 
     const submitAfterExpiry = await request(app)
       .post(`/api/dynamic-challenges/${gen2.body.sessionId}/submit`)
+      .set('Authorization', 'Bearer signed-in-token')
       .send({ answers: { root_cause: 'opt_a', remediation: ['opt_a', 'opt_b'] } });
     expect(submitAfterExpiry.status).toBe(410);
   });

@@ -386,26 +386,21 @@ describe('Unlimited Developer Access Entitlement & Security Guards', () => {
       tier: 'guest',
       unlimitedQuota: false,
       isDeveloper: false,
-      dailyLimit: 1,
-      allowedDifficulties: ['Easy', 'Medium'],
+      canGenerateDynamic: false,
     });
 
     const guestHard = await request(app)
       .post('/api/dynamic-challenges/generate')
       .set('X-Developer-Email', 'dev.lead@breachroom.dev')
       .send({ difficulty: 'Hard', domain: 'Identity & JWT' });
-    expect(guestHard.status).toBe(403);
+    expect(guestHard.status).toBe(401);
+    expect(guestHard.body.errorCode).toBe('auth_required');
 
     const guestEasy1 = await request(app)
       .post('/api/dynamic-challenges/generate')
       .send({ difficulty: 'Easy', domain: 'Identity & JWT' });
-    expect(guestEasy1.status).toBe(200);
-    expect(guestEasy1.body.quotaRemainingDaily).toBe(0);
-
-    const guestEasy2 = await request(app)
-      .post('/api/dynamic-challenges/generate')
-      .send({ difficulty: 'Easy', domain: 'Identity & JWT' });
-    expect(guestEasy2.status).toBe(429);
+    expect(guestEasy1.status).toBe(401);
+    expect(guestEasy1.body.errorCode).toBe('auth_required');
 
     // 3. Pro user keeps exact Pro limits and is NOT escalated to unlimited
     const proEnt = await request(app)

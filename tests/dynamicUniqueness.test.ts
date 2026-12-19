@@ -29,10 +29,12 @@ import {
   findDuplicateInHistory,
   type EncounterScenarioSignature,
 } from '../shared/scenarioFingerprint';
+import { GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID } from '../shared/guestEntitlements';
 import {
   deleteGuestChallenge,
   getGuestEncounterHistory,
   queryGuestChallengeLibrary,
+  recordGuestChallengeEvaluation,
   saveGuestChallengeToLocalLibrary,
 } from '../src/utils/guestChallengeLibrary';
 import { withRawSelectionTasks, withSelectionTasks } from './helpers/dynamicSelectionFixture';
@@ -842,9 +844,31 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
 
     it('preserves guest encounter history in localStorage even after deleting a guest saved challenge', () => {
       const sample = SEED_FALLBACK_POOL_SCENARIOS[0];
+      const rejectedSave = saveGuestChallengeToLocalLibrary({
+        sessionId: 'guest-sess-non-sample',
+        challengeId: 'guest-non-sample-1',
+        title: sample.title,
+        domain: sample.domain,
+        difficulty: sample.difficulty,
+        briefing: sample.briefing,
+        objective: sample.objective,
+        evidence: sample.evidence,
+        hintsTotal: 3,
+        hintsRevealed: 0,
+        revealedHints: [],
+        hintPenaltyPerHint: 75,
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+        maxScore: 1000,
+        attemptsUsed: 0,
+        maxAttempts: 3,
+        attemptsRemaining: 3,
+        investigationFields: sample.investigationFields,
+      });
+      expect(rejectedSave.saved).toBe(false);
+
       const saveRes = saveGuestChallengeToLocalLibrary({
-        sessionId: 'guest-sess-1',
-        challengeId: null,
+        sessionId: GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
+        challengeId: GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
         title: sample.title,
         domain: sample.domain,
         difficulty: sample.difficulty,
@@ -863,11 +887,39 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
         investigationFields: sample.investigationFields,
       });
       expect(saveRes.saved).toBe(true);
-      expect(saveRes.challengeId).toBeTruthy();
+      expect(saveRes.challengeId).toBe(GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID);
 
-      // Delete from guest library
+      recordGuestChallengeEvaluation(
+        GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
+        'sample-answer',
+        {
+          sessionId: GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
+          correct: true,
+          scorePercent: 100,
+          score: 1000,
+          maxScore: 1000,
+          hintsUsed: 0,
+          hintPenalty: 0,
+          feedback: 'Complete',
+          whatYouGotRight: ['Root cause verified'],
+          whatYouMissed: [],
+          keyPointsCovered: ['Root cause verified'],
+          keyPointsMissed: [],
+          pointsAwarded: 1000,
+          attemptsUsed: 1,
+          maxAttempts: 3,
+          attemptsRemaining: 2,
+          canRetry: false,
+          completed: true,
+          gaveUp: false,
+          alreadySubmitted: false,
+          solutionBreakdown: null,
+        }
+      );
+
+      // The single predefined guest sample remains in the guest library even if delete is attempted
       deleteGuestChallenge(saveRes.challengeId!);
-      expect(queryGuestChallengeLibrary({}).summary.total).toBe(0);
+      expect(queryGuestChallengeLibrary({}).summary.total).toBe(1);
 
       // Guest encounter ledger still retains the fingerprint so cosmetic clones are detected!
       const guestHistory = getGuestEncounterHistory();

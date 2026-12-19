@@ -612,6 +612,8 @@ export interface AccountEntitlement {
   tutorQuota?: TutorQuotaSummary;
   allowedDifficulties: Difficulty[];
   currentPeriodEnd: string | null;
+  canGenerateDynamic?: boolean;
+  modeAccess?: import('../../shared/guestEntitlements').ModeAccessPolicy;
 }
 
 export type TutorChallengeType = 'general' | 'dynamic' | 'campaign' | 'academy';

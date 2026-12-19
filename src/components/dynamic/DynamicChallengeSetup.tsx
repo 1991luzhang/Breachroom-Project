@@ -1,4 +1,9 @@
-import { Loader2, Lock, LogIn, RefreshCw, Shuffle } from 'lucide-react';
+import { Loader2, Lock, RefreshCw, Shuffle } from 'lucide-react';
+import {
+  canGenerateDynamicChallenge,
+  LOCKED_CTA_BUTTON_CLASS,
+  SIGN_UP_TO_UNLOCK_LABEL,
+} from '../../../shared/guestEntitlements';
 import {
   ALL_DYNAMIC_DOMAINS,
   DIFFICULTY_METADATA,
@@ -78,32 +83,27 @@ export function DynamicChallengeSetup({
   onGenerate,
   onRequestSignIn,
 }: DynamicChallengeSetupProps) {
+  const generationLocked =
+    !authenticated ||
+    entitlement?.canGenerateDynamic === false ||
+    !canGenerateDynamicChallenge({
+      isAuthenticated: authenticated,
+      policy: entitlement?.modeAccess,
+    });
   const generationQuotaExhausted = !isUnlimitedQuota && (dailyQuotaDepleted || monthlyQuotaDepleted);
   const dailyResetLabel = formatQuotaResetTime(entitlement?.dailyResetAt, 'daily');
   const monthlyResetLabel = formatQuotaResetTime(entitlement?.monthlyResetAt, 'monthly');
 
   return (
     <div className="max-w-3xl space-y-5">
-      {showQuotaWarning && (
+      {authenticated && showQuotaWarning && (
         <StatusBanner
           tone="warning"
           role="alert"
           icon={null}
-          actions={
-            !authenticated ? (
-              <button
-                type="button"
-                onClick={onRequestSignIn}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-              >
-                <LogIn className="w-3.5 h-3.5" />
-                Sign In Free
-              </button>
-            ) : undefined
-          }
         >
           {!isDifficultyAllowed
-            ? `${difficulty} difficulty requires a signed-in account. Switch to Easy/Medium or sign in free.`
+            ? `${difficulty} difficulty is not available on your current account tier.`
             : monthlyQuotaDepleted
               ? `Monthly generation quota reached (${entitlement?.monthlyUsed ?? 0}/${entitlement?.monthlyLimit ?? 0} used this month).${monthlyResetLabel ? ` Resets ${monthlyResetLabel}.` : ' Resets on the 1st of next month (UTC).'} Campaign Mode, Training Academy, and your saved challenges remain playable.`
               : dailyQuotaDepleted
@@ -129,7 +129,9 @@ export function DynamicChallengeSetup({
           <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
             {DIFFICULTIES.map((level) => {
               const locked =
-                entitlement && !entitlement.allowedDifficulties.includes(level);
+                authenticated &&
+                entitlement &&
+                !entitlement.allowedDifficulties.includes(level);
               return (
                 <button
                   key={level}
@@ -248,37 +250,42 @@ export function DynamicChallengeSetup({
 
         <div className="pt-4 border-t border-slate-200 dark:border-slate-800/80 flex flex-col sm:items-end gap-2">
           <div className="w-full sm:w-auto flex flex-col sm:flex-row sm:items-center sm:justify-end gap-2.5">
-            {!authenticated && !isDifficultyAllowed && (
+            {generationLocked ? (
               <button
                 type="button"
-                onClick={onRequestSignIn}
-                className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs font-semibold bg-sky-50 dark:bg-slate-800 hover:bg-sky-100 dark:hover:bg-slate-700 border border-sky-300 dark:border-sky-500/40 text-sky-700 dark:text-sky-300 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                data-testid="dynamic-generate-locked-btn"
+                onClick={() => {
+                  soundFX.click();
+                  onRequestSignIn();
+                }}
+                className={`w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold rounded-lg whitespace-nowrap shrink-0 ${LOCKED_CTA_BUTTON_CLASS}`}
               >
-                <LogIn className="w-3.5 h-3.5" />
-                Sign In for {difficulty}
+                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                {SIGN_UP_TO_UNLOCK_LABEL}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onGenerate}
+                disabled={generating || !isDifficultyAllowed || generationQuotaExhausted}
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                {generating ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    Generating Challenge...
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw className="w-4 h-4" />
+                    Generate New Challenge
+                  </>
+                )}
               </button>
             )}
-            <button
-              type="button"
-              onClick={onGenerate}
-              disabled={generating || !isDifficultyAllowed || generationQuotaExhausted}
-              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 px-6 py-2.5 min-h-[44px] text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              {generating ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  Generating Challenge...
-                </>
-              ) : (
-                <>
-                  <RefreshCw className="w-4 h-4" />
-                  Generate New Challenge
-                </>
-              )}
-            </button>
           </div>
 
-          {entitlement && (
+          {authenticated && entitlement && (
             <div className="space-y-0.5 text-center sm:text-right">
               <p
                 data-testid="dynamic-daily-quota-indicator"

@@ -69,9 +69,16 @@ function createMockFetch() {
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
-    if (url.includes('/api/dynamic/library')) {
+    if (url.includes('/api/dynamic-challenges/library')) {
       return new Response(
-        JSON.stringify({ challenges: [] }),
+        JSON.stringify({
+          items: [],
+          totalFiltered: 0,
+          page: 1,
+          pageSize: 12,
+          totalPages: 1,
+          summary: { total: 0, unfinished: 0, completed: 0, favorites: 0, limit: 100 },
+        }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
     }
@@ -149,7 +156,9 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     fireEvent.click(dynamicTab);
     const libraryBtn = await screen.findByRole('button', { name: /Challenge Library/i });
     expect(libraryBtn).toHaveAttribute('aria-pressed', 'true');
-    expect(await screen.findByText(/No Saved Challenges Yet/i)).toBeTruthy();
+    expect(
+      await screen.findByText(/Shadowed Split-Horizon DNS Tunneling Exfiltration/i)
+    ).toBeTruthy();
 
     // 2. Switching to New Challenge and clicking Dynamic Challenge tab again returns to Challenge Library
     fireEvent.click(screen.getByRole('button', { name: /^New Challenge$/i }));
@@ -167,7 +176,9 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         'true'
       );
     });
-    expect(await screen.findByText(/No Saved Challenges Yet/i)).toBeTruthy();
+    expect(
+      await screen.findByText(/Shadowed Split-Horizon DNS Tunneling Exfiltration/i)
+    ).toBeTruthy();
   });
 
   it('defaults to dark mode and unmuted audio, and toggles theme immediately without reload or network calls', () => {

@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  Lock,
   RotateCcw,
 } from 'lucide-react';
 import {
@@ -14,6 +15,11 @@ import {
   type AcademySolutionBreakdown,
   type AcademySubmitResponse,
 } from '../../shared/academy';
+import {
+  isAcademyChallengeGuestLocked,
+  LOCKED_CTA_BUTTON_CLASS,
+  SIGN_UP_TO_UNLOCK_LABEL,
+} from '../../shared/guestEntitlements';
 import { useAiAssistantActionsOptional } from '../contexts/AiAssistantContext';
 import { useAuth } from '../contexts/AuthContext';
 import type {
@@ -134,6 +140,10 @@ export function AcademyChallengeWorkspace({
   const isGlobalHostActive = assistantActions.isGlobalHostActive;
   const { user, getFreshToken } = useAuth();
   const scopeUid = user?.uid ?? null;
+  const isGuestRestricted = isAcademyChallengeGuestLocked(
+    Boolean(user),
+    challengeSummary.orderInTopic
+  );
   const [tutorQuota, setTutorQuota] = useState<TutorQuotaSummary | null>(null);
   const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(1024);
   const rightPaneScrollRef = useIsolatedPaneScroll<HTMLFormElement>(1024);
@@ -348,8 +358,23 @@ export function AcademyChallengeWorkspace({
     setBookmarkedEvidenceIds(latestProg.draft.bookmarkedEvidenceIds ?? []);
     setMarkedLines(latestProg.draft.markedLines ?? {});
 
-    void fetchAcademyChallenge(challengeSummary.challengeId, controller.signal)
-      .then((data) => {
+    if (isGuestRestricted) {
+      setChallenge(null);
+      setLoading(false);
+      return () => {
+        controller.abort();
+      };
+    }
+
+    void (async () => {
+      try {
+        const token = user ? await getFreshToken().catch(() => null) : null;
+        if (controller.signal.aborted) return;
+        const data = await fetchAcademyChallenge(
+          challengeSummary.challengeId,
+          controller.signal,
+          token
+        );
         if (controller.signal.aborted) return;
         const freshProg = currentProgressRef.current;
         const sanitizedDraft = sanitizeSelectionAnswers(
@@ -373,7 +398,7 @@ export function AcademyChallengeWorkspace({
         setLoading(false);
 
         if (!restoredPracticeMode && (freshProg.completed || freshProg.solutionViewed)) {
-          void revealAcademySolution(challengeSummary.challengeId, controller.signal)
+          void revealAcademySolution(challengeSummary.challengeId, controller.signal, token)
             .then((solRes) => {
               if (!controller.signal.aborted && solutionOpIdRef.current === loadSolutionOpId) {
                 setUnlockedSolution(solRes.solutionBreakdown);
@@ -381,17 +406,17 @@ export function AcademyChallengeWorkspace({
             })
             .catch(() => {});
         }
-      })
-      .catch((err) => {
+      } catch (err) {
         if (controller.signal.aborted) return;
         setLoadError(err instanceof Error ? err.message : 'Unable to load challenge artifacts.');
         setLoading(false);
-      });
+      }
+    })();
 
     return () => {
       controller.abort();
     };
-  }, [challengeSummary.challengeId]);
+  }, [challengeSummary.challengeId, challengeSummary.orderInTopic, isGuestRestricted, scopeUid]);
 
   // Hydrate remote/account progress (e.g., after login sync) if the player has not edited locally yet
   useEffect(() => {
@@ -656,7 +681,8 @@ export function AcademyChallengeWorkspace({
     setRevealingHint(true);
     setHintError(null);
     try {
-      const res = await revealAcademyHint(targetChallengeId, nextIndex);
+      const token = user ? await getFreshToken().catch(() => null) : null;
+      const res = await revealAcademyHint(targetChallengeId, nextIndex, undefined, token);
       if (!isCurrentHintOp()) return;
       soundFX.hint();
       if (practiceModeRef.current) {
@@ -715,11 +741,13 @@ export function AcademyChallengeWorkspace({
     setSubmitting(true);
     setSubmitError(null);
     try {
+      const token = user ? await getFreshToken().catch(() => null) : null;
       const result = await submitAcademyAttempt(targetChallengeId, submittedAnswers, {
         alreadyUnlockedSolution: Boolean(
           unlockedSolution || (!isReplayAtSubmit && currentProgressRef.current.solutionViewed)
         ),
         idempotencyKey: generateIdempotencyKey('acad'),
+        token,
       });
       if (!isCurrentSubmitOp()) return;
 
@@ -798,7 +826,8 @@ export function AcademyChallengeWorkspace({
     setRevealingSolution(true);
     setSubmitError(null);
     try {
-      const res = await revealAcademySolution(targetChallengeId);
+      const token = user ? await getFreshToken().catch(() => null) : null;
+      const res = await revealAcademySolution(targetChallengeId, undefined, token);
       if (!isCurrentSolutionOp()) return;
       setUnlockedSolution(res.solutionBreakdown);
       setConfirmRevealSolution(false);
@@ -1167,6 +1196,48 @@ export function AcademyChallengeWorkspace({
   revealNextHintRef.current = () => {
     void handleRevealNextHint();
   };
+
+  if (isGuestRestricted) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-xs dark:shadow-none max-w-2xl mx-auto my-8">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>
+              {challengeSummary.topicTitle} · #{challengeSummary.orderInTopic}/10 Locked
+            </span>
+          </div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            {challengeSummary.title}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Guests can complete the first challenge in each Academy module. Create an account to unlock all 100 Academy labs.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => {
+              soundFX.click();
+              onRequestSignIn();
+            }}
+            className={`inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 ${LOCKED_CTA_BUTTON_CLASS}`}
+          >
+            <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{SIGN_UP_TO_UNLOCK_LABEL}</span>
+          </button>
+          <button
+            type="button"
+            onClick={onBackToHub}
+            className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Back to Training Academy
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (loading) {
     return (

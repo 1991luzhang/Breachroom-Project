@@ -7,7 +7,7 @@ import {
   Clock,
   FolderArchive,
   Loader2,
-  LogIn,
+  Lock,
   MoreHorizontal,
   Play,
   RefreshCw,
@@ -18,6 +18,11 @@ import {
   Star,
   Trash2,
 } from 'lucide-react';
+import {
+  isGuestSampleDynamicChallengeId,
+  LOCKED_CTA_BUTTON_CLASS,
+  SIGN_UP_TO_UNLOCK_LABEL,
+} from '../../shared/guestEntitlements';
 import { ALL_DYNAMIC_DOMAINS } from '../data/dynamicDomains';
 import type {
   CloudSyncStatus,
@@ -140,7 +145,7 @@ export function DynamicChallengeLibrary({
     unfinished: 0,
     completed: 0,
     favorites: 0,
-    limit: authenticated ? 100 : 10,
+    limit: authenticated ? 100 : 1,
   };
   const items = libraryData?.items ?? [];
   const page = libraryData?.page ?? 1;
@@ -161,29 +166,6 @@ export function DynamicChallengeLibrary({
 
   return (
     <section aria-label="Saved Challenges Library" className="space-y-4">
-      {/* Compact Guest Storage Notice */}
-      {!authenticated && (
-        <StatusBanner
-          tone="warning"
-          icon={null}
-          actions={
-            <button
-              type="button"
-              onClick={onRequestSignIn}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 min-h-[40px] sm:min-h-[36px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <LogIn className="w-3.5 h-3.5" />
-              Sign In for Durable Library
-            </button>
-          }
-        >
-          <span className="font-semibold text-amber-950 dark:text-amber-200">
-            Temporary Browser Storage (Guest Mode):
-          </span>{' '}
-          Saved locally in this browser only. Sign in for durable cross-device storage and replay history.
-        </StatusBanner>
-      )}
-
       {/* Compact Toolbar: Search + Filters Drawer Toggle + Summary */}
       <div className="space-y-2.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -451,14 +433,25 @@ export function DynamicChallengeLibrary({
           }
           action={
             summary.total === 0 ? (
-              <button
-                type="button"
-                onClick={onGoToGenerator}
-                className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors"
-              >
-                <Sparkles className="w-3.5 h-3.5" />
-                Generate New Challenge
-              </button>
+              authenticated ? (
+                <button
+                  type="button"
+                  onClick={onGoToGenerator}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Generate New Challenge
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={onRequestSignIn}
+                  className={`inline-flex items-center gap-1.5 px-4 py-2 min-h-[42px] text-xs font-semibold rounded-lg ${LOCKED_CTA_BUTTON_CLASS}`}
+                >
+                  <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+                  {SIGN_UP_TO_UNLOCK_LABEL}
+                </button>
+              )
             ) : (
               <button
                 type="button"
@@ -665,19 +658,21 @@ export function DynamicChallengeLibrary({
                             {item.favorite ? 'Remove Favorite' : 'Mark Favorite'}
                           </button>
 
-                          <button
-                            type="button"
-                            role="menuitem"
-                            aria-label={`Delete ${item.title}`}
-                            onClick={() => {
-                              setOpenMenuId(null);
-                              setConfirmDeleteId(item.challengeId);
-                            }}
-                            className="w-full text-left px-3.5 py-2 min-h-[38px] text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2.5 border-t border-slate-200 dark:border-slate-800 mt-1 pt-2"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            Delete
-                          </button>
+                          {(!(!authenticated && isGuestSampleDynamicChallengeId(item.challengeId))) && (
+                            <button
+                              type="button"
+                              role="menuitem"
+                              aria-label={`Delete ${item.title}`}
+                              onClick={() => {
+                                setOpenMenuId(null);
+                                setConfirmDeleteId(item.challengeId);
+                              }}
+                              className="w-full text-left px-3.5 py-2 min-h-[38px] text-xs font-medium text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 flex items-center gap-2.5 border-t border-slate-200 dark:border-slate-800 mt-1 pt-2"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                              Delete
+                            </button>
+                          )}
                         </div>
                       )}
                     </div>

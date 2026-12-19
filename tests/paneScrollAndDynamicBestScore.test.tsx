@@ -25,6 +25,7 @@ import { Room08Ransomware } from '../src/components/puzzles/Room08Ransomware';
 import { Room09CloudSsrf } from '../src/components/puzzles/Room09CloudSsrf';
 import { Room10SupplyChain } from '../src/components/puzzles/Room10SupplyChain';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
+import { GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID } from '../shared/guestEntitlements';
 
 const authState = {
   user: {
@@ -732,7 +733,7 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
 
   it('captures and displays monotonic Best Score across primary, view-solution, and replay attempts in guest storage and helper resolution', () => {
     window.localStorage.clear();
-    const challengeId = '66666666-6666-4666-8666-666666666666';
+    const challengeId = GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID;
     saveGuestChallengeToLocalLibrary({
       sessionId: 'sess-guest-all-attempts',
       challengeId,

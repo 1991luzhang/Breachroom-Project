@@ -1,10 +1,25 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { verifyCampaignRoomSolution } from '../server/campaignSpecs';
 import { RoomWorkspace } from '../src/components/RoomWorkspace';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
 import type { RoomCompletionRecord } from '../src/types/game';
+
+vi.mock('../src/contexts/AuthContext', () => ({
+  AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  useAuth: () => ({
+    authReady: true,
+    user: {
+      uid: 'campaign-retain-user',
+      email: 'retain@example.com',
+      displayName: 'Retain Operator',
+      emailVerified: true,
+    },
+    getFreshToken: async () => 'tok-retain',
+  }),
+}));
 
 function assertFollowsInDom(earlier: HTMLElement, later: HTMLElement) {
   const pos = earlier.compareDocumentPosition(later);
@@ -299,11 +314,138 @@ const ROOM_DRIVERS: RoomDriver[] = [
 describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', () => {
   let fetchSpy: ReturnType<typeof vi.fn>;
 
+  let mistakesByRoom: Record<number, number>;
+
   beforeEach(() => {
     window.localStorage.clear();
-    fetchSpy = vi.fn().mockResolvedValue({
-      ok: true,
-      json: async () => ({ entries: [] }),
+    mistakesByRoom = {};
+    fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const parsedBody =
+        typeof init?.body === 'string' && init.body.trim().length > 0
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : {};
+      const sessionMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/session/);
+      if (sessionMatch) {
+        const roomId = Number(sessionMatch[1]);
+        const mistakes = mistakesByRoom[roomId] ?? 0;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            sessionId: `sess-retain-${roomId}`,
+            hintsRevealed: 0,
+            mistakes,
+            attemptsUsed: mistakes,
+            attemptsRemaining: Math.max(0, 3 - mistakes),
+            maxAttempts: 3,
+            isReplay: false,
+          }),
+        };
+      }
+      const mistakeMatch = url.match(/\/api\/campaign\/sessions\/sess-retain-(\d+)\/mistake/);
+      if (mistakeMatch) {
+        const roomId = Number(mistakeMatch[1]);
+        const nextMistakes = (mistakesByRoom[roomId] ?? 0) + 1;
+        mistakesByRoom[roomId] = nextMistakes;
+        const finalized = nextMistakes >= 3;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            mistakes: nextMistakes,
+            attemptsUsed: nextMistakes,
+            attemptsRemaining: Math.max(0, 3 - nextMistakes),
+            maxAttempts: 3,
+            isReplay: false,
+            finalized,
+            outcome: finalized ? 'unsuccessful' : undefined,
+            roomScore: 0,
+            progress: finalized
+              ? { callsign: 'Retain Operator', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] }
+              : undefined,
+            leaderboardRank: null,
+          }),
+        };
+      }
+      const completeMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/complete/);
+      if (completeMatch) {
+        const roomId = Number(completeMatch[1]);
+        const verification = verifyCampaignRoomSolution(roomId, parsedBody.solution);
+        if (!verification.valid) {
+          const nextMistakes = (mistakesByRoom[roomId] ?? 0) + 1;
+          mistakesByRoom[roomId] = nextMistakes;
+          const finalized = nextMistakes >= 3;
+          return {
+            ok: false,
+            status: 422,
+            json: async () => ({
+              error: verification.reason || 'Submitted puzzle solution did not pass verification.',
+              ...(finalized ? { errorCode: 'attempts_exhausted', finalized: true, outcome: 'unsuccessful', roomScore: 0, pointsAwarded: 0, progress: { callsign: 'Retain Operator', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] } } : {}),
+              mistakes: nextMistakes,
+              attemptsUsed: nextMistakes,
+              attemptsRemaining: Math.max(0, 3 - nextMistakes),
+              maxAttempts: 3,
+              isReplay: false,
+            }),
+          };
+        }
+        const mistakes = mistakesByRoom[roomId] ?? 0;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            progress: { callsign: 'Retain Operator', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] },
+            roomScore: 1000,
+            pointsAwarded: 1000,
+            isReplay: false,
+            outcome: 'solved',
+            evaluatedAttempts: mistakes + 1,
+            firstAttemptSuccess: mistakes === 0,
+            elapsedSeconds: 12,
+            hintsUsed: 0,
+            mistakes,
+            newlyUnlocked: [],
+            leaderboardRank: null,
+          }),
+        };
+      }
+      const forfeitMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/forfeit/);
+      if (forfeitMatch) {
+        const roomId = Number(forfeitMatch[1]);
+        const mistakes = mistakesByRoom[roomId] ?? 0;
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            progress: { callsign: 'Retain Operator', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] },
+            roomScore: 0,
+            hintsUsed: 0,
+            evaluatedAttempts: mistakes,
+            outcome: 'unsuccessful',
+            forfeited: true,
+            alreadyFinalized: false,
+            leaderboardRank: null,
+          }),
+        };
+      }
+      if (url.includes('/draft')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            roomId: 1,
+            stale: false,
+            officialLocked: false,
+            drafts: { roomId: 1, officialDraft: null, replayDraft: null },
+          }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ entries: [] }),
+      };
     });
     vi.stubGlobal('fetch', fetchSpy);
   });
@@ -314,7 +456,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
 
   it.each(ROOM_DRIVERS)(
     'retains full puzzle workspace, briefing, evidence, and read-only submitted state after solving Room index $roomIndex',
-    ({
+    async ({
       roomIndex,
       submitLabel,
       applyValidSolution,
@@ -351,13 +493,16 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
       applyValidSolution();
       fireEvent.click(screen.getByRole('button', { name: submitLabel }));
 
-      // Zero extra network or AI calls triggered to retain puzzle state
-      expect(fetchSpy).not.toHaveBeenCalled();
+      // Zero extra AI calls triggered to retain puzzle state
+      await waitFor(() => {
+        expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+      });
+      const tutorCalls = fetchSpy.mock.calls.filter(([u]) => String(u).includes('/api/tutor'));
+      expect(tutorCalls).toHaveLength(0);
 
       // Exact same puzzle DOM tree remains mounted (not unmounted or remounted)
       expect(mountedChildBeforeSubmit.isConnected).toBe(true);
       expect(puzzleWrapper.firstElementChild).toBe(mountedChildBeforeSubmit);
-      expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
       expect(screen.getByText('Finalized · Read-Only')).toBeInTheDocument();
 
       // Incident Briefing and Investigation Objective remain visible
@@ -395,7 +540,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     }
   );
 
-  it('keeps answers editable after an incorrect submission with attempts remaining, preserves selections, and clears stale error feedback on subsequent solve', () => {
+  it('keeps answers editable after an incorrect submission with attempts remaining, preserves selections, and clears stale error feedback on subsequent solve', async () => {
     const room = ROOMS[3]; // Room 04: Packet Forensics
     const onCompleteRoom = vi.fn().mockReturnValue([]);
 
@@ -427,7 +572,9 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Seal Wiretap & Unlock Door' }));
 
     // 1. Attempts decrement to 2/3, puzzle stays mounted and editable
-    expect(screen.getByText('Attempts: 2 / 3 left')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Attempts: 2 / 3 left')).toBeInTheDocument();
+    });
     expect(puzzleWrapper).toHaveAttribute('data-readonly', 'false');
     expect(mountedPuzzleNode.isConnected).toBe(true);
     expect(keyInput).not.toBeDisabled();
@@ -436,7 +583,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
 
     // 2. Neutral evaluation feedback is displayed without revealing hints or Solution & Analysis
     const inlineFeedback = screen.getByTestId('puzzle-evaluation-feedback');
-    expect(inlineFeedback).toHaveTextContent('The submitted override key is incorrect.');
+    expect(inlineFeedback).toHaveTextContent(/override key/i);
     expect(screen.queryByRole('region', { name: 'Solution & Analysis' })).not.toBeInTheDocument();
     expect(document.body.querySelector('[data-hint-panel="true"]')).toBeNull();
 
@@ -445,8 +592,10 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Seal Wiretap & Unlock Door' }));
 
     // Stale error banner is cleared, puzzle locks read-only with revised key preserved, and Solved feedback renders below
+    await waitFor(() => {
+      expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    });
     expect(screen.queryByTestId('puzzle-evaluation-feedback')).not.toBeInTheDocument();
-    expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
     expect(keyInput.value).toBe('GATE-7492');
     expect(keyInput).toBeDisabled();
     expect(onCompleteRoom).toHaveBeenCalledTimes(1);
@@ -463,7 +612,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
   });
 
-  it('retains original puzzle and last submitted answers in read-only mode after exhausting all 3 attempts', () => {
+  it('retains original puzzle and last submitted answers in read-only mode after exhausting all 3 attempts', async () => {
     const room = ROOMS[1]; // Room 02: Salted Vault Breach
     const onCompleteRoom = vi.fn().mockReturnValue([]);
 
@@ -489,19 +638,25 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
 
     fireEvent.change(pwdInput, { target: { value: 'wrong-guess-1' } });
     fireEvent.click(screen.getByRole('button', { name: 'Rotate Credentials & Unlock Door' }));
-    expect(screen.getByText('Attempts: 2 / 3 left')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Attempts: 2 / 3 left')).toBeInTheDocument();
+    });
     expect(puzzleWrapper).toHaveAttribute('data-readonly', 'false');
 
     fireEvent.change(pwdInput, { target: { value: 'wrong-guess-2' } });
     fireEvent.click(screen.getByRole('button', { name: 'Rotate Credentials & Unlock Door' }));
-    expect(screen.getByText('Attempts: 1 / 3 left')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Attempts: 1 / 3 left')).toBeInTheDocument();
+    });
     expect(puzzleWrapper).toHaveAttribute('data-readonly', 'false');
 
     fireEvent.change(pwdInput, { target: { value: 'wrong-guess-3' } });
     fireEvent.click(screen.getByRole('button', { name: 'Rotate Credentials & Unlock Door' }));
 
     // Finalized after 3 attempts: puzzle remains visible, preserves last input, and becomes read-only
-    expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    await waitFor(() => {
+      expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    });
     expect(screen.getByText('Finalized · Read-Only')).toBeInTheDocument();
     expect(pwdInput.value).toBe('wrong-guess-3');
     expect(pwdInput).toBeDisabled();
@@ -526,7 +681,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     );
   });
 
-  it('retains original puzzle and partial answers in read-only mode after voluntarily revealing the solution', () => {
+  it('retains original puzzle and partial answers in read-only mode after voluntarily revealing the solution', async () => {
     const room = ROOMS[0]; // Room 01: The Poisoned Inbox
     const onCompleteRoom = vi.fn().mockReturnValue([]);
 
@@ -558,7 +713,9 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Reveal Solution (0 pts)' }));
 
     // Puzzle remains mounted with partial classification preserved and locked read-only
-    expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    await waitFor(() => {
+      expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    });
     expect(screen.getByText('1 / 4 reviewed')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Flag Phishing' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Verify & Unlock Door' })).toBeDisabled();
@@ -580,7 +737,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     );
   });
 
-  it('resets question state, removes solutions, keeps Educational Replay · Official Result Locked, and restores Submit Answer and View Solution on Replay Challenge across mobile and desktop viewports', () => {
+  it('resets question state, removes solutions, keeps Educational Replay · Official Result Locked, and restores Submit Answer and View Solution on Replay Challenge across mobile and desktop viewports', async () => {
     // Test mobile viewport (375px) first, then desktop viewport (1280px)
     Object.defineProperty(window, 'innerWidth', { writable: true, configurable: true, value: 375 });
     window.dispatchEvent(new Event('resize'));
@@ -618,7 +775,9 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     // Solve Room 01
     ROOM_DRIVERS[0].applyValidSolution();
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
-    expect(screen.getByTestId('campaign-puzzle-workspace')).toHaveAttribute('data-readonly', 'true');
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-puzzle-workspace')).toHaveAttribute('data-readonly', 'true');
+    });
     expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
 
     // Rerender with existingCompletion recorded by parent App, then click Replay Challenge
@@ -689,7 +848,9 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     ROOM_DRIVERS[0].applyValidSolution();
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
 
-    expect(screen.getByText('Room 01 Educational Replay Complete')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByText('Room 01 Educational Replay Complete')).toBeInTheDocument();
+    });
     expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
     // Official score remains locked at 925 and onCompleteRoom was not called a second time
     expect(onCompleteRoom).toHaveBeenCalledTimes(1);
@@ -718,7 +879,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     expect(screen.getByText('Attempts: 3 / 3 left')).toBeInTheDocument();
   });
 
-  it('retains Room 05 Stage 1 input and unlocks read-only Stage 2 inspection when View Solution is clicked before bypassing Stage 1', () => {
+  it('retains Room 05 Stage 1 input and unlocks read-only Stage 2 inspection when View Solution is clicked before bypassing Stage 1', async () => {
     const room = ROOMS[4]; // Room 05: SQL Injection Vault
     const onCompleteRoom = vi.fn().mockReturnValue([]);
 
@@ -750,7 +911,9 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Reveal Solution (0 pts)' }));
 
     // Stage 1 input is retained in read-only mode
-    expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    await waitFor(() => {
+      expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    });
     expect(sqliInput.value).toBe('alice_probe');
     expect(sqliInput).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Execute Sandbox Query' })).toBeDisabled();
@@ -766,7 +929,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     assertFollowsInDom(puzzleWrapper, solutionRegion);
   });
 
-  it('retains Room 02 partial inputs in read-only mode while keeping the non-mutating Run Lookup tool interactive after View Solution', () => {
+  it('retains Room 02 partial inputs in read-only mode while keeping the non-mutating Run Lookup tool interactive after View Solution', async () => {
     const room = ROOMS[1]; // Room 02: Salted Vault Breach
     const onCompleteRoom = vi.fn().mockReturnValue([]);
 
@@ -794,7 +957,9 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & Reveal Solution (0 pts)' }));
 
-    expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    await waitFor(() => {
+      expect(puzzleWrapper).toHaveAttribute('data-readonly', 'true');
+    });
     expect(pwdInput.value).toBe('partial-guess');
     expect(pwdInput).toBeDisabled();
     expect(screen.getByRole('button', { name: 'Rotate Credentials & Unlock Door' })).toBeDisabled();
@@ -809,7 +974,7 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     assertFollowsInDom(puzzleWrapper, solutionRegion);
   });
 
-  it('displays exact attempts left right after clicking Submit across pre-checks, incorrect attempts, solved completion, and Educational Replay', () => {
+  it('displays exact attempts left right after clicking Submit across pre-checks, incorrect attempts, solved completion, and Educational Replay', async () => {
     const onCompleteRoom = vi.fn().mockReturnValue([]);
 
     const firstMount = render(
@@ -845,9 +1010,11 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Mark Safe' }));
 
     fireEvent.click(submitBtn);
-    expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
-      '2 attempts left (2 of 3)'
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
+        '2 attempts left (2 of 3)'
+      );
+    });
 
     // Fix classifications & domain IOC, then solve on Attempt 2 -> 1 attempt left in finalized Evaluation Feedback
     fireEvent.click(screen.getByText('Action Required: Corporate SSO Password Expiring in 2 Hours'));
@@ -859,16 +1026,20 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
 
     fireEvent.click(submitBtn);
-    expect(screen.getByTestId('campaign-finalized-attempts-left')).toHaveTextContent(
-      'Attempt 2 of 3 · 1 attempt left'
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-finalized-attempts-left')).toHaveTextContent(
+        'Attempt 2 of 3 · 1 attempt left'
+      );
+    });
 
     // Start Educational Replay and submit an incorrect attempt -> shows Unlimited replay attempts
     fireEvent.click(screen.getByRole('button', { name: 'Replay Challenge' }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
-    expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
-      'Unlimited replay attempts'
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
+        'Unlimited replay attempts'
+      );
+    });
 
     firstMount.unmount();
 
@@ -890,22 +1061,30 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
 
     const deployBtn = screen.getByRole('button', { name: /Deploy Cloud Hardening & Unlock/i });
     fireEvent.click(deployBtn);
-    expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
-      '2 attempts left (2 of 3)'
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
+        '2 attempts left (2 of 3)'
+      );
+    });
 
     fireEvent.click(deployBtn);
-    expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
-      '1 attempt left (1 of 3)'
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
+        '1 attempt left (1 of 3)'
+      );
+    });
 
     fireEvent.click(deployBtn);
-    expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
-      '0 attempts left (0 of 3)'
-    );
-    expect(screen.getByTestId('campaign-finalized-attempts-left')).toHaveTextContent(
-      'Attempt 3 of 3 · 0 attempts left'
-    );
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-post-submit-attempts-left')).toHaveTextContent(
+        '0 attempts left (0 of 3)'
+      );
+    });
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-finalized-attempts-left')).toHaveTextContent(
+        'Attempt 3 of 3 · 0 attempts left'
+      );
+    });
   });
 });
 

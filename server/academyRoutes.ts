@@ -1,6 +1,10 @@
 import type { NextFunction, Request, Response, Router } from 'express';
 import { Router as createRouter } from 'express';
 import {
+  canAccessAcademyChallenge,
+  SIGN_UP_TO_UNLOCK_LABEL,
+} from '../shared/guestEntitlements';
+import {
   buildAcademyCatalogResponse,
   getAcademyChallengeById,
   toAcademyChallengePublic,
@@ -97,6 +101,16 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
         res.status(404).json({ error: 'Training Academy challenge not found.' });
         return;
       }
+      const isAuthenticated = Boolean(req.authUser?.uid);
+      if (!canAccessAcademyChallenge({ isAuthenticated, orderInTopic: challenge.orderInTopic })) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          challengeId: challenge.challengeId,
+          orderInTopic: challenge.orderInTopic,
+        });
+        return;
+      }
       res.setHeader('Cache-Control', 'no-store');
       res.json(toAcademyChallengePublic(challenge));
     })
@@ -115,6 +129,16 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
       const challenge = getAcademyChallengeById(challengeId);
       if (!challenge) {
         res.status(404).json({ error: 'Training Academy challenge not found.' });
+        return;
+      }
+      const isAuthenticated = Boolean(req.authUser?.uid);
+      if (!canAccessAcademyChallenge({ isAuthenticated, orderInTopic: challenge.orderInTopic })) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          challengeId: challenge.challengeId,
+          orderInTopic: challenge.orderInTopic,
+        });
         return;
       }
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -145,6 +169,16 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
       const challenge = getAcademyChallengeById(challengeId);
       if (!challenge) {
         res.status(404).json({ error: 'Training Academy challenge not found.' });
+        return;
+      }
+      const isAuthenticated = Boolean(req.authUser?.uid);
+      if (!canAccessAcademyChallenge({ isAuthenticated, orderInTopic: challenge.orderInTopic })) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          challengeId: challenge.challengeId,
+          orderInTopic: challenge.orderInTopic,
+        });
         return;
       }
       const body = (req.body ?? {}) as Record<string, unknown>;
@@ -194,6 +228,16 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
       const challenge = getAcademyChallengeById(challengeId);
       if (!challenge) {
         res.status(404).json({ error: 'Training Academy challenge not found.' });
+        return;
+      }
+      const isAuthenticated = Boolean(req.authUser?.uid);
+      if (!canAccessAcademyChallenge({ isAuthenticated, orderInTopic: challenge.orderInTopic })) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          challengeId: challenge.challengeId,
+          orderInTopic: challenge.orderInTopic,
+        });
         return;
       }
       res.json({

@@ -6,16 +6,24 @@ import { soundFX } from '../utils/sound';
 interface Props {
   open: boolean;
   onClose: () => void;
+  initialMode?: 'signin' | 'register';
 }
 
-export function AuthModal({ open, onClose }: Props) {
+export function AuthModal({ open, onClose, initialMode = 'signin' }: Props) {
   const { signInWithGoogle, signInWithEmail, registerWithEmail } = useAuth();
-  const [mode, setMode] = useState<'signin' | 'register'>('signin');
+  const [mode, setMode] = useState<'signin' | 'register'>(initialMode);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setMode(initialMode);
+    setError(null);
+    setNotice(null);
+  }, [open, initialMode]);
 
   useEffect(() => {
     if (!open) return;
@@ -107,7 +115,7 @@ export function AuthModal({ open, onClose }: Props) {
         </div>
 
         <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-          Signed-in accounts unlock Hard &amp; Expert Dynamic Challenges, higher daily/monthly quotas, cross-device progress sync, and verified Global Leaderboard rankings.
+          Signed-in accounts unlock Dynamic Challenges, higher daily/monthly quotas, cross-device progress sync, and verified Global Leaderboard rankings.
         </p>
 
         <button

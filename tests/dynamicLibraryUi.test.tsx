@@ -9,6 +9,7 @@ import * as firestoreSync from '../src/utils/firestoreSync';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 const authState = {
+  authReady: true,
   user: {
     uid: 'uid-lib-ui',
     email: 'analyst@example.com',
@@ -441,7 +442,7 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
     });
   });
 
-  it('clearly labels temporary browser-only storage in guest mode and prompts sign-in', async () => {
+  it('seeds the single predefined sample challenge in guest Library without temporary storage warnings and prompts sign-up from locked setup', async () => {
     authState.user = null;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -453,10 +454,11 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
             tier: 'guest',
             status: 'active',
             dailyUsed: 0,
-            dailyLimit: 2,
+            dailyLimit: null,
             monthlyUsed: 0,
-            monthlyLimit: 10,
+            monthlyLimit: null,
             allowedDifficulties: ['Easy', 'Medium'],
+            canGenerateDynamic: false,
             currentPeriodEnd: null,
           }),
           { status: 200 }
@@ -484,13 +486,19 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
       />
     );
 
+    // Locked setup button opens registration without triggering generation
+    const lockedGenBtn = await screen.findByTestId('dynamic-generate-locked-btn');
+    expect(lockedGenBtn).toHaveTextContent('Sign up to unlock');
+    fireEvent.click(lockedGenBtn);
+    expect(onRequestSignIn).toHaveBeenCalledTimes(1);
+
+    // Library contains exactly the predefined sample challenge and no temporary storage banner
     fireEvent.click(screen.getByRole('button', { name: /Challenge Library/i }));
     expect(
-      await screen.findByText(/Temporary Browser Storage \(Guest Mode\)/i)
+      await screen.findByText(/Shadowed Split-Horizon DNS Tunneling Exfiltration/i)
     ).toBeInTheDocument();
-
-    fireEvent.click(screen.getByRole('button', { name: /Sign In for Durable Library/i }));
-    expect(onRequestSignIn).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(/Temporary Browser Storage/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /Sign In for Durable Library/i })).not.toBeInTheDocument();
   });
 
   it('never displays Cloud Synced when backend /library returns HTTP 500, reconciles via read-only /sync, and recovers once on Retry Sync', async () => {
@@ -646,7 +654,12 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
   });
 
   it('shows Replay Challenge in the Dynamic workspace after completing or viewing solution and starts an unranked replay', async () => {
-    authState.user = null;
+    authState.user = {
+      uid: 'replay-test-user',
+      email: 'replay@example.com',
+      displayName: 'Replay Tester',
+      emailVerified: true,
+    };
     const origSessionId = '44444444-4444-4444-8444-444444444444';
     const replaySessionId = '55555555-5555-4555-8555-555555555555';
     const replayCalls: string[] = [];
@@ -721,15 +734,15 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
       if (url.includes('/api/account/entitlements')) {
         return new Response(
           JSON.stringify({
-            authenticated: false,
-            tier: 'guest',
-            allowedDifficulties: ['Easy'],
-            dailyLimit: 2,
-            monthlyLimit: 2,
-            remainingDaily: 1,
-            remainingMonthly: 1,
-            libraryCount: 0,
-            libraryLimit: 0,
+            authenticated: true,
+            tier: 'free',
+            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+            dailyLimit: 5,
+            monthlyLimit: 30,
+            remainingDaily: 4,
+            remainingMonthly: 29,
+            libraryCount: 1,
+            libraryLimit: 100,
             unlimitedQuota: false,
           }),
           { status: 200 }

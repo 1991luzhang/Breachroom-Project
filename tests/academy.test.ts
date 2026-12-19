@@ -245,7 +245,7 @@ describe('Training Academy Curriculum, Grader, API, Tutor, and Storage', () => {
     expect(catalogJson).not.toContain('acceptedAlternatives');
 
     // 2. Fetch single challenge public view (never leaks answers, hints, or grading rules)
-    const sample = getAcademyChallengeById('fw-04')!;
+    const sample = getAcademyChallengeById('fw-01')!;
     const chalRes = await request(app).get(`/api/academy/challenges/${sample.challengeId}`);
     expect(chalRes.status).toBe(200);
     expect(chalRes.body.challengeId).toBe(sample.challengeId);

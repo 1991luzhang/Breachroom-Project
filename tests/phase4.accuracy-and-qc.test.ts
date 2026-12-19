@@ -685,10 +685,18 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
       metrics,
       generateContentMock as unknown as Parameters<typeof createGeminiGateway>[3]
     );
-    const { app } = await createApp({ config, logger, metrics, store, gemini });
+    const { app } = await createApp({
+      config,
+      logger,
+      metrics,
+      store,
+      gemini,
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
+    });
 
     const genRes = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer p4-user-1')
       .send({ difficulty: 'Medium', domain: 'AAA, TACACS+ and RADIUS' });
 
     expect(genRes.status).toBe(200);
@@ -713,14 +721,12 @@ describe('Phase 4.2, 4.3, 4.4 & 4.5 — Domains, Difficulty Standards, Determini
       fields.map((f) => [f.id, f.type === 'single_select' ? f.options[0].id : [f.options[0].id]])
     );
 
-    const cookie = genRes.headers['set-cookie'];
-    const submitReq = request(app).post(`/api/dynamic-challenges/${genRes.body.sessionId}/submit`);
-    if (cookie) {
-      submitReq.set('Cookie', cookie);
-    }
-    const submitRes = await submitReq.send({
-      answers: partialAnswers,
-    });
+    const submitRes = await request(app)
+      .post(`/api/dynamic-challenges/${genRes.body.sessionId}/submit`)
+      .set('Authorization', 'Bearer p4-user-1')
+      .send({
+        answers: partialAnswers,
+      });
 
     expect(submitRes.status).toBe(200);
     expect(submitRes.body.correct).toBe(false);

@@ -10,6 +10,14 @@ import type {
 import { resolveSavedBestScorePercent } from './dynamicChallenges';
 
 import {
+  GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
+  isGuestSampleDynamicChallengeId,
+} from '../../shared/guestEntitlements';
+import {
+  buildGuestSamplePublicChallenge,
+  GUEST_SAMPLE_CHALLENGE_METADATA,
+} from '../../shared/guestSamplePublic';
+import {
   buildScenarioSignature,
   MAX_ENCOUNTER_HISTORY_ENTRIES,
   mergeEncounterSignatures,
@@ -20,7 +28,7 @@ import {
 
 const GUEST_LIBRARY_KEY = 'breachroom_guest_challenge_library_v1';
 const GUEST_ENCOUNTER_HISTORY_KEY = 'breachroom_guest_encounter_history_v1';
-const GUEST_LIBRARY_LIMIT = 10;
+const GUEST_LIBRARY_LIMIT = 1;
 
 export function isSelectionBasedPublicChallenge(challenge: unknown): challenge is DynamicChallengePublic {
   if (!challenge || typeof challenge !== 'object') return false;
@@ -212,6 +220,34 @@ function sanitizeStoredDraft(
   };
 }
 
+function createInitialGuestSampleRecord(): GuestSavedChallengeRecord {
+  const samplePublic = buildGuestSamplePublicChallenge({
+    sessionId: 'guest-sample-pending',
+  });
+  return {
+    challengeId: GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
+    challenge: samplePublic,
+    status: 'unfinished',
+    solved: false,
+    gaveUp: false,
+    solutionUnlocked: false,
+    bestScore: 0,
+    bestScorePercent: 0,
+    attemptsCount: 0,
+    maxAttempts: GUEST_SAMPLE_CHALLENGE_METADATA.maxAttempts,
+    replayCount: 0,
+    hintsRevealed: 0,
+    favorite: false,
+    generatedAt: GUEST_SAMPLE_CHALLENGE_METADATA.generatedAt,
+    lastPlayedAt: GUEST_SAMPLE_CHALLENGE_METADATA.generatedAt,
+    completedAt: null,
+    draftState: null,
+    latestEvaluation: null,
+    lastSubmittedAnswer: null,
+    attemptHistory: [],
+  };
+}
+
 function normalizeGuestLibraryRecords(rawList: unknown[]): {
   records: GuestSavedChallengeRecord[];
   purgedIds: string[];
@@ -220,6 +256,7 @@ function normalizeGuestLibraryRecords(rawList: unknown[]): {
   const records: GuestSavedChallengeRecord[] = [];
   const purgedIds: string[] = [];
   let mutated = false;
+  let seenSample = false;
 
   for (const item of rawList) {
     if (
@@ -238,7 +275,11 @@ function normalizeGuestLibraryRecords(rawList: unknown[]): {
       typeof (rawRec.challenge as { sessionId?: unknown })?.sessionId === 'string'
         ? ((rawRec.challenge as { sessionId?: string }).sessionId as string)
         : undefined;
-    if (!isSelectionBasedPublicChallenge(rawRec.challenge)) {
+    if (
+      !isGuestSampleDynamicChallengeId(rawRec.challengeId) ||
+      !isSelectionBasedPublicChallenge(rawRec.challenge) ||
+      seenSample
+    ) {
       mutated = true;
       purgedIds.push(rawRec.challengeId);
       if (rawSessionId && rawSessionId !== rawRec.challengeId) {
@@ -246,6 +287,7 @@ function normalizeGuestLibraryRecords(rawList: unknown[]): {
       }
       continue;
     }
+    seenSample = true;
 
     let nextRec: GuestSavedChallengeRecord = rawRec;
     if ('replayDraftState' in rawRec) {
@@ -278,7 +320,7 @@ export function purgeLegacyGuestLibraryState(): {
 } {
   const storage = getLocalStorage();
   if (!storage) {
-    return { purgedChallengeIds: [], remainingRecords: [] };
+    return { purgedChallengeIds: [], remainingRecords: [createInitialGuestSampleRecord()] };
   }
   let purgedIds: string[] = [];
   let records: GuestSavedChallengeRecord[] = [];
@@ -290,13 +332,22 @@ export function purgeLegacyGuestLibraryState(): {
         const result = normalizeGuestLibraryRecords(parsed);
         records = result.records;
         purgedIds = result.purgedIds;
-        if (result.mutated) {
+        if (records.length === 0) {
+          records = [createInitialGuestSampleRecord()];
+          storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
+        } else if (result.mutated) {
           storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
         }
       }
     }
+    if (records.length === 0) {
+      records = [createInitialGuestSampleRecord()];
+      storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
+    }
   } catch {
-    // Ignore storage read errors
+    if (records.length === 0) {
+      records = [createInitialGuestSampleRecord()];
+    }
   }
 
   if (purgedIds.length > 0) {
@@ -317,16 +368,33 @@ export function purgeLegacyGuestLibraryState(): {
 
 function readRecords(): GuestSavedChallengeRecord[] {
   const storage = getLocalStorage();
-  if (!storage) return [];
+  if (!storage) return [createInitialGuestSampleRecord()];
   try {
     const raw = storage.getItem(GUEST_LIBRARY_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    if (!Array.isArray(parsed)) return [];
-    const { records, purgedIds, mutated } = normalizeGuestLibraryRecords(parsed);
-    if (mutated) {
+    if (!raw) {
+      const seeded = [createInitialGuestSampleRecord()];
       try {
-        storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
+        storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(seeded));
+      } catch {
+        // Ignore storage write errors
+      }
+      return seeded;
+    }
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) {
+      const seeded = [createInitialGuestSampleRecord()];
+      try {
+        storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(seeded));
+      } catch {
+        // Ignore storage write errors
+      }
+      return seeded;
+    }
+    const { records, purgedIds, mutated } = normalizeGuestLibraryRecords(parsed);
+    const finalRecords = records.length > 0 ? records : [createInitialGuestSampleRecord()];
+    if (mutated || records.length === 0) {
+      try {
+        storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(finalRecords));
       } catch {
         // Ignore storage write errors
       }
@@ -334,9 +402,9 @@ function readRecords(): GuestSavedChallengeRecord[] {
         scrubDraftsAndTutorThreadsForLegacyIds(purgedIds);
       }
     }
-    return records;
+    return finalRecords;
   } catch {
-    return [];
+    return [createInitialGuestSampleRecord()];
   }
 }
 
@@ -401,43 +469,24 @@ export function saveGuestChallengeToLocalLibrary(challenge: DynamicChallengePubl
   challengeId: string;
 } {
   const challengeId = challenge.challengeId || challenge.sessionId;
-  if (!isSelectionBasedPublicChallenge(challenge)) {
-    return { saved: false, libraryFull: false, challengeId };
-  }
-  // Always record encounter history even when the 10-slot guest library is full
-  recordGuestChallengeEncounter(challenge);
-  const records = readRecords();
-  const existingIdx = records.findIndex((r) => r.challengeId === challengeId);
-  if (existingIdx === -1 && records.length >= GUEST_LIBRARY_LIMIT) {
+  if (!isGuestSampleDynamicChallengeId(challengeId) || !isSelectionBasedPublicChallenge(challenge)) {
     return { saved: false, libraryFull: true, challengeId };
   }
+  const records = readRecords();
+  const existingIdx = records.findIndex((r) => r.challengeId === challengeId);
   const nowIso = new Date().toISOString();
-  const record: GuestSavedChallengeRecord = {
-    challengeId,
-    challenge: { ...challenge, challengeId },
-    status: 'unfinished',
-    solved: false,
-    gaveUp: false,
-    solutionUnlocked: false,
-    bestScore: 0,
-    bestScorePercent: 0,
-    attemptsCount: challenge.attemptsUsed ?? 0,
-    maxAttempts: challenge.maxAttempts ?? 3,
-    replayCount: 0,
-    hintsRevealed: challenge.hintsRevealed ?? 0,
-    favorite: false,
-    generatedAt: challenge.generatedAt ?? nowIso,
-    lastPlayedAt: nowIso,
-    completedAt: null,
-    draftState: null,
-    latestEvaluation: null,
-    lastSubmittedAnswer: null,
-    attemptHistory: [],
-  };
   if (existingIdx >= 0) {
-    records[existingIdx] = record;
+    records[existingIdx] = {
+      ...records[existingIdx],
+      challenge: { ...challenge, challengeId },
+      lastPlayedAt: nowIso,
+    };
   } else {
-    records.unshift(record);
+    records[0] = {
+      ...createInitialGuestSampleRecord(),
+      challenge: { ...challenge, challengeId },
+      lastPlayedAt: nowIso,
+    };
   }
   writeRecords(records);
   return { saved: true, libraryFull: false, challengeId };
@@ -557,10 +606,13 @@ export function toggleGuestChallengeFavorite(
 }
 
 export function deleteGuestChallenge(challengeId: string): void {
+  if (isGuestSampleDynamicChallengeId(challengeId)) {
+    // The predefined guest sample challenge stays available in the guest library
+    return;
+  }
   const all = readRecords();
   const target = all.find((r) => r.challengeId === challengeId);
   if (target) {
-    // Preserve encounter fingerprint permanently before deleting from guest library
     recordGuestChallengeEncounter(target.challenge, target.latestEvaluation);
   }
   const records = all.filter((r) => r.challengeId !== challengeId);
@@ -568,6 +620,9 @@ export function deleteGuestChallenge(challengeId: string): void {
 }
 
 export function getGuestChallengeRecord(challengeId: string): GuestSavedChallengeRecord | null {
+  if (!isGuestSampleDynamicChallengeId(challengeId)) {
+    return null;
+  }
   return readRecords().find((r) => r.challengeId === challengeId) ?? null;
 }
 

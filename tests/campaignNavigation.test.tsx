@@ -159,56 +159,68 @@ describe('Campaign Mode Navigation — single status-driven button across all 10
     vi.clearAllMocks();
   });
 
-  it('resolves every required status transition identically across all 10 Campaign rooms', () => {
+  it('resolves every required status transition identically across all 10 Campaign rooms (and locks Rooms 3-10 for guests)', () => {
     expect(ROOMS).toHaveLength(10);
+    const testUid = 'uid-nav-all-10';
 
     for (const room of ROOMS) {
       const id = room.id;
 
-      // Locked (rooms 2..10 before previous room is completed)
-      if (id > 1) {
+      // Guest entitlement rule: Rooms 1-2 unlocked/progressive, Rooms 3-10 always guest_locked
+      if (id >= 3) {
+        expect(
+          resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: false, uid: null })
+        ).toMatchObject({ action: 'guest_locked', label: 'Sign up to unlock' });
+      } else if (id === 2) {
         expect(
           resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: false, uid: null })
         ).toMatchObject({ action: 'locked', label: 'Complete Previous' });
       }
 
+      // Signed-in progression (rooms 2..10 before previous room is completed)
+      if (id > 1) {
+        expect(
+          resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: false, uid: testUid })
+        ).toMatchObject({ action: 'locked', label: 'Complete Previous' });
+      }
+
       // 1. Never attempted -> Enter Room
       expect(
-        resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: true, uid: null })
+        resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: true, uid: testUid })
       ).toMatchObject({ action: 'enter', label: 'Enter Room', launchMode: 'play' });
 
       // 2. In progress (hint revealed) -> Resume
-      saveLocalActiveCampaignRoomState(id, { hintsRevealed: 1 }, null);
+      saveLocalActiveCampaignRoomState(id, { hintsRevealed: 1 }, testUid);
       expect(
-        resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: true, uid: null })
+        resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: true, uid: testUid })
       ).toMatchObject({ action: 'resume', label: 'Resume', launchMode: 'play', isReplayResume: false });
-      clearAllLocalActiveCampaignRoomStates(null);
+      clearAllLocalActiveCampaignRoomStates(testUid);
 
       // 2b. In progress (wrong attempt used) -> Resume
-      saveLocalActiveCampaignRoomState(id, { attemptsUsed: 1 }, null);
+      saveLocalActiveCampaignRoomState(id, { attemptsUsed: 1 }, testUid);
       expect(
-        resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: true, uid: null })
+        resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: true, uid: testUid })
       ).toMatchObject({ action: 'resume', label: 'Resume', launchMode: 'play', isReplayResume: false });
-      clearAllLocalActiveCampaignRoomStates(null);
+      clearAllLocalActiveCampaignRoomStates(testUid);
 
       // 3. Saved unfinished answers -> Resume
       saveCampaignRoomDraft(
         id,
         { puzzleState: { draftKey: `ans-${id}` }, notes: `note-${id}`, isReplay: false, completed: false },
-        null
+        testUid
       );
       expect(
-        resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: true, uid: null })
+        resolveCampaignRoomAction({ roomId: id, isCompleted: false, isUnlocked: true, uid: testUid })
       ).toMatchObject({ action: 'resume', label: 'Resume', launchMode: 'play', isReplayResume: false });
 
       // 4. Successfully completed -> Review
       saveCampaignRoomDraft(
         id,
         { puzzleState: { draftKey: `ans-${id}` }, isReplay: false, completed: true },
-        null
+        testUid
       );
       expect(
-        resolveCampaignRoomAction({ roomId: id, isCompleted: true, isUnlocked: true, uid: null })
+        resolveCampaignRoomAction({ roomId: id, isCompleted: true, isUnlocked: true, uid: testUid })
       ).toMatchObject({ action: 'review', label: 'Review', launchMode: 'review' });
 
       // 5. Saved unfinished replay takes priority over previous completion -> Resume (resume-replay)
@@ -222,10 +234,10 @@ describe('Campaign Mode Navigation — single status-driven button across all 10
           hintsRevealed: 1,
           attemptsUsed: 1,
         },
-        null
+        testUid
       );
       expect(
-        resolveCampaignRoomAction({ roomId: id, isCompleted: true, isUnlocked: true, uid: null })
+        resolveCampaignRoomAction({ roomId: id, isCompleted: true, isUnlocked: true, uid: testUid })
       ).toMatchObject({
         action: 'resume',
         label: 'Resume',
@@ -237,18 +249,26 @@ describe('Campaign Mode Navigation — single status-driven button across all 10
       saveCampaignRoomDraft(
         id,
         { puzzleState: { draftKey: `replay-done-${id}` }, isReplay: true, completed: true },
-        null
+        testUid
       );
       expect(
-        resolveCampaignRoomAction({ roomId: id, isCompleted: true, isUnlocked: true, uid: null })
+        resolveCampaignRoomAction({ roomId: id, isCompleted: true, isUnlocked: true, uid: testUid })
       ).toMatchObject({ action: 'review', label: 'Review', launchMode: 'review' });
 
-      clearAllCampaignRoomDrafts(null);
-      clearAllLocalActiveCampaignRoomStates(null);
+      clearAllCampaignRoomDrafts(testUid);
+      clearAllLocalActiveCampaignRoomStates(testUid);
     }
   });
 
   it('renders exactly ONE action button per room card across all 10 rooms with no Replay button in the room list', () => {
+    const uid = 'uid-nav-cards';
+    mockAuthState.user = {
+      uid,
+      email: 'nav-cards@example.com',
+      emailVerified: true,
+      displayName: 'Nav Tester',
+      getIdToken: async () => 'tok-nav',
+    };
     const completedRooms: Record<number, RoomCompletionRecord> = {
       1: makeRecord(1, { outcome: 'solved', bestScore: 1000 }), // Successfully completed -> Review
       2: makeRecord(2, { outcome: 'unsuccessful', bestScore: 0, forfeited: true }), // View Solution -> Review
@@ -263,17 +283,17 @@ describe('Campaign Mode Navigation — single status-driven button across all 10
     saveCampaignRoomDraft(
       4,
       { puzzleState: { step: 'wip' }, notes: 'replay in progress', isReplay: true, completed: false },
-      null
+      uid
     );
     saveCampaignRoomDraft(
       5,
       { puzzleState: { step: 'done' }, notes: 'replay completed', isReplay: true, completed: true },
-      null
+      uid
     );
     saveCampaignRoomDraft(
       7,
       { puzzleState: { step: 'draft' }, notes: 'official wip', isReplay: false, completed: false },
-      null
+      uid
     );
 
     const onLaunchRoom = vi.fn();

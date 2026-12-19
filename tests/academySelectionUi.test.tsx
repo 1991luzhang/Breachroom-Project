@@ -54,9 +54,10 @@ vi.mock('../src/utils/sound', () => ({
 }));
 
 const FULL_CATALOG = buildAcademyCatalogResponse();
-// Pick a real challenge that has both single_select and multi_select fields
+// Pick a real guest-accessible (#1) challenge that has both single_select and multi_select fields
 const MULTI_CHALLENGE_DEF = getAllAcademyChallenges().find(
   (c) =>
+    c.orderInTopic === 1 &&
     c.investigationFields.some((f) => f.type === 'single_select') &&
     c.investigationFields.some((f) => f.type === 'multi_select')
 )!;

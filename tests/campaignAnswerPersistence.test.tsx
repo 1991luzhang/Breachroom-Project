@@ -82,6 +82,48 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
   });
 
   it('auto-saves answers and investigation notes on View Solution, restores them in Review, and starts fresh on Replay across ALL 10 rooms', async () => {
+    mockUserRef.current = {
+      uid: 'campaign-persist-all10',
+      email: 'persist10@example.com',
+      emailVerified: true,
+      getIdToken: async () => 'token-campaign-persist-all10',
+    };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes('/session')) {
+          return new Response(
+            JSON.stringify({
+              sessionId: 'sess-persist-all10',
+              hintsRevealed: 0,
+              mistakes: 0,
+              attemptsUsed: 0,
+              attemptsRemaining: 3,
+              maxAttempts: 3,
+              isReplay: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        if (url.includes('/forfeit')) {
+          return new Response(
+            JSON.stringify({
+              progress: { callsign: 'Analyst01', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] },
+              roomScore: 0,
+              hintsUsed: 0,
+              evaluatedAttempts: 0,
+              outcome: 'unsuccessful',
+              forfeited: true,
+              alreadyFinalized: false,
+              leaderboardRank: null,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } }
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      })
+    );
     const roomNote = (id: number) => `Room ${id} forensic evidence notes`;
 
     for (const room of ROOMS) {
@@ -151,12 +193,12 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
       fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
       fireEvent.click(screen.getByRole('button', { name: /Confirm & (View|Reveal) Solution/i }));
 
-      const stored = loadCampaignRoomDraftSlots(room.id, null);
+      const stored = loadCampaignRoomDraftSlots(room.id, 'campaign-persist-all10');
       expect(stored.officialDraft).not.toBeNull();
       expect(stored.officialDraft?.completed).toBe(true);
       expect(stored.officialDraft?.notes).toBe(roomNote(room.id));
       expect(stored.replayDraft).toBeNull();
-      expect(hasUnfinishedReplayDraft(room.id, null)).toBe(false);
+      expect(hasUnfinishedReplayDraft(room.id, 'campaign-persist-all10')).toBe(false);
       firstMount.unmount();
 
       // Reopen in Review mode: displays saved answers + notes read-only alongside Solution & Analysis
@@ -227,10 +269,10 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
       expect((document.getElementById(`campaign-room-notes-${room.id}`) as HTMLTextAreaElement).value).toBe('');
       expect(screen.queryByRole('region', { name: 'Solution & Analysis' })).not.toBeInTheDocument();
 
-      const afterReplayOpen = loadCampaignRoomDraftSlots(room.id, null);
+      const afterReplayOpen = loadCampaignRoomDraftSlots(room.id, 'campaign-persist-all10');
       expect(afterReplayOpen.officialDraft?.notes).toBe(roomNote(room.id));
       expect(afterReplayOpen.officialDraft?.completed).toBe(true);
-      expect(hasUnfinishedReplayDraft(room.id, null)).toBe(false);
+      expect(hasUnfinishedReplayDraft(room.id, 'campaign-persist-all10')).toBe(false);
       replayMount.unmount();
     }
   });

@@ -8,12 +8,19 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Eye,
+  Lock,
   LogIn,
   MoreHorizontal,
   RotateCcw,
   Save,
   XCircle,
 } from 'lucide-react';
+import {
+  canAccessCampaignRoom,
+  isCampaignRoomGuestLocked,
+  LOCKED_CTA_BUTTON_CLASS,
+  SIGN_UP_TO_UNLOCK_LABEL,
+} from '../../shared/guestEntitlements';
 import { useAiAssistantActionsOptional } from '../contexts/AiAssistantContext';
 import { useAuth } from '../contexts/AuthContext';
 import type {
@@ -356,7 +363,9 @@ export function RoomWorkspace({
 
       lastSavedSignatureRef.current = buildDraftSignature(snapshot, notesSnapshot);
 
-      const shouldSyncServer = options?.syncToServer !== false && Boolean(user && targetScope === user.uid);
+      const activeUid = uidScopeRef.current;
+      const shouldSyncServer =
+        options?.syncToServer !== false && Boolean(activeUid && targetScope === activeUid);
       if (!shouldSyncServer) {
         return { saved, serverPromise: Promise.resolve() };
       }
@@ -395,7 +404,7 @@ export function RoomWorkspace({
 
       return { saved, serverPromise };
     },
-    [user]
+    []
   );
 
   const scheduleAutoSave = useCallback(() => {
@@ -1380,32 +1389,35 @@ export function RoomWorkspace({
 
     if (serverVerified) {
       const officialRec = serverVerified.progress.completedRooms[room.id];
-      const newlyUnlocked = onCompleteRoom({
-        roomId: room.id,
-        score: serverVerified.roomScore,
-        elapsedSeconds: serverVerified.elapsedSeconds,
-        hintsUsed: serverVerified.hintsUsed,
-        mistakes: serverVerified.mistakes,
-        evaluatedAttempts:
-          serverVerified.evaluatedAttempts ??
-          Math.min(MAX_ROOM_ATTEMPTS, serverVerified.mistakes + 1),
-        outcome: serverVerified.outcome ?? 'solved',
-        firstTryBonus: payload.firstTryBonus,
-        serverVerified,
-      });
-
       const resolvedReplay = Boolean(
-        serverVerified.isReplay || isReplaySession || hasPriorCompletion
+        serverVerified.isReplay || isReplaySessionRef.current || hasPriorCompletionRef.current
       );
+      const newlyUnlocked = resolvedReplay
+        ? []
+        : onCompleteRoom({
+            roomId: room.id,
+            score: serverVerified.roomScore,
+            elapsedSeconds: serverVerified.elapsedSeconds,
+            hintsUsed: serverVerified.hintsUsed,
+            mistakes: serverVerified.mistakes,
+            evaluatedAttempts:
+              serverVerified.evaluatedAttempts ??
+              Math.min(MAX_ROOM_ATTEMPTS, serverVerified.mistakes + 1),
+            outcome: serverVerified.outcome ?? 'solved',
+            firstTryBonus: payload.firstTryBonus,
+            serverVerified,
+          });
       const resolvedOfficialScore = officialRec?.bestScore ?? serverVerified.roomScore;
       const resolvedOfficialOutcome: CampaignRoomOutcome =
         officialRec?.outcome ??
         (officialRec && officialRec.bestScore === 0 ? 'unsuccessful' : 'solved');
-      lockedOfficialRecordRef.current[room.id] = {
-        bestScore: resolvedOfficialScore,
-        outcome: resolvedOfficialOutcome,
-        verified: true,
-      };
+      if (!resolvedReplay) {
+        lockedOfficialRecordRef.current[room.id] = {
+          bestScore: resolvedOfficialScore,
+          outcome: resolvedOfficialOutcome,
+          verified: true,
+        };
+      }
 
       setFinalizedSummary({
         outcome: 'solved',
@@ -1421,7 +1433,11 @@ export function RoomWorkspace({
         officialScore: officialRec?.bestScore,
         officialOutcome: resolvedOfficialOutcome,
         newAchievements:
-          serverVerified.newlyUnlocked.length > 0 ? serverVerified.newlyUnlocked : newlyUnlocked,
+          resolvedReplay
+            ? []
+            : serverVerified.newlyUnlocked.length > 0
+              ? serverVerified.newlyUnlocked
+              : newlyUnlocked,
       });
       return;
     }
@@ -1693,9 +1709,11 @@ export function RoomWorkspace({
   const revealHintRef = useRef<() => void>(() => {});
   revealHintRef.current = handleRevealHint;
 
+  const isGuestRestricted = isCampaignRoomGuestLocked(Boolean(user), room.id);
+
   useEffect(() => {
     if (!isGlobalHostActive) return;
-    if (roomLockedOnServer) {
+    if (roomLockedOnServer || isGuestRestricted) {
       assistantActions.setChallengeContext('campaign', null);
       assistantActions.setHintConfig('campaign', null);
       return;
@@ -1727,6 +1745,7 @@ export function RoomWorkspace({
     isGlobalHostActive,
     assistantActions,
     roomLockedOnServer,
+    isGuestRestricted,
     room.id,
     room.title,
     room.domain,
@@ -1751,6 +1770,48 @@ export function RoomWorkspace({
       assistantActions.setHintConfig('campaign', null);
     };
   }, [isGlobalHostActive, assistantActions]);
+
+  if (isGuestRestricted) {
+    return (
+      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-xs dark:shadow-none max-w-2xl mx-auto">
+        <div className="space-y-1.5">
+          <div className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400">
+            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Room {String(room.id).padStart(2, '0')} Locked</span>
+          </div>
+          <h1 className="text-xl font-bold text-slate-900 dark:text-slate-100">
+            {room.title}
+          </h1>
+          <p className="text-sm text-slate-600 dark:text-slate-400">
+            Rooms 01–02 are open to guests. Create an account to access Rooms 03–10.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {onRequestSignIn && (
+            <button
+              type="button"
+              onClick={() => {
+                soundFX.click();
+                onRequestSignIn();
+              }}
+              className={`inline-flex items-center gap-1.5 px-4 py-2 min-h-[40px] text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 ${LOCKED_CTA_BUTTON_CLASS}`}
+            >
+              <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{SIGN_UP_TO_UNLOCK_LABEL}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onBack}
+            className="inline-flex items-center gap-2 px-4 py-2 min-h-[40px] text-xs font-medium bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 rounded-lg transition-colors whitespace-nowrap shrink-0"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            Return to Campaign Rooms
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (roomLockedOnServer) {
     return (
@@ -2260,16 +2321,31 @@ export function RoomWorkspace({
                 >
                   Campaign Leaderboard
                 </button>
-                {room.id < 10 && (
-                  <button
-                    type="button"
-                    onClick={() => onGoNextRoom(room.id + 1)}
-                    className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    Next Room
-                    <ArrowRight className="w-4 h-4" />
-                  </button>
-                )}
+                {room.id < 10 &&
+                  (canAccessCampaignRoom({ isAuthenticated: Boolean(user), roomId: room.id + 1 }) ? (
+                    <button
+                      type="button"
+                      onClick={() => onGoNextRoom(room.id + 1)}
+                      className="min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    >
+                      Next Room
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    onRequestSignIn && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.click();
+                          onRequestSignIn();
+                        }}
+                        className={`min-h-[40px] inline-flex items-center gap-2 px-4 py-2 text-xs sm:text-sm font-semibold rounded-lg whitespace-nowrap shrink-0 ${LOCKED_CTA_BUTTON_CLASS}`}
+                      >
+                        <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                        <span>{SIGN_UP_TO_UNLOCK_LABEL}</span>
+                      </button>
+                    )
+                  ))}
               </div>
             </div>
           </section>

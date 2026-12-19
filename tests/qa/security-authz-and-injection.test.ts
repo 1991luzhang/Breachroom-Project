@@ -95,11 +95,12 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
     expect((await request(app).post('/api/leaderboard').send({ callsign: 'Rogue' })).status).toBe(401);
     expect((await request(app).get('/api/metrics')).status).toBe(401);
 
-    // 2. Guest cannot generate Hard or Expert challenges (403)
+    // 2. Guest cannot generate Dynamic challenges (401 auth_required before Gemini/quota)
     const guestHard = await request(app)
       .post('/api/dynamic-challenges/generate')
       .send({ difficulty: 'Hard', domain: 'Routing Security and BGP' });
-    expect(guestHard.status).toBe(403);
+    expect(guestHard.status).toBe(401);
+    expect(guestHard.body.errorCode).toBe('auth_required');
 
     // 3. Unverified developer email does NOT receive developer privileges; verified developer DOES
     const unverEnt = await request(app)
@@ -385,13 +386,20 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
       store: new LocalAtomicStore(tightConfig),
       gemini: makeReferenceGeminiGateway(),
       enableFrontendMiddleware: false,
+      tokenVerifier: async (token) => {
+        const account = ISOLATED_TEST_TOKENS[token];
+        if (!account) throw new Error('Invalid token');
+        return account;
+      },
     });
     const firstRl = await request(rlApp)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer qa-tok-user-a')
       .send({ difficulty: 'Easy' });
     expect(firstRl.status).toBe(200);
     const secondRl = await request(rlApp)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer qa-tok-user-a')
       .send({ difficulty: 'Easy' });
     expect(secondRl.status).toBe(429);
     expect(secondRl.headers['retry-after']).toBeTruthy();

@@ -17,8 +17,38 @@ import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
+const dynAuthOverride = vi.hoisted(() => ({
+  enabled: false,
+  user: {
+    uid: 'dyn-reg-uid',
+    email: 'dyn-reg@example.com',
+    displayName: 'RegTester',
+    emailVerified: true,
+  },
+}));
+
+vi.mock('../src/contexts/AuthContext', async () => {
+  const actual = await vi.importActual<typeof import('../src/contexts/AuthContext')>(
+    '../src/contexts/AuthContext'
+  );
+  return {
+    ...actual,
+    useAuth: () => {
+      const real = actual.useAuth();
+      if (!dynAuthOverride.enabled) return real;
+      return {
+        ...real,
+        authReady: true,
+        user: dynAuthOverride.user,
+        getFreshToken: async () => 'mock-dyn-token',
+      };
+    },
+  };
+});
+
 describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', () => {
   beforeEach(() => {
+    dynAuthOverride.enabled = false;
     window.localStorage.clear();
     vi.stubGlobal(
       'fetch',
@@ -395,6 +425,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
   });
 
   it('renders DynamicChallengeWorkspace safely even if optional numeric or array fields are missing from API responses', async () => {
+    dynAuthOverride.enabled = true;
     const { DynamicChallengeWorkspace } = await import('../src/components/DynamicChallengeWorkspace');
     vi.stubGlobal(
       'fetch',
@@ -404,8 +435,8 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
           return {
             ok: true,
             json: async () => ({
-              authenticated: false,
-              tier: 'guest',
+              authenticated: true,
+              tier: 'free',
               status: 'none',
               dailyUsed: 0,
               dailyLimit: 2,
@@ -414,6 +445,12 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
               allowedDifficulties: ['Easy', 'Medium'],
               currentPeriodEnd: null,
             }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/library')) {
+          return {
+            ok: true,
+            json: async () => ({ items: [] }),
           };
         }
         if (url.includes('/api/dynamic-challenges/generate')) {
@@ -446,7 +483,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate New Challenge' }));
     expect(await screen.findByText('Resilient Payload Test')).toBeInTheDocument();
     expect(screen.getByText(/Max 1,000 pts/)).toBeInTheDocument();
   });
@@ -531,6 +568,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
   });
 
   it('displays grading loading state, actionable errors with preserved answer, partial review without spoiling solution, and full debrief upon give-up or completion', async () => {
+    dynAuthOverride.enabled = true;
     const { DynamicChallengeWorkspace } = await import('../src/components/DynamicChallengeWorkspace');
 
     let submitCount = 0;
@@ -544,8 +582,8 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
           return {
             ok: true,
             json: async () => ({
-              authenticated: false,
-              tier: 'guest',
+              authenticated: true,
+              tier: 'free',
               status: 'active',
               dailyUsed: 0,
               dailyLimit: 2,
@@ -554,6 +592,12 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
               allowedDifficulties: ['Easy', 'Medium'],
               currentPeriodEnd: null,
             }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/library')) {
+          return {
+            ok: true,
+            json: async () => ({ items: [] }),
           };
         }
         if (url.includes('/api/dynamic-challenges/generate')) {
@@ -678,7 +722,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate New Challenge' }));
     expect(await screen.findByText('IAM Metadata Leak')).toBeInTheDocument();
 
     const rootCauseOptA = document.querySelector(

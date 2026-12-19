@@ -93,6 +93,14 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
   });
 
   it('BUG-02 regression: Cancel Generation aborts in-flight stream and allows immediate re-generation without stuck UI', async () => {
+    authMockState.user = {
+      uid: 'uid-race-cancel',
+      email: 'cancel@example.com',
+      displayName: 'CancelTester',
+      emailVerified: true,
+    };
+    authMockState.getFreshToken = async () => 'token-race-cancel';
+
     let generateCalls = 0;
     let abortedFirst = false;
 
@@ -101,8 +109,8 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
       if (url.includes('/api/account/entitlements')) {
         return new Response(
           JSON.stringify({
-            authenticated: false,
-            tier: 'guest',
+            authenticated: true,
+            tier: 'free',
             status: 'active',
             unlimitedQuota: false,
             dailyUsed: 0,
@@ -184,13 +192,21 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
   });
 
   it('BUG-02 regression: HTTP 409 generation conflict displays a clear user-visible error message instead of failing silently', async () => {
+    authMockState.user = {
+      uid: 'uid-race-409',
+      email: '409@example.com',
+      displayName: 'ConflictTester',
+      emailVerified: true,
+    };
+    authMockState.getFreshToken = async () => 'token-race-409';
+
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/account/entitlements')) {
         return new Response(
           JSON.stringify({
-            authenticated: false,
-            tier: 'guest',
+            authenticated: true,
+            tier: 'free',
             status: 'active',
             unlimitedQuota: false,
             dailyUsed: 0,
@@ -234,6 +250,14 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
   });
 
   it('BUG-02 regression: late submission response from Challenge A is ignored after switching to Challenge B', async () => {
+    authMockState.user = {
+      uid: 'uid-race-late',
+      email: 'late@example.com',
+      displayName: 'LateTester',
+      emailVerified: true,
+    };
+    authMockState.getFreshToken = async () => 'token-race-late';
+
     let resolveSubmitA: ((res: Response) => void) | null = null;
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
@@ -242,10 +266,23 @@ describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regressio
           resolveSubmitA = resolve;
         });
       }
+      if (url.includes('/api/dynamic-challenges/library')) {
+        return new Response(
+          JSON.stringify({
+            items: [],
+            totalFiltered: 0,
+            page: 1,
+            pageSize: 12,
+            totalPages: 1,
+            summary: { total: 0, unfinished: 0, completed: 0, favorites: 0, limit: 100 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
       return new Response(
         JSON.stringify({
-          authenticated: false,
-          tier: 'guest',
+          authenticated: true,
+          tier: 'free',
           status: 'active',
           unlimitedQuota: false,
           dailyUsed: 0,

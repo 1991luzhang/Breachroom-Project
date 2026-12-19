@@ -22,6 +22,14 @@ import {
   resolveEffectiveEntitlement,
 } from './entitlements';
 import {
+  canAccessAcademyChallenge,
+  canAccessCampaignRoom,
+  canGenerateDynamicChallenge,
+  isGuestSampleDynamicChallengeId,
+  SIGN_UP_TO_UNLOCK_LABEL,
+} from '../shared/guestEntitlements';
+import { createGuestSampleDynamicSession } from './guestSampleChallenge';
+import {
   classifyGeminiError,
   createGeminiGateway,
   CUSTOMER_DEADLINE_EXCEEDED_MESSAGE,
@@ -1055,6 +1063,8 @@ export async function createApp(deps: AppDependencies = {}) {
         },
         allowedDifficulties: effective.allowedDifficulties,
         currentPeriodEnd: effective.currentPeriodEnd,
+        canGenerateDynamic: effective.canGenerateDynamic,
+        modeAccess: effective.modeAccess,
       });
     })
   );
@@ -1896,6 +1906,15 @@ export async function createApp(deps: AppDependencies = {}) {
     const routeStartMs = Date.now();
     const actor = resolveActor(req);
 
+    if (!actor.uid || !canGenerateDynamicChallenge({ isAuthenticated: Boolean(actor.uid) })) {
+      res.status(401).json({
+        error: SIGN_UP_TO_UNLOCK_LABEL,
+        errorCode: 'auth_required',
+        retryable: false,
+      });
+      return;
+    }
+
     const body = (req.body ?? {}) as Record<string, unknown>;
     const difficulty = body.difficulty;
     if (
@@ -2145,6 +2164,14 @@ export async function createApp(deps: AppDependencies = {}) {
         config,
         req.authUser ?? null
       );
+      if (!entitlement.canGenerateDynamic) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          retryable: false,
+        });
+        return;
+      }
       if (!entitlement.allowedDifficulties.includes(typedDifficulty)) {
         res.status(403).json({
           error: `${typedDifficulty} dynamic challenges require signing in. Guests can play Easy and Medium challenges.`,
@@ -3144,6 +3171,64 @@ export async function createApp(deps: AppDependencies = {}) {
       }
     }
   };
+
+  // Dynamic Challenge Mode: Provision or resume predefined guest sample challenge (0 Gemini calls, 0 quota)
+  app.post(
+    '/api/dynamic-challenges/guest-sample/session',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(
+        `guest-sample:${actor.subjectKey}`,
+        60,
+        60_000
+      );
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many sample session requests. Please wait a moment.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const requestedSessionId = sanitizeText(body.sessionId, 64);
+      const replay = body.replay === true;
+      const requestedHintsRaw = Number(body.hintsRevealed);
+      const requestedHints = Number.isInteger(requestedHintsRaw)
+        ? Math.max(0, Math.min(3, requestedHintsRaw))
+        : 0;
+
+      if (!replay && requestedSessionId && UUID_REGEX.test(requestedSessionId)) {
+        const existing = await store.getDynamicSessionById(
+          requestedSessionId,
+          actor.ownerType,
+          actor.ownerId
+        );
+        if (
+          existing &&
+          isGuestSampleDynamicChallengeId(existing.challengeId) &&
+          existing.expiresAt > Date.now()
+        ) {
+          res.json({
+            challenge: buildPublicChallengePayload(existing, { savedToLibrary: true }),
+          });
+          return;
+        }
+      }
+
+      const sampleSession = createGuestSampleDynamicSession({
+        sessionId: crypto.randomUUID(),
+        actorSubjectKey: actor.ownerId,
+        sessionTtlMs: config.dynamicSessionTtlMs,
+        replay,
+        hintsRevealed: replay ? 0 : requestedHints,
+      });
+      await store.createDynamicSession(sampleSession);
+      res.json({
+        challenge: buildPublicChallengePayload(sampleSession, { savedToLibrary: true }),
+      });
+    })
+  );
 
   // Dynamic Challenge Mode: Generate scenario (JSON)
   app.post(
@@ -4265,6 +4350,19 @@ export async function createApp(deps: AppDependencies = {}) {
           return;
         }
 
+        if (!actor.uid) {
+          const guestSession = await store
+            .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
+            .catch(() => null);
+          if (guestSession && !isGuestSampleDynamicChallengeId(guestSession.challengeId)) {
+            res.status(403).json({
+              error: SIGN_UP_TO_UNLOCK_LABEL,
+              errorCode: 'guest_access_locked',
+            });
+            return;
+          }
+        }
+
         const result = await store.revealDynamicHint(sessionId, actor.ownerType, actor.ownerId);
         if (result.status === 'not_found' || result.status === 'expired') {
           res.status(result.status === 'expired' ? 410 : 404).json({
@@ -4376,6 +4474,19 @@ export async function createApp(deps: AppDependencies = {}) {
     if (!hasSelectionPayload && !rawTextAnswer) {
       res.status(400).json({ error: 'Select or provide at least one investigation answer.' });
       return;
+    }
+
+    if (!actor.uid) {
+      const guestSession = await store
+        .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
+        .catch(() => null);
+      if (guestSession && !isGuestSampleDynamicChallengeId(guestSession.challengeId)) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+        });
+        return;
+      }
     }
 
     // Atomic state transition: active|failed|stale-grading -> grading (with lockId)
@@ -4651,6 +4762,19 @@ export async function createApp(deps: AppDependencies = {}) {
           return;
         }
 
+        if (!actor.uid) {
+          const guestSession = await store
+            .getDynamicSessionById(sessionId, actor.ownerType, actor.ownerId)
+            .catch(() => null);
+          if (guestSession && !isGuestSampleDynamicChallengeId(guestSession.challengeId)) {
+            res.status(403).json({
+              error: SIGN_UP_TO_UNLOCK_LABEL,
+              errorCode: 'guest_access_locked',
+            });
+            return;
+          }
+        }
+
         const result = await store.giveUpDynamicSession(sessionId, actor.ownerType, actor.ownerId);
         if (result.status === 'not_found') {
           res.status(404).json({
@@ -4782,6 +4906,13 @@ export async function createApp(deps: AppDependencies = {}) {
           error:
             'This challenge session has expired or is no longer available. Start a new challenge or replay from your Challenge Library.',
           errorCode: 'session_not_found',
+        });
+        return;
+      }
+      if (!actor.uid && !isGuestSampleDynamicChallengeId(existing.challengeId)) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
         });
         return;
       }
@@ -5058,6 +5189,14 @@ export async function createApp(deps: AppDependencies = {}) {
           return;
         }
 
+        if (!actor.uid && !isGuestSampleDynamicChallengeId(session?.challengeId ?? challengeId)) {
+          res.status(403).json({
+            error: SIGN_UP_TO_UNLOCK_LABEL,
+            errorCode: 'guest_access_locked',
+          });
+          return;
+        }
+
         if (session) {
           const isReplay = Boolean(session.isReplay || session.runMode === 'replay');
           const completedBySession =
@@ -5199,6 +5338,19 @@ export async function createApp(deps: AppDependencies = {}) {
             res.status(404).json({ error: 'Training Academy challenge not found.' });
             return;
           }
+          if (
+            !canAccessAcademyChallenge({
+              isAuthenticated: Boolean(actor.uid),
+              orderInTopic: academyChallenge.orderInTopic,
+            })
+          ) {
+            res.status(403).json({
+              error: SIGN_UP_TO_UNLOCK_LABEL,
+              errorCode: 'guest_access_locked',
+              challengeId: academyChallenge.challengeId,
+            });
+            return;
+          }
           const topicMeta = ACADEMY_TOPIC_BY_SLUG[academyChallenge.topicSlug];
           const rawProof =
             (body.solvedProof && typeof body.solvedProof === 'object'
@@ -5272,6 +5424,14 @@ export async function createApp(deps: AppDependencies = {}) {
         const roomId = Number(body.roomId);
         if (!Number.isInteger(roomId) || !CAMPAIGN_TUTOR_SPECS[roomId]) {
           res.status(400).json({ error: 'Invalid campaign roomId (expected integer 1-10).' });
+          return;
+        }
+        if (!canAccessCampaignRoom({ isAuthenticated: Boolean(actor.uid), roomId })) {
+          res.status(403).json({
+            error: SIGN_UP_TO_UNLOCK_LABEL,
+            errorCode: 'guest_access_locked',
+            roomId,
+          });
           return;
         }
         const spec = CAMPAIGN_TUTOR_SPECS[roomId];

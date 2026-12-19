@@ -15,12 +15,18 @@ import type {
 const submitMock = vi.fn();
 const giveUpMock = vi.fn();
 
-const stableGetFreshToken = vi.fn().mockResolvedValue(null);
+const mockUser = {
+  uid: 'uid-phase2-sel',
+  email: 'sel@breachroom.local',
+  displayName: 'SelTester',
+  emailVerified: true,
+};
+const stableGetFreshToken = vi.fn().mockResolvedValue('mock-token');
 
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => ({
     authReady: true,
-    user: null,
+    user: mockUser,
     getFreshToken: stableGetFreshToken,
   }),
 }));
@@ -41,6 +47,7 @@ vi.mock('../src/utils/dynamicChallenges', async () => {
   return {
     ...actual,
     fetchAccountEntitlements: vi.fn().mockResolvedValue({
+      authenticated: true,
       tier: 'free',
       dailyUsed: 0,
       dailyLimit: 5,
@@ -50,6 +57,14 @@ vi.mock('../src/utils/dynamicChallenges', async () => {
       unlimitedQuota: false,
     }),
     fetchDynamicStats: vi.fn().mockResolvedValue(actual.EMPTY_DYNAMIC_STATS),
+    fetchSavedChallengeLibrary: vi.fn().mockResolvedValue({
+      items: [],
+      totalFiltered: 0,
+      page: 1,
+      pageSize: 12,
+      totalPages: 1,
+      summary: { total: 0, unfinished: 0, completed: 0, favorites: 0, limit: 100 },
+    }),
     submitDynamicChallengeAnswer: (...args: unknown[]) => submitMock(...args),
     giveUpDynamicChallenge: (...args: unknown[]) => giveUpMock(...args),
   };

@@ -242,17 +242,21 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
       config,
       store,
       gemini: gateway,
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       logger,
       metrics,
       enableFrontendMiddleware: false,
     });
 
-    const beforeQuota = await request(app).get('/api/account/entitlements');
+    const beforeQuota = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer fi-user-1');
     expect(beforeQuota.status).toBe(200);
     expect(beforeQuota.body.dailyUsed).toBe(0);
 
     const genRes = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer fi-user-1')
       .send({ difficulty: 'Easy', forceFresh: true });
 
     expect(hangingGenerate).toHaveBeenCalled();
@@ -261,7 +265,9 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
     expect(genRes.body.error).not.toMatch(/test-gemini-key|stack|ECONN|AIza/i);
 
     // Quota MUST be refunded on failed generation
-    const afterQuota = await request(app).get('/api/account/entitlements');
+    const afterQuota = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer fi-user-1');
     expect(afterQuota.status).toBe(200);
     expect(afterQuota.body.dailyUsed).toBe(0);
   });
@@ -314,6 +320,7 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
       config,
       store,
       gemini: gateway,
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       logger,
       metrics,
       enableFrontendMiddleware: false,
@@ -322,6 +329,7 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
     // Generate from offline fallback pool (available even during complete Gemini outage!)
     const genRes = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer fi-user-2')
       .send({ difficulty: 'Easy', useFallbackPool: true });
     expect(genRes.status).toBe(200);
     const sessionId = genRes.body.sessionId as string;
@@ -329,6 +337,7 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
     // Hints still work offline without calling Gemini!
     const hintRes = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/hints`)
+      .set('Authorization', 'Bearer fi-user-2')
       .send({});
     expect(hintRes.status).toBe(200);
     expect(hintRes.body.hintsRevealed).toBe(1);
@@ -347,6 +356,7 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
     }
     const subRes = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
+      .set('Authorization', 'Bearer fi-user-2')
       .send({ answers: fallbackAnswers });
 
     expect(subRes.status).toBe(200);
@@ -356,6 +366,7 @@ describe('Comprehensive Gemini API Failure Injection Matrix (20 Failure Modes)',
     // Tutor streaming during complete outage returns clean user-facing error without leaking secrets
     const tutorRes = await request(app)
       .post('/api/tutor/chat')
+      .set('Authorization', 'Bearer fi-user-2')
       .send({
         challengeType: 'dynamic',
         sessionId,

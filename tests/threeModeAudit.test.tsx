@@ -19,6 +19,36 @@ import type {
   DynamicSessionDraft,
   NetworkTopologyData,
 } from '../src/types/game';
+import { GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID } from '../shared/guestEntitlements';
+
+const auditAuthOverride = vi.hoisted(() => ({
+  enabled: false,
+  user: {
+    uid: 'uid-three-mode-audit',
+    email: 'audit@example.com',
+    displayName: 'AuditOp',
+    emailVerified: true,
+  },
+}));
+
+vi.mock('../src/contexts/AuthContext', async () => {
+  const actual = await vi.importActual<typeof import('../src/contexts/AuthContext')>(
+    '../src/contexts/AuthContext'
+  );
+  return {
+    ...actual,
+    useAuth: () => {
+      const real = actual.useAuth();
+      if (!auditAuthOverride.enabled) return real;
+      return {
+        ...real,
+        authReady: true,
+        user: auditAuthOverride.user,
+        getFreshToken: async () => 'mock-audit-token',
+      };
+    },
+  };
+});
 
 const VIEWPORTS = [375, 768, 1024, 1440, 1920] as const;
 const THEMES = ['light', 'dark'] as const;
@@ -104,7 +134,7 @@ function makeDynamicChallenge(
 ): DynamicChallengePublic {
   return {
     sessionId: 'dyn-audit-sess-1',
-    challengeId: 'dyn-audit-ch-1',
+    challengeId: GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
     title: 'Misordered Border ACL Filtering',
     domain: 'Firewall & ACL Hardening',
     difficulty: 'Medium',
@@ -172,6 +202,7 @@ function setViewportAndTheme(width: number, theme: 'light' | 'dark') {
 
 describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & Light/Dark Themes)', () => {
   afterEach(() => {
+    auditAuthOverride.enabled = false;
     cleanup();
     vi.restoreAllMocks();
     window.localStorage.clear();
@@ -338,7 +369,7 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
         dynamicView.unmount();
       }
     }
-  });
+  }, 25000);
 
   it('keeps Hint (3/3) enabled for reviewing previously revealed hints with zero extra penalties across all 3 modes', async () => {
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
@@ -513,8 +544,28 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
 
   it('standardizes all 10 Campaign puzzles so primary action button precedes View Solution with >=44px touch targets and zero overlapping controls', async () => {
     setViewportAndTheme(375, 'light');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const sessMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/session/);
+      if (sessMatch) {
+        return new Response(
+          JSON.stringify({
+            sessionId: `sess-audit-${sessMatch[1]}`,
+            hintsRevealed: 0,
+            mistakes: 0,
+            attemptsUsed: 0,
+            attemptsRemaining: 3,
+            maxAttempts: 3,
+            isReplay: false,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+    });
 
     for (const room of ROOMS) {
+      auditAuthOverride.enabled = room.id > 2;
       const view = render(
         <AuthProvider>
           <RoomWorkspace

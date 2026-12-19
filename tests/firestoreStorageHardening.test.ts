@@ -361,14 +361,20 @@ describe('Firestore Storage Hardening & Undefined-Property Rejection Prevention'
       enableFrontendMiddleware: false,
     });
 
-    // 1. Guest generation (challengeId is undefined, plus undefined optional scenario fields)
-    const guestGen = await request(app)
+    // 1. Guest generation is blocked with 401 while guest predefined sample session persists cleanly without undefined properties
+    const guestGenBlocked = await request(app)
       .post('/api/dynamic-challenges/generate')
       .set('x-guest-session', 'guest-strict-test-1')
       .send({ difficulty: 'Medium', forceFresh: true });
-    expect(guestGen.status).toBe(200);
-    expect(guestGen.body.challengeId).toBeNull();
-    expect(guestGen.body.sessionId).toBeTruthy();
+    expect(guestGenBlocked.status).toBe(401);
+    expect(guestGenBlocked.body.errorCode).toBe('auth_required');
+
+    const guestSample = await request(app)
+      .post('/api/dynamic-challenges/guest-sample/session')
+      .set('x-guest-session', 'guest-strict-test-1')
+      .send({});
+    expect(guestSample.status).toBe(200);
+    expect(guestSample.body.challenge?.sessionId).toBeTruthy();
 
     // 2. Signed-in generation (dynamicSessions + savedScenarios + userSavedChallenges + usageQuotas)
     const userGen = await request(app)

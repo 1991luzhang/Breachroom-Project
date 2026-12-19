@@ -605,7 +605,7 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
       validatedPoolInstantServe: false,
       fallbackChallengePoolEnabled: true,
       poolAutoReplenishEnabled: false,
-      quotaGuestDaily: 10,
+      quotaFreeDaily: 10,
       rateLimitGenPerMin: 50,
     });
     const store = new LocalAtomicStore(config);
@@ -616,6 +616,17 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
       config,
       store,
       logger,
+      tokenVerifier: async (token) => {
+        if (token === 'valid-res-token') {
+          return {
+            uid: 'uid-resilience-op',
+            email: 'res@example.com',
+            emailVerified: true,
+            name: 'Resilience Operator',
+          };
+        }
+        throw new Error('Unauthorized');
+      },
       enableFrontendMiddleware: false,
       gemini: {
         generateScenario: async () => {
@@ -629,6 +640,7 @@ describe('Dynamic Challenge generation resilience, classification, backoff, fall
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer valid-res-token')
       .send({
         difficulty: 'Easy',
         domain: 'Routing Security and BGP',

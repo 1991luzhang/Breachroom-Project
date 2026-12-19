@@ -21,6 +21,35 @@ import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
 import type { PlayerProgress } from '../src/types/game';
 
+const compAuthOverride = vi.hoisted(() => ({
+  enabled: false,
+  user: {
+    uid: 'comp-user-1',
+    email: 'comp-user-1@example.com',
+    displayName: 'Competitive Analyst',
+    emailVerified: true,
+  },
+}));
+
+vi.mock('../src/contexts/AuthContext', async () => {
+  const actual = await vi.importActual<typeof import('../src/contexts/AuthContext')>(
+    '../src/contexts/AuthContext'
+  );
+  return {
+    ...actual,
+    useAuth: () => {
+      const real = actual.useAuth();
+      if (!compAuthOverride.enabled) return real;
+      return {
+        ...real,
+        authReady: true,
+        user: compAuthOverride.user,
+        getFreshToken: async () => 'valid-token',
+      };
+    },
+  };
+});
+
 const VALID_ROOM_1_SOLUTION = {
   verdicts: {
     'mail-1': 'phishing',
@@ -163,9 +192,11 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
       muted: true,
     };
 
-    render(
-      <AuthProvider>
-        <CampaignModeView
+    compAuthOverride.enabled = true;
+    try {
+      render(
+        <AuthProvider>
+          <CampaignModeView
           progress={emptyProgress}
           subView="rooms"
           onChangeSubView={vi.fn()}
@@ -187,10 +218,13 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
 
     const enterButtons = screen.getAllByRole('button', { name: /Enter Room/i });
     expect(enterButtons).toHaveLength(1);
-    const lockedButtons = screen.getAllByRole('button', { name: /Complete Previous/i });
-    expect(lockedButtons).toHaveLength(9);
-    for (const btn of lockedButtons) {
-      expect(btn).toBeDisabled();
+      const lockedButtons = screen.getAllByRole('button', { name: /Complete Previous/i });
+      expect(lockedButtons).toHaveLength(9);
+      for (const btn of lockedButtons) {
+        expect(btn).toBeDisabled();
+      }
+    } finally {
+      compAuthOverride.enabled = false;
     }
   });
 

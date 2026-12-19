@@ -17,6 +17,7 @@ import type {
   NetworkTopologyData,
 } from '../src/types/game';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
+import { GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID } from '../shared/guestEntitlements';
 
 // Stable hoisted mock references so useEffect / useCallback deps never churn in jsdom
 const mockGetFreshToken = vi.fn(async () => null);
@@ -125,6 +126,7 @@ function makeAcademyPublic(topology: NetworkTopologyData | null): AcademyChallen
 function makeDynamicChallenge(topology: NetworkTopologyData | null): DynamicChallengePublic {
   return {
     sessionId: '33333333-3333-4333-8333-333333333333',
+    challengeId: GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
     incidentId: 'INC-2026-4401',
     title: 'Edge Firewall ACL Shadowing',
     domain: 'Firewall & ACL Hardening',

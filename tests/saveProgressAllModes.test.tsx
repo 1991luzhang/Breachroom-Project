@@ -15,7 +15,7 @@ import {
   saveLocalAcademyProgressMap,
 } from '../src/utils/academyStorage';
 import { saveGuestChallengeToLocalLibrary } from '../src/utils/guestChallengeLibrary';
-import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
+import { buildGuestSamplePublicChallenge } from '../shared/guestSamplePublic';
 
 const authMock = vi.hoisted(() => ({
   user: null as null | {
@@ -97,37 +97,9 @@ const ACADEMY_CHALLENGE_PUBLIC: AcademyChallengePublic = {
   mitreTechniques: ACADEMY_DEF.solution.mitreTechniques,
 };
 
-const SAMPLE_DYNAMIC_CHALLENGE: DynamicChallengePublic = {
-  sessionId: 'dyn-sess-save-01',
-  challengeId: '33333333-3333-4333-8333-333333333333',
-  incidentId: 'INC-SAVE-303',
-  title: 'Unauthorized OSPF Neighbor Injection on Core VLAN',
-  domain: 'Routing & Switching Security',
-  difficulty: 'Medium',
-  severity: 'High',
-  briefing: 'Core distribution router established an unexpected OSPF adjacency on VLAN 40.',
-  objective: 'Identify the rogue router ID, affected interface, and passive-interface / MD5 remediation.',
-  evidence: [
-    {
-      id: 'ev-ospf-1',
-      label: 'OSPF Neighbor Table & Syslog',
-      category: 'Logs',
-      content:
-        '%OSPF-5-ADJCHG: Process 10, Nbr 10.40.0.99 on Vlan40 from LOADING to FULL\ninterface Vlan40\n ip ospf authentication null',
-    },
-  ],
-  hintsTotal: 3,
-  hintsRevealed: 0,
-  revealedHints: [],
-  hintPenaltyPerHint: 75,
-  expiresAt: new Date(Date.now() + 3600_000).toISOString(),
-  maxScore: 1250,
-  attemptsUsed: 0,
-  maxAttempts: 3,
-  attemptsRemaining: 3,
-  savedToLibrary: true,
-  investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
-};
+const SAMPLE_DYNAMIC_CHALLENGE: DynamicChallengePublic = buildGuestSamplePublicChallenge({
+  sessionId: 'dyn-sess-sample-save-01',
+});
 
 const CAMPAIGN_SUBMIT_LABELS: Record<number, RegExp | string> = {
   1: 'Verify & Unlock Door',
@@ -303,6 +275,16 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
             { status: 200 }
           );
         }
+        if (url.includes('/api/dynamic-challenges/guest-sample/session')) {
+          return new Response(
+            JSON.stringify({
+              challenge: buildGuestSamplePublicChallenge({
+                sessionId: 'dyn-sess-sample-save-01',
+              }),
+            }),
+            { status: 200 }
+          );
+        }
         return new Response(JSON.stringify({}), { status: 200 });
       })
     );
@@ -324,14 +306,16 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     assertButtonPrecedesInDom(saveBtn, submitBtn);
 
     const rootCauseOptA = document.querySelector(
-      '#dynamic-field-root_cause input[value="opt_a"]'
+      '#dynamic-field-exfil_mechanism input[type="radio"]'
     ) as HTMLInputElement;
-    const remediationOptA = document.querySelector(
-      '#dynamic-field-remediation input[value="opt_a"]'
-    ) as HTMLInputElement;
-    const remediationOptB = document.querySelector(
-      '#dynamic-field-remediation input[value="opt_b"]'
-    ) as HTMLInputElement;
+    const remediationCheckboxes = Array.from(
+      document.querySelectorAll('#dynamic-field-immediate_containment input[type="checkbox"]')
+    ) as HTMLInputElement[];
+    const remediationOptA = remediationCheckboxes[0];
+    const remediationOptB = remediationCheckboxes[1];
+    const rootCauseVal = rootCauseOptA.value;
+    const remValA = remediationOptA.value;
+    const remValB = remediationOptB.value;
 
     fireEvent.click(rootCauseOptA);
     fireEvent.click(remediationOptA);
@@ -361,16 +345,25 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
 
     await screen.findByText(SAMPLE_DYNAMIC_CHALLENGE.title);
     expect(
-      (document.querySelector('#dynamic-field-root_cause input[value="opt_a"]') as HTMLInputElement)
-        .checked
+      (
+        document.querySelector(
+          `#dynamic-field-exfil_mechanism input[value="${rootCauseVal}"]`
+        ) as HTMLInputElement
+      ).checked
     ).toBe(true);
     expect(
-      (document.querySelector('#dynamic-field-remediation input[value="opt_a"]') as HTMLInputElement)
-        .checked
+      (
+        document.querySelector(
+          `#dynamic-field-immediate_containment input[value="${remValA}"]`
+        ) as HTMLInputElement
+      ).checked
     ).toBe(true);
     expect(
-      (document.querySelector('#dynamic-field-remediation input[value="opt_b"]') as HTMLInputElement)
-        .checked
+      (
+        document.querySelector(
+          `#dynamic-field-immediate_containment input[value="${remValB}"]`
+        ) as HTMLInputElement
+      ).checked
     ).toBe(true);
     expect(
       (document.getElementById('investigation-notebook-input') as HTMLTextAreaElement).value
@@ -378,7 +371,39 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
   });
 
   it('places Save Progress immediately before the primary Submit button across all 10 Campaign rooms (including both Stage 1 & Stage 2 of Room 05)', () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const sessMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/session/);
+        if (sessMatch) {
+          return new Response(
+            JSON.stringify({
+              sessionId: `sess-save-${sessMatch[1]}`,
+              hintsRevealed: 0,
+              mistakes: 0,
+              attemptsUsed: 0,
+              attemptsRemaining: 3,
+              maxAttempts: 3,
+              isReplay: false,
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({}), { status: 200 });
+      })
+    );
+
     for (const room of ROOMS) {
+      authMock.user =
+        room.id <= 2
+          ? null
+          : {
+              uid: 'uid-save-all-rooms',
+              email: 'save-rooms@example.com',
+              displayName: 'SaveRoomsOp',
+              emailVerified: true,
+            };
       const { unmount } = render(
         <RoomWorkspace
           room={room}
@@ -413,7 +438,64 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
   });
 
   it('saves and restores Campaign puzzle progress on room re-entry (Room 01, Room 03, Room 05) and clears saved draft on Replay Challenge', async () => {
-    // 1. Room 01: verdicts + extracted domain IOC + synchronous ref submission after restore
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        const sessMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/session/);
+        if (sessMatch) {
+          return new Response(
+            JSON.stringify({
+              sessionId: `sess-restore-${sessMatch[1]}`,
+              hintsRevealed: 0,
+              mistakes: 0,
+              attemptsUsed: 0,
+              attemptsRemaining: 3,
+              maxAttempts: 3,
+              isReplay: false,
+            }),
+            { status: 200 }
+          );
+        }
+        const forfeitMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/forfeit/);
+        if (forfeitMatch) {
+          return new Response(
+            JSON.stringify({
+              progress: {
+                uid: 'uid-save-campaign-restore',
+                callsign: 'SaveRestoreOp',
+                completedRooms: {},
+                readIntelIds: [],
+                unlockedAchievements: [],
+              },
+              roomScore: 0,
+              hintsUsed: 0,
+              evaluatedAttempts: 0,
+              outcome: 'unsuccessful',
+              forfeited: true,
+              alreadyFinalized: false,
+              leaderboardRank: null,
+            }),
+            { status: 200 }
+          );
+        }
+        if (url.includes('/draft')) {
+          return new Response(
+            JSON.stringify({
+              roomId: 1,
+              stale: false,
+              officialLocked: false,
+              drafts: { roomId: 1, officialDraft: null, replayDraft: null },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+      })
+    );
+
+    // 1. Room 01 (Guest): verdicts + extracted domain IOC + synchronous ref submission after restore
+    authMock.user = null;
     const room1 = ROOMS[0];
     const r1First = render(
       <RoomWorkspace
@@ -468,7 +550,13 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     expect(onCompleteRoom1).toHaveBeenCalledTimes(1);
     r1Second.unmount();
 
-    // 2. Room 03: reordered firewall rules + toggled actions
+    // 2. Room 03 (Authenticated): reordered firewall rules + toggled actions
+    authMock.user = {
+      uid: 'uid-save-campaign-restore',
+      email: 'save-restore@example.com',
+      displayName: 'SaveRestoreOp',
+      emailVerified: true,
+    };
     const room3 = ROOMS[2];
     const r3First = render(
       <RoomWorkspace
@@ -574,6 +662,7 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
       evaluatedAttempts: 1,
       outcome: 'solved',
       completedAt: '2026-12-16T10:00:00.000Z',
+      verified: true,
     };
     const room9 = ROOMS[8];
     const r9Replay1 = render(

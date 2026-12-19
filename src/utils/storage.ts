@@ -1,3 +1,7 @@
+import {
+  isCampaignRoomGuestLocked,
+  SIGN_UP_TO_UNLOCK_LABEL,
+} from '../../shared/guestEntitlements';
 import { ROOMS } from '../data/levels';
 import type {
   AccountEntitlement,
@@ -578,11 +582,11 @@ export function hasUnfinishedCampaignOfficialProgress(
   return active.hintsRevealed > 0 || active.attemptsUsed > 0;
 }
 
-export type CampaignRoomActionKind = 'enter' | 'resume' | 'review' | 'locked';
+export type CampaignRoomActionKind = 'enter' | 'resume' | 'review' | 'locked' | 'guest_locked';
 
 export interface CampaignRoomActionResolution {
   action: CampaignRoomActionKind;
-  label: 'Enter Room' | 'Resume' | 'Review' | 'Complete Previous';
+  label: 'Enter Room' | 'Resume' | 'Review' | 'Complete Previous' | typeof SIGN_UP_TO_UNLOCK_LABEL;
   launchMode: 'play' | 'review' | 'resume-replay';
   isReplayResume: boolean;
 }
@@ -591,9 +595,24 @@ export function resolveCampaignRoomAction(params: {
   roomId: number;
   isCompleted: boolean;
   isUnlocked: boolean;
+  isGuestLocked?: boolean;
   uid?: string | null;
 }): CampaignRoomActionResolution {
-  const { roomId, isCompleted, isUnlocked, uid } = params;
+  const {
+    roomId,
+    isCompleted,
+    isUnlocked,
+    isGuestLocked = params.uid !== undefined ? isCampaignRoomGuestLocked(Boolean(params.uid), params.roomId) : false,
+    uid,
+  } = params;
+  if (isGuestLocked) {
+    return {
+      action: 'guest_locked',
+      label: SIGN_UP_TO_UNLOCK_LABEL,
+      launchMode: 'play',
+      isReplayResume: false,
+    };
+  }
   if (isCompleted) {
     if (hasUnfinishedReplayDraft(roomId, uid)) {
       return {

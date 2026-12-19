@@ -33,6 +33,18 @@ import {
   type QualityIssue,
 } from '../server/scenarioPipeline';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
+
+const perfTokenVerifier = async (token: string) => {
+  if (token === 'perf-valid-token') {
+    return {
+      uid: 'perf-user-1',
+      email: 'perf@example.com',
+      emailVerified: true,
+      name: 'Perf Operator',
+    };
+  }
+  throw new Error('Unauthorized');
+};
 import { resolveCanonicalDynamicDomain } from '../shared/dynamicDomains';
 import { LocalAtomicStore } from '../server/store';
 import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
@@ -323,6 +335,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       config,
       store,
       gemini: fakeGemini,
+      tokenVerifier: perfTokenVerifier,
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -330,9 +343,9 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     expect(poolManager.getStatus().running).toBe(false);
 
     // 1. Check pool availability before playing
-    const availBefore = await request(app).get(
-      '/api/dynamic-challenges/pool-availability?difficulty=Easy'
-    );
+    const availBefore = await request(app)
+      .get('/api/dynamic-challenges/pool-availability?difficulty=Easy')
+      .set('Authorization', 'Bearer perf-valid-token');
     expect(availBefore.status).toBe(200);
     expect(availBefore.body.hasUnseenMatch).toBe(true);
     expect(availBefore.body.unseenCount).toBeGreaterThanOrEqual(2);
@@ -340,6 +353,7 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     // 2. Request with preferValidatedPool: true -> instant serve with 0 Gemini calls!
     const res1 = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer perf-valid-token')
       .send({ difficulty: 'Easy', preferValidatedPool: true });
     expect(res1.status).toBe(200);
     expect(res1.body.servedFromValidatedPool).toBe(true);
@@ -347,15 +361,16 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     expect(mockGenerate).not.toHaveBeenCalled();
 
     // 3. Encountered count dropped by 1 for this actor
-    const availAfter = await request(app).get(
-      '/api/dynamic-challenges/pool-availability?difficulty=Easy'
-    );
+    const availAfter = await request(app)
+      .get('/api/dynamic-challenges/pool-availability?difficulty=Easy')
+      .set('Authorization', 'Bearer perf-valid-token');
     expect(availAfter.status).toBe(200);
     expect(availAfter.body.unseenCount).toBe(availBefore.body.unseenCount - 1);
 
     // 4. Request with forceFresh: true -> bypasses pool and invokes Gemini directly!
     const resFresh = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer perf-valid-token')
       .send({ difficulty: 'Easy', forceFresh: true, preferValidatedPool: true });
     expect(resFresh.status).toBe(200);
     expect(resFresh.body.servedFromValidatedPool).toBe(false);
@@ -409,12 +424,14 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       config,
       store,
       gemini: fakeGemini,
+      tokenVerifier: perfTokenVerifier,
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer perf-valid-token')
       .send({ difficulty: 'Easy', forceFresh: true });
     expect(res.status).toBe(504);
     expect(res.body.errorCode).toBe('generation_deadline_exceeded');
@@ -422,7 +439,9 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
     expect(res.body.fallbackAvailable).toBe(true);
     expect(res.body.error).toBe(CUSTOMER_DEADLINE_WITH_POOL_MESSAGE);
     // Quota must be refunded after deadline exceeded
-    const ent = await request(app).get('/api/account/entitlements');
+    const ent = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer perf-valid-token');
     expect(ent.body.dailyUsed).toBe(0);
   });
 
@@ -471,12 +490,14 @@ describe('Generation Performance Optimization & Quality Safeguards', () => {
       config,
       store,
       gemini: fakeGemini,
+      tokenVerifier: perfTokenVerifier,
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate-stream')
+      .set('Authorization', 'Bearer perf-valid-token')
       .send({ difficulty: 'Easy', forceFresh: true });
     expect(res.status).toBe(200);
     expect(res.headers['content-type']).toContain('text/event-stream');

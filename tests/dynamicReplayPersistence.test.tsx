@@ -32,6 +32,7 @@ import type {
   SavedInvestigationDraft,
 } from '../src/types/game';
 import { INITIAL_DYNAMIC_DRAFT } from '../src/components/dynamic/dynamicWorkspaceHelpers';
+import { GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID } from '../shared/guestEntitlements';
 
 const giveUpMock = vi.fn();
 const saveDraftServerMock = vi.fn();
@@ -492,7 +493,10 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
   });
 
   it('maintains a single latest draftState for guests across 3 consecutive replays and migrates legacy replayDraftState on read', () => {
-    const challenge = makeChallenge({ challengeId: 'guest-replay-1', sessionId: 'guest-sess-1' });
+    const challenge = makeChallenge({
+      challengeId: GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
+      sessionId: 'guest-sess-1',
+    });
     saveGuestChallengeToLocalLibrary(challenge);
 
     const baseMs = Date.now() - 30_000;

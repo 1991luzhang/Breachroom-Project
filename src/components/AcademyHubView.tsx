@@ -5,6 +5,7 @@ import {
   BookOpen,
   CheckCircle2,
   Filter,
+  Lock,
   Search,
   Sparkles,
   Star,
@@ -18,6 +19,12 @@ import {
   type AcademyTopicMetadata,
   type AcademyTopicSlug,
 } from '../../shared/academy';
+import {
+  canAccessAcademyChallenge,
+  isAcademyChallengeGuestLocked,
+  LOCKED_CTA_BUTTON_CLASS,
+  SIGN_UP_TO_UNLOCK_LABEL,
+} from '../../shared/guestEntitlements';
 import { useAuth } from '../contexts/AuthContext';
 import type { CloudSyncStatus, Difficulty } from '../types/game';
 import { fetchAcademyCatalog } from '../utils/academyClient';
@@ -273,20 +280,57 @@ export function AcademyHubView({
     onActiveChallengeChange?.(activeChallengeSummary);
   }, [activeChallengeSummary, onActiveChallengeChange]);
 
+  const isAuthenticated = Boolean(user);
+
+  const handleOpenAcademyChallenge = useCallback(
+    (challengeId: string) => {
+      const target = catalog?.challenges.find((c) => c.challengeId === challengeId);
+      if (target && isAcademyChallengeGuestLocked(Boolean(user), target.orderInTopic)) {
+        onRequestSignIn();
+        return;
+      }
+      setActiveChallengeId(challengeId);
+    },
+    [catalog, user, onRequestSignIn]
+  );
+
+  useEffect(() => {
+    if (
+      !user &&
+      activeChallengeSummary &&
+      isAcademyChallengeGuestLocked(false, activeChallengeSummary.orderInTopic)
+    ) {
+      setActiveChallengeId(null);
+      onActiveChallengeChange?.(null);
+    }
+  }, [user, activeChallengeSummary, onActiveChallengeChange]);
+
   const nextRecommendedForActive = useMemo(() => {
     if (!activeChallengeSummary || !catalog) return null;
-    const sameTopic = catalog.challenges
+    const accessibleChallenges = catalog.challenges.filter((c) =>
+      canAccessAcademyChallenge({ isAuthenticated, orderInTopic: c.orderInTopic })
+    );
+    const sameTopic = accessibleChallenges
       .filter((c) => c.topicSlug === activeChallengeSummary.topicSlug)
       .sort((a, b) => a.orderInTopic - b.orderInTopic);
     const nextInTopic = sameTopic.find(
       (c) => c.orderInTopic > activeChallengeSummary.orderInTopic
     );
     if (nextInTopic) return nextInTopic;
-    const idx = catalog.challenges.findIndex(
+    const idx = accessibleChallenges.findIndex(
       (c) => c.challengeId === activeChallengeSummary.challengeId
     );
-    return idx >= 0 && idx + 1 < catalog.challenges.length ? catalog.challenges[idx + 1] : null;
-  }, [activeChallengeSummary, catalog]);
+    if (idx >= 0 && idx + 1 < accessibleChallenges.length) {
+      return accessibleChallenges[idx + 1];
+    }
+    const afterInTopicOrder = accessibleChallenges.find(
+      (c) =>
+        c.topicOrder > activeChallengeSummary.topicOrder ||
+        (c.topicOrder === activeChallengeSummary.topicOrder &&
+          c.orderInTopic > activeChallengeSummary.orderInTopic)
+    );
+    return afterInTopicOrder ?? null;
+  }, [activeChallengeSummary, catalog, isAuthenticated]);
 
   // Overall mastery analytics
   const stats = useMemo(() => {
@@ -333,8 +377,12 @@ export function AcademyHubView({
   const recommendedNext = useMemo(() => {
     const all = catalog?.challenges ?? [];
     if (all.length === 0) return null;
+    const accessible = all.filter((c) =>
+      canAccessAcademyChallenge({ isAuthenticated, orderInTopic: c.orderInTopic })
+    );
+    const pool = accessible.length > 0 ? accessible : all;
     // Prefer an active in-progress challenge first
-    const inProgress = all
+    const inProgress = pool
       .filter((c) => progressMap[c.challengeId]?.status === 'in_progress')
       .sort(
         (a, b) =>
@@ -345,7 +393,7 @@ export function AcademyHubView({
     if (inProgress.length > 0) return inProgress[0];
 
     // Next uncompleted challenge ordered by difficulty progression (Easy -> Medium -> Hard -> Expert), then topic order
-    const uncompleted = all
+    const uncompleted = pool
       .filter((c) => !progressMap[c.challengeId]?.completed)
       .sort((a, b) => {
         const diffDelta = DIFFICULTY_RANK[a.difficulty] - DIFFICULTY_RANK[b.difficulty];
@@ -353,8 +401,8 @@ export function AcademyHubView({
         if (a.topicOrder !== b.topicOrder) return a.topicOrder - b.topicOrder;
         return a.orderInTopic - b.orderInTopic;
       });
-    return uncompleted[0] ?? all[0];
-  }, [catalog, progressMap]);
+    return uncompleted[0] ?? pool[0];
+  }, [catalog, progressMap, isAuthenticated]);
 
   const filteredChallenges = useMemo(() => {
     const all = catalog?.challenges ?? [];
@@ -393,7 +441,7 @@ export function AcademyHubView({
         onUpdateProgress={handleUpdateProgress}
         onBackToHub={() => setActiveChallengeId(null)}
         onBackHome={onBackHome}
-        onOpenChallenge={(id) => setActiveChallengeId(id)}
+        onOpenChallenge={handleOpenAcademyChallenge}
         onRequestSignIn={onRequestSignIn}
       />
     );
@@ -754,13 +802,21 @@ export function AcademyHubView({
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 {filteredChallenges.map((ch) => {
-                  const prog = progressMap[ch.challengeId];
+                  const isGuestLocked = isAcademyChallengeGuestLocked(
+                    isAuthenticated,
+                    ch.orderInTopic
+                  );
+                  const prog = isGuestLocked ? undefined : progressMap[ch.challengeId];
                   const isCompleted = Boolean(prog?.completed || prog?.status === 'completed');
                   const isInProgress = !isCompleted && prog?.status === 'in_progress';
                   return (
                     <div
                       key={ch.challengeId}
-                      className="bg-white dark:bg-slate-900/70 border border-slate-200 dark:border-slate-800/90 hover:border-sky-400 dark:hover:border-sky-500/50 rounded-xl p-4 flex flex-col justify-between gap-3 transition-colors shadow-xs dark:shadow-none"
+                      className={`rounded-xl p-4 flex flex-col justify-between gap-3 border transition-colors shadow-xs dark:shadow-none ${
+                        isGuestLocked
+                          ? 'bg-slate-100/70 dark:bg-slate-900/35 border-slate-200/80 dark:border-slate-800/60 opacity-85'
+                          : 'bg-white dark:bg-slate-900/70 border-slate-200 dark:border-slate-800/90 hover:border-sky-400 dark:hover:border-sky-500/50'
+                      }`}
                     >
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-slate-400">
@@ -798,7 +854,11 @@ export function AcademyHubView({
 
                       <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800/70 flex items-center justify-between gap-2">
                         <div className="text-xs flex items-center gap-1.5">
-                          {isCompleted ? (
+                          {isGuestLocked ? (
+                            <span className="inline-flex items-center gap-1 text-slate-500">
+                              <Lock className="w-3.5 h-3.5" aria-hidden="true" /> Locked
+                            </span>
+                          ) : isCompleted ? (
                             <span className="inline-flex items-center gap-1 font-semibold text-emerald-700 dark:text-emerald-400">
                               <CheckCircle2 className="w-3.5 h-3.5" />
                               <span>
@@ -820,33 +880,47 @@ export function AcademyHubView({
                           )}
                         </div>
 
-                        {(() => {
-                          const actionLabel = isCompleted
-                            ? prog?.draft?.practiceMode
-                              ? 'Resume'
-                              : 'Review'
-                            : isInProgress
-                              ? 'Resume'
-                              : 'Investigate';
-                          const isReviewAction = actionLabel === 'Review';
-                          return (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                soundFX.click();
-                                setActiveChallengeId(ch.challengeId);
-                              }}
-                              className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap ${
-                                isReviewAction
-                                  ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100'
-                                  : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
-                              }`}
-                            >
-                              <span>{actionLabel}</span>
-                              {!isReviewAction && <ArrowRight className="w-3.5 h-3.5" />}
-                            </button>
-                          );
-                        })()}
+                        {isGuestLocked ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              soundFX.click();
+                              onRequestSignIn();
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 ${LOCKED_CTA_BUTTON_CLASS}`}
+                          >
+                            <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                            <span>{SIGN_UP_TO_UNLOCK_LABEL}</span>
+                          </button>
+                        ) : (
+                          (() => {
+                            const actionLabel = isCompleted
+                              ? prog?.draft?.practiceMode
+                                ? 'Resume'
+                                : 'Review'
+                              : isInProgress
+                                ? 'Resume'
+                                : 'Investigate';
+                            const isReviewAction = actionLabel === 'Review';
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  soundFX.click();
+                                  handleOpenAcademyChallenge(ch.challengeId);
+                                }}
+                                className={`inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
+                                  isReviewAction
+                                    ? 'bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100'
+                                    : 'bg-sky-500 hover:bg-sky-400 text-slate-950'
+                                }`}
+                              >
+                                <span>{actionLabel}</span>
+                                {!isReviewAction && <ArrowRight className="w-3.5 h-3.5" />}
+                              </button>
+                            );
+                          })()
+                        )}
                       </div>
                     </div>
                   );

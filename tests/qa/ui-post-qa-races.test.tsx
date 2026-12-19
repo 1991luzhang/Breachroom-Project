@@ -168,6 +168,14 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
   });
 
   it('BUG-08 core race: Generate A -> Cancel A -> Immediately Generate B -> Delayed cleanup of A MUST NOT reset B loading state or break B', async () => {
+    authMockState.user = {
+      uid: 'uid-bug08-gen',
+      email: 'bug08@example.com',
+      displayName: 'RaceTester',
+      emailVerified: true,
+    };
+    authMockState.getFreshToken = async () => 'token-bug08-gen';
+
     let genCall = 0;
     let rejectADelayed: ((err: Error) => void) | null = null;
     let resolveB: ((res: Response) => void) | null = null;
@@ -435,6 +443,14 @@ describe('BUG-08, BUG-10, BUG-11: Post-QA Operation Ownership, Race & Campaign H
   });
 
   it('BUG-10 client retry reuses the exact same X-Idempotency-Key after submit timeout and clears spinner cleanly', async () => {
+    authMockState.user = {
+      uid: 'uid-bug10-idemp',
+      email: 'bug10@example.com',
+      displayName: 'RetryTester',
+      emailVerified: true,
+    };
+    authMockState.getFreshToken = async () => 'token-bug10-idemp';
+
     const seenKeys: string[] = [];
     let submitCall = 0;
 

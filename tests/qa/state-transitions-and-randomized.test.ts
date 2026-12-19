@@ -124,7 +124,9 @@ describe('Training Academy — All 100 Challenges Offline & Grading Verification
     expect(catalogStr).not.toContain('acceptedValues');
 
     for (const challenge of ALL_ACADEMY_CHALLENGES) {
-      const getRes = await request(app).get(`/api/academy/challenges/${challenge.challengeId}`);
+      const getRes = await request(app)
+        .get(`/api/academy/challenges/${challenge.challengeId}`)
+        .set('Authorization', 'Bearer token-user-a');
       expect(getRes.status, `GET failed for ${challenge.challengeId}`).toBe(200);
       expect(getRes.body.gradingRules).toBeUndefined();
       expect(getRes.body.solution).toBeUndefined();
@@ -133,6 +135,7 @@ describe('Training Academy — All 100 Challenges Offline & Grading Verification
       const canonicalAnswers = buildCanonicalAcademyAnswers(challenge);
       const passRes = await request(app)
         .post(`/api/academy/challenges/${challenge.challengeId}/submit`)
+        .set('Authorization', 'Bearer token-user-a')
         .send({ answers: canonicalAnswers });
       expect(passRes.status, `Canonical submit failed for ${challenge.challengeId}`).toBe(200);
       expect(passRes.body.correct, `Canonical answer rejected for ${challenge.challengeId}`).toBe(true);
@@ -140,6 +143,7 @@ describe('Training Academy — All 100 Challenges Offline & Grading Verification
 
       const failRes = await request(app)
         .post(`/api/academy/challenges/${challenge.challengeId}/submit`)
+        .set('Authorization', 'Bearer token-user-a')
         .send({ answers: {} });
       expect(failRes.status).toBe(200);
       expect(failRes.body.correct).toBe(false);
@@ -148,15 +152,23 @@ describe('Training Academy — All 100 Challenges Offline & Grading Verification
 
     const firstId = ALL_ACADEMY_CHALLENGES[0].challengeId;
     for (const idx of [0, 1, 2]) {
-      const h = await request(app).post(`/api/academy/challenges/${firstId}/hints`).send({ hintIndex: idx });
+      const h = await request(app)
+        .post(`/api/academy/challenges/${firstId}/hints`)
+        .set('Authorization', 'Bearer token-user-a')
+        .send({ hintIndex: idx });
       expect(h.status).toBe(200);
       expect(typeof h.body.hintText).toBe('string');
       expect(h.body.hintText.length).toBeGreaterThan(10);
     }
-    const badHint = await request(app).post(`/api/academy/challenges/${firstId}/hints`).send({ hintIndex: 99 });
+    const badHint = await request(app)
+      .post(`/api/academy/challenges/${firstId}/hints`)
+      .set('Authorization', 'Bearer token-user-a')
+      .send({ hintIndex: 99 });
     expect(badHint.status).toBe(400);
 
-    const ent = await request(app).get('/api/account/entitlements');
+    const ent = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer token-user-a');
     expect(ent.status).toBe(200);
     expect(ent.body.dailyUsed).toBe(0);
     expect(ent.body.monthlyUsed).toBe(0);
@@ -445,10 +457,15 @@ describe('Seeded Randomized Interaction Testing (Invariants Across Modes)', () =
             .post(`/api/academy/challenges/${ch.challengeId}/submit`)
             .set(authHeader)
             .send({ answers: valid ? buildCanonicalAcademyAnswers(ch) : {} });
-          expect(res.status).toBe(200);
-          expect(res.body.correct).toBe(valid);
-          expect(res.body.scorePercent).toBeGreaterThanOrEqual(0);
-          expect(res.body.scorePercent).toBeLessThanOrEqual(100);
+          if (!actor.token && ch.orderInTopic !== 1) {
+            expect(res.status).toBe(403);
+            expect(res.body.errorCode).toBe('guest_access_locked');
+          } else {
+            expect(res.status).toBe(200);
+            expect(res.body.correct).toBe(valid);
+            expect(res.body.scorePercent).toBeGreaterThanOrEqual(0);
+            expect(res.body.scorePercent).toBeLessThanOrEqual(100);
+          }
         } else if (op === 2) {
           const ch = ALL_ACADEMY_CHALLENGES[Math.floor(rng() * ALL_ACADEMY_CHALLENGES.length)];
           const hintIndex = Math.floor(rng() * 3);
@@ -457,19 +474,29 @@ describe('Seeded Randomized Interaction Testing (Invariants Across Modes)', () =
             .post(`/api/academy/challenges/${ch.challengeId}/hints`)
             .set(authHeader)
             .send({ hintIndex });
-          expect(res.status).toBe(200);
-          expect(res.body.hintIndex).toBe(hintIndex);
+          if (!actor.token && ch.orderInTopic !== 1) {
+            expect(res.status).toBe(403);
+            expect(res.body.errorCode).toBe('guest_access_locked');
+          } else {
+            expect(res.status).toBe(200);
+            expect(res.body.hintIndex).toBe(hintIndex);
+          }
         } else if (op === 3) {
           actionLog.push(`[${step}] ${actor.id}: dynamic_generate_fallback`);
           const res = await request(app)
             .post('/api/dynamic-challenges/generate')
             .set(authHeader)
             .send({ difficulty: 'Easy', useFallbackPool: true });
-          expect([200, 429]).toContain(res.status);
-          if (res.status === 200) {
-            dynamicSessionsByActor[actor.id].push(res.body.sessionId);
-            expect(res.body.expectedAnswer).toBeUndefined();
-            expect(res.body.evaluationCriteria).toBeUndefined();
+          if (!actor.token) {
+            expect(res.status).toBe(401);
+            expect(res.body.errorCode).toBe('auth_required');
+          } else {
+            expect([200, 429]).toContain(res.status);
+            if (res.status === 200) {
+              dynamicSessionsByActor[actor.id].push(res.body.sessionId);
+              expect(res.body.expectedAnswer).toBeUndefined();
+              expect(res.body.evaluationCriteria).toBeUndefined();
+            }
           }
         } else if (op === 4) {
           const sessions = dynamicSessionsByActor[actor.id];

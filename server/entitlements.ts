@@ -1,3 +1,7 @@
+import {
+  type ModeAccessPolicy,
+  resolveModeAccessPolicy,
+} from '../shared/guestEntitlements';
 import type { AuthenticatedUser } from './auth';
 import type { ServerConfig } from './config';
 
@@ -26,6 +30,8 @@ export interface EffectiveEntitlement {
   tutorMonthlyLimit: number | null;
   allowedDifficulties: ChallengeDifficulty[];
   currentPeriodEnd: string | null;
+  canGenerateDynamic: boolean;
+  modeAccess: ModeAccessPolicy;
 }
 
 export const BUILTIN_DEVELOPER_EMAILS = ['breachroom2026@gmail.com'] as const;
@@ -104,6 +110,8 @@ export function resolveEffectiveEntitlement(
       tutorMonthlyLimit: config.quotaTutorGuestMonthly,
       allowedDifficulties: ['Easy', 'Medium'],
       currentPeriodEnd: null,
+      canGenerateDynamic: false,
+      modeAccess: resolveModeAccessPolicy({ isAuthenticated: false }),
     };
   }
 
@@ -119,6 +127,8 @@ export function resolveEffectiveEntitlement(
       tutorMonthlyLimit: null,
       allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
       currentPeriodEnd: null,
+      canGenerateDynamic: true,
+      modeAccess: resolveModeAccessPolicy({ isAuthenticated: true }),
     };
   }
 
@@ -141,6 +151,8 @@ export function resolveEffectiveEntitlement(
       tutorMonthlyLimit: config.quotaTutorProMonthly,
       allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
       currentPeriodEnd: record.currentPeriodEnd,
+      canGenerateDynamic: true,
+      modeAccess: resolveModeAccessPolicy({ isAuthenticated: true }),
     };
   }
 
@@ -155,5 +167,7 @@ export function resolveEffectiveEntitlement(
     tutorMonthlyLimit: config.quotaTutorFreeMonthly,
     allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
     currentPeriodEnd: null,
+    canGenerateDynamic: true,
+    modeAccess: resolveModeAccessPolicy({ isAuthenticated: true }),
   };
 }

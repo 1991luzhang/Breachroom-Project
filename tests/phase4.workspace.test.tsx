@@ -9,6 +9,35 @@ import { AuthProvider } from '../src/contexts/AuthContext';
 import type { PlayerProgress } from '../src/types/game';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
+const authOverride = vi.hoisted(() => ({
+  enabled: false,
+  user: {
+    uid: 'uid-phase4-op',
+    email: 'phase4@example.com',
+    displayName: 'Phase4Op',
+    emailVerified: true,
+  },
+}));
+
+vi.mock('../src/contexts/AuthContext', async () => {
+  const actual = await vi.importActual<typeof import('../src/contexts/AuthContext')>(
+    '../src/contexts/AuthContext'
+  );
+  return {
+    ...actual,
+    useAuth: () => {
+      const real = actual.useAuth();
+      if (!authOverride.enabled) return real;
+      return {
+        ...real,
+        authReady: true,
+        user: authOverride.user,
+        getFreshToken: async () => 'mock-phase4-token',
+      };
+    },
+  };
+});
+
 const SAMPLE_MEDIUM_CHALLENGE = {
   sessionId: '33333333-3333-4333-8333-333333333333',
   incidentId: 'INC-2026-4402',
@@ -86,10 +115,12 @@ const SAMPLE_MEDIUM_CHALLENGE = {
 
 describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Unified Untimed Mode', () => {
   beforeEach(() => {
+    authOverride.enabled = false;
     window.localStorage.clear();
   });
 
   it('supports categorized 26-domain selection, EvidenceExplorer interactions without spoilers, Topology jump-to-evidence, Structured Report, Notebook, and Rubric Breakdown', async () => {
+    authOverride.enabled = true;
     let lastSubmittedAnswer = '';
 
     vi.stubGlobal(
@@ -100,8 +131,8 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
           return {
             ok: true,
             json: async () => ({
-              authenticated: false,
-              tier: 'guest',
+              authenticated: true,
+              tier: 'free',
               status: 'active',
               dailyUsed: 0,
               dailyLimit: 5,
@@ -109,6 +140,19 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
               monthlyLimit: 10,
               allowedDifficulties: ['Easy', 'Medium'],
               currentPeriodEnd: null,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/library')) {
+          return {
+            ok: true,
+            json: async () => ({
+              items: [],
+              totalFiltered: 0,
+              page: 1,
+              pageSize: 12,
+              totalPages: 1,
+              summary: { total: 0, unfinished: 0, completed: 0, favorites: 0, limit: 100 },
             }),
           };
         }
@@ -208,7 +252,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(screen.getByRole('button', { name: 'Random Domain' })).toBeInTheDocument();
 
     // Generate challenge
-    fireEvent.click(screen.getByRole('button', { name: 'Generate New Challenge' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Generate New Challenge' }));
     expect(
       await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation')
     ).toBeInTheDocument();
@@ -285,16 +329,61 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
   });
 
   it('runs Campaign Mode and Dynamic Challenge Mode in unified untimed mode without timers or play-mode toggles, and preserves Dynamic draft state when switching modes in App', async () => {
+    authOverride.enabled = true;
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        if (url.includes('/api/account/progress')) {
+          return {
+            ok: true,
+            json: async () => ({
+              progress: {
+                uid: 'uid-phase4-op',
+                callsign: 'Phase4Op',
+                completedRooms: {},
+                readIntelIds: [],
+                unlockedAchievements: [],
+              },
+              entitlement: {
+                authenticated: true,
+                tier: 'free',
+                status: 'active',
+                dailyUsed: 0,
+                dailyLimit: 5,
+                monthlyUsed: 0,
+                monthlyLimit: 10,
+                allowedDifficulties: ['Easy', 'Medium'],
+                currentPeriodEnd: null,
+              },
+              leaderboardRank: null,
+              totalRankedPlayers: 0,
+            }),
+          };
+        }
+        if (url.includes('/api/campaign/rooms/')) {
+          if (url.includes('/session')) {
+            return {
+              ok: true,
+              json: async () => ({
+                sessionId: 'sess-p4-r1',
+                hintsRevealed: 0,
+                mistakes: 0,
+                attemptsUsed: 0,
+                attemptsRemaining: 3,
+                maxAttempts: 3,
+                isReplay: false,
+              }),
+            };
+          }
+          return { ok: true, json: async () => ({}) };
+        }
         if (url.includes('/api/account/entitlements')) {
           return {
             ok: true,
             json: async () => ({
-              authenticated: false,
-              tier: 'guest',
+              authenticated: true,
+              tier: 'free',
               status: 'active',
               dailyUsed: 0,
               dailyLimit: 5,
@@ -302,6 +391,19 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
               monthlyLimit: 10,
               allowedDifficulties: ['Easy', 'Medium'],
               currentPeriodEnd: null,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/library')) {
+          return {
+            ok: true,
+            json: async () => ({
+              items: [],
+              totalFiltered: 0,
+              page: 1,
+              pageSize: 12,
+              totalPages: 1,
+              summary: { total: 0, unfinished: 0, completed: 0, favorites: 0, limit: 100 },
             }),
           };
         }
@@ -333,7 +435,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     );
 
     // Landing page presents the 3 primary modes (Training Academy, Dynamic Challenge Mode, Campaign Mode)
-    const modesSection = screen.getByRole('region', { name: 'Game Modes' });
+    const modesSection = await screen.findByRole('region', { name: 'Game Modes' });
     expect(within(modesSection).getAllByRole('button')).toHaveLength(3);
 
     // Campaign Mode runs in unified untimed mode -> no mode toggles and no visible room elapsed timer
@@ -444,12 +546,23 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     expect(screen.getByText(/1 local unverified completion is excluded/i)).toBeInTheDocument();
     unmount();
 
-    // Sequential Campaign progression: Room 2 local completion still unlocks Room 3
+    // Sequential Campaign progression: authenticated user with verified Room 2 completion unlocks Room 3
+    authOverride.enabled = true;
+    const verifiedThroughRoom2: PlayerProgress = {
+      ...mixedProgress,
+      completedRooms: {
+        ...mixedProgress.completedRooms,
+        2: {
+          ...mixedProgress.completedRooms[2],
+          verified: true,
+        },
+      },
+    };
     const onLaunchRoom = vi.fn();
     render(
       <AuthProvider>
         <CampaignModeView
-          progress={mixedProgress}
+          progress={verifiedThroughRoom2}
           subView="rooms"
           onChangeSubView={vi.fn()}
           difficultyFilter="All"

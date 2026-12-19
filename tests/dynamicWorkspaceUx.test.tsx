@@ -547,27 +547,86 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
   });
 
   it('switches to Library tab on Generate New Challenge, adds and opens the challenge, removes the Setup button, and lets users reconfigure via New Challenge tab', async () => {
-    mockCurrentUser = null;
+    mockCurrentUser = {
+      uid: 'ux-gen-user',
+      email: 'ux-gen@example.com',
+      displayName: 'UX Generator',
+      emailVerified: true,
+    };
     let resolveGenerate!: (res: Response) => void;
+    let generatedCreated = false;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
       if (url.includes('/api/dynamic-challenges/generate')) {
         return await new Promise<Response>((resolve) => {
-          resolveGenerate = resolve;
+          resolveGenerate = (res) => {
+            generatedCreated = true;
+            resolve(res);
+          };
         });
+      }
+      if (url.includes('/api/dynamic-challenges/library')) {
+        const items = generatedCreated
+          ? [
+              {
+                challengeId: 'chal-flow-01',
+                incidentId: 'INC-UX-01',
+                title: 'BGP Route Leak in Transit Edge',
+                domain: 'AAA, TACACS+ and RADIUS',
+                difficulty: 'Easy',
+                severity: 'Medium',
+                environment: 'Enterprise Branch Router',
+                maxScore: 1000,
+                source: 'live_generated',
+                version: 1,
+                generatedAt: '2026-12-10T12:00:00.000Z',
+                status: 'unfinished',
+                solved: false,
+                gaveUp: false,
+                solutionUnlocked: false,
+                bestScore: 0,
+                bestScorePercent: 0,
+                attemptsCount: 0,
+                maxAttempts: 3,
+                replayCount: 0,
+                hintsRevealed: 0,
+                favorite: false,
+                lastPlayedAt: '2026-12-10T12:00:00.000Z',
+                completedAt: null,
+                hasDraft: false,
+              },
+            ]
+          : [];
+        return new Response(
+          JSON.stringify({
+            items,
+            totalFiltered: items.length,
+            page: 1,
+            pageSize: 12,
+            totalPages: 1,
+            summary: {
+              total: items.length,
+              unfinished: items.length,
+              completed: 0,
+              favorites: 0,
+              limit: 100,
+            },
+          }),
+          { status: 200 }
+        );
       }
       if (url.includes('/api/account/entitlements')) {
         return new Response(
           JSON.stringify({
-            authenticated: false,
-            tier: 'guest',
+            authenticated: true,
+            tier: 'free',
             status: 'active',
             dailyUsed: 0,
-            dailyLimit: 2,
+            dailyLimit: 5,
             monthlyUsed: 0,
-            monthlyLimit: 10,
-            allowedDifficulties: ['Easy', 'Medium'],
+            monthlyLimit: 30,
+            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
             currentPeriodEnd: null,
           }),
           { status: 200 }
@@ -600,6 +659,9 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     expect(screen.queryByLabelText('Cybersecurity Domain')).not.toBeInTheDocument();
 
     // 3. Resolve generation -> saves to library and automatically opens the challenge
+    await waitFor(() => {
+      expect(typeof resolveGenerate).toBe('function');
+    });
     resolveGenerate(
       new Response(
         JSON.stringify(
@@ -797,23 +859,28 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
     );
   });
 
-  it('shows guest restrictions and sign-in prompts only when relevant', async () => {
+  it('displays visible setup controls with a muted Sign up to unlock button for guests without triggering generation or redundant alerts', async () => {
     mockCurrentUser = null;
     const onRequestSignIn = vi.fn();
+    let generateRequested = false;
 
     vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
       const url = typeof input === 'string' ? input : input.toString();
+      if (url.includes('/api/dynamic-challenges/generate')) {
+        generateRequested = true;
+      }
       if (url.includes('/api/account/entitlements')) {
         return new Response(
           JSON.stringify({
             authenticated: false,
             tier: 'guest',
             status: 'active',
-            dailyUsed: 1,
-            dailyLimit: 2,
-            monthlyUsed: 1,
-            monthlyLimit: 10,
+            dailyUsed: 0,
+            dailyLimit: null,
+            monthlyUsed: 0,
+            monthlyLimit: null,
             allowedDifficulties: ['Easy', 'Medium'],
+            canGenerateDynamic: false,
             currentPeriodEnd: null,
           }),
           { status: 200 }
@@ -838,27 +905,21 @@ describe('DynamicChallengeWorkspace UX, layout, domain clarity, duplicate-click 
       />
     );
 
-    const quotaIndicator = await screen.findByTestId('dynamic-daily-quota-indicator');
-    expect(quotaIndicator).toHaveTextContent(/GUEST Quota:\s*1 \/ 2 available today/i);
-
-    // By default on Easy with remaining quota, zero guest warnings or sign-in prompts clutter the dashboard
+    const lockedBtn = await screen.findByTestId('dynamic-generate-locked-btn');
+    expect(lockedBtn).toHaveTextContent('Sign up to unlock');
+    expect(screen.queryByRole('button', { name: 'Generate New Challenge' })).not.toBeInTheDocument();
+    expect(screen.queryByTestId('dynamic-daily-quota-indicator')).not.toBeInTheDocument();
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Sign In/i })).not.toBeInTheDocument();
 
-    // Selecting locked Hard difficulty surfaces relevant guest restriction and sign-in prompts
-    fireEvent.click(screen.getByRole('button', { name: 'Hard' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      /Hard difficulty requires a signed-in account/i
-    );
-    const signInForHard = screen.getByRole('button', { name: 'Sign In for Hard' });
-    expect(signInForHard).toBeInTheDocument();
-    fireEvent.click(signInForHard);
+    // Challenge setup options remain visible
+    expect(screen.getByLabelText('Cybersecurity Domain')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hard' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Challenge Library/i })).toBeInTheDocument();
+
+    // Clicking the locked CTA opens sign-up flow cleanly and never invokes generation
+    fireEvent.click(lockedBtn);
     expect(onRequestSignIn).toHaveBeenCalledTimes(1);
-
-    // Switching back to Medium clears the guest restriction prompt immediately
-    fireEvent.click(screen.getByRole('button', { name: 'Medium' }));
-    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /Sign In/i })).not.toBeInTheDocument();
+    expect(generateRequested).toBe(false);
   });
 });
 

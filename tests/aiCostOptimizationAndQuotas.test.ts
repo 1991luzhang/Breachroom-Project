@@ -274,23 +274,21 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       enableFrontendMiddleware: false,
     });
 
-    // Guest generates 1st challenge (hits 1/1 daily limit)
+    // Guest cannot generate new Dynamic challenges (401 auth_required before Gemini/quota)
     const g1 = await request(app)
       .post('/api/dynamic-challenges/generate')
       .send({ difficulty: 'Easy', forceFresh: true });
-    expect(g1.status).toBe(200);
-    expect(g1.body.quotaRemainingDaily).toBe(0);
-    expect(g1.body.quotaRemainingMonthly).toBe(4);
+    expect(g1.status).toBe(401);
+    expect(g1.body.errorCode).toBe('auth_required');
 
-    // Guest 2nd attempt blocked by daily limit with reset timestamps
-    const g2 = await request(app)
-      .post('/api/dynamic-challenges/generate')
-      .send({ difficulty: 'Easy', forceFresh: true });
-    expect(g2.status).toBe(429);
-    expect(g2.body.quotaScope).toBe('daily');
-    expect(g2.body.dailyResetAt).toBeTruthy();
+    // Guest CAN launch the predefined sample Dynamic challenge with 0 Gemini calls / 0 quota
+    const sampleRes = await request(app)
+      .post('/api/dynamic-challenges/guest-sample/session')
+      .send({});
+    expect(sampleRes.status).toBe(200);
+    expect(sampleRes.body.challenge?.challengeId).toBe('00000000-0000-4000-8000-000000000001');
 
-    // Guest signs into Free account -> immediately allowed (distinct subjectKey, Hard unlocked, 3/day)
+    // Guest signs into Free account -> immediately allowed (Hard unlocked, 3/day)
     const freeGen = await request(app)
       .post('/api/dynamic-challenges/generate')
       .set('Authorization', 'Bearer free-user-token')
@@ -387,12 +385,12 @@ describe('AI Cost Optimization, Quotas, Tier Limits, Grading Priority & Restart 
       enableFrontendMiddleware: false,
     });
 
-    // Generate 1 Dynamic session first
+    // Provision guest sample session (0 Gemini calls)
     const dynGen = await request(app)
-      .post('/api/dynamic-challenges/generate')
-      .send({ difficulty: 'Easy', forceFresh: true });
+      .post('/api/dynamic-challenges/guest-sample/session')
+      .send({});
     expect(dynGen.status).toBe(200);
-    const dynSessionId = dynGen.body.sessionId;
+    const dynSessionId = dynGen.body.challenge.sessionId;
 
     // 1. Technical failure before usable output refunds personal tutor quota (dailyUsed stays 0)
     shouldFailTutor = true;

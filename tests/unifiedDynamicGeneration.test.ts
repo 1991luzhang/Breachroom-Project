@@ -93,6 +93,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
       config,
       store,
       gemini: fakeGemini,
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -100,6 +101,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     // Step 1 & 2: Request Easy + "Firewall and ACL Security" -> unseen validated pool match launches immediately!
     const first = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer unified-user-1')
       .send({
         difficulty: 'Easy',
         domain: 'Firewall and ACL Security',
@@ -116,6 +118,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     // Step 3: Next request for the SAME topic & difficulty has no unseen pool scenarios left -> generates fresh via Gemini!
     const second = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer unified-user-1')
       .send({
         difficulty: 'Easy',
         domain: 'Firewall and ACL Security',
@@ -182,6 +185,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
         generateScenario: mockGenerate,
           askTutorStream: vi.fn(),
       },
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -259,6 +263,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     failureMode = 'deadline';
     const fallbackOnDeadline = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer unified-user-2')
       .send({
         difficulty: 'Easy',
         domain: 'Firewall and ACL Security',
@@ -275,6 +280,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     failureMode = 'quality_gate';
     const fallbackOnQualityFail = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer unified-user-2')
       .send({
         difficulty: 'Easy',
         domain: 'Firewall and ACL Security',
@@ -292,6 +298,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     failureMode = 'outage';
     const exhaustedRes = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer unified-user-2')
       .send({
         difficulty: 'Easy',
         domain: 'Firewall and ACL Security',
@@ -335,6 +342,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
         generateScenario: mockGenerate,
           askTutorStream: vi.fn(),
       },
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -342,6 +350,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     // Request a specific topic whose exact (Easy, VLAN and VRF Segmentation) bucket was cleared above
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer unified-user-3')
       .send({
         difficulty: 'Easy',
         domain: 'VLAN and VRF Segmentation',
@@ -356,7 +365,9 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     expect(mockGenerate).toHaveBeenCalledTimes(1);
 
     // Quota must be refunded when no suitable challenge could be served
-    const ent = await request(app).get('/api/account/entitlements');
+    const ent = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer unified-user-3');
     expect(ent.status).toBe(200);
     expect(ent.body.dailyUsed).toBe(0);
   });

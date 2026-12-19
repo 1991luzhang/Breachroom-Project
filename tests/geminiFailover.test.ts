@@ -31,6 +31,18 @@ function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-failover-'));
 }
 
+const failoverTokenVerifier = async (token: string) => {
+  if (token === 'failover-valid-token') {
+    return {
+      uid: 'failover-user-1',
+      email: 'failover@example.com',
+      emailVerified: true,
+      name: 'Failover Operator',
+    };
+  }
+  throw new Error('Unauthorized');
+};
+
 function makeDailyQuotaError(model: string, retryDelay = '600s'): Error & { status: number } {
   const payload = {
     error: {
@@ -534,12 +546,14 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
+      tokenVerifier: failoverTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
     // 1st generate: tries hydrogen (429 daily) -> tries flash-lite (429 daily) -> serves labeled Offline Practice Challenge
     const res1 = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer failover-valid-token')
       .send({ difficulty: 'Easy' });
     expect(res1.status).toBe(200);
     expect(res1.body.servedFromFallbackPool).toBe(true);
@@ -550,6 +564,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     nowMs += 5_000;
     const res2 = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer failover-valid-token')
       .send({ difficulty: 'Easy' });
     expect(res2.status).toBe(200);
     expect(res2.body.isOfflinePractice).toBe(true);
@@ -599,18 +614,22 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
+      tokenVerifier: failoverTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer failover-valid-token')
       .send({ difficulty: 'Easy' });
     expect(res.status).toBe(503);
     expect(res.body.error).toBe(CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE);
     expect(res.body.errorCode).toBe('provider_daily_quota');
 
     // User quota was NOT deducted
-    const ent = await request(app).get('/api/account/entitlements');
+    const ent = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer failover-valid-token');
     expect(ent.body.dailyUsed).toBe(0);
   });
 
@@ -657,12 +676,14 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
+      tokenVerifier: failoverTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
     // Generate an Offline Practice Challenge while models are exhausted
     const genRes = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer failover-valid-token')
       .send({ difficulty: 'Easy' });
     expect(genRes.status).toBe(200);
     const sessionId = genRes.body.sessionId as string;
@@ -690,6 +711,7 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
     // Deterministic grading succeeds immediately with 0 Gemini API calls even while all AI models are exhausted!
     const submitRes = await request(app)
       .post(`/api/dynamic-challenges/${sessionId}/submit`)
+      .set('Authorization', 'Bearer failover-valid-token')
       .send({ answers: sampleAnswers });
     expect(submitRes.status).toBe(200);
     expect(typeof submitRes.body.scorePercent).toBe('number');
@@ -866,11 +888,13 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics,
       gemini: gateway,
+      tokenVerifier: failoverTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer failover-valid-token')
       .send({ difficulty: 'Easy' });
 
     expect(res.status).toBe(200);
@@ -978,11 +1002,13 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
       logger,
       metrics: new MetricsRegistry(),
       gemini: gateway2,
+      tokenVerifier: failoverTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer failover-valid-token')
       .send({ difficulty: 'Easy', domain: 'Firewall and ACL Security' });
     expect(res.status).toBe(200);
     expect(res.body.servedFromFallbackPool).toBe(true);

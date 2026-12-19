@@ -1936,6 +1936,39 @@ export async function replayDynamicSession(
   };
 }
 
+export async function provisionGuestSampleSession(options?: {
+  sessionId?: string;
+  replay?: boolean;
+  hintsRevealed?: number;
+  signal?: AbortSignal;
+}): Promise<DynamicChallengePublic> {
+  const { response, data } = await fetchJsonWithTimeout<{
+    challenge?: DynamicChallengePublic;
+    error?: string;
+    errorCode?: string;
+  }>('/api/dynamic-challenges/guest-sample/session', {
+    method: 'POST',
+    headers: buildHeaders(null),
+    signal: options?.signal,
+    timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
+    timeoutMessage: 'Loading the sample challenge timed out. Please try again.',
+    body: JSON.stringify({
+      ...(options?.sessionId ? { sessionId: options.sessionId } : {}),
+      ...(typeof options?.replay === 'boolean' ? { replay: options.replay } : {}),
+      ...(typeof options?.hintsRevealed === 'number'
+        ? { hintsRevealed: options.hintsRevealed }
+        : {}),
+    }),
+  });
+  if (!response.ok || !data || !data.challenge) {
+    throw new DynamicChallengeApiError(
+      data?.error || `Unable to initialize sample challenge (${response.status}).`,
+      { status: response.status, errorCode: data?.errorCode }
+    );
+  }
+  return normalizeChallengePublic(data.challenge);
+}
+
 export async function reviewSavedChallenge(
   challengeId: string,
   idToken: string,

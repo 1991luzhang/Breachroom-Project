@@ -9,21 +9,29 @@ import { fetchJsonWithTimeout, isTimeoutError } from './fetchWithTimeout';
 
 export class AcademyApiError extends Error {
   public readonly status: number;
+  public readonly errorCode?: string;
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, errorCode?: string) {
     super(message);
     this.name = 'AcademyApiError';
     this.status = status;
+    this.errorCode = errorCode;
   }
 }
 
 export async function fetchAcademyCatalog(
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  token?: string | null
 ): Promise<AcademyCatalogResponse> {
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   try {
     const { response: res, data, parseError } = await fetchJsonWithTimeout<
-      AcademyCatalogResponse & { error?: string }
+      AcademyCatalogResponse & { error?: string; errorCode?: string }
     >('/api/academy/catalog', {
+      headers,
       signal,
       timeoutMs: 15_000,
       timeoutMessage: 'Loading Training Academy catalog timed out. Please try again.',
@@ -31,7 +39,8 @@ export async function fetchAcademyCatalog(
     if (!res.ok) {
       throw new AcademyApiError(
         data?.error || 'Unable to load Training Academy catalog.',
-        res.status
+        res.status,
+        data?.errorCode
       );
     }
     if (parseError || !data) {
@@ -48,12 +57,18 @@ export async function fetchAcademyCatalog(
 
 export async function fetchAcademyChallenge(
   challengeId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  token?: string | null
 ): Promise<AcademyChallengePublic> {
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   try {
     const { response: res, data, parseError } = await fetchJsonWithTimeout<
-      AcademyChallengePublic & { error?: string }
+      AcademyChallengePublic & { error?: string; errorCode?: string }
     >(`/api/academy/challenges/${encodeURIComponent(challengeId)}`, {
+      headers,
       signal,
       timeoutMs: 15_000,
       timeoutMessage: 'Loading Training Academy challenge timed out. Please try again.',
@@ -61,7 +76,8 @@ export async function fetchAcademyChallenge(
     if (!res.ok) {
       throw new AcademyApiError(
         data?.error || 'Unable to load Training Academy challenge.',
-        res.status
+        res.status,
+        data?.errorCode
       );
     }
     if (parseError || !data || !data.challengeId) {
@@ -79,21 +95,30 @@ export async function fetchAcademyChallenge(
 export async function revealAcademyHint(
   challengeId: string,
   hintIndex: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  token?: string | null
 ): Promise<AcademyRevealHintResponse> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   try {
     const { response: res, data, parseError } = await fetchJsonWithTimeout<
-      AcademyRevealHintResponse & { error?: string }
+      AcademyRevealHintResponse & { error?: string; errorCode?: string }
     >(`/api/academy/challenges/${encodeURIComponent(challengeId)}/hints`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({ hintIndex }),
       signal,
       timeoutMs: 12_000,
       timeoutMessage: 'Loading hint timed out. Please try again.',
     });
     if (!res.ok) {
-      throw new AcademyApiError(data?.error || 'Unable to reveal hint.', res.status);
+      throw new AcademyApiError(
+        data?.error || 'Unable to reveal hint.',
+        res.status,
+        data?.errorCode
+      );
     }
     if (parseError || !data || typeof data.hintText !== 'string') {
       throw new AcademyApiError('Received an incomplete hint response.', 502);
@@ -114,15 +139,19 @@ export async function submitAcademyAttempt(
     alreadyUnlockedSolution?: boolean;
     signal?: AbortSignal;
     idempotencyKey?: string;
+    token?: string | null;
   }
 ): Promise<AcademySubmitResponse> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (options?.idempotencyKey) {
     headers['X-Idempotency-Key'] = options.idempotencyKey;
   }
+  if (options?.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
   try {
     const { response: res, data, parseError } = await fetchJsonWithTimeout<
-      AcademySubmitResponse & { error?: string }
+      AcademySubmitResponse & { error?: string; errorCode?: string }
     >(`/api/academy/challenges/${encodeURIComponent(challengeId)}/submit`, {
       method: 'POST',
       headers,
@@ -138,7 +167,8 @@ export async function submitAcademyAttempt(
     if (!res.ok) {
       throw new AcademyApiError(
         data?.error || 'Unable to grade Training Academy answers.',
-        res.status
+        res.status,
+        data?.errorCode
       );
     }
     if (parseError || !data) {
@@ -158,14 +188,19 @@ export async function submitAcademyAttempt(
 
 export async function revealAcademySolution(
   challengeId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  token?: string | null
 ): Promise<AcademyRevealSolutionResponse> {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   try {
     const { response: res, data, parseError } = await fetchJsonWithTimeout<
-      AcademyRevealSolutionResponse & { error?: string }
+      AcademyRevealSolutionResponse & { error?: string; errorCode?: string }
     >(`/api/academy/challenges/${encodeURIComponent(challengeId)}/reveal-solution`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers,
       body: JSON.stringify({}),
       signal,
       timeoutMs: 12_000,
@@ -174,7 +209,8 @@ export async function revealAcademySolution(
     if (!res.ok) {
       throw new AcademyApiError(
         data?.error || 'Unable to unlock solution.',
-        res.status
+        res.status,
+        data?.errorCode
       );
     }
     if (parseError || !data || !data.solutionBreakdown) {

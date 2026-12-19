@@ -27,6 +27,9 @@ function makeVerifier(): TokenVerifier {
     if (token === 'valid-user-2') {
       return { uid: 'user-2', email: 'u2@example.com', emailVerified: true, name: 'Operator Two' };
     }
+    if (token === 'valid-user-3') {
+      return { uid: 'user-3', email: 'u3@example.com', emailVerified: true, name: 'Operator Three' };
+    }
     if (token === 'unverified-admin') {
       return { uid: 'admin-unverified', email: 'admin@breachroom.dev', emailVerified: false, name: 'Unverified' };
     }
@@ -160,9 +163,10 @@ describe('Phase 2 Security & Reliability Hardening', () => {
       .send({ difficulty: 'Easy' });
     expect(r2.status).toBe(200);
 
-    // 3rd request by a guest hits global daily request ceiling
+    // 3rd request by a third user hits global daily request ceiling
     const r3 = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer valid-user-3')
       .send({ difficulty: 'Easy' });
     expect(r3.status).toBe(429);
     expect(r3.body.error).toContain('Application-wide daily AI request ceiling');
@@ -175,9 +179,9 @@ describe('Phase 2 Security & Reliability Hardening', () => {
     expect(subOk.status).toBe(200);
     expect(subOk.body.correct).toBe(true);
 
-    // Personal quota for guest was NOT consumed when blocked by global ceiling
-    const guestQuota = await store.getUsageQuota((await store.getGlobalGeminiUsage()).dailyDate ? 'guest:unknown' : 'guest:none');
-    expect(guestQuota.dailyCount).toBe(0);
+    // Personal quota for user-3 was NOT consumed when blocked by global ceiling
+    const user3Quota = await store.getUsageQuota('user:user-3');
+    expect(user3Quota.dailyCount).toBe(0);
 
     // Token ceiling test
     const tokenApp = await buildTestApp({
@@ -309,23 +313,30 @@ describe('Phase 2 Security & Reliability Hardening', () => {
     const { app } = await buildTestApp({
       gemini,
       configOverrides: {
-        quotaGuestDaily: 2,
+        quotaFreeDaily: 2,
         maxDailyFailedGenerations: 2,
         globalGeminiDailyRequests: 5,
       },
     });
 
     // Failure #1 -> 502, user dailyCount refunded, dailyFailedCount = 1, global requests = 1
-    const f1 = await request(app).post('/api/dynamic-challenges/generate').send({ difficulty: 'Easy' });
+    const f1 = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer valid-user-1')
+      .send({ difficulty: 'Easy' });
     expect(f1.status).toBe(502);
 
     // Failure #2 -> 502, user dailyCount refunded, dailyFailedCount = 2, global requests = 2
-    const f2 = await request(app).post('/api/dynamic-challenges/generate').send({ difficulty: 'Easy' });
+    const f2 = await request(app)
+      .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer valid-user-1')
+      .send({ difficulty: 'Easy' });
     expect(f2.status).toBe(502);
 
     // 3rd attempt blocked by maxDailyFailedGenerations=2 even though dailyCount was refunded to 0
     const blockedByFailures = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer valid-user-1')
       .send({ difficulty: 'Easy' });
     expect(blockedByFailures.status).toBe(429);
     expect(blockedByFailures.body.error).toContain('failed challenge generation attempts');

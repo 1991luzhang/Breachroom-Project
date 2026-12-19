@@ -8,6 +8,11 @@ import {
   Trophy,
   XCircle,
 } from 'lucide-react';
+import {
+  getCampaignAccessibleRoomLimit,
+  isCampaignRoomGuestLocked,
+  LOCKED_CTA_BUTTON_CLASS,
+} from '../../shared/guestEntitlements';
 import { useAuth } from '../contexts/AuthContext';
 import { ROOMS } from '../data/levels';
 import type { Difficulty, PlayerProgress } from '../types/game';
@@ -72,17 +77,29 @@ export function CampaignModeView({
   );
 
   const isRoomFinalizedForCurrentMode = (roomId: number) => {
+    if (isCampaignRoomGuestLocked(isSignedIn, roomId)) return false;
     const rec = progress.completedRooms[roomId];
     if (!rec) return false;
     return isSignedIn ? rec.verified === true : true;
   };
 
   const isRoomUnlocked = (roomId: number) => {
+    if (isCampaignRoomGuestLocked(isSignedIn, roomId)) return false;
     if (roomId === 1) return true;
     return (
       isRoomFinalizedForCurrentMode(roomId - 1) || isRoomFinalizedForCurrentMode(roomId)
     );
   };
+
+  const accessibleRoomLimit = getCampaignAccessibleRoomLimit({
+    isAuthenticated: isSignedIn,
+    totalRooms: ROOMS.length,
+  });
+  const accessibleRoomsCompleted = ROOMS.slice(0, accessibleRoomLimit).filter((r) =>
+    isRoomFinalizedForCurrentMode(r.id)
+  ).length;
+  const clampedTargetRoomId = Math.min(accessibleRoomLimit, Math.max(1, highestUnlockedRoom));
+  const allAccessibleRoomsCompleted = accessibleRoomsCompleted >= accessibleRoomLimit;
 
   return (
     <div className="space-y-5">
@@ -115,15 +132,15 @@ export function CampaignModeView({
             type="button"
             onClick={() => {
               soundFX.click();
-              onLaunchRoom(highestUnlockedRoom);
+              onLaunchRoom(allAccessibleRoomsCompleted ? 1 : clampedTargetRoomId);
             }}
             className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
-            {stats.roomsCompleted === 0
+            {accessibleRoomsCompleted === 0
               ? 'Start Campaign (Room 01)'
-              : stats.roomsCompleted >= ROOMS.length
+              : allAccessibleRoomsCompleted
               ? 'Replay Campaign Rooms'
-              : `Continue Campaign (Room ${String(highestUnlockedRoom).padStart(2, '0')})`}
+              : `Continue Campaign (Room ${String(clampedTargetRoomId).padStart(2, '0')})`}
             <ArrowRight className="w-4 h-4" />
           </button>
         </div>
@@ -152,7 +169,7 @@ export function CampaignModeView({
           </p>
         </div>
         <div>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">First-Attempt Rate</p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">First-Attempt Success Rate</p>
           <p className="text-lg sm:text-xl font-bold font-mono text-slate-900 dark:text-slate-100 tabular-nums mt-0.5">
             {stats.firstAttemptSuccessRate !== null ? `${stats.firstAttemptSuccessRate}%` : '—'}
           </p>
@@ -232,6 +249,7 @@ export function CampaignModeView({
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
             {visibleRooms.map((room) => {
+              const guestLocked = isCampaignRoomGuestLocked(isSignedIn, room.id);
               const rawRecord = progress.completedRooms[room.id];
               const record = isRoomFinalizedForCurrentMode(room.id) ? rawRecord : undefined;
               const unlocked = isRoomUnlocked(room.id);
@@ -241,6 +259,7 @@ export function CampaignModeView({
                 roomId: room.id,
                 isCompleted: Boolean(record),
                 isUnlocked: unlocked,
+                isGuestLocked: guestLocked,
                 uid: user?.uid ?? null,
               });
 
@@ -310,7 +329,19 @@ export function CampaignModeView({
                         : `Base: ${room.basePoints.toLocaleString()} pts · ${room.threatIntel.mitreId}`}
                     </div>
 
-                    {roomAction.action === 'review' ? (
+                    {roomAction.action === 'guest_locked' ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          soundFX.click();
+                          onRequestSignIn();
+                        }}
+                        className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg whitespace-nowrap shrink-0 ${LOCKED_CTA_BUTTON_CLASS}`}
+                      >
+                        <Lock className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>{roomAction.label}</span>
+                      </button>
+                    ) : roomAction.action === 'review' ? (
                       <button
                         type="button"
                         onClick={() => {

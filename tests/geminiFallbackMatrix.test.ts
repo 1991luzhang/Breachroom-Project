@@ -21,6 +21,18 @@ function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-fallback-matrix-'));
 }
 
+const matrixTokenVerifier = async (token: string) => {
+  if (token === 'matrix-valid-token') {
+    return {
+      uid: 'matrix-user-1',
+      email: 'matrix@example.com',
+      emailVerified: true,
+      name: 'Matrix Operator',
+    };
+  }
+  throw new Error('Unauthorized');
+};
+
 function makeServiceUnavailableError(model: string, retryDelay?: string): Error & { status: number } {
   const details = retryDelay
     ? [
@@ -314,11 +326,13 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       gemini: gateway,
+      tokenVerifier: matrixTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer matrix-valid-token')
       .send({ difficulty: 'Easy', domain: 'Routing Security and BGP' });
 
     expect(res.status).toBe(200);
@@ -497,11 +511,13 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       gemini: gateway,
+      tokenVerifier: matrixTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
     const res = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer matrix-valid-token')
       .send({ difficulty: 'Easy' });
 
     expect(res.status).toBe(502);
@@ -512,10 +528,12 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
       'gemini-3.5-flash-lite',
     ]);
     // Quota refunded and zero abuse count
-    const entRes = await request(app).get('/api/account/entitlements');
+    const entRes = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer matrix-valid-token');
     expect(entRes.status).toBe(200);
     expect(entRes.body.dailyUsed).toBe(0);
-    const rawQuota = await store.getUsageQuota('anon:127.0.0.1');
+    const rawQuota = await store.getUsageQuota('user:matrix-user-1');
     expect(rawQuota.dailyCount).toBe(0);
     expect(rawQuota.dailyFailedCount ?? 0).toBe(0);
   });
@@ -738,6 +756,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       gemini: gateway,
+      tokenVerifier: matrixTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
@@ -745,6 +764,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
     // First call serves the unseen exact-match validated scenario from the pool.
     const first = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer matrix-valid-token')
       .send({
         difficulty: 'Easy',
         domain: 'Routing Security and BGP',
@@ -758,6 +778,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
     // simulating an exhausted unseen exact-match pool during live provider outage.
     const second = await request(app)
       .post('/api/dynamic-challenges/generate')
+      .set('Authorization', 'Bearer matrix-valid-token')
       .send({
         difficulty: 'Easy',
         domain: 'Routing Security and BGP',
@@ -770,10 +791,12 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
     expect(second.body.error).toBeTruthy();
 
     // Verify quota accounting: only the successful first challenge counted, the failed live outage refunded cleanly with 0 abuse penalty
-    const entRes = await request(app).get('/api/account/entitlements');
+    const entRes = await request(app)
+      .get('/api/account/entitlements')
+      .set('Authorization', 'Bearer matrix-valid-token');
     expect(entRes.status).toBe(200);
     expect(entRes.body.dailyUsed).toBe(1);
-    const rawQuota = await store.getUsageQuota('anon:127.0.0.1');
+    const rawQuota = await store.getUsageQuota('user:matrix-user-1');
     expect(rawQuota.dailyFailedCount ?? 0).toBe(0);
   });
 });

@@ -23,6 +23,7 @@ import {
 } from '../server/migration/purgeLegacyDynamic';
 import { unsealScenarioRecord } from '../server/sealedScenario';
 import { LocalAtomicStore } from '../server/store';
+import { GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID } from '../shared/guestEntitlements';
 import type { DynamicChallengePublic } from '../src/types/game';
 import {
   loadLocalDynamicStats,
@@ -958,7 +959,7 @@ describe('Permanent Removal of Legacy Free-Text Dynamic Challenges', () => {
 
     // 2. Guest mode localStorage purge, draft scrub, tutor thread scrub & block saving non-selection
     const guestLegacyId = 'guest-legacy-1';
-    const guestValidId = 'guest-valid-1';
+    const guestValidId = GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID;
     window.localStorage.setItem(
       'breachroom_guest_challenge_library_v1',
       JSON.stringify([

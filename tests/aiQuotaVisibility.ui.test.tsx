@@ -31,34 +31,34 @@ describe('Dynamic Mode & Ask Gemini Quota Visibility UX', () => {
   });
 
   it('shows both daily and monthly generation allowances, disables Generate New Challenge when exhausted, and displays next reset time', () => {
-    const exhaustedGuest: AccountEntitlement = {
-      authenticated: false,
-      tier: 'guest',
+    const exhaustedFree: AccountEntitlement = {
+      authenticated: true,
+      tier: 'free',
       status: 'active',
       unlimitedQuota: false,
-      dailyUsed: 1,
-      dailyLimit: 1,
-      monthlyUsed: 2,
-      monthlyLimit: 5,
+      dailyUsed: 5,
+      dailyLimit: 5,
+      monthlyUsed: 12,
+      monthlyLimit: 30,
       dailyResetAt: '2026-12-16T00:00:00.000Z',
       monthlyResetAt: '2027-01-01T00:00:00.000Z',
-      allowedDifficulties: ['Easy', 'Medium'],
+      allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
       currentPeriodEnd: null,
     };
 
-    render(
+    const { rerender } = render(
       <DynamicChallengeSetup
-        authenticated={false}
+        authenticated={true}
         difficulty="Easy"
         selectedDomain="Any Domain"
         selectedCategoryId="all"
         visibleDomainCategories={DYNAMIC_DOMAIN_CATEGORIES}
-        entitlement={exhaustedGuest}
+        entitlement={exhaustedFree}
         isDifficultyAllowed={true}
         showQuotaWarning={true}
         monthlyQuotaDepleted={false}
         dailyQuotaDepleted={true}
-        monthlyRemaining={3}
+        monthlyRemaining={18}
         dailyRemaining={0}
         isUnlimitedQuota={false}
         generating={false}
@@ -71,14 +71,42 @@ describe('Dynamic Mode & Ask Gemini Quota Visibility UX', () => {
     );
 
     const indicator = screen.getByTestId('dynamic-daily-quota-indicator');
-    expect(indicator).toHaveTextContent(/GUEST Quota:\s*0 \/ 1 available today/i);
-    expect(indicator).toHaveTextContent(/3 \/ 5 this month/i);
+    expect(indicator).toHaveTextContent(/FREE Quota:\s*0 \/ 5 available today/i);
+    expect(indicator).toHaveTextContent(/18 \/ 30 this month/i);
 
     const generateButton = screen.getByRole('button', { name: /Generate New Challenge/i });
     expect(generateButton).toBeDisabled();
 
     const resetIndicator = screen.getByTestId('dynamic-quota-reset-indicator');
     expect(resetIndicator).toHaveTextContent(/Daily limit reached — next reset/i);
+
+    // Guests see muted "Sign up to unlock" button with no guest quota line
+    rerender(
+      <DynamicChallengeSetup
+        authenticated={false}
+        difficulty="Easy"
+        selectedDomain="Any Domain"
+        selectedCategoryId="all"
+        visibleDomainCategories={DYNAMIC_DOMAIN_CATEGORIES}
+        entitlement={null}
+        isDifficultyAllowed={true}
+        showQuotaWarning={false}
+        monthlyQuotaDepleted={false}
+        dailyQuotaDepleted={false}
+        monthlyRemaining={null}
+        dailyRemaining={null}
+        isUnlimitedQuota={false}
+        generating={false}
+        onSelectDifficulty={vi.fn()}
+        onSelectCategory={vi.fn()}
+        onSelectDomain={vi.fn()}
+        onGenerate={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('dynamic-generate-locked-btn')).toHaveTextContent('Sign up to unlock');
+    expect(screen.queryByTestId('dynamic-daily-quota-indicator')).not.toBeInTheDocument();
   });
 
   it('shows both daily and monthly Ask Gemini allowances, notes shared Academy/Dynamic quota, disables new asks when exhausted, and preserves readable conversation history', () => {

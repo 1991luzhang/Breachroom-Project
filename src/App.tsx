@@ -12,6 +12,10 @@ import {
 } from 'lucide-react';
 import type { AcademyChallengeSummary } from '../shared/academy';
 import type { FeedbackKind } from '../shared/feedback';
+import {
+  canAccessCampaignRoom,
+  getCampaignAccessibleRoomLimit,
+} from '../shared/guestEntitlements';
 import type { CampaignSubView } from './components/CampaignModeView';
 import { INITIAL_DYNAMIC_DRAFT } from './components/dynamic/dynamicWorkspaceHelpers';
 import { GlobalFooter } from './components/GlobalFooter';
@@ -149,6 +153,7 @@ export default function App() {
   const [activeAcademyChallenge, setActiveAcademyChallenge] =
     useState<AcademyChallengeSummary | null>(null);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authModalInitialMode, setAuthModalInitialMode] = useState<'signin' | 'register'>('signin');
   const [accountModalUid, setAccountModalUid] = useState<string | null>(null);
   const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
@@ -168,14 +173,18 @@ export default function App() {
   const syncAbortRef = useRef<AbortController | null>(null);
   const getFreshTokenRef = useRef(getFreshToken);
   getFreshTokenRef.current = getFreshToken;
+  const userUidRef = useRef<string | null>(user?.uid ?? null);
+  userUidRef.current = user?.uid ?? null;
   const applyingPopStateRef = useRef(false);
   const historyInitializedRef = useRef(false);
 
-  const openAuthModal = () => {
+  const openAuthModal = (initialMode: 'signin' | 'register' = 'signin') => {
     setFeedbackModalKind(null);
     setAccountModalUid(null);
+    setAuthModalInitialMode(initialMode);
     setAuthModalOpen(true);
   };
+  const openSignUpModal = () => openAuthModal('register');
 
   const openAccountModal = () => {
     setAuthModalOpen(false);
@@ -205,7 +214,15 @@ export default function App() {
       if (state && typeof state.view === 'string') {
         setActiveView(state.view);
         setCampaignSubView(state.campaignSubView === 'leaderboard' ? 'leaderboard' : 'rooms');
-        setActiveRoomId(typeof state.roomId === 'number' ? state.roomId : null);
+        const nextRoomId =
+          typeof state.roomId === 'number' &&
+          canAccessCampaignRoom({
+            isAuthenticated: Boolean(userUidRef.current),
+            roomId: state.roomId,
+          })
+            ? state.roomId
+            : null;
+        setActiveRoomId(nextRoomId);
         if (state.view !== 'academy') {
           setActiveAcademyChallenge(null);
         }
@@ -469,12 +486,16 @@ export default function App() {
   };
 
   const highestUnlockedRoom = (() => {
-    for (let i = 1; i <= ROOMS.length; i++) {
+    const maxAccessible = getCampaignAccessibleRoomLimit({
+      isAuthenticated: Boolean(user),
+      totalRooms: ROOMS.length,
+    });
+    for (let i = 1; i <= maxAccessible; i++) {
       const rec = progress.completedRooms[i];
       const completedForMode = user ? rec?.verified === true : Boolean(rec);
       if (!completedForMode) return i;
     }
-    return 10;
+    return maxAccessible;
   })();
 
   const handleMarkIntelRead = (intelId: string) => {
@@ -651,6 +672,10 @@ export default function App() {
   };
 
   const handleLaunchRoom = (roomId: number, mode: CampaignRoomLaunchMode = 'play') => {
+    if (!canAccessCampaignRoom({ isAuthenticated: Boolean(user), roomId })) {
+      openSignUpModal();
+      return;
+    }
     const isUnlocked =
       roomId === 1 ||
       (user
@@ -665,7 +690,9 @@ export default function App() {
   };
 
   const activeRoom =
-    activeView === 'campaign' && activeRoomId
+    activeView === 'campaign' &&
+    activeRoomId &&
+    canAccessCampaignRoom({ isAuthenticated: Boolean(user), roomId: activeRoomId })
       ? ROOMS.find((r) => r.id === activeRoomId) ?? null
       : null;
 
@@ -1111,7 +1138,7 @@ export default function App() {
               existingCompletion={progress.completedRooms[activeRoom.id] ?? null}
               isRoomCompletedPreviously={Boolean(progress.completedRooms[activeRoom.id])}
               launchMode={activeRoomLaunchMode}
-              onRequestSignIn={openAuthModal}
+              onRequestSignIn={openSignUpModal}
             />
           </Suspense>
         ) : activeView === 'campaign' ? (
@@ -1136,7 +1163,7 @@ export default function App() {
                 }))
               }
               onBackHome={() => setActiveView('home')}
-              onRequestSignIn={openAuthModal}
+              onRequestSignIn={openSignUpModal}
             />
           </Suspense>
         ) : activeView === 'academy' ? (
@@ -1148,7 +1175,7 @@ export default function App() {
                 setActiveAcademyChallenge(null);
                 setActiveView('home');
               }}
-              onRequestSignIn={openAuthModal}
+              onRequestSignIn={openSignUpModal}
               onActiveChallengeChange={setActiveAcademyChallenge}
               resetHubNonce={academyResetNonce}
             />
@@ -1159,7 +1186,7 @@ export default function App() {
               key={`dynamic:${user?.uid ?? 'guest'}`}
               muted={muted}
               onBackHome={() => setActiveView('home')}
-              onRequestSignIn={openAuthModal}
+              onRequestSignIn={openSignUpModal}
               draft={dynamicDraft}
               onDraftChange={setDynamicDraft}
               initialView={dynamicInitialView}
@@ -1217,7 +1244,11 @@ export default function App() {
 
       {authModalOpen && (
         <Suspense fallback={null}>
-          <AuthModal open={authModalOpen} onClose={() => setAuthModalOpen(false)} />
+          <AuthModal
+            open={authModalOpen}
+            initialMode={authModalInitialMode}
+            onClose={() => setAuthModalOpen(false)}
+          />
         </Suspense>
       )}
       {accountModalOpen && (

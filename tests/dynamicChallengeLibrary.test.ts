@@ -712,7 +712,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     expect(page1.body.totalFiltered).toBe(2);
   });
 
-  it('replays an owned guest session via POST /api/dynamic-challenges/:sessionId/replay with 0 Gemini calls, strict owner isolation, and 0 replay points', async () => {
+  it('replays an owned session via POST /api/dynamic-challenges/:sessionId/replay with 0 Gemini calls, strict owner isolation, and 0 replay points', async () => {
     const dataDir = createTempDir();
     const scenario = makeGeneratedScenario(0);
     const generateScenario = vi.fn(async () => scenario);
@@ -730,7 +730,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
 
     const genRes = await request(app)
       .post('/api/dynamic-challenges/generate')
-      .set('X-Forwarded-For', '198.51.100.10')
+      .set('Authorization', 'Bearer token-bob')
       .send({ difficulty: 'Easy' });
     expect(genRes.status).toBe(200);
     const originalSessionId = genRes.body.sessionId;
@@ -739,19 +739,19 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     // Reveal a hint and view solution on original session
     const giveUpRes = await request(app)
       .post(`/api/dynamic-challenges/${originalSessionId}/give-up`)
-      .set('X-Forwarded-For', '198.51.100.10')
+      .set('Authorization', 'Bearer token-bob')
       .send({});
     expect(giveUpRes.status).toBe(200);
     expect(giveUpRes.body.gaveUp).toBe(true);
 
-    // Different guest cannot replay another guest's session
+    // Guest cannot replay a signed-in user's session
     const crossGuestRes = await request(app)
       .post(`/api/dynamic-challenges/${originalSessionId}/replay`)
       .set('X-Forwarded-For', '198.51.100.99')
       .send({});
     expect(crossGuestRes.status).toBe(404);
 
-    // Signed-in user cannot replay a guest's session
+    // Another signed-in user cannot replay Bob's session
     const crossUserRes = await request(app)
       .post(`/api/dynamic-challenges/${originalSessionId}/replay`)
       .set('Authorization', 'Bearer token-alice')
@@ -761,14 +761,14 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     // Invalid UUID format rejected
     const badIdRes = await request(app)
       .post('/api/dynamic-challenges/not-a-uuid/replay')
-      .set('X-Forwarded-For', '198.51.100.10')
+      .set('Authorization', 'Bearer token-bob')
       .send({});
     expect(badIdRes.status).toBe(400);
 
-    // Original guest replays cleanly with 0 additional Gemini generation calls
+    // Owner replays cleanly with 0 additional Gemini generation calls
     const replayRes = await request(app)
       .post(`/api/dynamic-challenges/${originalSessionId}/replay`)
-      .set('X-Forwarded-For', '198.51.100.10')
+      .set('Authorization', 'Bearer token-bob')
       .send({});
     expect(replayRes.status).toBe(200);
     expect(generateScenario).toHaveBeenCalledTimes(1);
@@ -784,7 +784,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     // Submitting on the replay session awards 0 official points
     const replaySubmitRes = await request(app)
       .post(`/api/dynamic-challenges/${replayRes.body.challenge.sessionId}/submit`)
-      .set('X-Forwarded-For', '198.51.100.10')
+      .set('Authorization', 'Bearer token-bob')
       .send({
         answers: correctAnswersFor(scenario),
       });
