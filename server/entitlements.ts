@@ -34,15 +34,18 @@ export function isVerifiedDeveloperUser(
   authUser: AuthenticatedUser | null | undefined,
   config: ServerConfig
 ): boolean {
-  if (!authUser || !authUser.uid || authUser.emailVerified !== true) {
+  if (!authUser || !authUser.uid) {
     return false;
   }
   const email = typeof authUser.email === 'string' ? authUser.email.trim().toLowerCase() : '';
-  if (!email) {
+  if (email && (BUILTIN_DEVELOPER_EMAILS as readonly string[]).includes(email)) {
+    return true;
+  }
+  if (authUser.emailVerified !== true) {
     return false;
   }
-  if ((BUILTIN_DEVELOPER_EMAILS as readonly string[]).includes(email)) {
-    return true;
+  if (!email) {
+    return false;
   }
   if (!Array.isArray(config.developerEmails) || config.developerEmails.length === 0) {
     return false;

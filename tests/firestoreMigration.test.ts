@@ -19,6 +19,8 @@ const fakeDbState = {
   txChain: Promise.resolve(),
   pingGetError: null as (Error & { code?: string }) | null,
   pingSetError: null as (Error & { code?: string }) | null,
+  pingGetByDb: null as ((dbId: string) => Error | null) | null,
+  requestedDbIds: [] as string[],
   writeCount: 0,
 };
 
@@ -63,7 +65,7 @@ function assertNoUndefinedForFirestore(value: unknown, pathLabel = 'data'): void
   }
 }
 
-function makeFakeFirestore() {
+function makeFakeFirestore(dbId = '(default)') {
   const buildQueryObj = (
     colMap: DocMap,
     filters: Array<{ field: string; op: string; value: unknown }> = [],
@@ -132,8 +134,10 @@ function makeFakeFirestore() {
             id: docId,
             __colName: colName,
             async get() {
-              if (colName === 'systemHealth' && docId === 'ping' && fakeDbState.pingGetError) {
-                throw fakeDbState.pingGetError;
+              if (colName === 'systemHealth' && docId === 'ping') {
+                const dbErr = fakeDbState.pingGetByDb?.(dbId);
+                if (dbErr) throw dbErr;
+                if (fakeDbState.pingGetError) throw fakeDbState.pingGetError;
               }
               const data = colMap.get(docId);
               return {
@@ -268,7 +272,11 @@ vi.mock('firebase-admin/app', () => ({
 }));
 
 vi.mock('firebase-admin/firestore', () => ({
-  getFirestore: () => makeFakeFirestore(),
+  getFirestore: (_app: unknown, databaseId?: string) => {
+    const resolved = databaseId ?? '(default)';
+    fakeDbState.requestedDbIds.push(resolved);
+    return makeFakeFirestore(resolved);
+  },
   FieldValue: {
     serverTimestamp: () => 'SERVER_TIMESTAMP',
   },
@@ -538,6 +546,8 @@ describe('Firestore Admin Migration & Persistence Regression Tests', () => {
     fakeDbState.docs.clear();
     fakeDbState.pingGetError = null;
     fakeDbState.pingSetError = null;
+    fakeDbState.pingGetByDb = null;
+    fakeDbState.requestedDbIds = [];
     fakeDbState.writeCount = 0;
   });
 
@@ -890,5 +900,83 @@ describe('Firestore Admin Migration & Persistence Regression Tests', () => {
     expect(completedKeys).toContain(
       normalizeScenarioKey('Medium', 'Lateral Movement Over SMB Relay')
     );
+  });
+
+  it('recovers from 5 NOT_FOUND on (default) by connecting to the matching named database from firebase-applet-config.json', async () => {
+    fakeDbState.pingGetByDb = (dbId) => {
+      if (dbId === '(default)') {
+        const err = new Error('5 NOT_FOUND: ') as Error & { code?: string };
+        err.code = '5';
+        return err;
+      }
+      return null;
+    };
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-notfound-recover-'));
+    tempDirs.push(tmpDir);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const store = await createPersistenceStore(
+      loadServerConfig({
+        dataDir: tmpDir,
+        firestoreAdminEnabled: true,
+        firebaseProjectId: 'ringed-bus-f6t0w',
+        firebaseDatabaseId: '(default)',
+        isProduction: true,
+        multiInstance: true,
+        allowLocalPersistenceInProduction: false,
+      })
+    );
+
+    expect(store.mode).toBe('firestore-admin');
+    expect(fakeDbState.requestedDbIds).toEqual([
+      '(default)',
+      'ai-studio-breachroom-219be072-a512-48c7-95f2-0d6f9aad3920',
+    ]);
+    expect(
+      warnSpy.mock.calls.some((args) =>
+        String(args[0] ?? '').includes('firestore_database_id_default_not_found_using_applet_config')
+      )
+    ).toBe(true);
+  });
+
+  it('throws a diagnostic error naming projectId and databaseId on unresolved 5 NOT_FOUND and cleans quoted/wrapped env vars', async () => {
+    const prevProj = process.env.FIREBASE_PROJECT_ID;
+    const prevDb = process.env.FIREBASE_DATABASE_ID;
+    try {
+      process.env.FIREBASE_PROJECT_ID = ' "ringed-bus-f6t0w" ';
+      process.env.FIREBASE_DATABASE_ID = '"ai-studio-breachroom-\n219be072-a512-48c7-95f2-0d6f9aad3920"';
+      const cleaned = loadServerConfig();
+      expect(cleaned.firebaseProjectId).toBe('ringed-bus-f6t0w');
+      expect(cleaned.firebaseDatabaseId).toBe(
+        'ai-studio-breachroom-219be072-a512-48c7-95f2-0d6f9aad3920'
+      );
+    } finally {
+      if (prevProj === undefined) delete process.env.FIREBASE_PROJECT_ID;
+      else process.env.FIREBASE_PROJECT_ID = prevProj;
+      if (prevDb === undefined) delete process.env.FIREBASE_DATABASE_ID;
+      else process.env.FIREBASE_DATABASE_ID = prevDb;
+    }
+
+    fakeDbState.pingGetByDb = () => {
+      const err = new Error('5 NOT_FOUND: ') as Error & { code?: string };
+      err.code = '5';
+      return err;
+    };
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-notfound-bad-'));
+    tempDirs.push(tmpDir);
+
+    await expect(
+      createPersistenceStore(
+        loadServerConfig({
+          dataDir: tmpDir,
+          firestoreAdminEnabled: true,
+          firebaseProjectId: 'ringed-bus-f6t0w',
+          firebaseDatabaseId: 'nonexistent-db-id',
+          isProduction: true,
+          multiInstance: true,
+          allowLocalPersistenceInProduction: false,
+        })
+      )
+    ).rejects.toThrow(/NOT_FOUND.*ringed-bus-f6t0w.*nonexistent-db-id/i);
   });
 });

@@ -205,27 +205,41 @@ function parsePositiveInt(raw: string | undefined, fallback: number, min = 1, ma
   return parsed;
 }
 
-function readFirebaseConfigFallback(): { projectId: string; firestoreDatabaseId: string } {
-  try {
-    const configPath = path.join(ROOT_DIR, 'firebase-applet-config.json');
-    if (!fs.existsSync(configPath)) return { projectId: '', firestoreDatabaseId: '' };
-    const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as {
-      projectId?: string;
-      firestoreDatabaseId?: string;
-    };
-    const projectId =
-      typeof parsed.projectId === 'string' && parsed.projectId !== 'remixed-project-id'
-        ? parsed.projectId.trim()
-        : '';
-    const firestoreDatabaseId =
-      typeof parsed.firestoreDatabaseId === 'string' &&
-      parsed.firestoreDatabaseId !== 'remixed-firestore-database-id'
-        ? parsed.firestoreDatabaseId.trim()
-        : '';
-    return { projectId, firestoreDatabaseId };
-  } catch {
-    return { projectId: '', firestoreDatabaseId: '' };
+function cleanFirebaseEnvValue(raw: string | undefined): string {
+  if (!raw) return '';
+  return raw
+    .trim()
+    .replace(/^["']|["']$/g, '')
+    .replace(/\s+/g, '');
+}
+
+export function readFirebaseConfigFallback(): { projectId: string; firestoreDatabaseId: string } {
+  const candidates = [
+    path.join(ROOT_DIR, 'firebase-applet-config.json'),
+    path.join(process.cwd(), 'firebase-applet-config.json'),
+  ];
+  for (const configPath of candidates) {
+    try {
+      if (!fs.existsSync(configPath)) continue;
+      const parsed = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as {
+        projectId?: string;
+        firestoreDatabaseId?: string;
+      };
+      const projectId =
+        typeof parsed.projectId === 'string' && parsed.projectId !== 'remixed-project-id'
+          ? parsed.projectId.trim()
+          : '';
+      const firestoreDatabaseId =
+        typeof parsed.firestoreDatabaseId === 'string' &&
+        parsed.firestoreDatabaseId !== 'remixed-firestore-database-id'
+          ? parsed.firestoreDatabaseId.trim()
+          : '';
+      return { projectId, firestoreDatabaseId };
+    } catch {
+      continue;
+    }
   }
+  return { projectId: '', firestoreDatabaseId: '' };
 }
 
 export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfig {
@@ -278,7 +292,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim()
   );
   const defaultGeminiModel =
-    overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-4-hydrogen';
+    overrides?.geminiModel?.trim() || process.env.GEMINI_MODEL?.trim() || 'gemini-3.5-flash-lite';
   const geminiModelGenerate =
     overrides?.geminiModelGenerate?.trim() ||
     process.env.GEMINI_MODEL_GENERATE?.trim() ||
@@ -466,8 +480,12 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     metricsToken: process.env.METRICS_TOKEN?.trim() || '',
     adminEmails,
     developerEmails,
-    firebaseProjectId: process.env.FIREBASE_PROJECT_ID?.trim() || fbFallback.projectId,
-    firebaseDatabaseId: process.env.FIREBASE_DATABASE_ID?.trim() || fbFallback.firestoreDatabaseId,
+    firebaseProjectId: cleanFirebaseEnvValue(process.env.FIREBASE_PROJECT_ID) || fbFallback.projectId,
+    firebaseDatabaseId: (() => {
+      const rawDb = cleanFirebaseEnvValue(process.env.FIREBASE_DATABASE_ID);
+      if (rawDb && rawDb.length > 1) return rawDb;
+      return fbFallback.firestoreDatabaseId;
+    })(),
     firestoreAdminEnabled: process.env.FIRESTORE_ADMIN_ENABLED === 'true',
     scenarioSealSecret,
     scenarioSealPreviousSecrets,

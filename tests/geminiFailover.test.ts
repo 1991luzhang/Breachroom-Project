@@ -195,11 +195,11 @@ describe('Gemini API Quota-Aware Failover & Graceful Degradation', () => {
 
     // Default fallback chain works with zero env vars
     const defaultCfg = loadServerConfig();
-    expect(defaultCfg.geminiModel).toBe('gemini-4-hydrogen');
+    expect(defaultCfg.geminiModel).toBe('gemini-3.5-flash-lite');
     expect(defaultCfg.geminiModelReview).toBe('gemini-3.5-flash-lite');
     expect(defaultCfg.geminiFallbackModelsGenerate).toEqual([
-      'gemini-3.5-flash-lite',
       'gemini-3.1-flash-lite',
+      'gemini-4-hydrogen',
     ]);
     expect(defaultCfg.geminiFallbackModelsReview).toEqual([
       'gemini-3.1-flash-lite',

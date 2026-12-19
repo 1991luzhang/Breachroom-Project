@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
-import type { ServerConfig } from './config';
+import { readFirebaseConfigFallback, type ServerConfig } from './config';
 import {
   CAMPAIGN_ROOM_SPECS,
   type CampaignRoomOutcome,
@@ -5696,7 +5696,10 @@ export function stripUndefinedForFirestore<T>(value: T): T {
  * Activated ONLY when FIRESTORE_ADMIN_ENABLED=true on a user-owned GCP project
  * where the runtime service account has roles/datastore.user IAM permissions.
  */
-export async function createPersistenceStore(config: ServerConfig): Promise<PersistenceStore> {
+export async function createPersistenceStore(
+  config: ServerConfig,
+  internalOpts?: { retriedNamedDatabase?: boolean }
+): Promise<PersistenceStore> {
   if (!config.firestoreAdminEnabled) {
     return new LocalAtomicStore(config);
   }
@@ -8738,6 +8741,49 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       code === '7' ||
       code === 'permission-denied' ||
       /PERMISSION_DENIED|Missing or insufficient permissions/i.test(message);
+    const isNotFound =
+      code === '5' || code === 'not-found' || /\bNOT_FOUND\b/i.test(message);
+
+    if (isNotFound) {
+      const attemptedDb = config.firebaseDatabaseId || '(default)';
+      const isDefaultDbAttempt = !config.firebaseDatabaseId || config.firebaseDatabaseId === '(default)';
+      if (isDefaultDbAttempt && !internalOpts?.retriedNamedDatabase) {
+        const fbFallback = readFirebaseConfigFallback();
+        const sameProject =
+          !config.firebaseProjectId ||
+          !fbFallback.projectId ||
+          config.firebaseProjectId === fbFallback.projectId;
+        if (
+          sameProject &&
+          fbFallback.firestoreDatabaseId &&
+          fbFallback.firestoreDatabaseId !== '(default)'
+        ) {
+          console.warn(
+            JSON.stringify({
+              timestamp: new Date().toISOString(),
+              severity: 'WARN',
+              event: 'firestore_database_id_default_not_found_using_applet_config',
+              projectId: config.firebaseProjectId || fbFallback.projectId || '(unset)',
+              attemptedDatabaseId: attemptedDb,
+              resolvedDatabaseId: fbFallback.firestoreDatabaseId,
+              message:
+                'Firestore database "(default)" was not found; retrying with the named database from firebase-applet-config.json. Update FIREBASE_DATABASE_ID in your deployment environment.',
+            })
+          );
+          return createPersistenceStore(
+            {
+              ...config,
+              firebaseProjectId: config.firebaseProjectId || fbFallback.projectId,
+              firebaseDatabaseId: fbFallback.firestoreDatabaseId,
+            },
+            { retriedNamedDatabase: true }
+          );
+        }
+      }
+      throw new Error(
+        `Firestore Admin SDK returned NOT_FOUND for project "${config.firebaseProjectId || '(unset)'}" database "${attemptedDb}". Verify FIREBASE_PROJECT_ID and FIREBASE_DATABASE_ID match an existing Firestore database.`
+      );
+    }
 
     if (isPermissionDenied) {
       if (config.isProduction && !config.allowLocalPersistenceInProduction) {
