@@ -29,6 +29,7 @@ interface AccountProfileModalProps {
   campaignCallsign: string;
   onSaveDisplayName?: (nextDisplayName: string) => Promise<string>;
   onResetToProvider?: () => Promise<string>;
+  onOpenAdminActivity?: () => void;
   onSignOut: () => Promise<void>;
 }
 
@@ -42,6 +43,7 @@ export function AccountProfileModal({
   campaignCallsign,
   onSaveDisplayName,
   onResetToProvider,
+  onOpenAdminActivity,
   onSignOut,
 }: AccountProfileModalProps) {
   const [draftName, setDraftName] = useState(resolvedDisplayName);
@@ -308,6 +310,24 @@ export function AccountProfileModal({
             overwrites your account display name.
           </p>
         </div>
+
+        {onOpenAdminActivity && (
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              soundFX.click();
+              onClose();
+              onOpenAdminActivity();
+            }}
+            className="w-full min-h-[40px] flex items-center justify-between gap-2 px-3.5 py-2.5 text-xs font-semibold rounded-lg border border-sky-300/70 dark:border-sky-800/80 bg-sky-50 dark:bg-sky-950/30 hover:bg-sky-100 dark:hover:bg-sky-950/60 text-sky-900 dark:text-sky-200 transition-colors"
+          >
+            <span>Open Admin Activity</span>
+            <span className="text-[11px] font-normal text-sky-700 dark:text-sky-400">
+              Admin only
+            </span>
+          </button>
+        )}
 
         <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
           <button

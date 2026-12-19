@@ -8740,9 +8740,9 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
       /PERMISSION_DENIED|Missing or insufficient permissions/i.test(message);
 
     if (isPermissionDenied) {
-      if (config.isProduction && config.multiInstance && !config.allowLocalPersistenceInProduction) {
+      if (config.isProduction && !config.allowLocalPersistenceInProduction) {
         throw new Error(
-          'Firestore Admin SDK returned PERMISSION_DENIED in multi-instance production mode. Starter Tier projects do not allow Admin SDK Firestore IAM grants; upgrade to a user-owned GCP project with roles/datastore.user or disable MULTI_INSTANCE / FIRESTORE_ADMIN_ENABLED.'
+          `Firestore Admin SDK returned PERMISSION_DENIED in production for project "${config.firebaseProjectId || '(unset)'}" database "${config.firebaseDatabaseId || '(default)'}". Grant roles/datastore.user to the runtime service account before running with FIRESTORE_ADMIN_ENABLED=true. Refusing to silently fall back to local storage in production.`
         );
       }
       console.warn(
@@ -8750,6 +8750,8 @@ export async function createPersistenceStore(config: ServerConfig): Promise<Pers
           timestamp: new Date().toISOString(),
           severity: 'WARN',
           event: 'firestore_admin_starter_tier_fallback',
+          projectId: config.firebaseProjectId || '(unset)',
+          databaseId: config.firebaseDatabaseId || '(default)',
           message:
             'Server-side Firestore Admin SDK returned PERMISSION_DENIED (expected on Starter Tier projects without IAM). Falling back to local-atomic server persistence while client-side Firestore handles durable cloud sync.',
         })

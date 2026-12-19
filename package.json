@@ -18,7 +18,8 @@
     "test:e2e:desktop": "playwright test --project=desktop-chromium",
     "test:e2e:mobile": "playwright test --project=mobile-chromium",
     "test:ai-audit": "RUN_LIVE_AI_AUDIT=1 vitest run tests/qa/live-dynamic-audit.test.ts",
-    "qa:report": "tsx scripts/generate-qa-report.ts"
+    "qa:report": "tsx scripts/generate-qa-report.ts",
+    "migrate:firestore": "tsx scripts/migrate-local-to-firestore.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",

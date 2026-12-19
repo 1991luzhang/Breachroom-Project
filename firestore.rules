@@ -33,6 +33,16 @@ service cloud.firestore {
         && request.auth.token.email_verified == true;
     }
 
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() in [
+          '1991luzhang@gmail.com',
+          'breachroom2026@gmail.com'
+        ];
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -402,8 +412,8 @@ service cloud.firestore {
     // User Profiles, PII Isolation & Campaign Progress
     // -------------------------------------------------------------------------
     match /users/{userId} {
-      allow get: if isValidId(userId) && isOwner(userId);
-      allow list: if false;
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isVerifiedUser()
@@ -423,10 +433,12 @@ service cloud.firestore {
       match /private/{docId} {
         allow get: if isValidId(userId)
           && isValidId(docId)
-          && isOwner(userId)
           && (
-            docId == 'info' ||
-            ((docId == 'deletedChallenges' || docId == 'encounterHistory') && isVerifiedUser())
+            (isOwner(userId) && (
+              docId == 'info' ||
+              ((docId == 'deletedChallenges' || docId == 'encounterHistory') && isVerifiedUser())
+            )) ||
+            (isAdmin() && docId == 'info')
           );
         allow list: if false;
         allow create: if isValidId(userId)
@@ -463,7 +475,7 @@ service cloud.firestore {
       }
 
       match /progress/{progressId} {
-        allow get: if isValidId(userId) && isValidId(progressId) && progressId == 'campaign' && isOwner(userId);
+        allow get: if isValidId(userId) && isValidId(progressId) && progressId == 'campaign' && (isOwner(userId) || isAdmin());
         allow list: if false;
         allow create: if isValidId(userId)
           && isValidId(progressId)
@@ -485,8 +497,8 @@ service cloud.firestore {
       }
 
       match /rooms/{roomId} {
-        allow get: if isValidId(userId) && isValidId(roomId) && isOwner(userId);
-        allow list: if isOwner(userId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(roomId) && (isOwner(userId) || isAdmin());
+        allow list: if (isOwner(userId) && resource.data.uid == request.auth.uid) || isAdmin();
         allow create: if isValidId(userId)
           && isValidId(roomId)
           && isOwner(userId)
@@ -499,8 +511,8 @@ service cloud.firestore {
       }
 
       match /tutorThreads/{threadId} {
-        allow get: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser();
-        allow list: if isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(threadId) && ((isOwner(userId) && isVerifiedUser()) || isAdmin());
+        allow list: if (isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin();
         allow create: if isValidId(userId)
           && isValidId(threadId)
           && isOwner(userId)
@@ -522,8 +534,8 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser();
 
         match /messages/{messageId} {
-          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId) && isVerifiedUser();
-          allow list: if isValidId(threadId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && ((isOwner(userId) && isVerifiedUser()) || isAdmin());
+          allow list: if isValidId(threadId) && ((isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin());
           allow create: if isValidId(userId)
             && isValidId(threadId)
             && isValidId(messageId)
@@ -539,8 +551,8 @@ service cloud.firestore {
       }
 
       match /savedChallenges/{challengeId} {
-        allow get: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
-        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(challengeId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if isValidId(userId) && ((isVerifiedOwner(userId) && resource.data.uid == request.auth.uid) || isAdmin());
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
@@ -586,8 +598,8 @@ service cloud.firestore {
       }
 
       match /academyProgress/{challengeId} {
-        allow get: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
-        allow list: if isValidId(userId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
+        allow get: if isValidId(userId) && isValidId(challengeId) && ((isOwner(userId) && isVerifiedUser()) || isAdmin());
+        allow list: if isValidId(userId) && ((isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin());
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isOwner(userId)
@@ -704,6 +716,25 @@ service cloud.firestore {
 
     match /systemHealth/{docId} {
       allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Admin-Only Read-Only Collection Group Queries (Activity Dashboard)
+    // -------------------------------------------------------------------------
+    match /{path=**}/rooms/{roomId} {
+      allow list: if isAdmin();
+    }
+
+    match /{path=**}/academyProgress/{challengeId} {
+      allow list: if isAdmin();
+    }
+
+    match /{path=**}/savedChallenges/{challengeId} {
+      allow list: if isAdmin();
+    }
+
+    match /{path=**}/tutorThreads/{threadId} {
+      allow list: if isAdmin();
     }
   }
 }

@@ -105,8 +105,10 @@ Required production environment variables on Cloud Run:
 ```bash
 NODE_ENV=production
 FIRESTORE_ADMIN_ENABLED=true
-FIREBASE_PROJECT_ID=<your-gcp-project-id>
-FIREBASE_DATABASE_ID=ai-studio-breachroom-219be072-a512-48c7-95f2-0d6f9aad3920 # or (default)
+MULTI_INSTANCE=true
+FIREBASE_PROJECT_ID=ringed-bus-f6t0w
+FIREBASE_DATABASE_ID=ai-studio-breachroom-219be072-a512-48c7-95f2-0d6f9aad3920
+ALLOW_LOCAL_PERSISTENCE_IN_PRODUCTION=false
 ALLOWED_ORIGINS=https://your-custom-domain.example
 ```
 
@@ -163,7 +165,7 @@ gcloud run deploy breachroom \
   --region="$REGION" \
   --source=. \
   --service-account="$SA_EMAIL" \
-  --set-env-vars="NODE_ENV=production,FIRESTORE_ADMIN_ENABLED=true,FIREBASE_PROJECT_ID=${PROJECT_ID},FIREBASE_DATABASE_ID=(default),MULTI_INSTANCE=true" \
+  --set-env-vars="NODE_ENV=production,FIRESTORE_ADMIN_ENABLED=true,MULTI_INSTANCE=true,FIREBASE_PROJECT_ID=ringed-bus-f6t0w,FIREBASE_DATABASE_ID=ai-studio-breachroom-219be072-a512-48c7-95f2-0d6f9aad3920,ALLOW_LOCAL_PERSISTENCE_IN_PRODUCTION=false" \
   --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,METRICS_TOKEN=METRICS_TOKEN:latest" \
   --concurrency=80 \
   --cpu=1 \
@@ -180,7 +182,7 @@ gcloud run deploy breachroom \
 
 Enable native Cloud Firestore TTL policies (in addition to `cleanupExpiredRecords` background sweeps) on the designated database:
 ```bash
-export DB_ID="(default)" # or your named database ID
+export DB_ID="ai-studio-breachroom-219be072-a512-48c7-95f2-0d6f9aad3920"
 
 gcloud firestore fields ttls update expiresAtTimestamp --collection-group=dynamicSessions --database="$DB_ID" --enable-ttl
 gcloud firestore fields ttls update expiresAtTimestamp --collection-group=campaignSessions --database="$DB_ID" --enable-ttl

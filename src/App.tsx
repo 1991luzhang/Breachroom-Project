@@ -37,6 +37,7 @@ import {
   reconcilePlayerAchievements,
 } from './utils/achievements';
 import { resolveAccountNavDisplayName } from './utils/accountProfile';
+import { isAdminUser } from './utils/admin';
 import {
   syncCampaignSummaryToFirestore,
   syncRoomCompletionToFirestore,
@@ -60,10 +61,13 @@ import {
   type ServerProgressDTO,
 } from './utils/storage';
 
-type AppView = 'home' | 'academy' | 'campaign' | 'dynamic';
+type AppView = 'home' | 'academy' | 'campaign' | 'dynamic' | 'admin';
 
 const AcademyHubView = lazy(() =>
   import('./components/AcademyHubView').then((m) => ({ default: m.AcademyHubView }))
+);
+const AdminActivityView = lazy(() =>
+  import('./components/AdminActivityView').then((m) => ({ default: m.AdminActivityView }))
 );
 const AccountProfileModal = lazy(() =>
   import('./components/AccountProfileModal').then((m) => ({
@@ -134,6 +138,7 @@ export default function App() {
   const progress = progressState.data;
 
   const [activeView, setActiveView] = useState<AppView>('home');
+  const isAdmin = isAdminUser(user);
   const [campaignSubView, setCampaignSubView] = useState<CampaignSubView>('rooms');
   const [activeRoomId, setActiveRoomId] = useState<number | null>(null);
   const [activeRoomLaunchMode, setActiveRoomLaunchMode] =
@@ -855,6 +860,25 @@ export default function App() {
             >
               Leaderboard
             </button>
+            {isAdmin && (
+              <button
+                type="button"
+                data-testid="nav-admin-activity"
+                onClick={() => {
+                  soundFX.click();
+                  setActiveRoomId(null);
+                  setActiveAcademyChallenge(null);
+                  setActiveView('admin');
+                }}
+                className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
+                  activeView === 'admin'
+                    ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
+                    : ''
+                }`}
+              >
+                Activity
+              </button>
+            )}
           </nav>
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
@@ -1142,6 +1166,14 @@ export default function App() {
               openLibraryNonce={dynamicOpenLibraryNonce}
             />
           </Suspense>
+        ) : activeView === 'admin' ? (
+          <Suspense fallback={<LoadingStateCard title="Loading Admin Activity..." />}>
+            <AdminActivityView
+              key={`admin:${user?.uid ?? 'guest'}`}
+              onBackHome={() => setActiveView('home')}
+              onRequestSignIn={openAuthModal}
+            />
+          </Suspense>
         ) : (
           <LandingPage
             onEnterCampaign={() => {
@@ -1201,6 +1233,15 @@ export default function App() {
             campaignCallsign={progress.callsign}
             onSaveDisplayName={updateAccountDisplayName}
             onResetToProvider={resetAccountDisplayNameToProvider}
+            onOpenAdminActivity={
+              isAdmin
+                ? () => {
+                    setActiveRoomId(null);
+                    setActiveAcademyChallenge(null);
+                    setActiveView('admin');
+                  }
+                : undefined
+            }
             onSignOut={signOutUser}
           />
         </Suspense>
