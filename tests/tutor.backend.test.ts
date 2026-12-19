@@ -18,6 +18,7 @@ import {
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
 import { ROOMS } from '../src/data/levels';
+import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 function makeAuth(): TokenVerifier {
   return async (token: string) => {
@@ -36,31 +37,34 @@ function makeAuth(): TokenVerifier {
 function makeFakeDynamicGateway(capturedTutorParams: TutorQuestionParams[] = []): GeminiGateway {
   return {
     async generateScenario({ difficulty, domain }) {
-      return {
-        title: `DHCP Snooping Incident (${difficulty})`,
-        domain: domain || 'Switch Security',
-        briefing: 'Access switch SW-02 shows rogue DHCP offers on Gi1/0/14.',
-        objective: 'Find the rogue DHCP port and harden the switchport.',
-        evidence: [
-          {
-            id: 'ev-1',
-            label: 'Switch Config',
-            category: 'Cisco IOS-XE Config',
-            formatHint: 'config',
-            content: 'interface GigabitEthernet1/0/14\n switchport mode access\n!',
-          },
-        ],
-        hints: ['Check ip dhcp snooping trust settings.', 'Untrusted secret hint 2', 'Untrusted secret hint 3'],
-        expectedAnswer: 'SECRET_EXPECTED_ANSWER_ENABLE_DHCP_SNOOPING_ON_UPLINK_ONLY',
-        evaluationCriteria: [
-          'SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT',
-          'SECRET_CRITERION_KEEP_TRUST_ONLY_ON_AUTHORIZED_UPLINK',
-        ],
-        explanation: 'Rogue DHCP server attached to access port Gi1/0/14 without snooping.',
-        stepByStepExplanation: ['Inspect snooping bindings.', 'Confirm Gi1/0/14 is untrusted.'],
-        defensiveRecommendations: ['Enable ip dhcp snooping and DAI.'],
-        tokensUsed: 120,
-      };
+      return withSelectionTasks(
+        {
+          title: `DHCP Snooping Incident (${difficulty})`,
+          domain: domain || 'Switch Security',
+          briefing: 'Access switch SW-02 shows rogue DHCP offers on Gi1/0/14.',
+          objective: 'Find the rogue DHCP port and harden the switchport.',
+          evidence: [
+            {
+              id: 'ev-1',
+              label: 'Switch Config',
+              category: 'Cisco IOS-XE Config',
+              formatHint: 'config',
+              content: 'interface GigabitEthernet1/0/14\n switchport mode access\n!',
+            },
+          ],
+          hints: ['Check ip dhcp snooping trust settings.', 'Untrusted secret hint 2', 'Untrusted secret hint 3'],
+          expectedAnswer: 'SECRET_EXPECTED_ANSWER_ENABLE_DHCP_SNOOPING_ON_UPLINK_ONLY',
+          evaluationCriteria: [
+            'SECRET_CRITERION_IDENTIFY_UNTRUSTED_GI1_0_14_ACCESS_PORT',
+            'SECRET_CRITERION_KEEP_TRUST_ONLY_ON_AUTHORIZED_UPLINK',
+          ],
+          explanation: 'Rogue DHCP server attached to access port Gi1/0/14 without snooping.',
+          stepByStepExplanation: ['Inspect snooping bindings.', 'Confirm Gi1/0/14 is untrusted.'],
+          defensiveRecommendations: ['Enable ip dhcp snooping and DAI.'],
+          tokensUsed: 120,
+        },
+        difficulty
+      );
     },
     async askTutorStream(params, onDelta) {
       capturedTutorParams.push(params);

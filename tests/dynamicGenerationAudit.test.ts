@@ -31,7 +31,7 @@ import {
   classifyDynamicGenerationError,
   GenerateChallengeError,
 } from '../src/utils/dynamicChallenges';
-import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
+import { withRawSelectionTasks, withSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-audit-'));
@@ -474,14 +474,17 @@ describe('End-to-End Dynamic Challenge Generation Reliability Audit', () => {
       logLines.push(args.map(String).join(' '));
     });
 
-    const easyScenario = {
-      ...DETERMINISTIC_REFERENCE_SCENARIOS.Easy,
-      incidentId: 'INC-AUDIT-01',
-      environment: 'Enterprise Core Network',
-      severity: 'High' as const,
-      recommendedReportSections: ['Root Cause', 'Remediation'],
-      tokensUsed: 420,
-    };
+    const easyScenario = withSelectionTasks(
+      {
+        ...DETERMINISTIC_REFERENCE_SCENARIOS.Easy,
+        incidentId: 'INC-AUDIT-01',
+        environment: 'Enterprise Core Network',
+        severity: 'High' as const,
+        recommendedReportSections: ['Root Cause', 'Remediation'],
+        tokensUsed: 420,
+      },
+      'Easy'
+    );
 
     const fakeGemini = {
       generateScenario: vi.fn(

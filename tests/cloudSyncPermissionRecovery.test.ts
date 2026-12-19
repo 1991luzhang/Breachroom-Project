@@ -84,6 +84,7 @@ import {
 } from '../src/utils/firestoreSync';
 import { saveAcademyProgressToFirestore } from '../src/utils/academySync';
 import { OperationType } from '../src/utils/firebase';
+import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 function makeVerifiedUser(
   uid: string,
@@ -267,6 +268,7 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
         hintPenaltyPerHint: 75,
         expiresAt: '2026-12-15T00:00:00.000Z',
         maxScore: 1000,
+        investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
         sealedScenario: 'brs1.new-random-iv.seal',
       },
       summary: {
@@ -342,6 +344,7 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
             completedAt: '2026-12-14T09:00:00.000Z',
             briefing: 'Core switch allowed local login.',
             objective: 'Identify AAA failure.',
+            investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
             sealedScenario: 'brs1.alpha',
             completionProof: 'proof-alpha',
           }),
@@ -493,15 +496,8 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
     await expect(
       updateSavedChallengeDraftInFirestore(user, 'ch-finished-9', {
         answer: 'Late debounced draft',
-        answerFormat: 'freeform',
-        structuredReport: {
-          rootCause: '',
-          supportingEvidence: '',
-          impactAssessment: '',
-          containment: '',
-          remediation: '',
-          verification: '',
-        },
+        answerFormat: 'selection',
+        selectedAnswers: {},
         notes: '',
         bookmarkedEvidenceIds: [],
         markedLines: {},
@@ -633,6 +629,7 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
           hintPenaltyPerHint: 75,
           expiresAt: '2026-12-15T00:00:00.000Z',
           maxScore: 1000,
+          investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
           attemptsUsed: 3,
           maxAttempts: 3,
         },
@@ -773,6 +770,7 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
       hintPenaltyPerHint: 75,
       expiresAt: '2026-12-15T00:00:00.000Z',
       maxScore: 1000,
+      investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
       isReplay: true,
       unrankedPractice: true,
     };

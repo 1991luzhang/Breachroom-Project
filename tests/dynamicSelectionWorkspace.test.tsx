@@ -396,28 +396,25 @@ describe('Phase 2: DynamicChallengeWorkspace Selection-Based UI', () => {
     expect(explanationBox.textContent).not.toContain('ev-1 explicitly');
   });
 
-  it('renders archived legacy free-text challenges safely in read-only mode without crashing or calling submit', () => {
-    const legacyChallenge = makeSelectionChallenge({
-      challengeId: 'ch-legacy-1',
+  it('renders selection-unavailable fallback without legacy free-text archive notice or submit capability', () => {
+    const missingSelectionChallenge = makeSelectionChallenge({
+      challengeId: 'ch-missing-selection-1',
       investigationFields: undefined,
-      isLegacyFreeText: true,
     });
 
     render(
       <StatefulWorkspaceHarness
         initialDraft={{
           ...INITIAL_DYNAMIC_DRAFT,
-          challenge: legacyChallenge,
-          answerFormat: 'structured',
-          answer: 'Previously saved legacy free-text answer.',
+          challenge: missingSelectionChallenge,
+          answerFormat: 'selection',
+          answer: '',
         }}
       />
     );
 
-    const legacyNotice = screen.getByTestId('legacy-dynamic-readonly-notice');
-    expect(legacyNotice).toBeInTheDocument();
-    expect(legacyNotice.textContent).toMatch(/Archived Free-Text Challenge \(Read-Only\)/i);
-    expect(screen.getByText(/Previously saved legacy free-text answer./i)).toBeInTheDocument();
+    expect(screen.queryByTestId('legacy-dynamic-readonly-notice')).not.toBeInTheDocument();
+    expect(screen.getByText(/Selection Tasks Unavailable/i)).toBeInTheDocument();
 
     const submitBtn = screen.getByRole('button', { name: /Submit Answer/i });
     expect(submitBtn).toBeDisabled();

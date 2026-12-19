@@ -9,6 +9,7 @@ import { loadServerConfig } from '../server/config';
 import type { GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
+import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-iso-test-'));
@@ -42,59 +43,62 @@ function makeFakeGemini(): GeminiGateway {
     async generateScenario({ domain, difficulty }) {
       seq += 1;
       const suffix = `${seq}`.padStart(2, '0');
-      return {
-        title: `Isolation Scenario ${suffix}`,
-        domain: domain || 'Network Forensics',
-        difficulty,
-        severity: 'Medium',
-        environment: 'Hybrid Corporate SOC',
-        briefing: `Telemetry detected suspicious lateral authentication on host 10.42.0.${seq}.`,
-        objective: 'Identify the compromised host, root cause, and containment steps.',
-        evidence: [
-          {
-            id: 'ev-1',
-            label: 'Firewall Egress Log',
-            category: 'Log',
-            formatHint: 'syslog',
-            content: `2026-12-12T10:${suffix}:00Z src=10.42.0.${seq} dst=198.51.100.${seq} dpt=443 action=ALLOW`,
-          },
-          {
-            id: 'ev-2',
-            label: 'Auth Audit JSON',
-            category: 'JSON',
-            formatHint: 'json',
-            content: JSON.stringify({ host: `10.42.0.${seq}`, status: 'anomalous_token' }),
-          },
-        ],
-        hints: [
-          'Check the Firewall Egress Log source IP.',
-          'Correlate Auth Audit JSON host field.',
-          'Isolate the host and revoke active sessions.',
-        ],
-        expectedAnswer: `Isolate host 10.42.0.${seq} and revoke the compromised token.`,
-        evaluationCriteria: ['Identify compromised host', 'Specify containment'],
-        explanation: 'Lateral movement originated from compromised token reuse.',
-        incidentSummary: `Host 10.42.0.${seq} initiated suspicious egress after token theft.`,
-        rootCause: `Stolen session token enabled unauthorized egress from 10.42.0.${seq}.`,
-        supportingEvidence: [
-          {
-            evidenceId: 'ev-1',
-            artifactLabel: 'Firewall Egress Log',
-            finding: `Shows outbound TCP/443 from 10.42.0.${seq} to 198.51.100.${seq}.`,
-            supportsConclusion: 'Confirms unauthorized egress source.',
-          },
-        ],
-        stepByStepExplanation: ['Review egress log', 'Correlate auth JSON', 'Contain host'],
-        containmentSteps: [`Isolate host 10.42.0.${seq}`],
-        remediationSteps: ['Enforce MFA token binding'],
-        recoverySteps: ['Re-issue clean credentials'],
-        verificationSteps: ['Confirm zero further egress'],
-        keyTakeaways: ['Monitor anomalous outbound connections'],
-        keyEvidenceSupportingSolution: ['Firewall Egress Log shows anomalous egress'],
-        cybersecurityConcepts: ['Lateral Movement'],
-        defensiveRecommendations: ['Bind session tokens to device posture'],
-        tokensUsed: 250,
-      };
+      return withSelectionTasks(
+        {
+          title: `Isolation Scenario ${suffix}`,
+          domain: domain || 'Network Forensics',
+          difficulty,
+          severity: 'Medium',
+          environment: 'Hybrid Corporate SOC',
+          briefing: `Telemetry detected suspicious lateral authentication on host 10.42.0.${seq}.`,
+          objective: 'Identify the compromised host, root cause, and containment steps.',
+          evidence: [
+            {
+              id: 'ev-1',
+              label: 'Firewall Egress Log',
+              category: 'Log',
+              formatHint: 'syslog',
+              content: `2026-12-12T10:${suffix}:00Z src=10.42.0.${seq} dst=198.51.100.${seq} dpt=443 action=ALLOW`,
+            },
+            {
+              id: 'ev-2',
+              label: 'Auth Audit JSON',
+              category: 'JSON',
+              formatHint: 'json',
+              content: JSON.stringify({ host: `10.42.0.${seq}`, status: 'anomalous_token' }),
+            },
+          ],
+          hints: [
+            'Check the Firewall Egress Log source IP.',
+            'Correlate Auth Audit JSON host field.',
+            'Isolate the host and revoke active sessions.',
+          ],
+          expectedAnswer: `Isolate host 10.42.0.${seq} and revoke the compromised token.`,
+          evaluationCriteria: ['Identify compromised host', 'Specify containment'],
+          explanation: 'Lateral movement originated from compromised token reuse.',
+          incidentSummary: `Host 10.42.0.${seq} initiated suspicious egress after token theft.`,
+          rootCause: `Stolen session token enabled unauthorized egress from 10.42.0.${seq}.`,
+          supportingEvidence: [
+            {
+              evidenceId: 'ev-1',
+              artifactLabel: 'Firewall Egress Log',
+              finding: `Shows outbound TCP/443 from 10.42.0.${seq} to 198.51.100.${seq}.`,
+              supportsConclusion: 'Confirms unauthorized egress source.',
+            },
+          ],
+          stepByStepExplanation: ['Review egress log', 'Correlate auth JSON', 'Contain host'],
+          containmentSteps: [`Isolate host 10.42.0.${seq}`],
+          remediationSteps: ['Enforce MFA token binding'],
+          recoverySteps: ['Re-issue clean credentials'],
+          verificationSteps: ['Confirm zero further egress'],
+          keyTakeaways: ['Monitor anomalous outbound connections'],
+          keyEvidenceSupportingSolution: ['Firewall Egress Log shows anomalous egress'],
+          cybersecurityConcepts: ['Lateral Movement'],
+          defensiveRecommendations: ['Bind session tokens to device posture'],
+          tokensUsed: 250,
+        },
+        difficulty
+      );
     },
   };
 }
@@ -201,7 +205,7 @@ describe('Backend Multi-Account Data Isolation, Guest Claims & Operator Remediat
       .set('Authorization', 'Bearer token-a')
       .send({
         answer: 'Account A private hypothesis',
-        answerFormat: 'freeform',
+        answerFormat: 'selection',
         notes: 'Account A private notes',
         bookmarkedEvidenceIds: ['ev-1'],
         markedLines: {},
@@ -220,7 +224,7 @@ describe('Backend Multi-Account Data Isolation, Guest Claims & Operator Remediat
       .set('Authorization', 'Bearer token-b')
       .send({
         answer: 'Cross account overwrite',
-        answerFormat: 'freeform',
+        answerFormat: 'selection',
         notes: '',
         bookmarkedEvidenceIds: [],
         markedLines: {},

@@ -264,15 +264,8 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
       .set('Authorization', 'Bearer token-alice')
       .send({
         answer: 'Updated work-in-progress diagnosis before logout',
-        answerFormat: 'structured',
-        structuredReport: {
-          rootCause: 'Compromised credential replay',
-          supportingEvidence: 'Auth log lines 4 and 9',
-          impactAssessment: 'Lateral access to management VLAN',
-          containment: 'Revoke active session tokens',
-          remediation: 'Enforce MFA and rotate secrets',
-          verification: 'Confirm zero unauthorized auth events',
-        },
+        answerFormat: 'selection',
+        selectedAnswers: partialAnswersFor(scenario),
         notes: 'Check line 4 in syslog and firewall ACL entry 20',
         bookmarkedEvidenceIds: [scenario.evidence[0].id],
         markedLines: { [scenario.evidence[0].id]: [2, 4, 9] },
@@ -322,7 +315,7 @@ describe('Dynamic Challenge Saved Library — Persistence, Resume, Replay, Revie
     expect(resumeRes.body.challenge.expectedAnswer).toBeUndefined();
     expect(resumeRes.body.draftState).toMatchObject({
       answer: 'Updated work-in-progress diagnosis before logout',
-      answerFormat: 'structured',
+      answerFormat: 'selection',
       notes: 'Check line 4 in syslog and firewall ACL entry 20',
       bookmarkedEvidenceIds: [scenario.evidence[0].id],
       markedLines: { [scenario.evidence[0].id]: [2, 4, 9] },

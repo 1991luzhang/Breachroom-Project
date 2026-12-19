@@ -7,10 +7,10 @@ import type {
   SavedChallengeAttemptRecord,
   SavedInvestigationDraft,
   SavedScenarioRecord,
-  SavedStructuredReport,
   UserSavedChallengeEntry,
 } from './store';
 import {
+  hasSelectionGradingTasks,
   normalizeRawDynamicSelectionTasks,
   type DynamicFieldEvaluation,
   type DynamicFieldGradingRule,
@@ -258,6 +258,16 @@ function normalizeUnsealedScenarioRecord(
     }
   }
 
+  if (
+    !hasSelectionGradingTasks({
+      isLegacyFreeText: rec.isLegacyFreeText === true,
+      investigationFields,
+      gradingRules,
+    })
+  ) {
+    return null;
+  }
+
   return {
     ...(rec as unknown as SavedScenarioRecord),
     ownerUid: expectedUid,
@@ -468,12 +478,7 @@ function sanitizeRehydrationDraft(
   const obj = raw as Record<string, unknown>;
   const answer = typeof obj.answer === 'string' ? obj.answer.slice(0, maxAnswerChars) : '';
   const notes = typeof obj.notes === 'string' ? obj.notes.slice(0, maxAnswerChars) : '';
-  const answerFormat: SavedInvestigationDraft['answerFormat'] =
-    obj.answerFormat === 'selection'
-      ? 'selection'
-      : obj.answerFormat === 'structured'
-        ? 'structured'
-        : 'freeform';
+  const answerFormat: SavedInvestigationDraft['answerFormat'] = 'selection';
   let selectedAnswers: Record<string, string | string[]> | undefined;
   if (
     obj.selectedAnswers &&
@@ -538,24 +543,6 @@ function sanitizeRehydrationDraft(
       }
     }
   }
-  let structuredReport: SavedStructuredReport | undefined;
-  if (
-    obj.structuredReport &&
-    typeof obj.structuredReport === 'object' &&
-    !Array.isArray(obj.structuredReport)
-  ) {
-    const rawReport = obj.structuredReport as Record<string, unknown>;
-    const clampReportField = (field: unknown) =>
-      typeof field === 'string' ? field.slice(0, 3000) : '';
-    structuredReport = {
-      rootCause: clampReportField(rawReport.rootCause),
-      supportingEvidence: clampReportField(rawReport.supportingEvidence),
-      impactAssessment: clampReportField(rawReport.impactAssessment),
-      containment: clampReportField(rawReport.containment),
-      remediation: clampReportField(rawReport.remediation),
-      verification: clampReportField(rawReport.verification),
-    };
-  }
   const playMode =
     obj.playMode === 'timed' || obj.playMode === 'learning' ? obj.playMode : undefined;
   const rawElapsed = obj.elapsedSeconds !== undefined ? Number(obj.elapsedSeconds) : undefined;
@@ -568,7 +555,6 @@ function sanitizeRehydrationDraft(
     answerFormat,
     ...(selectedAnswers ? { selectedAnswers } : {}),
     ...(optionOrderByField ? { optionOrderByField } : {}),
-    ...(structuredReport ? { structuredReport } : {}),
     notes,
     bookmarkedEvidenceIds,
     markedLines,

@@ -11,6 +11,10 @@ import {
   verifyFirestoreAdminPermissions,
 } from '../server/migration/localToFirestore';
 import { createPersistenceStore, type SavedScenarioRecord } from '../server/store';
+import {
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+} from './helpers/dynamicSelectionFixture';
 
 type DocMap = Map<string, Record<string, unknown>>;
 
@@ -323,6 +327,8 @@ function buildSampleScenario(overrides: Partial<SavedScenarioRecord> = {}): Save
     expectedAnswer: 'Relay originated from 10.10.4.22 using svc_backup.',
     evaluationCriteria: ['Identifies source host', 'Identifies abused account'],
     explanation: 'The attacker relayed NTLM auth from 10.10.4.22 to access FINANCE-FS02.',
+    investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
+    gradingRules: SAMPLE_DYNAMIC_SELECTION_RULES,
     ...overrides,
   };
 }

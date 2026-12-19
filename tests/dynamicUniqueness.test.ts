@@ -860,6 +860,7 @@ describe('Dynamic Challenge Mode — Strict Scenario Uniqueness & Persistent Enc
         attemptsUsed: 0,
         maxAttempts: 3,
         attemptsRemaining: 3,
+        investigationFields: sample.investigationFields,
       });
       expect(saveRes.saved).toBe(true);
       expect(saveRes.challengeId).toBeTruthy();

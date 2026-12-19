@@ -20,6 +20,7 @@ import {
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
+import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 const tempDirs: string[] = [];
 
@@ -31,22 +32,25 @@ function createTempDir(): string {
 
 function makeGeneratedScenario(domain: string, title: string): GeneratedScenarioData {
   const ref = DETERMINISTIC_REFERENCE_SCENARIOS.Easy;
-  return {
-    incidentId: 'INC-UNIFIED-01',
-    environment: 'Enterprise Production Network',
-    severity: 'Medium',
-    title,
-    domain,
-    briefing: ref.briefing,
-    objective: ref.objective,
-    evidence: ref.evidence,
-    hints: ref.hints,
-    expectedAnswer: ref.expectedAnswer,
-    evaluationCriteria: ref.evaluationCriteria,
-    rubric: ref.rubric,
-    explanation: ref.explanation,
-    tokensUsed: 320,
-  };
+  return withSelectionTasks(
+    {
+      incidentId: 'INC-UNIFIED-01',
+      environment: 'Enterprise Production Network',
+      severity: 'Medium',
+      title,
+      domain,
+      briefing: ref.briefing,
+      objective: ref.objective,
+      evidence: ref.evidence,
+      hints: ref.hints,
+      expectedAnswer: ref.expectedAnswer,
+      evaluationCriteria: ref.evaluationCriteria,
+      rubric: ref.rubric,
+      explanation: ref.explanation,
+      tokensUsed: 320,
+    },
+    'Easy'
+  );
 }
 
 describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict Invariants)', () => {
@@ -186,64 +190,67 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
     await store.saveValidatedPoolScenario(
       buildPoolScenarioFromGenerated(
         'Easy',
-        {
-          incidentId: 'INC-FW-EGRESS-202',
-          environment: 'Corporate Edge Firewall',
-          severity: 'Medium',
-          title: 'Stateless Outbound DNS Any-Port Rule Permitting UDP Data Exfiltration Tunnel',
-          domain: 'Firewall and ACL Security',
-          briefing:
-            'Workstation 10.25.8.40 sent 45 MB of high-entropy TXT queries directly to external IP 198.51.100.99 over UDP/53 bypassing internal DNS resolvers 10.10.53.10.',
-          objective:
-            'Determine which firewall egress ACL rule allowed direct internet UDP/53 bypassing internal DNS resolvers and specify the restrictive egress ACL fix.',
-          evidence: [
-            {
-              id: 'ev-1',
-              label: 'Edge Firewall Outbound ACL',
-              category: 'Firewall Policy',
-              formatHint: 'firewall',
-              content:
-                '10 permit udp 10.10.53.0/24 any eq 53\n20 permit udp 10.25.0.0/16 any eq 53\n30 deny udp any any eq 53 log',
-            },
-            {
-              id: 'ev-2',
-              label: 'Firewall Session Accounting Log',
-              category: 'Syslog',
-              formatHint: 'syslog',
-              content:
-                '2026-10-04T12:10:01Z fw-edge-02 PERMIT rule=20 proto=UDP src=10.25.8.40:54112 dst=198.51.100.99:53 bytes=47185920',
-            },
-          ],
-          hints: [
-            'Inspect rule 20 in the outbound ACL.',
-            'User workstations in 10.25.0.0/16 can query any external UDP/53 server directly.',
-            'Restrict rule 20 so 10.25.0.0/16 can query only internal resolvers 10.10.53.0/24 on UDP/TCP 53.',
-          ],
-          expectedAnswer:
-            'Rule 20 permits user subnet 10.25.0.0/16 to reach any external IP on UDP/53, shadowing rule 30 and allowing direct DNS tunneling to 198.51.100.99. Change rule 20 destination to internal DNS resolvers 10.10.53.0/24 only.',
-          evaluationCriteria: [
-            'Identifies rule 20 permitting 10.25.0.0/16 to any UDP/53 destination.',
-            'Recommends scoping workstation DNS destination to internal resolvers 10.10.53.0/24.',
-          ],
-          rubric: [
-            {
-              category: 'Root Cause',
-              weight: 50,
-              criteria: 'Identifies permissive outbound UDP/53 rule 20.',
-              evidenceRefs: ['ev-1', 'ev-2'],
-            },
-            {
-              category: 'Remediation',
-              weight: 50,
-              criteria: 'Restricts workstation DNS egress to internal resolvers 10.10.53.0/24.',
-              evidenceRefs: ['ev-1'],
-            },
-          ],
-          explanation: 'Workstations must only query internal DNS resolvers; direct external UDP/53 enables DNS tunneling.',
-          rootCause: 'Permissive outbound ACL rule 20 allowed user VLAN 10.25.0.0/16 direct UDP/53 to any internet host.',
-          remediationSteps: ['Replace rule 20 destination "any" with internal DNS subnet 10.10.53.0/24.'],
-          tokensUsed: 0,
-        },
+        withSelectionTasks(
+          {
+            incidentId: 'INC-FW-EGRESS-202',
+            environment: 'Corporate Edge Firewall',
+            severity: 'Medium',
+            title: 'Stateless Outbound DNS Any-Port Rule Permitting UDP Data Exfiltration Tunnel',
+            domain: 'Firewall and ACL Security',
+            briefing:
+              'Workstation 10.25.8.40 sent 45 MB of high-entropy TXT queries directly to external IP 198.51.100.99 over UDP/53 bypassing internal DNS resolvers 10.10.53.10.',
+            objective:
+              'Determine which firewall egress ACL rule allowed direct internet UDP/53 bypassing internal DNS resolvers and specify the restrictive egress ACL fix.',
+            evidence: [
+              {
+                id: 'ev-1',
+                label: 'Edge Firewall Outbound ACL',
+                category: 'Firewall Policy',
+                formatHint: 'firewall',
+                content:
+                  '10 permit udp 10.10.53.0/24 any eq 53\n20 permit udp 10.25.0.0/16 any eq 53\n30 deny udp any any eq 53 log',
+              },
+              {
+                id: 'ev-2',
+                label: 'Firewall Session Accounting Log',
+                category: 'Syslog',
+                formatHint: 'syslog',
+                content:
+                  '2026-10-04T12:10:01Z fw-edge-02 PERMIT rule=20 proto=UDP src=10.25.8.40:54112 dst=198.51.100.99:53 bytes=47185920',
+              },
+            ],
+            hints: [
+              'Inspect rule 20 in the outbound ACL.',
+              'User workstations in 10.25.0.0/16 can query any external UDP/53 server directly.',
+              'Restrict rule 20 so 10.25.0.0/16 can query only internal resolvers 10.10.53.0/24 on UDP/TCP 53.',
+            ],
+            expectedAnswer:
+              'Rule 20 permits user subnet 10.25.0.0/16 to reach any external IP on UDP/53, shadowing rule 30 and allowing direct DNS tunneling to 198.51.100.99. Change rule 20 destination to internal DNS resolvers 10.10.53.0/24 only.',
+            evaluationCriteria: [
+              'Identifies rule 20 permitting 10.25.0.0/16 to any UDP/53 destination.',
+              'Recommends scoping workstation DNS destination to internal resolvers 10.10.53.0/24.',
+            ],
+            rubric: [
+              {
+                category: 'Root Cause',
+                weight: 50,
+                criteria: 'Identifies permissive outbound UDP/53 rule 20.',
+                evidenceRefs: ['ev-1', 'ev-2'],
+              },
+              {
+                category: 'Remediation',
+                weight: 50,
+                criteria: 'Restricts workstation DNS egress to internal resolvers 10.10.53.0/24.',
+                evidenceRefs: ['ev-1'],
+              },
+            ],
+            explanation: 'Workstations must only query internal DNS resolvers; direct external UDP/53 enables DNS tunneling.',
+            rootCause: 'Permissive outbound ACL rule 20 allowed user VLAN 10.25.0.0/16 direct UDP/53 to any internet host.',
+            remediationSteps: ['Replace rule 20 destination "any" with internal DNS subnet 10.10.53.0/24.'],
+            tokensUsed: 0,
+          },
+          'Easy'
+        ),
         'seed'
       )
     );

@@ -24,6 +24,10 @@ import { LocalAtomicStore } from '../server/store';
 import { ROOMS } from '../src/data/levels';
 import { soundFX } from '../src/utils/sound';
 import { DEFAULT_UI_SETTINGS, setGlobalMuted, setGlobalTheme, syncUiSettingsFromStorage } from '../src/utils/uiSettings';
+import {
+  SAMPLE_DYNAMIC_SELECTION_FIELDS,
+  SAMPLE_DYNAMIC_SELECTION_RULES,
+} from './helpers/dynamicSelectionFixture';
 
 const getFreshTokenStable = vi.fn(async () => null as string | null);
 const stableAuthState = {
@@ -138,6 +142,8 @@ function makeTestGateway(capturedTutorParams: TutorQuestionParams[]): GeminiGate
         stepByStepExplanation: scenario.stepByStepExplanation,
         defensiveRecommendations: scenario.defensiveRecommendations,
         evaluationCriteria: scenario.evaluationCriteria,
+        investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
+        gradingRules: SAMPLE_DYNAMIC_SELECTION_RULES,
         tokensUsed: 120,
       };
     },
@@ -355,7 +361,8 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
     expect(dynResA.status).toBe(200);
     const dynCall = capturedParams[capturedParams.length - 1];
     expect(dynCall.topologySummary).toContain('Edge-FW-01');
-    expect(dynCall.visibleQuestions).toContain('Report section: Root Cause Rule');
+    expect(dynCall.visibleQuestions?.length).toBeGreaterThan(0);
+    expect(dynCall.visibleQuestions?.[0]).toContain('single_select');
     expect(dynCall.revealedHints).toHaveLength(1);
 
     const dynPromptSerialized = JSON.stringify(buildTutorUserParts(dynCall));

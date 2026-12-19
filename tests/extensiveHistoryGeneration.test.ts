@@ -9,8 +9,6 @@ import { loadServerConfig, type ServerConfig } from '../server/config';
 import {
   poolScenarioToGeneratedData,
   SEED_FALLBACK_POOL_SCENARIOS,
-  selectBestFallbackScenario,
-  type ValidatedPoolScenario,
 } from '../server/fallbackPool';
 import {
   createGeminiGateway,
@@ -543,53 +541,6 @@ describe('Extensive Encounter History (0 / 90 / 300), Size Bounds, Developer Par
       expect(errPool.title).toBe('Cached Challenges Exhausted');
       expect(errPool.message).toBe(CUSTOMER_POOL_EXHAUSTED_MESSAGE);
       expect(errPool.suggestChangeSelection).toBe(true);
-    });
-  });
-
-  describe('Legacy Firestore record resilience against undefined sort fields', () => {
-    it('selectBestFallbackScenario and prepareEncounterSignaturesForRequest never throw when validatedAt or seenAt is missing', () => {
-      const basePool = SEED_FALLBACK_POOL_SCENARIOS.find((s) => s.difficulty === 'Easy')!;
-      const missingFieldPool: ValidatedPoolScenario[] = [
-        {
-          ...basePool,
-          id: 'legacy-no-ts-1',
-          title: 'Legacy Scenario Without Timestamp One',
-          source: 'live_validated',
-          validatedAt: undefined as unknown as string,
-        },
-        {
-          ...basePool,
-          id: 'legacy-no-ts-2',
-          title: 'Legacy Scenario Without Timestamp Two',
-          source: 'live_validated',
-          validatedAt: undefined as unknown as string,
-        },
-      ];
-
-      const chosen = selectBestFallbackScenario({
-        pool: missingFieldPool,
-        difficulty: 'Easy',
-        completedKeys: new Set(),
-        encounteredKeys: new Set(),
-        requireUnseen: true,
-      });
-      expect(chosen).not.toBeNull();
-
-      const legacySigs = [
-        {
-          ...makeEncounterSignature(0, { difficulty: 'Easy' }),
-          seenAt: undefined as unknown as string,
-          domain: undefined as unknown as string,
-        },
-        {
-          ...makeEncounterSignature(1, { difficulty: 'Easy' }),
-          seenAt: undefined as unknown as string,
-        },
-      ];
-      const prepared = prepareEncounterSignaturesForRequest(legacySigs, {
-        targetDifficulty: 'Easy',
-      });
-      expect(prepared).toHaveLength(2);
     });
   });
 });

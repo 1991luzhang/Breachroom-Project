@@ -47,8 +47,6 @@ export interface UnifiedSolutionAnalysis {
   keyTakeaways: string[];
   mitreTechniques?: string[];
   references?: Array<{ title: string; identifier: string }>;
-  legacyReferenceSolution?: string | null;
-  legacyDataNotice?: string | null;
 }
 
 export interface RoomDefinition {
@@ -280,8 +278,6 @@ export interface DynamicSolutionBreakdown {
   recoverySteps?: string[];
   verificationSteps?: string[];
   keyTakeaways?: string[];
-  legacyReferenceSolution?: string | null;
-  legacyDataNotice?: string | null;
   keyEvidence: string[];
   cybersecurityConcepts: string[];
   defensiveRecommendations: string[];
@@ -302,7 +298,6 @@ export interface DynamicChallengePublic {
   topology?: NetworkTopologyData | null;
   investigationFields?: DynamicInvestigationField[];
   passingScorePercent?: number;
-  isLegacyFreeText?: boolean;
   recommendedReportSections?: string[];
   hintsTotal: number;
   hintsRevealed: number;
@@ -386,25 +381,15 @@ export interface DynamicChallengeEvaluation {
   completionProof?: string | null;
 }
 
-export interface StructuredReportDraft {
-  rootCause: string;
-  supportingEvidence: string;
-  impactAssessment: string;
-  containment: string;
-  remediation: string;
-  verification: string;
-}
-
 export type DynamicRunMode = 'primary' | 'replay';
 export type SavedChallengeStatus = 'unfinished' | 'completed';
 export type SavedChallengeSource = 'live_generated' | 'offline_practice';
 
 export interface SavedInvestigationDraft {
   answer: string;
-  answerFormat: 'freeform' | 'structured' | 'selection';
+  answerFormat: 'selection';
   selectedAnswers?: Record<string, string | string[]>;
   optionOrderByField?: Record<string, string[]>;
-  structuredReport?: StructuredReportDraft;
   notes: string;
   bookmarkedEvidenceIds: string[];
   markedLines: Record<string, number[]>;
@@ -539,10 +524,9 @@ export interface DynamicSessionDraft {
   playMode?: PlayMode;
   challenge: DynamicChallengePublic | null;
   answer: string;
-  answerFormat?: 'freeform' | 'structured' | 'selection';
+  answerFormat?: 'selection';
   selectedAnswers?: Record<string, string | string[]>;
   optionOrderByField?: Record<string, string[]>;
-  structuredReport?: StructuredReportDraft;
   notes?: string;
   bookmarkedEvidenceIds?: string[];
   markedLines?: Record<string, number[]>;

@@ -234,8 +234,8 @@ describe('Solution & Analysis semantic validation & rendering', () => {
 
     const serverBreakdown = buildSessionSolutionBreakdown(legacySession);
     expect(serverBreakdown.rootCause).toBeNull();
-    expect(serverBreakdown.legacyReferenceSolution).toBe(legacySession.expectedAnswer);
-    expect(serverBreakdown.legacyDataNotice).toBeTruthy();
+    expect('legacyReferenceSolution' in serverBreakdown).toBe(false);
+    expect('legacyDataNotice' in serverBreakdown).toBe(false);
     expect(serverBreakdown.verificationSteps ?? []).toEqual([]);
     expect(serverBreakdown.supportingEvidence?.[0]).toMatchObject({
       evidenceId: 'ev-1',
@@ -275,8 +275,10 @@ describe('Solution & Analysis semantic validation & rendering', () => {
       />
     );
 
-    expect(screen.getByText('Original reference solution')).toBeInTheDocument();
-    expect(screen.getByText(legacySession.expectedAnswer)).toBeInTheDocument();
+    expect(
+      screen.getByText('Root cause analysis was not separately recorded for this saved challenge.')
+    ).toBeInTheDocument();
+    expect(screen.queryByText('Original reference solution')).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Verification' })).not.toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'Recovery' })).not.toBeInTheDocument();
 

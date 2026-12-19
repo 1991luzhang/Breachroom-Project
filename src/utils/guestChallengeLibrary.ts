@@ -22,6 +22,21 @@ const GUEST_LIBRARY_KEY = 'breachroom_guest_challenge_library_v1';
 const GUEST_ENCOUNTER_HISTORY_KEY = 'breachroom_guest_encounter_history_v1';
 const GUEST_LIBRARY_LIMIT = 10;
 
+export function isSelectionBasedPublicChallenge(challenge: unknown): challenge is DynamicChallengePublic {
+  if (!challenge || typeof challenge !== 'object') return false;
+  const c = challenge as Record<string, unknown>;
+  if (c.isLegacyFreeText === true) return false;
+  const fields = c.investigationFields;
+  if (!Array.isArray(fields) || fields.length === 0) return false;
+  return fields.every((raw) => {
+    if (!raw || typeof raw !== 'object') return false;
+    const f = raw as Record<string, unknown>;
+    if (typeof f.id !== 'string' || f.id.trim().length === 0) return false;
+    if (f.type !== 'single_select' && f.type !== 'multi_select') return false;
+    return Array.isArray(f.options) && f.options.length >= 2;
+  });
+}
+
 function toFingerprintDifficulty(diff: unknown): FingerprintDifficulty {
   if (diff === 'Easy' || diff === 'Medium' || diff === 'Hard' || diff === 'Expert') return diff;
   return 'Medium';
@@ -133,6 +148,173 @@ export interface GuestSavedChallengeRecord {
   attemptHistory: SavedChallengeAttemptRecord[];
 }
 
+function scrubDraftsAndTutorThreadsForLegacyIds(legacyIds: string[]): void {
+  const storage = getLocalStorage();
+  if (!storage || legacyIds.length === 0) return;
+  const legacySet = new Set(legacyIds);
+  try {
+    const draftKey = getDynamicSavedDraftsStorageKey(null);
+    const rawDrafts = storage.getItem(draftKey);
+    if (rawDrafts) {
+      const parsed = JSON.parse(rawDrafts) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const nextDrafts = { ...(parsed as Record<string, unknown>) };
+        let changed = false;
+        for (const id of legacySet) {
+          if (id in nextDrafts) {
+            delete nextDrafts[id];
+            changed = true;
+          }
+        }
+        if (changed) {
+          storage.setItem(draftKey, JSON.stringify(nextDrafts));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+  try {
+    const tutorKey = 'breachroom_tutor_threads_v1:guest';
+    const rawThreads = storage.getItem(tutorKey);
+    if (rawThreads) {
+      const parsed = JSON.parse(rawThreads) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const nextThreads = { ...(parsed as Record<string, unknown>) };
+        let changed = false;
+        for (const id of legacySet) {
+          const threadId = `dynamic:${id}`;
+          if (threadId in nextThreads) {
+            delete nextThreads[threadId];
+            changed = true;
+          }
+        }
+        if (changed) {
+          storage.setItem(tutorKey, JSON.stringify(nextThreads));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+}
+
+function sanitizeStoredDraft(
+  draft: SavedInvestigationDraft | null | undefined
+): SavedInvestigationDraft | null {
+  if (!draft || typeof draft !== 'object') return null;
+  const { structuredReport: _droppedReport, ...rest } = draft as SavedInvestigationDraft & {
+    structuredReport?: unknown;
+  };
+  return {
+    ...rest,
+    answerFormat: 'selection',
+  };
+}
+
+function normalizeGuestLibraryRecords(rawList: unknown[]): {
+  records: GuestSavedChallengeRecord[];
+  purgedIds: string[];
+  mutated: boolean;
+} {
+  const records: GuestSavedChallengeRecord[] = [];
+  const purgedIds: string[] = [];
+  let mutated = false;
+
+  for (const item of rawList) {
+    if (
+      !item ||
+      typeof item !== 'object' ||
+      typeof (item as GuestSavedChallengeRecord).challengeId !== 'string' ||
+      !(item as GuestSavedChallengeRecord).challenge
+    ) {
+      mutated = true;
+      continue;
+    }
+    const rawRec = item as GuestSavedChallengeRecord & {
+      replayDraftState?: SavedInvestigationDraft | null;
+    };
+    const rawSessionId =
+      typeof (rawRec.challenge as { sessionId?: unknown })?.sessionId === 'string'
+        ? ((rawRec.challenge as { sessionId?: string }).sessionId as string)
+        : undefined;
+    if (!isSelectionBasedPublicChallenge(rawRec.challenge)) {
+      mutated = true;
+      purgedIds.push(rawRec.challengeId);
+      if (rawSessionId && rawSessionId !== rawRec.challengeId) {
+        purgedIds.push(rawSessionId);
+      }
+      continue;
+    }
+
+    let nextRec: GuestSavedChallengeRecord = rawRec;
+    if ('replayDraftState' in rawRec) {
+      mutated = true;
+      const mergedDraft = pickNewerInvestigationDraft(
+        rawRec.draftState,
+        rawRec.replayDraftState ?? null
+      );
+      const { replayDraftState: _legacyReplay, ...cleanRec } = rawRec;
+      nextRec = {
+        ...cleanRec,
+        draftState: sanitizeStoredDraft(mergedDraft),
+      };
+    } else if (rawRec.draftState && 'structuredReport' in rawRec.draftState) {
+      mutated = true;
+      nextRec = {
+        ...rawRec,
+        draftState: sanitizeStoredDraft(rawRec.draftState),
+      };
+    }
+    records.push(nextRec);
+  }
+
+  return { records, purgedIds, mutated };
+}
+
+export function purgeLegacyGuestLibraryState(): {
+  purgedChallengeIds: string[];
+  remainingRecords: GuestSavedChallengeRecord[];
+} {
+  const storage = getLocalStorage();
+  if (!storage) {
+    return { purgedChallengeIds: [], remainingRecords: [] };
+  }
+  let purgedIds: string[] = [];
+  let records: GuestSavedChallengeRecord[] = [];
+  try {
+    const raw = storage.getItem(GUEST_LIBRARY_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as unknown;
+      if (Array.isArray(parsed)) {
+        const result = normalizeGuestLibraryRecords(parsed);
+        records = result.records;
+        purgedIds = result.purgedIds;
+        if (result.mutated) {
+          storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  if (purgedIds.length > 0) {
+    scrubDraftsAndTutorThreadsForLegacyIds(purgedIds);
+  }
+  // Force scrubbing legacy draft entries and v1 ledger as well
+  void readLocalDynamicDraftMap(null);
+  try {
+    storage.removeItem('breachroom_dynamic_ledger_v1');
+  } catch {
+    // Ignore storage removal errors
+  }
+  return {
+    purgedChallengeIds: purgedIds,
+    remainingRecords: records,
+  };
+}
+
 function readRecords(): GuestSavedChallengeRecord[] {
   const storage = getLocalStorage();
   if (!storage) return [];
@@ -141,31 +323,18 @@ function readRecords(): GuestSavedChallengeRecord[] {
     if (!raw) return [];
     const parsed = JSON.parse(raw) as unknown;
     if (!Array.isArray(parsed)) return [];
-    return parsed
-      .filter(
-        (item) =>
-          item &&
-          typeof item === 'object' &&
-          typeof (item as GuestSavedChallengeRecord).challengeId === 'string' &&
-          Boolean((item as GuestSavedChallengeRecord).challenge)
-      )
-      .map((item) => {
-        const rawRec = item as GuestSavedChallengeRecord & {
-          replayDraftState?: SavedInvestigationDraft | null;
-        };
-        if (!('replayDraftState' in rawRec)) {
-          return rawRec;
-        }
-        const mergedDraft = pickNewerInvestigationDraft(
-          rawRec.draftState,
-          rawRec.replayDraftState ?? null
-        );
-        const { replayDraftState: _legacyReplay, ...cleanRec } = rawRec;
-        return {
-          ...cleanRec,
-          draftState: mergedDraft,
-        };
-      });
+    const { records, purgedIds, mutated } = normalizeGuestLibraryRecords(parsed);
+    if (mutated) {
+      try {
+        storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
+      } catch {
+        // Ignore storage write errors
+      }
+      if (purgedIds.length > 0) {
+        scrubDraftsAndTutorThreadsForLegacyIds(purgedIds);
+      }
+    }
+    return records;
   } catch {
     return [];
   }
@@ -231,10 +400,13 @@ export function saveGuestChallengeToLocalLibrary(challenge: DynamicChallengePubl
   libraryFull: boolean;
   challengeId: string;
 } {
+  const challengeId = challenge.challengeId || challenge.sessionId;
+  if (!isSelectionBasedPublicChallenge(challenge)) {
+    return { saved: false, libraryFull: false, challengeId };
+  }
   // Always record encounter history even when the 10-slot guest library is full
   recordGuestChallengeEncounter(challenge);
   const records = readRecords();
-  const challengeId = challenge.challengeId || challenge.sessionId;
   const existingIdx = records.findIndex((r) => r.challengeId === challengeId);
   if (existingIdx === -1 && records.length >= GUEST_LIBRARY_LIMIT) {
     return { saved: false, libraryFull: true, challengeId };
@@ -486,28 +658,50 @@ function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDyna
   const storage = getLocalStorage();
   if (!storage) return {};
   try {
-    const raw = storage.getItem(getDynamicSavedDraftsStorageKey(uid));
+    const storageKey = getDynamicSavedDraftsStorageKey(uid);
+    const raw = storage.getItem(storageKey);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const out: Record<string, LocalDynamicSavedDraftEntry> = {};
+    let mutated = false;
     for (const [key, val] of Object.entries(parsed as Record<string, unknown>)) {
-      if (!key || !val || typeof val !== 'object' || Array.isArray(val)) continue;
-      const entry = val as Partial<LocalDynamicSavedDraftEntry>;
-      if (!entry.draft || typeof entry.draft !== 'object') continue;
-      const normalizedFormat =
-        entry.draft.answerFormat === 'selection'
-          ? 'selection'
-          : entry.draft.answerFormat === 'freeform'
-            ? 'freeform'
-            : 'structured';
+      if (!key || !val || typeof val !== 'object' || Array.isArray(val)) {
+        mutated = true;
+        continue;
+      }
+      const entry = val as Partial<LocalDynamicSavedDraftEntry> & {
+        draft?: SavedInvestigationDraft & {
+          answerFormat?: string;
+          structuredReport?: unknown;
+        };
+      };
+      if (!entry.draft || typeof entry.draft !== 'object') {
+        mutated = true;
+        continue;
+      }
+      const rawFormat: unknown = entry.draft.answerFormat;
+      const hasSelected =
+        entry.draft.selectedAnswers &&
+        typeof entry.draft.selectedAnswers === 'object' &&
+        !Array.isArray(entry.draft.selectedAnswers) &&
+        Object.keys(entry.draft.selectedAnswers).length > 0;
+      const hasOrder =
+        entry.draft.optionOrderByField &&
+        typeof entry.draft.optionOrderByField === 'object' &&
+        !Array.isArray(entry.draft.optionOrderByField) &&
+        Object.keys(entry.draft.optionOrderByField).length > 0;
+      if ((rawFormat === 'freeform' || rawFormat === 'structured') && !hasSelected && !hasOrder) {
+        mutated = true;
+        continue;
+      }
+      if (rawFormat !== 'selection' || 'structuredReport' in entry.draft) {
+        mutated = true;
+      }
       out[key] = {
         draft: {
           answer: typeof entry.draft.answer === 'string' ? entry.draft.answer : '',
-          answerFormat: normalizedFormat,
-          ...(entry.draft.structuredReport && typeof entry.draft.structuredReport === 'object'
-            ? { structuredReport: entry.draft.structuredReport }
-            : {}),
+          answerFormat: 'selection',
           ...(entry.draft.selectedAnswers &&
           typeof entry.draft.selectedAnswers === 'object' &&
           !Array.isArray(entry.draft.selectedAnswers)
@@ -542,6 +736,13 @@ function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDyna
             ? entry.updatedAt
             : new Date().toISOString(),
       };
+    }
+    if (mutated) {
+      try {
+        storage.setItem(storageKey, JSON.stringify(out));
+      } catch {
+        // Ignore storage write errors
+      }
     }
     return out;
   } catch {
@@ -659,13 +860,6 @@ function hasMeaningfulDraftContent(draft: SavedInvestigationDraft | null | undef
     Object.values(draft.selectedAnswers).some((val) =>
       Array.isArray(val) ? val.length > 0 : typeof val === 'string' && val.trim().length > 0
     )
-  ) {
-    return true;
-  }
-  if (
-    draft.structuredReport &&
-    typeof draft.structuredReport === 'object' &&
-    Object.values(draft.structuredReport).some((v) => typeof v === 'string' && v.trim().length > 0)
   ) {
     return true;
   }

@@ -111,12 +111,6 @@ function normalizeSolutionBreakdown(raw: unknown): DynamicSolutionBreakdown | nu
     ...(recoverySteps ? { recoverySteps } : {}),
     ...(verificationSteps ? { verificationSteps } : {}),
     ...(keyTakeaways ? { keyTakeaways } : {}),
-    ...(typeof obj.legacyReferenceSolution === 'string' && obj.legacyReferenceSolution.trim()
-      ? { legacyReferenceSolution: obj.legacyReferenceSolution.trim() }
-      : {}),
-    ...(typeof obj.legacyDataNotice === 'string' && obj.legacyDataNotice.trim()
-      ? { legacyDataNotice: obj.legacyDataNotice.trim() }
-      : {}),
     keyEvidence: Array.isArray(obj.keyEvidence) ? obj.keyEvidence : [],
     cybersecurityConcepts: Array.isArray(obj.cybersecurityConcepts) ? obj.cybersecurityConcepts : [],
     defensiveRecommendations: Array.isArray(obj.defensiveRecommendations)
@@ -337,7 +331,6 @@ export function resolveSavedBestScorePercent(input: BestScorePercentResolutionIn
   return 0;
 }
 
-const LEGACY_DYNAMIC_LEDGER_KEY = 'breachroom_dynamic_ledger_v1';
 const DYNAMIC_LEDGER_PREFIX = 'breachroom_dynamic_ledger_v2:';
 
 interface LocalSessionLedgerEntry {
@@ -358,15 +351,8 @@ function readDynamicLedger(uid?: string | null): Record<string, LocalSessionLedg
   const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
   const scopedKey = getDynamicLedgerStorageKey(cleanUid);
   try {
-    let raw = window.localStorage.getItem(scopedKey);
-    if (!raw && !cleanUid) {
-      const legacyRaw = window.localStorage.getItem(LEGACY_DYNAMIC_LEDGER_KEY);
-      if (legacyRaw) {
-        window.localStorage.setItem(scopedKey, legacyRaw);
-        window.localStorage.removeItem(LEGACY_DYNAMIC_LEDGER_KEY);
-        raw = legacyRaw;
-      }
-    }
+    window.localStorage.removeItem('breachroom_dynamic_ledger_v1');
+    const raw = window.localStorage.getItem(scopedKey);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as unknown;
     return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
@@ -407,6 +393,130 @@ function summarizeDynamicLedger(ledger: Record<string, LocalSessionLedgerEntry>)
 
 export function loadLocalDynamicStats(uid?: string | null): DynamicChallengeStats {
   return summarizeDynamicLedger(readDynamicLedger(uid));
+}
+
+export function purgeLegacyLocalDynamicState(
+  uid?: string | null,
+  purgedChallengeIds: string[] = []
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.removeItem('breachroom_dynamic_ledger_v1');
+  } catch {
+    // Ignore storage removal errors
+  }
+  const cleanIds = purgedChallengeIds
+    .map((id) => (typeof id === 'string' ? id.trim() : ''))
+    .filter(Boolean);
+  if (cleanIds.length === 0) return;
+
+  const idSet = new Set(cleanIds);
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  const scopeSegment = cleanUid ? `user:${cleanUid}` : 'guest';
+  const tutorScope = cleanUid ?? 'guest';
+
+  try {
+    const ledgerKey = getDynamicLedgerStorageKey(cleanUid);
+    const ledger = readDynamicLedger(cleanUid);
+    let ledgerChanged = false;
+    for (const key of Object.keys(ledger)) {
+      if (idSet.has(key)) {
+        delete ledger[key];
+        ledgerChanged = true;
+      }
+    }
+    if (ledgerChanged) {
+      window.localStorage.setItem(ledgerKey, JSON.stringify(ledger));
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+
+  try {
+    const draftsKey = `breachroom_dynamic_saved_drafts_v1:${scopeSegment}`;
+    const rawDrafts = window.localStorage.getItem(draftsKey);
+    if (rawDrafts) {
+      const parsed = JSON.parse(rawDrafts) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const nextDrafts = { ...(parsed as Record<string, unknown>) };
+        let changed = false;
+        for (const id of idSet) {
+          if (id in nextDrafts) {
+            delete nextDrafts[id];
+            changed = true;
+          }
+        }
+        if (changed) {
+          window.localStorage.setItem(draftsKey, JSON.stringify(nextDrafts));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+
+  try {
+    const tutorKey = `breachroom_tutor_threads_v1:${tutorScope}`;
+    const rawThreads = window.localStorage.getItem(tutorKey);
+    if (rawThreads) {
+      const parsed = JSON.parse(rawThreads) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const nextThreads = { ...(parsed as Record<string, unknown>) };
+        let changed = false;
+        for (const id of idSet) {
+          const threadKey = `dynamic:${id}`;
+          if (threadKey in nextThreads) {
+            delete nextThreads[threadKey];
+            changed = true;
+          }
+        }
+        if (changed) {
+          window.localStorage.setItem(tutorKey, JSON.stringify(nextThreads));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage cleanup errors
+  }
+}
+
+export function reconcileLocalDynamicStatsFromValidChallenges(
+  uid: string | null | undefined,
+  remainingItems: Array<{
+    challengeId: string;
+    status: 'unfinished' | 'completed';
+    solved: boolean;
+    gaveUp: boolean;
+    bestScore: number;
+    bestScorePercent: number;
+    attemptsCount?: number;
+  }>
+): DynamicChallengeStats {
+  const nextLedger: Record<string, LocalSessionLedgerEntry> = {};
+  for (const item of remainingItems) {
+    const attempts = Math.max(0, Math.round(item.attemptsCount ?? 0));
+    const bestScore = Math.max(0, Math.round(item.bestScore ?? 0));
+    const bestScorePercent = Math.min(100, Math.max(0, Math.round(item.bestScorePercent ?? 0)));
+    const attempted =
+      attempts > 0 || item.status === 'completed' || item.solved || item.gaveUp || bestScore > 0;
+    if (!attempted) continue;
+    nextLedger[item.challengeId] = {
+      attempted: true,
+      solved: Boolean(item.solved),
+      evaluated: !item.gaveUp && (attempts > 0 || item.status === 'completed' || bestScore > 0),
+      bestScorePercent,
+      bestScore,
+    };
+  }
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem('breachroom_dynamic_ledger_v1');
+      window.localStorage.setItem(getDynamicLedgerStorageKey(uid), JSON.stringify(nextLedger));
+    } catch {
+      // Ignore storage write issues cleanly
+    }
+  }
+  return summarizeDynamicLedger(nextLedger);
 }
 
 export function recordLocalDynamicStats(
@@ -1465,9 +1575,6 @@ function normalizeChallengePublic(data: DynamicChallengePublic): DynamicChalleng
       : {}),
     ...(typeof data.passingScorePercent === 'number'
       ? { passingScorePercent: data.passingScorePercent }
-      : {}),
-    ...(typeof data.isLegacyFreeText === 'boolean'
-      ? { isLegacyFreeText: data.isLegacyFreeText }
       : {}),
   };
 }

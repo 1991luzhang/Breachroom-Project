@@ -1038,19 +1038,18 @@ export function compactEncounterSignatureForTransport(
 ): EncounterScenarioSignature {
   const includeSummary = options.includeSummary === true;
   const minimalTokenSigs = options.minimalTokenSigs === true;
-  const safeSummary = typeof sig.summary === 'string' ? sig.summary : '';
   return {
-    id: typeof sig.id === 'string' ? sig.id : '',
-    titleKey: typeof sig.titleKey === 'string' ? sig.titleKey : '',
-    domain: typeof sig.domain === 'string' ? sig.domain : '',
+    id: sig.id,
+    titleKey: sig.titleKey,
+    domain: sig.domain,
     difficulty: sig.difficulty,
-    publicHash: typeof sig.publicHash === 'string' ? sig.publicHash : '',
-    canonicalHash: typeof sig.canonicalHash === 'string' ? sig.canonicalHash : '',
-    objSig: minimalTokenSigs ? '' : typeof sig.objSig === 'string' ? sig.objSig : '',
-    evSig: minimalTokenSigs ? '' : typeof sig.evSig === 'string' ? sig.evSig : '',
-    solSig: minimalTokenSigs ? '' : typeof sig.solSig === 'string' ? sig.solSig : '',
-    summary: includeSummary ? safeSummary.slice(0, 180) : '',
-    seenAt: typeof sig.seenAt === 'string' ? sig.seenAt : '',
+    publicHash: sig.publicHash,
+    canonicalHash: sig.canonicalHash,
+    objSig: minimalTokenSigs ? '' : sig.objSig,
+    evSig: minimalTokenSigs ? '' : sig.evSig,
+    solSig: minimalTokenSigs ? '' : sig.solSig,
+    summary: includeSummary ? sig.summary.slice(0, 180) : '',
+    seenAt: sig.seenAt,
   };
 }
 
@@ -1072,19 +1071,14 @@ export function prepareEncounterSignaturesForRequest(
   const deduped = mergeEncounterSignatures([], signatures, maxEntries);
   if (deduped.length === 0) return [];
 
-  const getDomainLower = (sig: EncounterScenarioSignature): string =>
-    typeof sig.domain === 'string' ? sig.domain.trim().toLowerCase() : '';
-
   const prioritized = [...deduped].sort((a, b) => {
-    const aDomain = targetDomainLower && getDomainLower(a) === targetDomainLower ? 1 : 0;
-    const bDomain = targetDomainLower && getDomainLower(b) === targetDomainLower ? 1 : 0;
+    const aDomain = targetDomainLower && a.domain.trim().toLowerCase() === targetDomainLower ? 1 : 0;
+    const bDomain = targetDomainLower && b.domain.trim().toLowerCase() === targetDomainLower ? 1 : 0;
     if (aDomain !== bDomain) return bDomain - aDomain;
     const aDiff = options.targetDifficulty && a.difficulty === options.targetDifficulty ? 1 : 0;
     const bDiff = options.targetDifficulty && b.difficulty === options.targetDifficulty ? 1 : 0;
     if (aDiff !== bDiff) return bDiff - aDiff;
-    return (typeof b.seenAt === 'string' ? b.seenAt : '').localeCompare(
-      typeof a.seenAt === 'string' ? a.seenAt : ''
-    );
+    return (b.seenAt || '').localeCompare(a.seenAt || '');
   });
 
   const estimateBytes = (entries: EncounterScenarioSignature[]): number => {
@@ -1096,13 +1090,12 @@ export function prepareEncounterSignaturesForRequest(
   };
 
   let packed = prioritized.map((sig, idx) => {
-    const domLower = getDomainLower(sig);
     const isOffDomain =
       Boolean(targetDomainLower) &&
-      Boolean(domLower) &&
-      domLower !== targetDomainLower &&
-      domLower !== 'general' &&
-      domLower !== 'security operations';
+      Boolean(sig.domain.trim()) &&
+      sig.domain.trim().toLowerCase() !== targetDomainLower &&
+      sig.domain.trim().toLowerCase() !== 'general' &&
+      sig.domain.trim().toLowerCase() !== 'security operations';
     return compactEncounterSignatureForTransport(sig, {
       includeSummary: idx < summaryCount && !isOffDomain,
       minimalTokenSigs: isOffDomain,

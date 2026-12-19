@@ -298,20 +298,6 @@ export function buildDynamicSolutionAnalysis(
       : null;
   if (rootCause) seen.add(normalizeKey(rootCause));
 
-  const legacyReferenceSolution =
-    rootCause === null
-      ? replaceRawEvidenceIds(
-          breakdown.legacyReferenceSolution?.trim() || breakdown.correctSolution?.trim() || '',
-          evidenceMap
-        ) || null
-      : null;
-
-  const legacyDataNotice =
-    rootCause === null
-      ? breakdown.legacyDataNotice?.trim() ||
-        'This saved challenge predates structured root cause analysis. The original reference solution is preserved below without inventing missing causal details.'
-      : null;
-
   // 3. Supporting evidence (structured clickable items with human-readable artifact labels)
   const rawSupportingEvidence: SupportingEvidenceItem[] = [];
   if (Array.isArray(breakdown.supportingEvidence) && breakdown.supportingEvidence.length > 0) {
@@ -389,8 +375,6 @@ export function buildDynamicSolutionAnalysis(
     ...(recovery.length > 0 ? { recovery } : {}),
     verification,
     keyTakeaways,
-    ...(legacyReferenceSolution ? { legacyReferenceSolution } : {}),
-    ...(legacyDataNotice ? { legacyDataNotice } : {}),
   };
 }
 
@@ -636,28 +620,15 @@ export function SolutionAndAnalysisSection({
                 {analysis.rootCause}
               </p>
             ) : (
-              <div className="space-y-2">
-                <p className="flex items-start gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                  <Info
-                    className="w-4 h-4 text-slate-500 shrink-0 mt-0.5"
-                    aria-hidden="true"
-                  />
-                  <span>
-                    {analysis.legacyDataNotice ||
-                      'Root cause analysis was not separately recorded for this saved challenge.'}
-                  </span>
-                </p>
-                {analysis.legacyReferenceSolution && (
-                  <div className="pl-3 border-l-2 border-slate-300 dark:border-slate-700 space-y-1">
-                    <p className="text-[11px] font-medium uppercase tracking-[0.06em] text-slate-500 dark:text-slate-400">
-                      Original reference solution
-                    </p>
-                    <p className="text-sm text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
-                      {analysis.legacyReferenceSolution}
-                    </p>
-                  </div>
-                )}
-              </div>
+              <p className="flex items-start gap-2 text-xs sm:text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
+                <Info
+                  className="w-4 h-4 text-slate-500 shrink-0 mt-0.5"
+                  aria-hidden="true"
+                />
+                <span>
+                  Root cause analysis was not separately recorded for this saved challenge.
+                </span>
+              </p>
             )}
           </div>
 

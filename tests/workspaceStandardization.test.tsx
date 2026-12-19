@@ -382,7 +382,7 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
       selectedDomain: 'Firewall & ACL Hardening',
       challenge,
       answer: '',
-      answerFormat: 'freeform',
+      answerFormat: 'selection',
       notes: '',
       bookmarkedEvidenceIds: [],
       markedLines: {},
@@ -706,7 +706,7 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
           selectedDomain: 'Firewall & ACL Hardening',
           challenge: dynamicWithoutTopology,
           answer: '',
-          answerFormat: 'freeform',
+          answerFormat: 'selection',
           notes: '',
           bookmarkedEvidenceIds: [],
           markedLines: {},
@@ -813,7 +813,7 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
           selectedDomain: 'Firewall & ACL Hardening',
           challenge: dynamicChallenge,
           answer: '',
-          answerFormat: 'freeform',
+          answerFormat: 'selection',
           notes: '',
           bookmarkedEvidenceIds: [],
           markedLines: {},
@@ -849,8 +849,8 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
     expect(document.body.querySelector('button[data-hint-floating="true"]')).toBeTruthy();
   });
 
-  it('preserves legacy free-form Dynamic drafts in read-only archive mode without data loss', async () => {
-    const legacyChallenge: DynamicChallengePublic = {
+  it('does not render legacy free-text archive UI and disables submission when selection fields are absent', async () => {
+    const challengeWithoutFields: DynamicChallengePublic = {
       ...makeDynamicChallenge(SHARED_TOPOLOGY),
       investigationFields: undefined,
     };
@@ -863,9 +863,9 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
         draft={{
           difficulty: 'Medium',
           selectedDomain: 'Firewall & ACL Hardening',
-          challenge: legacyChallenge,
-          answer: 'Legacy free-form finding from an earlier saved session',
-          answerFormat: 'freeform',
+          challenge: challengeWithoutFields,
+          answer: '',
+          answerFormat: 'selection',
           notes: '',
           bookmarkedEvidenceIds: [],
           markedLines: {},
@@ -875,11 +875,10 @@ describe('Workspace Standardization (Training Academy & Dynamic Challenge Mode)'
       />
     );
 
-    expect(await screen.findByText(legacyChallenge.title)).toBeInTheDocument();
+    expect(await screen.findByText(challengeWithoutFields.title)).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Free-Form/i })).not.toBeInTheDocument();
-    expect(screen.getByTestId('legacy-dynamic-readonly-notice')).toBeInTheDocument();
-    expect(
-      screen.getByText('Legacy free-form finding from an earlier saved session')
-    ).toBeInTheDocument();
+    expect(screen.queryByTestId('legacy-dynamic-readonly-notice')).not.toBeInTheDocument();
+    expect(screen.getByText('Selection Tasks Unavailable')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Submit Answer/i })).toBeDisabled();
   });
 });

@@ -359,7 +359,7 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
           maxAttempts: 3,
           draftState: {
             answer: 'Draft answer preserved across restart',
-            answerFormat: 'structured',
+            answerFormat: 'selection',
             notes: 'Analyst notes preserved',
             bookmarkedEvidenceIds: [evidence[0].id],
             markedLines: { [evidence[0].id]: [1, 2] },
@@ -522,6 +522,8 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
       hints: ['Legacy Hint 1', 'Legacy Hint 2'], // legacy 2-hint schema
       expectedAnswer: baseData.expectedAnswer,
       evaluationCriteria: baseData.evaluationCriteria,
+      investigationFields: baseData.investigationFields,
+      gradingRules: baseData.gradingRules,
       // Intentionally omit incidentId, environment, severity, maxScore, source, version, generatedAt, explanation
     } as unknown as SavedScenarioRecord;
 
@@ -533,6 +535,41 @@ describe('Dynamic Challenge Library session recovery across restarts, deployment
       isProduction: true,
       geminiApiKey: 'legacy-gemini-api-key-v1',
     });
+
+    // Pure non-selection sealed payloads are rejected after legacy purge
+    const sealedNonSelection = sealScenarioRecord(
+      {
+        challengeId: '44444444-4444-4444-8444-444444444445',
+        ownerUid: 'uid-alice',
+        incidentId: 'INC-LEG-NOSEL',
+        environment: 'Branch',
+        severity: 'Medium',
+        title: 'Pure Legacy Non-Selection',
+        domain: baseData.domain,
+        difficulty: 'Medium',
+        briefing: baseData.briefing,
+        objective: baseData.objective,
+        evidence: baseData.evidence,
+        hints: ['H1', 'H2', 'H3'],
+        expectedAnswer: baseData.expectedAnswer,
+        evaluationCriteria: baseData.evaluationCriteria,
+        explanation: 'Legacy explanation',
+        maxScore: 1000,
+        source: 'live_generated',
+        version: 1,
+        generatedAt: '2026-06-01T00:00:00.000Z',
+      } as SavedScenarioRecord,
+      {
+        isProduction: true,
+        geminiApiKey: 'legacy-gemini-api-key-v1',
+      }
+    );
+    expect(() =>
+      unsealScenarioRecord(sealedNonSelection, 'uid-alice', '44444444-4444-4444-8444-444444444445', {
+        isProduction: true,
+        geminiApiKey: 'legacy-gemini-api-key-v1',
+      })
+    ).toThrow(/InvalidSealedScenarioError|schema validation/i);
 
     // Later deployment introduces SCENARIO_SEAL_SECRET while keeping GEMINI_API_KEY
     process.env.SCENARIO_SEAL_SECRET = 'new-dedicated-seal-secret-v2';

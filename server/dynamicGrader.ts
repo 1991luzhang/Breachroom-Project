@@ -258,6 +258,50 @@ export function formatDynamicSelectionSummary(
   return lines.join('\n').trim();
 }
 
+export function hasSelectionGradingTasks(scenario: {
+  isLegacyFreeText?: boolean;
+  investigationFields?: readonly DynamicInvestigationField[] | null;
+  gradingRules?: readonly DynamicFieldGradingRule[] | null;
+} | null | undefined): boolean {
+  if (!scenario || scenario.isLegacyFreeText === true) return false;
+  const fields: readonly DynamicInvestigationField[] = Array.isArray(scenario.investigationFields)
+    ? scenario.investigationFields
+    : [];
+  const rules: readonly DynamicFieldGradingRule[] = Array.isArray(scenario.gradingRules)
+    ? scenario.gradingRules
+    : [];
+  if (fields.length === 0 || rules.length === 0) return false;
+
+  const ruleMap = new Map(
+    rules
+      .filter((r): r is DynamicFieldGradingRule => Boolean(r && typeof r.fieldId === 'string' && r.fieldId.trim()))
+      .map((r) => [r.fieldId, r])
+  );
+  let totalWeight = 0;
+  for (const field of fields) {
+    if (!field || typeof field.id !== 'string' || !field.id.trim()) return false;
+    if (field.type !== 'single_select' && field.type !== 'multi_select') return false;
+    if (!Array.isArray(field.options) || field.options.length < 2) return false;
+    const optionIds = new Set(field.options.map((o: DynamicFieldOption) => normalizeOptionId(o.id)));
+    if (optionIds.size < 2) return false;
+    const rule = ruleMap.get(field.id);
+    if (!rule) return false;
+    if (field.type === 'multi_select') {
+      if (!Array.isArray(rule.canonicalAnswer) || rule.canonicalAnswer.length === 0) return false;
+      if (!rule.canonicalAnswer.every((id) => typeof id === 'string' && optionIds.has(normalizeOptionId(id)))) {
+        return false;
+      }
+    } else {
+      if (typeof rule.canonicalAnswer !== 'string' || !optionIds.has(normalizeOptionId(rule.canonicalAnswer))) {
+        return false;
+      }
+    }
+    const w = typeof field.weight === 'number' && Number.isFinite(field.weight) ? field.weight : 0;
+    totalWeight += w;
+  }
+  return totalWeight > 0;
+}
+
 /**
  * Builds canonical answers and per-option explanations for unlocked solution views.
  * MUST ONLY be called when the challenge is solved or explicitly unlocked via View Solution.

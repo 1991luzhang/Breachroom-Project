@@ -105,6 +105,7 @@ import {
   DYNAMIC_PASSING_SCORE_PERCENT,
   formatDynamicSelectionSummary,
   gradeDynamicSelectionSubmission,
+  hasSelectionGradingTasks,
   sanitizeDynamicAnswersMap,
   stripPrivateDynamicFieldData,
   type DynamicInvestigationField,
@@ -127,12 +128,7 @@ function sanitizeDraftPayload(
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const obj = raw as Record<string, unknown>;
   const answer = sanitizeText(obj.answer ?? '', maxAnswerChars);
-  const answerFormat: SavedInvestigationDraft['answerFormat'] =
-    obj.answerFormat === 'selection'
-      ? 'selection'
-      : obj.answerFormat === 'structured'
-        ? 'structured'
-        : 'freeform';
+  const answerFormat: SavedInvestigationDraft['answerFormat'] = 'selection';
   const notes = sanitizeText(obj.notes ?? '', 6000);
   let selectedAnswers: Record<string, string | string[]> | undefined;
   if (
@@ -226,23 +222,6 @@ function sanitizeDraftPayload(
     }
   }
 
-  let structuredReport: SavedInvestigationDraft['structuredReport'];
-  if (
-    obj.structuredReport &&
-    typeof obj.structuredReport === 'object' &&
-    !Array.isArray(obj.structuredReport)
-  ) {
-    const sr = obj.structuredReport as Record<string, unknown>;
-    structuredReport = {
-      rootCause: sanitizeText(sr.rootCause ?? '', 2000),
-      supportingEvidence: sanitizeText(sr.supportingEvidence ?? '', 2000),
-      impactAssessment: sanitizeText(sr.impactAssessment ?? '', 2000),
-      containment: sanitizeText(sr.containment ?? '', 2000),
-      remediation: sanitizeText(sr.remediation ?? '', 2000),
-      verification: sanitizeText(sr.verification ?? '', 2000),
-    };
-  }
-
   const nowMs = Date.now();
   const parsedClientUpdatedAt =
     typeof obj.updatedAt === 'string' && obj.updatedAt.trim()
@@ -260,7 +239,6 @@ function sanitizeDraftPayload(
     answerFormat,
     ...(selectedAnswers ? { selectedAnswers } : {}),
     ...(optionOrderByField ? { optionOrderByField } : {}),
-    structuredReport,
     notes,
     bookmarkedEvidenceIds,
     markedLines,
@@ -292,7 +270,6 @@ function buildPublicChallengePayload(
   const safeHints = Array.isArray(session.hints) ? session.hints : [];
   const safeHintsRevealed = Math.min(safeHints.length, Math.max(0, session.hintsRevealed ?? 0));
   const publicFields = stripPrivateDynamicFieldData(session.investigationFields);
-  const isLegacyFreeText = publicFields.length === 0;
   return {
     sessionId: session.sessionId,
     challengeId: session.challengeId ?? null,
@@ -306,9 +283,8 @@ function buildPublicChallengePayload(
     objective: session.objective,
     evidence: safeEvidence,
     topology: session.topology ?? null,
-    ...(publicFields.length > 0 ? { investigationFields: publicFields } : {}),
+    investigationFields: publicFields,
     passingScorePercent: DYNAMIC_PASSING_SCORE_PERCENT,
-    ...(isLegacyFreeText ? { isLegacyFreeText: true } : {}),
     recommendedReportSections: Array.isArray(session.recommendedReportSections)
       ? session.recommendedReportSections
       : [],
@@ -2542,28 +2518,21 @@ export async function createApp(deps: AppDependencies = {}) {
       );
       const encounteredTitleKeySet = new Set(
         encounteredSignatures
-          .map((sig) => (typeof sig.titleKey === 'string' ? sig.titleKey.trim().toLowerCase() : ''))
+          .map((sig) => sig.titleKey.trim().toLowerCase())
           .filter(Boolean)
       );
       const requestedDomainLower = validatedDomain?.trim().toLowerCase() || '';
       const domainMatchedSignatures = [...encounteredSignatures]
         .filter(
           (sig) =>
-            !requestedDomainLower ||
-            (typeof sig.domain === 'string' && sig.domain.trim().toLowerCase() === requestedDomainLower)
+            !requestedDomainLower || sig.domain.trim().toLowerCase() === requestedDomainLower
         )
-        .sort((a, b) =>
-          (typeof b.seenAt === 'string' ? b.seenAt : '').localeCompare(
-            typeof a.seenAt === 'string' ? a.seenAt : ''
-          )
-        );
+        .sort((a, b) => (b.seenAt || '').localeCompare(a.seenAt || ''));
 
       const domainMatchedPoolTitles = poolScenarios
         .filter(
           (item) =>
-            (!requestedDomainLower ||
-              (typeof item.domain === 'string' &&
-                item.domain.trim().toLowerCase() === requestedDomainLower)) &&
+            (!requestedDomainLower || item.domain.trim().toLowerCase() === requestedDomainLower) &&
             (seenKeySet.has(normalizeScenarioKey(item.difficulty, item.title)) ||
               encounteredTitleKeySet.has(
                 item.title
@@ -2591,34 +2560,24 @@ export async function createApp(deps: AppDependencies = {}) {
         new Set([
           ...domainMatchedPoolTitles,
           ...domainMatchedSignatures
-            .map((sig) => (typeof sig.titleKey === 'string' ? sig.titleKey : ''))
+            .map((sig) => sig.titleKey)
             .filter((t) => t.length >= 4),
           ...avoidTitles,
           ...otherSeenPoolTitles,
         ])
       ).slice(0, 24);
       const relevantAvoidSummaries = [...encounteredSignatures]
-        .filter((sig) => typeof sig.summary === 'string' && sig.summary.trim().length > 0)
+        .filter((sig) => Boolean(sig.summary && sig.summary.trim()))
         .sort((a, b) => {
           const aDomainMatch =
-            requestedDomainLower &&
-            typeof a.domain === 'string' &&
-            a.domain.trim().toLowerCase() === requestedDomainLower
-              ? 1
-              : 0;
+            requestedDomainLower && a.domain.trim().toLowerCase() === requestedDomainLower ? 1 : 0;
           const bDomainMatch =
-            requestedDomainLower &&
-            typeof b.domain === 'string' &&
-            b.domain.trim().toLowerCase() === requestedDomainLower
-              ? 1
-              : 0;
+            requestedDomainLower && b.domain.trim().toLowerCase() === requestedDomainLower ? 1 : 0;
           if (aDomainMatch !== bDomainMatch) return bDomainMatch - aDomainMatch;
           const aDiffMatch = a.difficulty === typedDifficulty ? 1 : 0;
           const bDiffMatch = b.difficulty === typedDifficulty ? 1 : 0;
           if (aDiffMatch !== bDiffMatch) return bDiffMatch - aDiffMatch;
-          return (typeof b.seenAt === 'string' ? b.seenAt : '').localeCompare(
-            typeof a.seenAt === 'string' ? a.seenAt : ''
-          );
+          return (b.seenAt || '').localeCompare(a.seenAt || '');
         })
         .slice(0, 12)
         .map((sig) => sig.summary);
@@ -2844,6 +2803,24 @@ export async function createApp(deps: AppDependencies = {}) {
           },
           abortSignal: options.stream ? clientAbort.signal : undefined,
         });
+
+        if (!hasSelectionGradingTasks(generated)) {
+          throw new ScenarioQualityGateError(
+            [
+              {
+                id: 'selection_tasks_required',
+                severity: 'critical',
+                criterion: 'challenge_solvability',
+                targetSection: 'rubric',
+                description: 'Generated scenario is missing valid deterministic selection tasks.',
+                suggestedFix:
+                  'Include valid single_select/multi_select investigationFields and matching gradingRules.',
+                source: 'deterministic',
+              },
+            ],
+            'Generated scenario is missing valid deterministic selection tasks.'
+          );
+        }
 
         // Parallelize independent post-generation bookkeeping writes (never fail challenge delivery)
         await Promise.all([
@@ -3511,9 +3488,7 @@ export async function createApp(deps: AppDependencies = {}) {
             objective: scenario.objective,
             evidence: safeEvidence,
             topology: scenario.topology ?? null,
-            ...(stripPrivateDynamicFieldData(scenario.investigationFields).length > 0
-              ? { investigationFields: stripPrivateDynamicFieldData(scenario.investigationFields) }
-              : { isLegacyFreeText: true }),
+            investigationFields: stripPrivateDynamicFieldData(scenario.investigationFields),
             passingScorePercent: DYNAMIC_PASSING_SCORE_PERCENT,
             recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
               ? scenario.recommendedReportSections
@@ -4080,9 +4055,7 @@ export async function createApp(deps: AppDependencies = {}) {
         objective: scenario.objective,
         evidence: safeEvidence,
         topology: scenario.topology ?? null,
-        ...(stripPrivateDynamicFieldData(scenario.investigationFields).length > 0
-          ? { investigationFields: stripPrivateDynamicFieldData(scenario.investigationFields) }
-          : { isLegacyFreeText: true }),
+        investigationFields: stripPrivateDynamicFieldData(scenario.investigationFields),
         passingScorePercent: DYNAMIC_PASSING_SCORE_PERCENT,
         recommendedReportSections: Array.isArray(scenario.recommendedReportSections)
           ? scenario.recommendedReportSections
@@ -4458,13 +4431,7 @@ export async function createApp(deps: AppDependencies = {}) {
     const session = lockResult.session!;
     const lockId = lockResult.lockId!;
 
-    const hasSelectionTasks =
-      Array.isArray(session.investigationFields) &&
-      session.investigationFields.length > 0 &&
-      Array.isArray(session.gradingRules) &&
-      session.gradingRules.length > 0;
-
-    if (!hasSelectionTasks) {
+    if (!hasSelectionGradingTasks(session)) {
       await store
         .failSessionGrading(session.sessionId, actor.ownerType, actor.ownerId, lockId, {
           countAsRetry: false,
@@ -4472,8 +4439,8 @@ export async function createApp(deps: AppDependencies = {}) {
         .catch(() => {});
       res.status(400).json({
         error:
-          'This previously saved challenge uses the legacy free-text format and is archived in read-only mode. Review its artifacts, notes, and solution, or generate a new selection-based challenge.',
-        errorCode: 'legacy_challenge_read_only',
+          'This Dynamic Challenge does not have valid selection-based investigation tasks. Generate a new selection-based challenge.',
+        errorCode: 'selection_tasks_required',
         attemptConsumed: false,
         answerPreserved: true,
       });
@@ -5125,7 +5092,7 @@ export async function createApp(deps: AppDependencies = {}) {
                     return `${f.label} [${selGuide}]: ${f.prompt} Options: ${opts}`;
                   }
                 )
-              : session.recommendedReportSections?.map((s) => `Report section: ${s}`) ?? [];
+              : [];
           evidence = session.evidence.map((e) => ({
             id: e.id,
             label: e.label,
@@ -5184,7 +5151,7 @@ export async function createApp(deps: AppDependencies = {}) {
                     return `${f.label} [${selGuide}]: ${f.prompt} Options: ${opts}`;
                   }
                 )
-              : savedScenario.recommendedReportSections?.map((s) => `Report section: ${s}`) ?? [];
+              : [];
           evidence = savedScenario.evidence.map((e) => ({
             id: e.id,
             label: e.label,

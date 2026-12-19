@@ -581,7 +581,7 @@ describe('Phase 2: Dynamic Challenge Selection-Based Redesign', () => {
     expect(unsealed.gradingRules).toHaveLength(2);
     expect(unsealed.gradingRules?.[0]?.canonicalAnswer).toBe('opt_a');
 
-    // 2. Legacy free-text session (no investigationFields/gradingRules) rejects submit with 400 legacy_challenge_read_only & 0 Gemini calls
+    // 2. Non-selection Gemini output (no investigationFields/gradingRules) never leaks as a free-text challenge
     const legacyGateway: GeminiGateway = {
       generateScenario: vi.fn(async () => ({
         title: 'Legacy Free-Text Scenario',
@@ -610,23 +610,49 @@ describe('Phase 2: Dynamic Challenge Selection-Based Redesign', () => {
     const genLegacy = await request(app)
       .post('/api/dynamic-challenges/generate')
       .set('Authorization', 'Bearer user-token-a')
-      .send({ difficulty: 'Easy' });
+      .send({ difficulty: 'Easy', preferValidatedPool: true });
     expect(genLegacy.status).toBe(200);
-    expect(genLegacy.body.isLegacyFreeText).toBe(true);
+    // Quality gate discards non-selection Gemini draft and serves a verified selection-based scenario
+    expect(Array.isArray(genLegacy.body.investigationFields)).toBe(true);
+    expect(genLegacy.body.investigationFields.length).toBeGreaterThan(0);
+    expect(genLegacy.body.isLegacyFreeText).toBeUndefined();
 
-    const legacySubmit = await request(app)
-      .post(`/api/dynamic-challenges/${genLegacy.body.sessionId}/submit`)
+    // Even if a non-selection session is injected directly into storage, /submit rejects it with selection_tasks_required
+    const injectedNonSelectionSessionId = '55555555-5555-4555-8555-555555555555';
+    await store.createDynamicSession({
+      sessionId: injectedNonSelectionSessionId,
+      ownerType: 'user',
+      ownerId: 'uid-phase2-a',
+      title: 'Injected Non-Selection Session',
+      domain: 'Firewall and ACL Security',
+      difficulty: 'Easy',
+      briefing: 'Briefing',
+      objective: 'Objective',
+      evidence: [{ id: 'ev-1', label: 'FW Config', category: 'Config', content: 'permit ip any any' }],
+      hints: ['H1', 'H2', 'H3'],
+      expectedAnswer: 'Expected answer',
+      evaluationCriteria: ['Criterion'],
+      explanation: 'Explanation',
+      createdAt: Date.now(),
+      expiresAt: Date.now() + 3600_000,
+      attemptsUsed: 0,
+      maxAttempts: 3,
+      maxScore: 1000,
+      hintsRevealed: 0,
+      gaveUp: false,
+      status: 'active',
+      gradingStartedAt: null,
+      gradingLockExpiresAt: null,
+      gradingLockId: null,
+      retryCount: 0,
+      cachedEvaluation: null,
+    });
+
+    const blockedSubmit = await request(app)
+      .post(`/api/dynamic-challenges/${injectedNonSelectionSessionId}/submit`)
       .set('Authorization', 'Bearer user-token-a')
       .send({ answer: 'Legacy free text attempt' });
-    expect(legacySubmit.status).toBe(400);
-    expect(legacySubmit.body.errorCode).toBe('legacy_challenge_read_only');
-
-    // View Solution still works cleanly for archived legacy challenges
-    const legacySolution = await request(app)
-      .post(`/api/dynamic-challenges/${genLegacy.body.sessionId}/give-up`)
-      .set('Authorization', 'Bearer user-token-a')
-      .send({});
-    expect(legacySolution.status).toBe(200);
-    expect(legacySolution.body.solutionBreakdown.correctSolution).toBe('Legacy expected answer.');
+    expect(blockedSubmit.status).toBe(400);
+    expect(blockedSubmit.body.errorCode).toBe('selection_tasks_required');
   });
 });

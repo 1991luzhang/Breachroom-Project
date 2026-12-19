@@ -750,6 +750,7 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
       hintPenaltyPerHint: 75,
       expiresAt: new Date(Date.now() + 3600_000).toISOString(),
       maxScore: 1000,
+      investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
     });
 
     // 1. Primary partial attempt (55%) -> 55%

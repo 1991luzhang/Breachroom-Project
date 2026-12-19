@@ -10,6 +10,7 @@ import { isVerifiedDeveloperUser, resolveEffectiveEntitlement } from '../server/
 import type { GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
+import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-dev-ent-test-'));
@@ -85,47 +86,50 @@ function makeFakeGemini(tokensPerGenerate = 250): GeminiGateway & { generateCall
     },
     async generateScenario({ domain, difficulty }) {
       generateCalls += 1;
-      return {
-        title: `Dev Test Incident ${difficulty}-${generateCalls}`,
-        domain: domain || 'Identity & JWT',
-        briefing: 'Anomalous privileged token issuance detected in identity telemetry.',
-        objective: 'Identify the root cause and specify containment and remediation.',
-        evidence: [
-          {
-            id: 'ev-1',
-            label: 'Auth Log',
-            category: 'Log',
-            content: '2026-12-11T00:00:00Z POST /oauth/token client=ci-runner status=200',
-          },
-          {
-            id: 'ev-2',
-            label: 'Token Claims',
-            category: 'JSON',
-            content: '{"sub":"ci-runner","scope":"admin:all","exp":1900000000}',
-          },
-        ],
-        hints: ['Check token scope.', 'Inspect issuer logs.', 'Rotate and scope credentials.'],
-        expectedAnswer: 'Revoke compromised token and enforce least-privilege OAuth scopes.',
-        evaluationCriteria: ['Identify compromised token', 'Specify revocation and least privilege'],
-        rubric: [
-          {
-            id: 'root_cause',
-            category: 'Root Cause Identification',
-            weight: 50,
-            criteria: 'Identify compromised ci-runner token with overly broad scope.',
-            requiredEvidenceIds: ['ev-1', 'ev-2'],
-          },
-          {
-            id: 'remediation',
-            category: 'Remediation & Hardening',
-            weight: 50,
-            criteria: 'Revoke token and apply least-privilege scopes.',
-            requiredEvidenceIds: ['ev-2'],
-          },
-        ],
-        explanation: 'Private rubric explanation.',
-        tokensUsed: tokensPerGenerate,
-      };
+      return withSelectionTasks(
+        {
+          title: `Dev Test Incident ${difficulty}-${generateCalls}`,
+          domain: domain || 'Identity & JWT',
+          briefing: 'Anomalous privileged token issuance detected in identity telemetry.',
+          objective: 'Identify the root cause and specify containment and remediation.',
+          evidence: [
+            {
+              id: 'ev-1',
+              label: 'Auth Log',
+              category: 'Log',
+              content: '2026-12-11T00:00:00Z POST /oauth/token client=ci-runner status=200',
+            },
+            {
+              id: 'ev-2',
+              label: 'Token Claims',
+              category: 'JSON',
+              content: '{"sub":"ci-runner","scope":"admin:all","exp":1900000000}',
+            },
+          ],
+          hints: ['Check token scope.', 'Inspect issuer logs.', 'Rotate and scope credentials.'],
+          expectedAnswer: 'Revoke compromised token and enforce least-privilege OAuth scopes.',
+          evaluationCriteria: ['Identify compromised token', 'Specify revocation and least privilege'],
+          rubric: [
+            {
+              id: 'root_cause',
+              category: 'Root Cause Identification',
+              weight: 50,
+              criteria: 'Identify compromised ci-runner token with overly broad scope.',
+              requiredEvidenceIds: ['ev-1', 'ev-2'],
+            },
+            {
+              id: 'remediation',
+              category: 'Remediation & Hardening',
+              weight: 50,
+              criteria: 'Revoke token and apply least-privilege scopes.',
+              requiredEvidenceIds: ['ev-2'],
+            },
+          ],
+          explanation: 'Private rubric explanation.',
+          tokensUsed: tokensPerGenerate,
+        },
+        difficulty
+      );
     },
   };
 }

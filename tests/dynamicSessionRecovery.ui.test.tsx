@@ -4,20 +4,11 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DynamicChallengeWorkspace } from '../src/components/DynamicChallengeWorkspace';
-import type { DynamicSessionDraft, StructuredReportDraft } from '../src/types/game';
+import type { DynamicSessionDraft } from '../src/types/game';
 import {
   SAMPLE_CORRECT_DYNAMIC_ANSWERS,
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
 } from './helpers/dynamicSelectionFixture';
-
-const EMPTY_STRUCTURED_REPORT: StructuredReportDraft = {
-  rootCause: '',
-  supportingEvidence: '',
-  impactAssessment: '',
-  containment: '',
-  remediation: '',
-  verification: '',
-};
 
 const stableGetFreshToken = async () => 'mock-id-token';
 const mockUser = {
@@ -107,11 +98,6 @@ function makeInitialDraft(sessionId: string, overrides: Partial<DynamicSessionDr
     answer: 'Root Cause: SSRF exposed IMDS credentials.',
     answerFormat: 'selection',
     selectedAnswers: SAMPLE_CORRECT_DYNAMIC_ANSWERS,
-    structuredReport: {
-      ...EMPTY_STRUCTURED_REPORT,
-      rootCause: 'SSRF on web tier leaked IMDSv1 role credentials.',
-      containment: 'Enforce IMDSv2 and revoke active STS sessions.',
-    },
     notes: 'Preserved analyst notes',
     bookmarkedEvidenceIds: ['ev-cloudtrail'],
     markedLines: { 'ev-cloudtrail': [1] },

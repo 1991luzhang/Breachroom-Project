@@ -169,6 +169,8 @@ function makeScenarioRecord(uid = 'uid-alice', challengeId = '11111111-1111-4111
     keyEvidenceSupportingSolution: data.keyEvidenceSupportingSolution,
     cybersecurityConcepts: data.cybersecurityConcepts,
     defensiveRecommendations: data.defensiveRecommendations,
+    investigationFields: data.investigationFields,
+    gradingRules: data.gradingRules,
     maxScore: 1250,
     source: 'live_generated',
     version: 1,
@@ -387,7 +389,7 @@ describe('Two-Container Cross-Environment Rehydration & Security (Preview <-> Pu
       lastSubmittedAnswer: 'Partial finding from preview container',
       draftState: {
         answer: 'WIP analysis carried over via Firestore',
-        answerFormat: 'freeform' as const,
+        answerFormat: 'selection' as const,
         notes: 'Check port 443 egress spikes',
         bookmarkedEvidenceIds: [scenario.evidence[0].id],
         markedLines: { [scenario.evidence[0].id]: [1] },
@@ -893,10 +895,10 @@ describe('Read-Only Library Sync Endpoint, Legacy Resilience & Diagnostic Loggin
       .send({});
     expect(hintRes.status).toBe(200);
 
-    // Corrupt draftState & attempts subtly on disk to mimic legacy/partial persisted data
+    // Corrupt draftState & attempts subtly on disk to mimic partial persisted data
     const savedEntriesPath = path.join(dir, 'user-saved-challenges.json');
     const savedEntries = JSON.parse(fs.readFileSync(savedEntriesPath, 'utf-8')) as Array<Record<string, unknown>>;
-    savedEntries[0].draftState = { answerFormat: 'freeform', notes: 'Legacy draft without answer/bookmarks' };
+    savedEntries[0].draftState = { answerFormat: 'selection', notes: 'Partial draft without answer/bookmarks' };
     fs.writeFileSync(savedEntriesPath, JSON.stringify(savedEntries, null, 2), 'utf-8');
 
     const attemptsPath = path.join(dir, 'dynamic-attempts.json');

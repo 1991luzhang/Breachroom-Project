@@ -33,6 +33,7 @@ import {
 } from './fallbackPool';
 import {
   buildDynamicUnlockedOptionAnalysis,
+  hasSelectionGradingTasks,
   type DynamicFieldEvaluation,
   type DynamicFieldGradingRule,
   type DynamicInvestigationField,
@@ -125,8 +126,6 @@ export interface DynamicSolutionBreakdown {
   recoverySteps?: string[];
   verificationSteps?: string[];
   keyTakeaways?: string[];
-  legacyReferenceSolution?: string | null;
-  legacyDataNotice?: string | null;
   keyEvidence: string[];
   cybersecurityConcepts: string[];
   defensiveRecommendations: string[];
@@ -171,21 +170,11 @@ export type DynamicRunMode = 'primary' | 'replay';
 export type SavedChallengeStatus = 'unfinished' | 'completed';
 export type SavedChallengeSource = 'live_generated' | 'offline_practice';
 
-export interface SavedStructuredReport {
-  rootCause: string;
-  supportingEvidence: string;
-  impactAssessment: string;
-  containment: string;
-  remediation: string;
-  verification: string;
-}
-
 export interface SavedInvestigationDraft {
   answer: string;
-  answerFormat: 'freeform' | 'structured' | 'selection';
+  answerFormat: 'selection';
   selectedAnswers?: Record<string, string | string[]>;
   optionOrderByField?: Record<string, string[]>;
-  structuredReport?: SavedStructuredReport;
   notes: string;
   bookmarkedEvidenceIds: string[];
   markedLines: Record<string, number[]>;
@@ -1685,7 +1674,6 @@ export function buildSessionSolutionBreakdown(
       : null;
 
   const resolvedRootCause = explicitRootCause ?? canonicalRootCause;
-  const isLegacyWithoutRootCause = !resolvedRootCause;
 
   // Incident Summary: prefer explicit summary, else derive from canonicalScenario, else use explanation if distinct (never copy raw briefing)
   const incidentSummary =
@@ -1801,16 +1789,6 @@ export function buildSessionSolutionBreakdown(
     ...(recoverySteps.length > 0 ? { recoverySteps } : {}),
     ...(verificationSteps.length > 0 ? { verificationSteps } : {}),
     ...(keyTakeaways.length > 0 ? { keyTakeaways } : {}),
-    ...(isLegacyWithoutRootCause
-      ? {
-          legacyReferenceSolution: replaceInlineEvidenceIdsWithLabels(
-            expectedAnswerText,
-            evidenceById
-          ),
-          legacyDataNotice:
-            'This previously saved challenge predates structured root-cause analysis. The original reference solution is shown without fabricating missing causal fields.',
-        }
-      : {}),
     keyEvidence,
     cybersecurityConcepts,
     defensiveRecommendations,
@@ -1851,12 +1829,6 @@ export function summarizeSavedChallengeEntry(
     draft?.markedLines && typeof draft.markedLines === 'object' && !Array.isArray(draft.markedLines)
       ? Object.keys(draft.markedLines).length
       : 0;
-  const structuredValues =
-    draft?.structuredReport &&
-    typeof draft.structuredReport === 'object' &&
-    !Array.isArray(draft.structuredReport)
-      ? Object.values(draft.structuredReport)
-      : [];
   const selectedAnswerValues =
     draft?.selectedAnswers &&
     typeof draft.selectedAnswers === 'object' &&
@@ -1872,8 +1844,7 @@ export function summarizeSavedChallengeEntry(
         hasSelectedAnswers ||
         (typeof draft.notes === 'string' && draft.notes.trim().length > 0) ||
         (Array.isArray(draft.bookmarkedEvidenceIds) && draft.bookmarkedEvidenceIds.length > 0) ||
-        markedLinesCount > 0 ||
-        structuredValues.some((v) => typeof v === 'string' && v.trim().length > 0))
+        markedLinesCount > 0)
   );
   const hasInProgressReplayDraft = Boolean(
     entry.status === 'completed' && draft && draft.completed !== true && hasDraft
@@ -2238,7 +2209,7 @@ export class LocalAtomicStore implements PersistenceStore {
     const now = Date.now();
     const rawSessions = this.readJsonFile<DynamicChallengeSession[]>(this.files.sessions, []);
     for (const s of rawSessions) {
-      if (s && typeof s.sessionId === 'string' && s.expiresAt > now) {
+      if (s && typeof s.sessionId === 'string' && s.expiresAt > now && hasSelectionGradingTasks(s)) {
         if (s.status === 'grading') {
           s.status = 'failed';
           s.gradingStartedAt = null;
@@ -2316,7 +2287,7 @@ export class LocalAtomicStore implements PersistenceStore {
 
     const rawPool = this.readJsonFile<ValidatedPoolScenario[]>(this.files.validatedPool, []);
     for (const item of rawPool) {
-      if (item && typeof item.title === 'string' && typeof item.difficulty === 'string') {
+      if (item && typeof item.title === 'string' && typeof item.difficulty === 'string' && hasSelectionGradingTasks(item)) {
         const key = normalizeScenarioKey(item.difficulty, item.title);
         this.validatedPool.set(key, item);
       }
@@ -2376,9 +2347,14 @@ export class LocalAtomicStore implements PersistenceStore {
       this.files.savedScenarios,
       []
     );
+    const purgedLegacyChallengeIds = new Set<string>();
     for (const sc of rawSavedScenarios) {
       if (sc && typeof sc.challengeId === 'string' && typeof sc.ownerUid === 'string') {
-        this.savedScenarios.set(sc.challengeId, sc);
+        if (hasSelectionGradingTasks(sc)) {
+          this.savedScenarios.set(sc.challengeId, sc);
+        } else {
+          purgedLegacyChallengeIds.add(sc.challengeId);
+        }
       }
     }
 
@@ -2387,7 +2363,17 @@ export class LocalAtomicStore implements PersistenceStore {
       []
     );
     for (const entry of rawUserSaved) {
-      if (entry && typeof entry.entryId === 'string' && typeof entry.uid === 'string') {
+      if (
+        entry &&
+        typeof entry.entryId === 'string' &&
+        typeof entry.uid === 'string' &&
+        !purgedLegacyChallengeIds.has(entry.challengeId)
+      ) {
+        const linkedScenario = this.savedScenarios.get(entry.challengeId);
+        if (linkedScenario && !hasSelectionGradingTasks(linkedScenario)) {
+          purgedLegacyChallengeIds.add(entry.challengeId);
+          continue;
+        }
         this.userSavedChallenges.set(entry.entryId, entry);
       }
     }
@@ -2397,7 +2383,12 @@ export class LocalAtomicStore implements PersistenceStore {
       []
     );
     for (const attempt of rawAttempts) {
-      if (attempt && typeof attempt.challengeId === 'string' && typeof attempt.uid === 'string') {
+      if (
+        attempt &&
+        typeof attempt.challengeId === 'string' &&
+        typeof attempt.uid === 'string' &&
+        !purgedLegacyChallengeIds.has(attempt.challengeId)
+      ) {
         const key = buildUserEntryId(attempt.uid, attempt.challengeId);
         const list = this.challengeAttempts.get(key) ?? [];
         list.push(attempt);
@@ -2445,11 +2436,7 @@ export class LocalAtomicStore implements PersistenceStore {
 
   private persistValidatedPool(): void {
     const items = Array.from(this.validatedPool.values())
-      .sort((a, b) =>
-        (typeof b.validatedAt === 'string' ? b.validatedAt : '').localeCompare(
-          typeof a.validatedAt === 'string' ? a.validatedAt : ''
-        )
-      )
+      .sort((a, b) => b.validatedAt.localeCompare(a.validatedAt))
       .slice(0, 60);
     this.writeJsonAtomic(this.files.validatedPool, items);
   }
@@ -3575,6 +3562,9 @@ export class LocalAtomicStore implements PersistenceStore {
   }
 
   async saveValidatedPoolScenario(scenario: ValidatedPoolScenario): Promise<void> {
+    if (!hasSelectionGradingTasks(scenario)) {
+      return;
+    }
     await this.runWithLock('fallback-pool:global', () => {
       const key = normalizeScenarioKey(scenario.difficulty, scenario.title);
       const candidateSig = buildSignatureFromServerScenario(scenario);
@@ -3597,11 +3587,7 @@ export class LocalAtomicStore implements PersistenceStore {
       );
       if (this.validatedPool.size > maxPersistedPoolEntries) {
         const sortedKeys = Array.from(this.validatedPool.entries())
-          .sort((a, b) =>
-            (typeof b[1].validatedAt === 'string' ? b[1].validatedAt : '').localeCompare(
-              typeof a[1].validatedAt === 'string' ? a[1].validatedAt : ''
-            )
-          )
+          .sort((a, b) => b[1].validatedAt.localeCompare(a[1].validatedAt))
           .slice(maxPersistedPoolEntries)
           .map(([k]) => k);
         for (const oldKey of sortedKeys) {
@@ -3617,12 +3603,12 @@ export class LocalAtomicStore implements PersistenceStore {
   ): Promise<ValidatedPoolScenario[]> {
     const merged = new Map<string, ValidatedPoolScenario>();
     for (const seed of SEED_FALLBACK_POOL_SCENARIOS) {
-      if (!difficulty || seed.difficulty === difficulty) {
+      if ((!difficulty || seed.difficulty === difficulty) && hasSelectionGradingTasks(seed)) {
         merged.set(normalizeScenarioKey(seed.difficulty, seed.title), seed);
       }
     }
     for (const [key, item] of this.validatedPool.entries()) {
-      if (!difficulty || item.difficulty === difficulty) {
+      if ((!difficulty || item.difficulty === difficulty) && hasSelectionGradingTasks(item)) {
         merged.set(key, item);
       }
     }
@@ -4075,6 +4061,13 @@ export class LocalAtomicStore implements PersistenceStore {
       const userEntries = Array.from(this.userSavedChallenges.values()).filter(
         (e) => e.uid === params.uid
       );
+      if (!hasSelectionGradingTasks(params.scenario)) {
+        return {
+          saved: false,
+          count: userEntries.length,
+          limit: params.maxSavedPerUser,
+        };
+      }
       const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
       const alreadyExists = this.userSavedChallenges.has(entryId);
       if (!alreadyExists && userEntries.length >= params.maxSavedPerUser) {
@@ -4140,9 +4133,11 @@ export class LocalAtomicStore implements PersistenceStore {
     limitCap: number
   ): Promise<SavedLibraryPageResult> {
     return this.runWithLock(`library:${uid}`, () => {
-      const userEntries = Array.from(this.userSavedChallenges.values()).filter(
-        (e) => e.uid === uid
-      );
+      const userEntries = Array.from(this.userSavedChallenges.values()).filter((e) => {
+        if (e.uid !== uid) return false;
+        const sc = this.savedScenarios.get(e.challengeId);
+        return !sc || hasSelectionGradingTasks(sc);
+      });
       return filterAndPaginateSavedChallenges(userEntries, query, limitCap);
     });
   }
@@ -4158,7 +4153,7 @@ export class LocalAtomicStore implements PersistenceStore {
   }> {
     return this.runWithLock(`library:${uid}`, () => {
       const scenario = this.savedScenarios.get(challengeId);
-      if (!scenario) {
+      if (!scenario || !hasSelectionGradingTasks(scenario)) {
         return { status: 'not_found' };
       }
       if (scenario.ownerUid !== uid) {
@@ -4422,7 +4417,11 @@ export class LocalAtomicStore implements PersistenceStore {
     attempts: SavedChallengeAttemptRecord[];
   }> {
     return this.runWithLock(`library:${params.uid}`, () => {
-      if (params.scenario.ownerUid !== params.uid || params.entry.uid !== params.uid) {
+      if (
+        params.scenario.ownerUid !== params.uid ||
+        params.entry.uid !== params.uid ||
+        !hasSelectionGradingTasks(params.scenario)
+      ) {
         const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
         return {
           status: 'forbidden' as const,
@@ -6648,6 +6647,9 @@ export async function createPersistenceStore(
         .slice(0, limit);
     },
     async saveValidatedPoolScenario(scenario) {
+      if (!hasSelectionGradingTasks(scenario)) {
+        return;
+      }
       const key = normalizeScenarioKey(scenario.difficulty, scenario.title);
       const docId = crypto.createHash('sha256').update(key).digest('hex');
       try {
@@ -6682,7 +6684,7 @@ export async function createPersistenceStore(
     async getValidatedPoolScenarios(difficulty) {
       const merged = new Map<string, ValidatedPoolScenario>();
       for (const seed of SEED_FALLBACK_POOL_SCENARIOS) {
-        if (!difficulty || seed.difficulty === difficulty) {
+        if ((!difficulty || seed.difficulty === difficulty) && hasSelectionGradingTasks(seed)) {
           merged.set(normalizeScenarioKey(seed.difficulty, seed.title), seed);
         }
       }
@@ -6697,33 +6699,12 @@ export async function createPersistenceStore(
           if (
             item &&
             typeof item.title === 'string' &&
-            item.title.trim().length > 0 &&
             typeof item.difficulty === 'string' &&
-            typeof item.objective === 'string' &&
-            Array.isArray(item.evidence) &&
-            item.evidence.length > 0
+            hasSelectionGradingTasks(item)
           ) {
-            const normalized: ValidatedPoolScenario = {
-              ...(item as ValidatedPoolScenario),
-              id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : doc.id,
-              domain:
-                typeof item.domain === 'string' && item.domain.trim()
-                  ? item.domain.trim()
-                  : 'Security Operations',
-              source:
-                item.source === 'pregenerated' ||
-                item.source === 'live_validated' ||
-                item.source === 'seed'
-                  ? item.source
-                  : 'live_validated',
-              validatedAt:
-                typeof item.validatedAt === 'string' && item.validatedAt.trim()
-                  ? item.validatedAt
-                  : '1970-01-01T00:00:00.000Z',
-            };
             merged.set(
-              normalizeScenarioKey(normalized.difficulty as ChallengeDifficulty, normalized.title),
-              normalized
+              normalizeScenarioKey(item.difficulty as ChallengeDifficulty, item.title),
+              item as ValidatedPoolScenario
             );
           }
         }
@@ -7246,6 +7227,13 @@ export async function createPersistenceStore(
         .collection('userSavedChallenges')
         .where('uid', '==', uid)
         .get();
+      if (!hasSelectionGradingTasks(scenario)) {
+        return {
+          saved: false,
+          count: existingSnap.size,
+          limit: maxSavedPerUser,
+        };
+      }
       const entryId = buildUserEntryId(uid, scenario.challengeId);
       const alreadyExists = existingSnap.docs.some((d) => d.id === entryId);
       if (!alreadyExists && existingSnap.size >= maxSavedPerUser) {
@@ -7314,6 +7302,9 @@ export async function createPersistenceStore(
         return { status: 'not_found' };
       }
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
+      if (!hasSelectionGradingTasks(scenario)) {
+        return { status: 'not_found' };
+      }
       if (scenario.ownerUid !== uid) {
         return { status: 'forbidden' };
       }
@@ -7527,7 +7518,11 @@ export async function createPersistenceStore(
         .catch(() => undefined);
     },
     async upsertRehydratedSavedChallenge(params) {
-      if (params.scenario.ownerUid !== params.uid || params.entry.uid !== params.uid) {
+      if (
+        params.scenario.ownerUid !== params.uid ||
+        params.entry.uid !== params.uid ||
+        !hasSelectionGradingTasks(params.scenario)
+      ) {
         const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
         return {
           status: 'forbidden',

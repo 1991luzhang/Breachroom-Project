@@ -936,13 +936,39 @@ function toSafeChallengeDocId(challengeId: string): string | null {
   return clean;
 }
 
+export function isSelectionBasedFirestoreChallenge(
+  raw: Record<string, unknown> | null | undefined
+): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  if (raw.isLegacyFreeText === true) return false;
+  const fields = raw.investigationFields;
+  if (!Array.isArray(fields) || fields.length === 0) return false;
+  return fields.every((item) => {
+    if (!item || typeof item !== 'object') return false;
+    const f = item as Record<string, unknown>;
+    if (typeof f.id !== 'string' || f.id.trim().length === 0) return false;
+    if (f.type !== 'single_select' && f.type !== 'multi_select') return false;
+    return Array.isArray(f.options) && f.options.length >= 2;
+  });
+}
+
+function sanitizeDraftForFirestore(
+  draft: SavedInvestigationDraft | null | undefined,
+  fallbackUpdatedAt?: string
+): SavedInvestigationDraft | null {
+  if (!draft || typeof draft !== 'object') return null;
+  const { structuredReport: _droppedReport, ...rest } = draft as SavedInvestigationDraft & {
+    structuredReport?: unknown;
+  };
+  return stripUndefinedDeep({
+    ...rest,
+    answerFormat: 'selection' as const,
+    ...(fallbackUpdatedAt ? { updatedAt: rest.updatedAt || fallbackUpdatedAt } : {}),
+  }) as SavedInvestigationDraft;
+}
+
 function hasDraftContent(draft: SavedInvestigationDraft | null | undefined): boolean {
   if (!draft) return false;
-  const sr = draft.structuredReport;
-  const hasStructured = Boolean(
-    sr &&
-      Object.values(sr).some((v) => typeof v === 'string' && v.trim().length > 0)
-  );
   const hasSelections = Boolean(
     draft.selectedAnswers &&
       Object.values(draft.selectedAnswers).some((val) =>
@@ -951,7 +977,6 @@ function hasDraftContent(draft: SavedInvestigationDraft | null | undefined): boo
   );
   return Boolean(
     (draft.answer && draft.answer.trim().length > 0) ||
-      hasStructured ||
       hasSelections ||
       (draft.notes && draft.notes.trim().length > 0) ||
       (Array.isArray(draft.bookmarkedEvidenceIds) && draft.bookmarkedEvidenceIds.length > 0) ||
@@ -1163,11 +1188,6 @@ function docToReviewChallengeResponse(
     ...(typeof data.passingScorePercent === 'number'
       ? { passingScorePercent: data.passingScorePercent }
       : {}),
-    ...(typeof data.isLegacyFreeText === 'boolean'
-      ? { isLegacyFreeText: data.isLegacyFreeText }
-      : !Array.isArray(data.investigationFields) || data.investigationFields.length === 0
-        ? { isLegacyFreeText: true }
-        : {}),
     ...(typeof data.sealedScenario === 'string' && data.sealedScenario.trim()
       ? { sealedScenario: data.sealedScenario }
       : {}),
@@ -1956,6 +1976,9 @@ export async function saveChallengeToFirestore(
   }
 ): Promise<void> {
   if (!isActiveAuthenticatedUser(user)) return;
+  if (!isSelectionBasedFirestoreChallenge(params.challenge as unknown as Record<string, unknown>)) {
+    return;
+  }
   const rawId = params.challenge.challengeId || params.summary?.challengeId;
   if (!rawId) return;
   const challengeId = toSafeChallengeDocId(rawId);
@@ -2074,10 +2097,7 @@ export async function saveChallengeToFirestore(
         const prevLastPlayed = typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
         const hasLastPlayedAdvance = Boolean(explicitLastPlayed && explicitLastPlayed > prevLastPlayed);
         const incomingDraft = params.draftState
-          ? (stripUndefinedDeep({
-              ...params.draftState,
-              updatedAt: params.draftState.updatedAt || nowIso,
-            }) as SavedInvestigationDraft)
+          ? sanitizeDraftForFirestore(params.draftState, nowIso)
           : null;
         const existingDraft = resolveEffectiveSavedDraft(existingData);
         const incomingDraftTs = incomingDraft?.updatedAt
@@ -2188,8 +2208,10 @@ export async function saveChallengeToFirestore(
 
       const draftState =
         params.draftState !== undefined
-          ? params.draftState
-          : ((existingData?.draftState as SavedInvestigationDraft | null | undefined) ?? null);
+          ? sanitizeDraftForFirestore(params.draftState)
+          : sanitizeDraftForFirestore(
+              (existingData?.draftState as SavedInvestigationDraft | null | undefined) ?? null
+            );
       const hasDraft = Boolean(s?.hasDraft || hasDraftContent(draftState));
 
       const lastSubmittedAnswer =
@@ -2294,11 +2316,8 @@ export async function saveChallengeToFirestore(
           ...(typeof ch.passingScorePercent === 'number'
             ? { passingScorePercent: clampInt(ch.passingScorePercent, 50, 100, 80) }
             : {}),
-          ...(typeof ch.isLegacyFreeText === 'boolean'
-            ? { isLegacyFreeText: ch.isLegacyFreeText }
-            : {}),
           revealedHints: merged.revealedHints,
-          draftState: draftState ? stripUndefinedDeep(draftState) : null,
+          draftState,
           latestEvaluation: latestEvaluationWithProof,
           solutionBreakdown: safeSolutionBreakdown,
           attemptHistory,
@@ -2339,7 +2358,7 @@ export async function saveChallengeToFirestore(
           completedAt: merged.completedAt,
           lastSubmittedAnswer,
           revealedHints: merged.revealedHints,
-          draftState: draftState ? stripUndefinedDeep(draftState) : null,
+          draftState,
           latestEvaluation: latestEvaluationWithProof,
           solutionBreakdown: safeSolutionBreakdown,
           attemptHistory,
@@ -2467,6 +2486,7 @@ export async function saveChallengeToFirestore(
 export interface FirestoreLibraryLoadResult {
   summaries: SavedChallengeSummary[];
   deletedIds: string[];
+  purgedLegacyIds?: string[];
   hasSealedById: Record<string, boolean>;
   hasCompletionProofById: Record<string, boolean>;
   rawDocsById: Record<string, Record<string, unknown>>;
@@ -2549,6 +2569,7 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
   const hasSealedById: Record<string, boolean> = {};
   const hasCompletionProofById: Record<string, boolean> = {};
   const rawDocsById: Record<string, Record<string, unknown>> = {};
+  const purgedLegacyIds: string[] = [];
 
   for (const d of snap.docs) {
     const raw = d.data() as Record<string, unknown>;
@@ -2556,6 +2577,17 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
     if (derivedSig) {
       const sanitized = sanitizeEncounterSignature(derivedSig);
       if (sanitized) docDerivedEncounters.push(sanitized);
+    }
+    if (!isSelectionBasedFirestoreChallenge(raw)) {
+      const resolvedId =
+        typeof raw.challengeId === 'string' && VALID_SAVED_CHALLENGE_ID_REGEX.test(raw.challengeId)
+          ? raw.challengeId
+          : d.id;
+      purgedLegacyIds.push(resolvedId);
+      deletedSet.add(resolvedId);
+      deletedSet.add(d.id);
+      if (!deletedIds.includes(resolvedId)) deletedIds.push(resolvedId);
+      continue;
     }
     if (deletedSet.has(d.id)) continue;
     const summary = docToSavedSummary(raw, d.id);
@@ -2565,6 +2597,51 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
       typeof raw.sealedScenario === 'string' && raw.sealedScenario.trim().length > 0;
     hasCompletionProofById[summary.challengeId] = Boolean(readCompletionProofFromDoc(raw));
     rawDocsById[summary.challengeId] = raw;
+  }
+
+  // Silently scrub & tombstone any leftover legacy docs in Firestore so they never resurrect
+  if (purgedLegacyIds.length > 0 && isActiveAuthenticatedUser(user)) {
+    const safePurgedIds = Array.from(
+      new Set(
+        purgedLegacyIds
+          .map((id) => toSafeChallengeDocId(id))
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    if (safePurgedIds.length > 0) {
+      void (async () => {
+        try {
+          const mergedTombstones = Array.from(new Set([...deletedIds, ...safePurgedIds])).slice(
+            -MAX_DELETED_TOMBSTONE_IDS
+          );
+          const batch = writeBatch(db);
+          for (const legacyId of safePurgedIds) {
+            batch.delete(doc(db, 'users', user.uid, 'savedChallenges', legacyId));
+            batch.delete(
+              doc(
+                db,
+                'users',
+                user.uid,
+                'tutorThreads',
+                toFirestoreThreadDocId(`dynamic:${legacyId}`)
+              )
+            );
+          }
+          batch.set(
+            tombstoneRef,
+            {
+              uid: user.uid,
+              deletedIds: mergedTombstones,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true }
+          );
+          await batch.commit();
+        } catch {
+          // Best-effort client cleanup when online with permissions
+        }
+      })();
+    }
   }
 
   const mergedEncounterHistory = mergeEncounterSignatures(
@@ -2581,6 +2658,7 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
   return {
     summaries,
     deletedIds,
+    purgedLegacyIds,
     hasSealedById,
     hasCompletionProofById,
     rawDocsById,
@@ -2616,7 +2694,11 @@ export async function getSavedChallengeHydrationFromFirestore(
       getDoc(doc(db, 'users', user.uid, 'savedChallenges', safeId))
     );
     if (!snap.exists() || !isActiveAuthenticatedUser(user)) return null;
-    return extractSavedChallengeHydration(snap.data() as Record<string, unknown>, snap.id);
+    const rawData = snap.data() as Record<string, unknown>;
+    if (!isSelectionBasedFirestoreChallenge(rawData)) {
+      return null;
+    }
+    return extractSavedChallengeHydration(rawData, snap.id);
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return null;
     const tokenEmailVerifiedClaim = await readTokenEmailVerifiedClaim(user);
@@ -2783,10 +2865,14 @@ export async function updateSavedChallengeDraftInFirestore(
   const effectiveUpdatedAt = Number.isFinite(incomingTs)
     ? new Date(incomingTs).toISOString()
     : nowIso;
-  const cleanedDraft = stripUndefinedDeep({
-    ...draft,
+  const cleanedDraft = sanitizeDraftForFirestore(draft, effectiveUpdatedAt) ?? {
+    answer: '',
+    answerFormat: 'selection' as const,
+    notes: '',
+    bookmarkedEvidenceIds: [],
+    markedLines: {},
     updatedAt: effectiveUpdatedAt,
-  }) as SavedInvestigationDraft;
+  };
   const payload = {
     draftState: cleanedDraft,
     hasDraft: hasDraftContent(cleanedDraft),

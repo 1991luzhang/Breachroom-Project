@@ -1,4 +1,3 @@
-import { EMPTY_STRUCTURED_REPORT } from '../InvestigationReportForm';
 import type {
   Difficulty,
   DynamicInvestigationField,
@@ -31,7 +30,6 @@ export const INITIAL_DYNAMIC_DRAFT: DynamicSessionDraft = {
   challenge: null,
   answer: '',
   answerFormat: 'selection',
-  structuredReport: { ...EMPTY_STRUCTURED_REPORT },
   selectedAnswers: {},
   optionOrderByField: {},
   notes: '',
