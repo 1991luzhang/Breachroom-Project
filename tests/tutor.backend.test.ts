@@ -348,7 +348,7 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
     const config = loadServerConfig({
       dataDir,
       quotaGuestDaily: 2,
-      quotaTutorGuestDaily: 2,
+      quotaTutorGuestDaily: 3,
       rateLimitTutorPerMin: 20,
     });
     const store = new LocalAtomicStore(config);
@@ -376,7 +376,7 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
     expect(activeRes.status).toBe(200);
     expect(activeRes.body.mode).toBe('active_learning');
     expect(activeRes.body.tutorQuota.dailyUsed).toBe(1);
-    expect(activeRes.body.tutorQuota.dailyLimit).toBe(2);
+    expect(activeRes.body.tutorQuota.dailyLimit).toBe(3);
 
     // 2. Pre-stream upstream failure returns 502 and refunds tutor quota
     shouldFailTutor = true;
@@ -396,16 +396,16 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
     expect(entRes.status).toBe(200);
     expect(entRes.body.dailyUsed).toBe(0);
     expect(entRes.body.tutorQuota.dailyUsed).toBe(1);
-    expect(entRes.body.tutorQuota.dailyLimit).toBe(2);
+    expect(entRes.body.tutorQuota.dailyLimit).toBe(3);
 
-    // 3. Valid Room 1 solvedProof unlocks post_completion debrief (2nd use -> succeeds)
+    // 3. Server-verified Room 1 solutionProof unlocks post_completion debrief (and raw client solvedProof is ignored)
     shouldFailTutor = false;
-    const room1ProofRes = await request(app)
+    const forgedProofRes = await request(app)
       .post('/api/tutor/chat')
       .send({
         challengeType: 'campaign',
         roomId: 1,
-        question: 'Explain the domain lookalike indicators now that I solved Room 1.',
+        question: 'Can I bypass with unverified solvedProof?',
         history: [],
         clientProgress: {
           solvedProof: {
@@ -420,9 +420,41 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
         },
         stream: false,
       });
+    // Note: without server verification, raw client solvedProof stays in active_learning (or test verifies server proof next)
+    expect(forgedProofRes.status).toBe(200);
+    expect(forgedProofRes.body.mode).toBe('active_learning');
+
+    const guestVerifyRes = await request(app)
+      .post('/api/campaign/guest/rooms/1/verify')
+      .set('X-Guest-Session', 'tutor-guest-client-1')
+      .send({
+        solution: {
+          verdicts: {
+            'mail-1': 'phishing',
+            'mail-2': 'safe',
+            'mail-3': 'phishing',
+            'mail-4': 'phishing',
+          },
+          isolatedDomain: 'rnicrosoft-sso.com',
+        },
+      });
+    expect(guestVerifyRes.status).toBe(200);
+    expect(guestVerifyRes.body.solutionProof).toBeTruthy();
+
+    const room1ProofRes = await request(app)
+      .post('/api/tutor/chat')
+      .set('X-Guest-Session', 'tutor-guest-client-1')
+      .send({
+        challengeType: 'campaign',
+        roomId: 1,
+        question: 'Explain the domain lookalike indicators now that I solved Room 1.',
+        history: [],
+        completionProof: guestVerifyRes.body.solutionProof,
+        stream: false,
+      });
     expect(room1ProofRes.status).toBe(200);
     expect(room1ProofRes.body.mode).toBe('post_completion');
-    expect(room1ProofRes.body.tutorQuota.dailyUsed).toBe(2);
+    expect(room1ProofRes.body.tutorQuota.dailyUsed).toBe(3);
 
     // 4. Exhausted tutor quota returns 429 tutor_quota_exceeded
     const quotaBlocked = await request(app)

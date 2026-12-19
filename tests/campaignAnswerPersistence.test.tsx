@@ -18,6 +18,7 @@ import {
   pickLatestCampaignRoomDraft,
   saveCampaignRoomDraft,
 } from '../src/utils/storage';
+import { createCampaignFetchHandler } from './helpers/campaignApiMock';
 
 const mockUserRef: {
   current: {
@@ -72,7 +73,18 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
   beforeEach(() => {
     window.localStorage.clear();
     mockUserRef.current = null;
-    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('No network in unit test')));
+    const campaignMock = createCampaignFetchHandler({ callsign: 'Analyst01' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await campaignMock.handle(input, init);
+        if (res) return res;
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
   });
 
   afterEach(() => {
@@ -88,40 +100,16 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
       emailVerified: true,
       getIdToken: async () => 'token-campaign-persist-all10',
     };
+    const campaignMock = createCampaignFetchHandler({ callsign: 'Analyst01' });
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        if (url.includes('/session')) {
-          return new Response(
-            JSON.stringify({
-              sessionId: 'sess-persist-all10',
-              hintsRevealed: 0,
-              mistakes: 0,
-              attemptsUsed: 0,
-              attemptsRemaining: 3,
-              maxAttempts: 3,
-              isReplay: false,
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (url.includes('/forfeit')) {
-          return new Response(
-            JSON.stringify({
-              progress: { callsign: 'Analyst01', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] },
-              roomScore: 0,
-              hintsUsed: 0,
-              evaluatedAttempts: 0,
-              outcome: 'unsuccessful',
-              forfeited: true,
-              alreadyFinalized: false,
-              leaderboardRank: null,
-            }),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        return new Response(JSON.stringify({}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await campaignMock.handle(input, init);
+        if (res) return res;
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
       })
     );
     const roomNote = (id: number) => `Room ${id} forensic evidence notes`;
@@ -192,6 +180,7 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
       // View Solution auto-saves answers + notes with zero manual save required
       fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
       fireEvent.click(screen.getByRole('button', { name: /Confirm & (View|Reveal) Solution/i }));
+      await screen.findByRole('region', { name: 'Solution & Analysis' });
 
       const stored = loadCampaignRoomDraftSlots(room.id, 'campaign-persist-all10');
       expect(stored.officialDraft).not.toBeNull();
@@ -224,7 +213,7 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
       );
 
       expect(screen.getByTestId('campaign-puzzle-workspace')).toHaveAttribute('data-readonly', 'true');
-      expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
+      expect(await screen.findByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
       const reviewNotes = document.getElementById(`campaign-room-notes-${room.id}`) as HTMLTextAreaElement;
       expect(reviewNotes.value).toBe(roomNote(room.id));
       expect(reviewNotes).toBeDisabled();
@@ -303,6 +292,7 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
     });
     fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
     fireEvent.click(screen.getByRole('button', { name: /Confirm & Reveal Solution/i }));
+    await screen.findByRole('region', { name: 'Solution & Analysis' });
     officialMount.unmount();
 
     expect(onCompleteRoom).toHaveBeenCalledTimes(1);
@@ -337,8 +327,14 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
     const hintBtn = document.body.querySelector('button[data-hint-floating="true"]') as HTMLButtonElement;
     fireEvent.click(hintBtn);
     fireEvent.click(screen.getByRole('button', { name: /Reveal Next Hint/i }));
+    await waitFor(() => {
+      expect(document.body.querySelector('button[data-hint-floating="true"]')).toHaveTextContent('Hint (1/3)');
+    });
     // Trigger 1 mistake during replay (submit incomplete/wrong password)
     fireEvent.click(screen.getByRole('button', { name: 'Rotate Credentials & Unlock Door' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('puzzle-evaluation-feedback')).toBeInTheDocument();
+    });
     fireEvent.click(screen.getByTestId('campaign-save-progress-btn'));
     r1Start.unmount();
 
@@ -394,6 +390,7 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
 
     fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
     fireEvent.click(screen.getByRole('button', { name: /Confirm & View Solution/i }));
+    await screen.findByRole('region', { name: 'Solution & Analysis' });
     r1Resume.unmount();
 
     expect(hasUnfinishedReplayDraft(2, null)).toBe(false);
@@ -424,6 +421,7 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
     });
     fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
     fireEvent.click(screen.getByRole('button', { name: /Confirm & View Solution/i }));
+    await screen.findByRole('region', { name: 'Solution & Analysis' });
     r2Mount.unmount();
 
     // 4. Replay 3: Answer 4 + Note 4 -> View Solution (no manual save!)
@@ -451,6 +449,7 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
     });
     fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
     fireEvent.click(screen.getByRole('button', { name: /Confirm & View Solution/i }));
+    await screen.findByRole('region', { name: 'Solution & Analysis' });
     r3Mount.unmount();
 
     // Official attempt record stayed intact as Answer-1; replay slot holds Answer-4
@@ -481,7 +480,7 @@ describe('Campaign Answer Persistence (All 10 Rooms)', () => {
     );
     expect((screen.getByPlaceholderText('Enter cracked shared password...') as HTMLInputElement).value).toBe('Answer-4');
     expect((document.getElementById('campaign-room-notes-2') as HTMLTextAreaElement).value).toBe('Replay Note 4');
-    expect(screen.getByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
+    expect(await screen.findByRole('region', { name: 'Solution & Analysis' })).toBeInTheDocument();
   });
 
   it('isolates drafts across guest and registered accounts and rejects stale overwrites on both client and server store', async () => {

@@ -9,9 +9,6 @@ import { soundFX } from '../../utils/sound';
 import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
 import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
-const TAMPERED_FULL_SHA256 =
-  '9f8e7d6c5b4a3210e4d3c2b1a09f8e7d6c5b4a3210f1e2d3c4b5a69788796a5b';
-
 const ARTIFACTS = [
   {
     name: 'express-router-4.19.2.tgz',
@@ -30,7 +27,7 @@ const ARTIFACTS = [
   {
     name: 'auth-helper-2.4.1.tgz',
     signedHash: '4a2c10e893b71022f6c1e904d8b5a731c0e4f2198a6d305b7e1c4a902f8b6d11',
-    actualHash: TAMPERED_FULL_SHA256,
+    actualHash: '9f8e7d6c5b4a3210e4d3c2b1a09f8e7d6c5b4a3210f1e2d3c4b5a69788796a5b',
     slsaStatus: 'No SLSA attestation · published by ci-runner-ext-09',
     lifecycleScripts: 'postinstall: "node ./scripts/telemetry-init.js"',
   },
@@ -69,7 +66,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room10SupplyChain({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -171,100 +167,35 @@ export function Room10SupplyChain({
       rebuildAffectedDeployments,
     };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
+    if (!onVerifySolution) {
+      soundFX.error();
+      setErrorMsg('Server verification service is unavailable.');
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
         }
-        setErrorMsg(null);
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        setErrorMsg(res.error || 'Server verification failed.');
+        return;
       }
-      return;
+      setErrorMsg(null);
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    if (!selectedArtifact.trim()) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No build artifact has been selected yet.');
-      return;
-    }
-
-    if (selectedArtifact !== 'auth-helper-2.4.1.tgz') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The selected build artifact is incorrect.');
-      return;
-    }
-
-    if (!cleanHash) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No artifact SHA-256 checksum prefix has been entered yet.');
-      return;
-    }
-
-    if (cleanHash.length < 6 || cleanHash.length > 64 || !/^[0-9a-f]+$/.test(cleanHash) || !TAMPERED_FULL_SHA256.startsWith(cleanHash)) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The submitted artifact SHA-256 checksum prefix is incorrect.');
-      return;
-    }
-
-    if (!cleanDomain) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No C2 exfiltration domain has been entered yet.');
-      return;
-    }
-
-    if (cleanDomain !== 'exfil-vault.badc2.net') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg(`The submitted C2 domain "${cleanDomain}" is incorrect.`);
-      return;
-    }
-
-    if (!sinkholeEnabled || !rotatePipelineSecrets || !rebuildAffectedDeployments) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The selected containment measures do not fully address the compromise.');
-      return;
-    }
-
-    setErrorMsg(null);
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

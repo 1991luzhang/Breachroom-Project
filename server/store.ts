@@ -525,11 +525,13 @@ export interface StartCampaignSessionResult {
 
 export interface CampaignHintResult {
   status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'locked' | 'all_revealed';
+  roomId?: number;
   hintsRevealed?: number;
 }
 
 export interface CampaignMistakeResult {
   status: 'ok' | 'finalized_unsuccessful' | 'not_found' | 'forbidden' | 'expired' | 'locked';
+  roomId?: number;
   mistakes?: number;
   attemptsUsed?: number;
   attemptsRemaining?: number | null;
@@ -4633,7 +4635,7 @@ export class LocalAtomicStore implements PersistenceStore {
           return { status: 'expired' };
         }
         if (session.status === 'completed') {
-          return { status: 'locked', hintsRevealed: session.hintsRevealed };
+          return { status: 'locked', roomId: session.roomId, hintsRevealed: session.hintsRevealed };
         }
 
         const profile = this.getOrCreateUser(uid);
@@ -4653,12 +4655,12 @@ export class LocalAtomicStore implements PersistenceStore {
         if (clampedTarget !== null && currentHints >= clampedTarget) {
           session.hintsRevealed = currentHints;
           this.persistCampaignSessions();
-          return { status: 'ok', hintsRevealed: currentHints };
+          return { status: 'ok', roomId: session.roomId, hintsRevealed: currentHints };
         }
         if (currentHints >= 3) {
           session.hintsRevealed = 3;
           this.persistCampaignSessions();
-          return { status: 'all_revealed', hintsRevealed: 3 };
+          return { status: 'all_revealed', roomId: session.roomId, hintsRevealed: 3 };
         }
         const nextHints =
           clampedTarget !== null
@@ -4680,7 +4682,7 @@ export class LocalAtomicStore implements PersistenceStore {
           this.persistUsers();
         }
 
-        return { status: 'ok', hintsRevealed: nextHints };
+        return { status: 'ok', roomId: session.roomId, hintsRevealed: nextHints };
       })
     );
   }
@@ -4701,7 +4703,7 @@ export class LocalAtomicStore implements PersistenceStore {
           return { status: 'expired' };
         }
         if (session.status === 'completed') {
-          return { status: 'locked', mistakes: session.mistakes };
+          return { status: 'locked', roomId: session.roomId, mistakes: session.mistakes };
         }
 
         const profile = this.getOrCreateUser(uid);
@@ -4715,6 +4717,7 @@ export class LocalAtomicStore implements PersistenceStore {
           this.persistCampaignSessions();
           return {
             status: 'ok',
+            roomId,
             mistakes: session.mistakes,
             attemptsUsed: session.mistakes,
             attemptsRemaining: null,
@@ -4765,6 +4768,7 @@ export class LocalAtomicStore implements PersistenceStore {
           const leaderboardRank = this.publishUserToLeaderboardIfEligible(profile);
           return {
             status: 'finalized_unsuccessful',
+            roomId,
             mistakes: MAX_CAMPAIGN_ROOM_ATTEMPTS,
             attemptsUsed: MAX_CAMPAIGN_ROOM_ATTEMPTS,
             attemptsRemaining: 0,
@@ -4792,6 +4796,7 @@ export class LocalAtomicStore implements PersistenceStore {
 
         return {
           status: 'ok',
+          roomId,
           mistakes: nextAttempts,
           attemptsUsed: nextAttempts,
           attemptsRemaining: MAX_CAMPAIGN_ROOM_ATTEMPTS - nextAttempts,
@@ -7682,7 +7687,7 @@ export async function createPersistenceStore(
           return { status: 'expired' };
         }
         if (session.status === 'completed') {
-          return { status: 'locked', hintsRevealed: session.hintsRevealed };
+          return { status: 'locked', roomId: session.roomId, hintsRevealed: session.hintsRevealed };
         }
         const profile: UserServerProgress = userSnap.exists
           ? (userSnap.data() as UserServerProgress)
@@ -7709,11 +7714,11 @@ export async function createPersistenceStore(
             ? Math.min(3, Math.max(1, targetHintsRevealed))
             : null;
         if (clampedTarget !== null && currentHints >= clampedTarget) {
-          return { status: 'ok', hintsRevealed: currentHints };
+          return { status: 'ok', roomId: session.roomId, hintsRevealed: currentHints };
         }
         if (currentHints >= 3) {
           tx.update(ref, { hintsRevealed: 3 });
-          return { status: 'all_revealed', hintsRevealed: 3 };
+          return { status: 'all_revealed', roomId: session.roomId, hintsRevealed: 3 };
         }
         const nextHints =
           clampedTarget !== null
@@ -7735,7 +7740,7 @@ export async function createPersistenceStore(
             updatedAt: new Date(nowMs).toISOString(),
           });
         }
-        return { status: 'ok', hintsRevealed: nextHints };
+        return { status: 'ok', roomId: session.roomId, hintsRevealed: nextHints };
       });
     },
     async recordCampaignMistake(sessionId, uid, nowMs = Date.now()) {
@@ -7753,7 +7758,7 @@ export async function createPersistenceStore(
           return { status: 'expired' };
         }
         if (session.status === 'completed') {
-          return { status: 'locked', mistakes: session.mistakes };
+          return { status: 'locked', roomId: session.roomId, mistakes: session.mistakes };
         }
 
         const profile: UserServerProgress = userSnap.exists
@@ -7776,6 +7781,7 @@ export async function createPersistenceStore(
           tx.update(ref, { mistakes: nextMistakes });
           return {
             status: 'ok',
+            roomId,
             mistakes: nextMistakes,
             attemptsUsed: nextMistakes,
             attemptsRemaining: null,
@@ -7836,6 +7842,7 @@ export async function createPersistenceStore(
 
           return {
             status: 'finalized_unsuccessful',
+            roomId,
             mistakes: MAX_CAMPAIGN_ROOM_ATTEMPTS,
             attemptsUsed: MAX_CAMPAIGN_ROOM_ATTEMPTS,
             attemptsRemaining: 0,
@@ -7860,6 +7867,7 @@ export async function createPersistenceStore(
 
         return {
           status: 'ok',
+          roomId,
           mistakes: nextAttempts,
           attemptsUsed: nextAttempts,
           attemptsRemaining: MAX_CAMPAIGN_ROOM_ATTEMPTS - nextAttempts,

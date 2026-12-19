@@ -11,7 +11,6 @@ interface HashRecord {
   algorithm: string;
   salt: string;
   digest: string;
-  crackedPlaintext: string | null;
 }
 
 const RECORDS: HashRecord[] = [
@@ -20,28 +19,24 @@ const RECORDS: HashRecord[] = [
     algorithm: 'MD5 (Unsalted)',
     salt: 'None',
     digest: '5f4dcc3b5aa765d61d8327deb882cf99',
-    crackedPlaintext: 'password',
   },
   {
     user: 'a.chen',
     algorithm: 'bcrypt ($2b$12)',
     salt: 'R9h/cIPz0gi.URNNX3kh2O',
     digest: '$2b$12$R9h/cIPz0gi.URNNX3kh2OPST9/PgBkqquzi.Ss7KIUgO2t0jWMUW',
-    crackedPlaintext: null,
   },
   {
     user: 's.patel',
     algorithm: 'MD5 (Unsalted)',
     salt: 'None',
     digest: '5f4dcc3b5aa765d61d8327deb882cf99',
-    crackedPlaintext: 'password',
   },
   {
     user: 'svc_backup',
     algorithm: 'MD5 (Unsalted)',
     salt: 'None',
     digest: 'e10adc3949ba59abbe56e057f20f883e',
-    crackedPlaintext: '123456',
   },
 ];
 
@@ -51,7 +46,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room02Hashing({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -137,18 +131,46 @@ export function Room02Hashing({
     onDraftChange,
   ]);
 
-  const handleRainbowLookup = (record: HashRecord) => {
+  const handleRainbowLookup = async (record: HashRecord) => {
     soundFX.click();
-    if (record.crackedPlaintext) {
-      setCrackedUsers((prev) => ({ ...prev, [record.user]: record.crackedPlaintext! }));
-      setFeedback({
-        type: 'info',
-        text: `Rainbow table match for ${record.user}: plaintext "${record.crackedPlaintext}" resolved in <1ms.`,
-      });
-    } else {
+    if (record.salt !== 'None') {
       setFeedback({
         type: 'info',
         text: `${record.user} uses salted bcrypt ($2b$12): unique random salt defeats precomputed rainbow tables.`,
+      });
+      return;
+    }
+    try {
+      const res = await fetch('/api/campaign/rooms/2/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ digest: record.digest }),
+      });
+      if (!res.ok) {
+        setFeedback({
+          type: 'info',
+          text: `Lookup service unavailable for ${record.user}.`,
+        });
+        return;
+      }
+      const data = (await res.json()) as { plaintext?: string | null };
+      if (typeof data.plaintext === 'string' && data.plaintext.length > 0) {
+        const resolved = data.plaintext;
+        setCrackedUsers((prev) => ({ ...prev, [record.user]: resolved }));
+        setFeedback({
+          type: 'info',
+          text: `Rainbow table match for ${record.user}: plaintext "${resolved}" resolved in <1ms.`,
+        });
+      } else {
+        setFeedback({
+          type: 'info',
+          text: `No rainbow table match found for ${record.user}.`,
+        });
+      }
+    } catch {
+      setFeedback({
+        type: 'info',
+        text: `Lookup service unavailable for ${record.user}.`,
       });
     }
   };
@@ -174,117 +196,38 @@ export function Room02Hashing({
             bcryptCost,
           };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solutionData, { mistakes: mistakesRef.current });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
-          return;
-        }
-        setFeedback((prev) => (prev?.type === 'error' ? null : prev));
-        onCaptureSolution?.(solutionData);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
-      }
-      return;
-    }
-
-    if (!cleanInput) {
+    if (!onVerifySolution) {
       soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
       setFeedback({
         type: 'error',
-        text: 'No shared password has been entered yet.',
+        text: 'Server verification service is unavailable.',
       });
       return;
     }
 
-    if (cleanInput !== 'password') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'The submitted shared password is incorrect.',
-      });
-      return;
-    }
-
-    if (selectedAlgo !== 'argon2id' && selectedAlgo !== 'bcrypt') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'The selected password hashing algorithm does not meet policy requirements.',
-      });
-      return;
-    }
-
-    if (!perUserSalt) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'The salt configuration does not meet policy requirements.',
-      });
-      return;
-    }
-
-    if (selectedAlgo === 'bcrypt' && bcryptCost < 12) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'The configured bcrypt cost factor does not meet policy requirements.',
-      });
-      return;
-    }
-
-    if (selectedAlgo === 'argon2id') {
-      const meetsBaseline =
-        (argon2MemoryMiB >= 46 && argon2Iterations >= 1) ||
-        (argon2MemoryMiB >= 19 && argon2Iterations >= 2) ||
-        (argon2MemoryMiB >= 12 && argon2Iterations >= 3) ||
-        (argon2MemoryMiB >= 9 && argon2Iterations >= 4) ||
-        (argon2MemoryMiB >= 7 && argon2Iterations >= 5);
-      if (!meetsBaseline || argon2Parallelism < 1) {
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solutionData, { mistakes: mistakesRef.current });
+      if (!res.ok) {
         soundFX.error();
-        mistakesRef.current += 1;
-        setMistakes(mistakesRef.current);
-        onMistake?.();
-        setFeedback({
-          type: 'error',
-          text: 'The configured Argon2id parameters do not meet policy requirements.',
-        });
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
+        }
+        setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
         return;
       }
+      setFeedback((prev) => (prev?.type === 'error' ? null : prev));
+      onCaptureSolution?.(solutionData);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    setFeedback((prev) => (prev?.type === 'error' ? null : prev));
-    onCaptureSolution?.(solutionData);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

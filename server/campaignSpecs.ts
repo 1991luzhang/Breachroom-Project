@@ -7,11 +7,51 @@ import {
   normalizeCampaignPassword,
   normalizeHexFingerprint,
   normalizeOverrideKey,
-  ROOM3_PROBES,
   ROOM3_RULE_DEFS,
-  type Room3Probe,
+  type Room3ProbeTarget,
   type Room3RuleDef,
 } from '../shared/campaignNormalization';
+
+export interface Room3Probe extends Room3ProbeTarget {
+  expectedAction: 'ALLOW' | 'DENY';
+}
+
+export interface Room3EvaluationTraceItem {
+  id: string;
+  label: string;
+  srcIp: string;
+  dstIp: string;
+  dstLabel: string;
+  protocol: 'TCP' | 'UDP';
+  port: number;
+  actual: 'ALLOW' | 'DENY';
+  matchedRule: string;
+  pass: boolean;
+}
+
+export const ROOM3_RULE_LABELS: Record<string, string> = {
+  'r-any': 'Legacy Troubleshoot Rule',
+  'r-https': 'Public Web HTTPS',
+  'r-ssh-vpn': 'Admin VPN SSH',
+  'r-smb': 'Inbound SMB',
+  'r-catchall': 'Default Catch-All',
+};
+
+export const ROOM3_PROBES: readonly Room3Probe[] = [
+  { id: 'p1', label: 'Customer HTTPS Request', srcIp: '198.51.100.14', dstIp: '10.20.10.20', dstLabel: 'Web-DMZ', protocol: 'TCP', port: 443, expectedAction: 'ALLOW' },
+  { id: 'p2', label: 'On-Call Admin VPN SSH', srcIp: '10.8.0.42', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 22, expectedAction: 'ALLOW' },
+  { id: 'p3', label: 'External Brute-Force SSH', srcIp: '192.0.2.49', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 22, expectedAction: 'DENY' },
+  { id: 'p4', label: 'Adjacent Subnet SSH (Outside /24)', srcIp: '10.8.1.42', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 22, expectedAction: 'DENY' },
+  { id: 'p5', label: 'External Telnet Scanner', srcIp: '198.51.100.88', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 23, expectedAction: 'DENY' },
+  { id: 'p6', label: 'External SMB Probe', srcIp: '203.0.113.55', dstIp: '10.20.40.15', dstLabel: 'Internal', protocol: 'TCP', port: 445, expectedAction: 'DENY' },
+  { id: 'p7', label: 'External RDP Sweep', srcIp: '203.0.113.77', dstIp: '10.20.40.15', dstLabel: 'Internal', protocol: 'TCP', port: 3389, expectedAction: 'DENY' },
+  { id: 'p8', label: 'Unauthorized UDP/443 Probe', srcIp: '192.0.2.90', dstIp: '10.20.10.20', dstLabel: 'Web-DMZ', protocol: 'UDP', port: 443, expectedAction: 'DENY' },
+  { id: 'p9', label: 'Admin VPN SSH to Adjacent Host (/32 Boundary)', srcIp: '10.8.0.42', dstIp: '10.20.30.11', dstLabel: 'Mgmt-Peer', protocol: 'TCP', port: 22, expectedAction: 'DENY' },
+  { id: 'p10', label: 'Public HTTPS to Adjacent Subnet (/24 Boundary)', srcIp: '198.51.100.14', dstIp: '10.20.11.20', dstLabel: 'App-Tier', protocol: 'TCP', port: 443, expectedAction: 'DENY' },
+  { id: 'p11', label: 'Unencrypted HTTP to Web-DMZ', srcIp: '198.51.100.14', dstIp: '10.20.10.20', dstLabel: 'Web-DMZ', protocol: 'TCP', port: 80, expectedAction: 'DENY' },
+  { id: 'p12', label: 'Admin VPN UDP/22 Protocol Mismatch', srcIp: '10.8.0.42', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'UDP', port: 22, expectedAction: 'DENY' },
+  { id: 'p13', label: 'Admin VPN Upper /24 Host SSH', srcIp: '10.8.0.254', dstIp: '10.20.30.10', dstLabel: 'Bastion', protocol: 'TCP', port: 22, expectedAction: 'ALLOW' },
+];
 
 export {
   ipInCidr,
@@ -22,9 +62,8 @@ export {
   normalizeCampaignPassword,
   normalizeHexFingerprint,
   normalizeOverrideKey,
-  ROOM3_PROBES,
   ROOM3_RULE_DEFS,
-  type Room3Probe,
+  type Room3ProbeTarget,
   type Room3RuleDef,
 };
 
@@ -200,7 +239,7 @@ function hasExactNumberSet(raw: unknown, expected: number[]): boolean {
 export function verifyCampaignRoomSolution(
   roomId: number,
   rawSolution: unknown
-): { valid: boolean; reason?: string } {
+): { valid: boolean; reason?: string; evaluationTrace?: Room3EvaluationTraceItem[] } {
   if (!CAMPAIGN_ROOM_SPECS[roomId]) {
     return { valid: false, reason: 'Invalid campaign room ID.' };
   }
@@ -322,19 +361,35 @@ export function verifyCampaignRoomSolution(
         normalized.push({ id, action, def });
       }
 
-      // First-match evaluation ending with implicit DENY ANY ANY
-      const allPass = ROOM3_PROBES.every((probe) => {
+      // First-match evaluation ending with implicit DENY ANY ANY (never emit expectedAction to clients)
+      const evaluationTrace: Room3EvaluationTraceItem[] = ROOM3_PROBES.map((probe) => {
         const matched = normalized.find((rule) => matchesFirewallRule(rule.def, probe));
         const actual = matched ? matched.action : 'DENY';
-        return actual === probe.expectedAction;
+        const matchedRule = matched
+          ? (ROOM3_RULE_LABELS[matched.id] ?? matched.id)
+          : 'Implicit Deny (Default)';
+        return {
+          id: probe.id,
+          label: probe.label,
+          srcIp: probe.srcIp,
+          dstIp: probe.dstIp,
+          dstLabel: probe.dstLabel,
+          protocol: probe.protocol,
+          port: probe.port,
+          actual,
+          matchedRule,
+          pass: actual === probe.expectedAction,
+        };
       });
+      const allPass = evaluationTrace.every((row) => row.pass);
       if (!allPass) {
         return {
           valid: false,
           reason: 'The firewall policy failed one or more traffic simulation checks.',
+          evaluationTrace,
         };
       }
-      return { valid: true };
+      return { valid: true, evaluationTrace };
     }
 
     case 4: {

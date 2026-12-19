@@ -46,7 +46,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room05SqlInjection({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -132,61 +131,38 @@ export function Room05SqlInjection({
       strictValidation,
     };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
-          return;
+    if (!onVerifySolution) {
+      soundFX.error();
+      setFeedback({
+        type: 'error',
+        text: 'Server verification service is unavailable.',
+      });
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
         }
-        setFeedback((prev) => (prev?.type === 'error' ? null : prev));
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
+        return;
       }
-      return;
+      setFeedback((prev) => (prev?.type === 'error' ? null : prev));
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    if (selectedPatch === 'prepared_missing_status') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'The selected query implementation does not satisfy the required authentication behavior.',
-      });
-      return;
-    }
-
-    if (selectedPatch !== 'prepared' && selectedPatch !== 'named_params') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'The selected query implementation does not adequately remediate the vulnerability.',
-      });
-      return;
-    }
-
-    setFeedback((prev) => (prev?.type === 'error' ? null : prev));
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current });
   };
 
   const isHighlightedBypass = Boolean(lastRunResult?.bypassed && lastRunResult.interpolatedSql === `SELECT id, role FROM users WHERE username = '${payloadInput}' AND status = 'active';`);

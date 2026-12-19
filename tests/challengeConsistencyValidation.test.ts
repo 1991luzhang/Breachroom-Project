@@ -8,6 +8,10 @@ import {
 } from '../server/challengeConsistencyValidator';
 import { runDeterministicQualityChecks } from '../server/scenarioPipeline';
 import { ROOMS } from '../src/data/levels';
+import {
+  getCampaignRoomHints,
+  getCampaignRoomSolutionAnalysis,
+} from '../server/campaignSolutions';
 import { CAMPAIGN_TUTOR_SPECS } from '../server/campaignSpecs';
 import { getAllAcademyChallenges } from '../server/academy/index';
 import { validateAcademyChallenges } from '../server/academy/validator';
@@ -554,8 +558,12 @@ describe('Comprehensive Challenge Consistency Validation System', () => {
     expect(ROOMS).toHaveLength(10);
     for (const room of ROOMS) {
       const spec = CAMPAIGN_TUTOR_SPECS[room.id];
+      const serverHints = getCampaignRoomHints(room.id, 3);
+      const serverAnalysis = getCampaignRoomSolutionAnalysis(room.id)!;
       expect(spec, `Missing CAMPAIGN_TUTOR_SPECS for room ${room.id}`).toBeDefined();
-      expect(room.hints).toEqual(spec.hints);
+      expect('hints' in room).toBe(false);
+      expect('solutionAnalysis' in room).toBe(false);
+      expect(serverHints).toEqual(spec.hints);
       const report = validateChallengeConsistency({
         mode: 'campaign',
         id: `room-${room.id}`,
@@ -571,16 +579,16 @@ describe('Comprehensive Challenge Consistency Validation System', () => {
           content: a.content,
         })),
         hints: spec.hints,
-        incidentSummary: room.solutionAnalysis.incidentSummary,
-        rootCause: room.solutionAnalysis.rootCause ?? undefined,
-        supportingEvidence: room.solutionAnalysis.supportingEvidence,
-        stepByStepExplanation: room.solutionAnalysis.stepByStepSolution,
+        incidentSummary: serverAnalysis.incidentSummary,
+        rootCause: serverAnalysis.rootCause ?? undefined,
+        supportingEvidence: serverAnalysis.supportingEvidence,
+        stepByStepExplanation: serverAnalysis.stepByStepSolution,
         expectedAnswer: spec.expectedSolution,
-        containmentSteps: room.solutionAnalysis.containment,
-        remediationSteps: room.solutionAnalysis.remediation,
-        recoverySteps: room.solutionAnalysis.recovery,
-        verificationSteps: room.solutionAnalysis.verification,
-        keyTakeaways: room.solutionAnalysis.keyTakeaways,
+        containmentSteps: serverAnalysis.containment,
+        remediationSteps: serverAnalysis.remediation,
+        recoverySteps: serverAnalysis.recovery,
+        verificationSteps: serverAnalysis.verification,
+        keyTakeaways: serverAnalysis.keyTakeaways,
       });
       expect(report.valid, `Campaign Room ${room.id} failed consistency: ${JSON.stringify(report.issues)}`).toBe(true);
     }

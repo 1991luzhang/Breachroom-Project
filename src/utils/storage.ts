@@ -8,7 +8,9 @@ import type {
   CampaignRoomOutcome,
   LeaderboardEntry,
   PlayerProgress,
+  Room3EvaluationTraceItem,
   RoomCompletionRecord,
+  UnifiedSolutionAnalysis,
 } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from './achievements';
 import { fetchJsonWithTimeout, isTimeoutError } from './fetchWithTimeout';
@@ -20,6 +22,7 @@ const ACTIVE_CAMPAIGN_PREFIX = 'breachroom_active_campaign_rooms_v2:';
 const CAMPAIGN_ROOM_DRAFTS_PREFIX = 'breachroom_campaign_room_drafts_v1:';
 const CAMPAIGN_ROOM_DRAFTS_V2_PREFIX = 'breachroom_campaign_room_drafts_v2:';
 const GUEST_MIGRATION_CLAIMS_KEY = 'breachroom_guest_migration_claims_v1';
+const GUEST_CAMPAIGN_CLIENT_ID_KEY = 'breachroom_guest_campaign_client_id';
 
 export interface LocalActiveCampaignRoomState {
   roomId: number;
@@ -90,6 +93,32 @@ function generateSnapshotId(): string {
   const randomPart = Math.random().toString(36).slice(2, 10);
   const timePart = Date.now().toString(36);
   return `gs_${timePart}_${randomPart}`;
+}
+
+export function getGuestCampaignClientId(): string {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return 'guest_ssr';
+  }
+  try {
+    const existing = window.localStorage.getItem(GUEST_CAMPAIGN_CLIENT_ID_KEY);
+    if (existing && /^[a-zA-Z0-9_-]{4,64}$/.test(existing)) {
+      return existing;
+    }
+    const fresh = generateSnapshotId().replace(/^gs_/, 'gc_');
+    window.localStorage.setItem(GUEST_CAMPAIGN_CLIENT_ID_KEY, fresh);
+    return fresh;
+  } catch {
+    return 'guest_default';
+  }
+}
+
+export function clearGuestCampaignClientId(): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(GUEST_CAMPAIGN_CLIENT_ID_KEY);
+  } catch {
+    // Ignore storage errors cleanly
+  }
 }
 
 export function createEmptyProgress(uid?: string | null): PlayerProgress {
@@ -299,6 +328,7 @@ export function clearGuestCampaignProgress(): void {
     window.localStorage.removeItem(getActiveCampaignStorageKey(null));
     window.localStorage.removeItem(getCampaignRoomDraftsStorageKey(null));
     window.localStorage.removeItem(LEGACY_ACTIVE_CAMPAIGN_KEY);
+    clearGuestCampaignClientId();
   } catch {
     // Ignore storage errors cleanly
   }
@@ -976,6 +1006,7 @@ export interface StartedCampaignSessionResponse {
   locked: boolean;
   sessionId?: string;
   hintsRevealed?: number;
+  revealedHints?: string[];
   mistakes?: number;
   attemptsUsed?: number;
   attemptsRemaining?: number;
@@ -993,6 +1024,7 @@ export async function startServerCampaignSession(
   const { response: res, data } = await fetchJsonWithTimeout<{
     sessionId?: string;
     hintsRevealed?: number;
+    revealedHints?: string[];
     mistakes?: number;
     attemptsUsed?: number;
     attemptsRemaining?: number;
@@ -1022,6 +1054,7 @@ export async function startServerCampaignSession(
     locked: false,
     sessionId: data.sessionId,
     hintsRevealed: data.hintsRevealed ?? 0,
+    revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : [],
     mistakes: data.mistakes ?? 0,
     attemptsUsed: data.attemptsUsed ?? data.mistakes ?? 0,
     attemptsRemaining: data.attemptsRemaining ?? 3,
@@ -1073,7 +1106,7 @@ export async function revealServerCampaignHint(
   sessionId: string,
   idToken: string,
   options?: { targetHintsRevealed?: number; idempotencyKey?: string; signal?: AbortSignal }
-): Promise<{ hintsRevealed?: number; locked?: boolean } | null> {
+): Promise<{ hintsRevealed?: number; revealedHints?: string[]; locked?: boolean } | null> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Authorization: `Bearer ${idToken}`,
@@ -1083,6 +1116,7 @@ export async function revealServerCampaignHint(
   }
   const { response: res, data } = await fetchJsonWithTimeout<{
     hintsRevealed?: number;
+    revealedHints?: string[];
     locked?: boolean;
   }>(`/api/campaign/sessions/${encodeURIComponent(sessionId)}/hints`, {
     method: 'POST',
@@ -1096,7 +1130,11 @@ export async function revealServerCampaignHint(
     ),
   });
   if (!res.ok || !data) return null;
-  return data;
+  return {
+    hintsRevealed: data.hintsRevealed,
+    revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : undefined,
+    locked: data.locked,
+  };
 }
 
 export interface ServerCampaignMistakeResponse {
@@ -1108,6 +1146,7 @@ export interface ServerCampaignMistakeResponse {
   finalized: boolean;
   outcome?: CampaignRoomOutcome;
   roomScore?: number;
+  solutionAnalysis?: UnifiedSolutionAnalysis | null;
   progress?: ServerProgressDTO;
   leaderboardRank?: number | null;
 }
@@ -1146,6 +1185,7 @@ export async function recordServerCampaignMistake(
     finalized: Boolean(data.finalized),
     outcome: data.outcome,
     roomScore: data.roomScore,
+    solutionAnalysis: data.solutionAnalysis ?? null,
     progress: data.progress,
     leaderboardRank: data.leaderboardRank ?? null,
   };
@@ -1160,6 +1200,7 @@ export interface ServerForfeitRoomResponse {
   forfeited: boolean;
   alreadyFinalized: boolean;
   leaderboardRank: number | null;
+  solutionAnalysis?: UnifiedSolutionAnalysis | null;
 }
 
 export async function forfeitServerCampaignRoom(
@@ -1212,6 +1253,7 @@ export async function forfeitServerCampaignRoom(
       forfeited: data.forfeited ?? true,
       alreadyFinalized: Boolean(data.alreadyFinalized),
       leaderboardRank: data.leaderboardRank ?? null,
+      solutionAnalysis: data.solutionAnalysis ?? null,
     };
   } catch (err) {
     if (isTimeoutError(err)) {
@@ -1231,6 +1273,8 @@ export class CampaignApiError extends Error {
   public readonly attemptsUsed?: number;
   public readonly attemptsRemaining?: number | null;
   public readonly isReplay?: boolean;
+  public readonly evaluationTrace?: Room3EvaluationTraceItem[];
+  public readonly solutionAnalysis?: UnifiedSolutionAnalysis | null;
 
   constructor(
     message: string,
@@ -1244,6 +1288,8 @@ export class CampaignApiError extends Error {
       attemptsUsed?: number;
       attemptsRemaining?: number | null;
       isReplay?: boolean;
+      evaluationTrace?: Room3EvaluationTraceItem[];
+      solutionAnalysis?: UnifiedSolutionAnalysis | null;
     }
   ) {
     super(message);
@@ -1257,6 +1303,8 @@ export class CampaignApiError extends Error {
     this.attemptsUsed = options?.attemptsUsed;
     this.attemptsRemaining = options?.attemptsRemaining;
     this.isReplay = options?.isReplay;
+    this.evaluationTrace = options?.evaluationTrace;
+    this.solutionAnalysis = options?.solutionAnalysis;
   }
 }
 
@@ -1273,6 +1321,8 @@ export interface ServerVerifiedCompletionResponse {
   mistakes: number;
   newlyUnlocked: string[];
   leaderboardRank: number | null;
+  evaluationTrace?: Room3EvaluationTraceItem[];
+  solutionAnalysis?: UnifiedSolutionAnalysis | null;
 }
 
 export async function recordServerRoomCompletion(
@@ -1331,6 +1381,8 @@ export async function recordServerRoomCompletion(
               ? data.attemptsRemaining
               : undefined,
           isReplay: typeof data?.isReplay === 'boolean' ? data.isReplay : undefined,
+          evaluationTrace: Array.isArray(data?.evaluationTrace) ? data.evaluationTrace : undefined,
+          solutionAnalysis: data?.solutionAnalysis ?? null,
         }
       );
     }
@@ -1347,6 +1399,8 @@ export async function recordServerRoomCompletion(
       mistakes: data.mistakes ?? 0,
       newlyUnlocked: data.newlyUnlocked ?? [],
       leaderboardRank: data.leaderboardRank ?? null,
+      evaluationTrace: Array.isArray(data.evaluationTrace) ? data.evaluationTrace : undefined,
+      solutionAnalysis: data.solutionAnalysis ?? null,
     };
   } catch (err) {
     if (isTimeoutError(err)) {
@@ -1354,6 +1408,272 @@ export async function recordServerRoomCompletion(
     }
     throw err;
   }
+}
+
+export async function fetchServerCampaignRoomSolution(
+  roomId: number,
+  idToken: string,
+  signal?: AbortSignal
+): Promise<UnifiedSolutionAnalysis | null> {
+  const { response: res, data } = await fetchJsonWithTimeout<{
+    roomId?: number;
+    solutionAnalysis?: UnifiedSolutionAnalysis | null;
+    error?: string;
+  }>(`/api/campaign/rooms/${roomId}/solution`, {
+    headers: {
+      Authorization: `Bearer ${idToken}`,
+    },
+    signal,
+    timeoutMs: 12_000,
+    timeoutMessage: 'Loading official campaign solution timed out.',
+  });
+  if (res.status === 403 || res.status === 404) {
+    return null;
+  }
+  if (!res.ok) {
+    throw new Error(data?.error || 'Unable to load official campaign solution.');
+  }
+  return data?.solutionAnalysis ?? null;
+}
+
+export async function revealGuestCampaignHint(
+  roomId: number,
+  targetHintsRevealed?: number,
+  signal?: AbortSignal
+): Promise<{
+  roomId: number;
+  hintsRevealed: number;
+  revealedHints: string[];
+  locked: boolean;
+} | null> {
+  const { response: res, data } = await fetchJsonWithTimeout<{
+    roomId?: number;
+    hintsRevealed?: number;
+    revealedHints?: string[];
+    locked?: boolean;
+  }>(`/api/campaign/guest/rooms/${roomId}/hints`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Guest-Session': getGuestCampaignClientId(),
+    },
+    signal,
+    timeoutMs: 12_000,
+    body: JSON.stringify(
+      typeof targetHintsRevealed === 'number' ? { targetHintsRevealed } : {}
+    ),
+  });
+  if (!res.ok || !data) return null;
+  return {
+    roomId: data.roomId ?? roomId,
+    hintsRevealed: data.hintsRevealed ?? 0,
+    revealedHints: Array.isArray(data.revealedHints) ? data.revealedHints : [],
+    locked: Boolean(data.locked),
+  };
+}
+
+export interface GuestForfeitRoomResponse {
+  roomId: number;
+  outcome: CampaignRoomOutcome;
+  forfeited: boolean;
+  roomScore: number;
+  hintsUsed: number;
+  attemptsUsed: number;
+  isReplay: boolean;
+  solutionAnalysis: UnifiedSolutionAnalysis | null;
+  solutionProof: string | null;
+}
+
+export async function forfeitGuestCampaignRoom(
+  roomId: number,
+  options?: { isReplay?: boolean; signal?: AbortSignal }
+): Promise<GuestForfeitRoomResponse> {
+  try {
+    const { response: res, data } = await fetchJsonWithTimeout<
+      Partial<GuestForfeitRoomResponse> & { error?: string; errorCode?: string }
+    >(`/api/campaign/guest/rooms/${roomId}/forfeit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Guest-Session': getGuestCampaignClientId(),
+      },
+      signal: options?.signal,
+      timeoutMs: 15_000,
+      timeoutMessage: 'Revealing the campaign room solution timed out. Please try again.',
+      body: JSON.stringify({ isReplay: Boolean(options?.isReplay) }),
+    });
+    if (!res.ok || !data) {
+      throw new CampaignApiError(
+        data?.error || 'Unable to reveal solution for this campaign room.',
+        res.status,
+        typeof data?.errorCode === 'string' ? data.errorCode : undefined
+      );
+    }
+    return {
+      roomId: data.roomId ?? roomId,
+      outcome: data.outcome ?? 'unsuccessful',
+      forfeited: data.forfeited ?? true,
+      roomScore: data.roomScore ?? 0,
+      hintsUsed: data.hintsUsed ?? 0,
+      attemptsUsed: data.attemptsUsed ?? 0,
+      isReplay: Boolean(data.isReplay),
+      solutionAnalysis: data.solutionAnalysis ?? null,
+      solutionProof: typeof data.solutionProof === 'string' ? data.solutionProof : null,
+    };
+  } catch (err) {
+    if (isTimeoutError(err)) {
+      throw new CampaignApiError(err.message, 504, 'request_timeout');
+    }
+    throw err;
+  }
+}
+
+export interface GuestVerifyRoomResponse {
+  ok: boolean;
+  isReplay?: boolean;
+  outcome?: CampaignRoomOutcome;
+  roomScore?: number;
+  hintsUsed?: number;
+  mistakes?: number;
+  evaluatedAttempts?: number;
+  firstAttemptSuccess?: boolean;
+  finalized?: boolean;
+  attemptsUsed?: number;
+  attemptsRemaining?: number;
+  penaltyApplied?: boolean;
+  isApplicationError?: boolean;
+  locked?: boolean;
+  error?: string;
+  evaluationTrace?: Room3EvaluationTraceItem[];
+  solutionAnalysis?: UnifiedSolutionAnalysis | null;
+  solutionProof?: string | null;
+}
+
+export async function verifyGuestCampaignRoom(
+  params: {
+    roomId: number;
+    solution: Record<string, unknown>;
+    isReplay?: boolean;
+    hintsUsed?: number;
+    mistakes?: number;
+  },
+  signal?: AbortSignal
+): Promise<GuestVerifyRoomResponse> {
+  try {
+    const { response: res, data } = await fetchJsonWithTimeout<
+      Partial<GuestVerifyRoomResponse> & { error?: string; errorCode?: string }
+    >(`/api/campaign/guest/rooms/${params.roomId}/verify`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Guest-Session': getGuestCampaignClientId(),
+      },
+      signal,
+      timeoutMs: 15_000,
+      timeoutMessage: 'Verification timed out before receiving the server response. Please retry.',
+      body: JSON.stringify({
+        solution: params.solution,
+        isReplay: Boolean(params.isReplay),
+        ...(typeof params.hintsUsed === 'number' ? { hintsUsed: params.hintsUsed } : {}),
+        ...(typeof params.mistakes === 'number' ? { mistakes: params.mistakes } : {}),
+      }),
+    });
+    if (res.status === 403) {
+      return {
+        ok: false,
+        locked: true,
+        isApplicationError: true,
+        penaltyApplied: false,
+        error: data?.error || SIGN_UP_TO_UNLOCK_LABEL,
+      };
+    }
+    if (res.status === 422 && data) {
+      return {
+        ok: false,
+        error: data.error || 'Submitted puzzle solution did not pass verification.',
+        penaltyApplied: data.penaltyApplied !== false,
+        finalized: Boolean(data.finalized),
+        attemptsUsed: typeof data.attemptsUsed === 'number' ? data.attemptsUsed : undefined,
+        attemptsRemaining:
+          typeof data.attemptsRemaining === 'number' ? data.attemptsRemaining : undefined,
+        isReplay: Boolean(data.isReplay),
+        roomScore: data.roomScore,
+        hintsUsed: data.hintsUsed,
+        evaluationTrace: Array.isArray(data.evaluationTrace) ? data.evaluationTrace : undefined,
+        solutionAnalysis: data.solutionAnalysis ?? null,
+        solutionProof: typeof data.solutionProof === 'string' ? data.solutionProof : null,
+      };
+    }
+    if (!res.ok || !data?.ok) {
+      return {
+        ok: false,
+        isApplicationError: true,
+        penaltyApplied: false,
+        error: data?.error || 'Unable to verify room solution right now.',
+      };
+    }
+    return {
+      ok: true,
+      isReplay: Boolean(data.isReplay),
+      outcome: data.outcome ?? 'solved',
+      roomScore: data.roomScore ?? 0,
+      hintsUsed: data.hintsUsed ?? 0,
+      mistakes: data.mistakes ?? 0,
+      evaluatedAttempts: data.evaluatedAttempts,
+      firstAttemptSuccess: data.firstAttemptSuccess,
+      finalized: Boolean(data.finalized),
+      evaluationTrace: Array.isArray(data.evaluationTrace) ? data.evaluationTrace : undefined,
+      solutionAnalysis: data.solutionAnalysis ?? null,
+      solutionProof: typeof data.solutionProof === 'string' ? data.solutionProof : null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      isApplicationError: true,
+      penaltyApplied: false,
+      error:
+        err instanceof Error
+          ? `${err.message} No attempt was deducted—please retry.`
+          : 'Unable to reach verification server. No attempt was deducted—please retry.',
+    };
+  }
+}
+
+export async function fetchGuestCampaignRoomSolution(
+  roomId: number,
+  solutionProof?: string | null,
+  signal?: AbortSignal
+): Promise<{
+  solutionAnalysis: UnifiedSolutionAnalysis | null;
+  solutionProof: string | null;
+}> {
+  const { response: res, data } = await fetchJsonWithTimeout<{
+    solutionAnalysis?: UnifiedSolutionAnalysis | null;
+    solutionProof?: string | null;
+    error?: string;
+  }>(`/api/campaign/guest/rooms/${roomId}/solution`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Guest-Session': getGuestCampaignClientId(),
+    },
+    signal,
+    timeoutMs: 12_000,
+    timeoutMessage: 'Loading campaign solution timed out.',
+    body: JSON.stringify({
+      ...(solutionProof ? { solutionProof } : {}),
+    }),
+  });
+  if (res.status === 403 || res.status === 404) {
+    return { solutionAnalysis: null, solutionProof: null };
+  }
+  if (!res.ok) {
+    throw new Error(data?.error || 'Unable to load campaign solution.');
+  }
+  return {
+    solutionAnalysis: data?.solutionAnalysis ?? null,
+    solutionProof: typeof data?.solutionProof === 'string' ? data.solutionProof : null,
+  };
 }
 
 export async function markServerIntelRead(

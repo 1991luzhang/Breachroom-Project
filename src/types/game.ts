@@ -60,10 +60,8 @@ export interface RoomDefinition {
   parSeconds?: number;
   briefing: string;
   objective: string;
-  hints: [string, string, string];
   image?: string;
   threatIntel: ThreatIntelBrief;
-  solutionAnalysis: UnifiedSolutionAnalysis;
 }
 
 export type CampaignRoomOutcome = 'solved' | 'unsuccessful';
@@ -80,6 +78,7 @@ export interface RoomCompletionRecord {
   forfeited?: boolean;
   completedAt: string;
   verified?: boolean;
+  solutionProof?: string;
 }
 
 export interface AchievementDefinition {
@@ -133,6 +132,19 @@ export interface PuzzleSolvePayload {
   firstTryBonus?: boolean;
 }
 
+export interface Room3EvaluationTraceItem {
+  id: string;
+  label: string;
+  srcIp: string;
+  dstIp: string;
+  dstLabel: string;
+  protocol: 'TCP' | 'UDP' | 'ANY';
+  port: number;
+  actual: 'ALLOW' | 'DENY';
+  matchedRule: string;
+  pass: boolean;
+}
+
 export interface PuzzleVerifyResult {
   ok: boolean;
   error?: string;
@@ -140,6 +152,10 @@ export interface PuzzleVerifyResult {
   isApplicationError?: boolean;
   attemptsUsed?: number;
   finalized?: boolean;
+  evaluationTrace?: Room3EvaluationTraceItem[];
+  solutionAnalysis?: UnifiedSolutionAnalysis | null;
+  solutionProof?: string | null;
+  roomScore?: number;
 }
 
 export interface PuzzleVerifyProps {

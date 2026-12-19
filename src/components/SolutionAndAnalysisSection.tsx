@@ -7,7 +7,6 @@ import type {
   DynamicChallengePublic,
   DynamicEvidenceItem,
   DynamicSolutionBreakdown,
-  RoomDefinition,
   SupportingEvidenceItem,
   UnifiedSolutionAnalysis,
 } from '../types/game';
@@ -227,8 +226,10 @@ function parseLegacyKeyEvidenceLine(
  * Normalizes a Campaign room's Solution & Analysis into the canonical 9-section
  * structure while deduplicating overlapping entries and stripping duplicate numbering.
  */
-export function buildCampaignSolutionAnalysis(room: RoomDefinition): UnifiedSolutionAnalysis {
-  const src = room.solutionAnalysis;
+export function buildCampaignSolutionAnalysis(
+  src: UnifiedSolutionAnalysis,
+  meta?: { mitreId?: string; actorPattern?: string }
+): UnifiedSolutionAnalysis {
   const seen = new Set<string>();
 
   const incidentSummary = src.incidentSummary.trim();
@@ -245,8 +246,8 @@ export function buildCampaignSolutionAnalysis(room: RoomDefinition): UnifiedSolu
   const keyTakeaways = dedupeCleanList(src.keyTakeaways, seen);
 
   return {
-    mitreId: src.mitreId ?? room.threatIntel.mitreId,
-    actorPattern: src.actorPattern ?? room.threatIntel.actorPattern,
+    mitreId: src.mitreId ?? meta?.mitreId,
+    actorPattern: src.actorPattern ?? meta?.actorPattern,
     incidentSummary,
     rootCause,
     supportingEvidence,

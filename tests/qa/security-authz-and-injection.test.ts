@@ -194,16 +194,23 @@ describe('QA Security, Authorization, Prompt Injection & API Error/Timeout Handl
       ).status
     ).toBe(403);
 
-    // 8. No debug/test/solution endpoints exposed
+    // 8. No debug/test/unprotected solution endpoints exposed; Campaign solution endpoint enforces auth & finalization
     for (const probePath of [
       '/api/test',
       '/api/debug',
       '/api/solutions',
       `/api/dynamic-challenges/${sessionA}/solution`,
-      '/api/campaign/rooms/1/solution',
     ]) {
       expect((await request(app).get(probePath)).status).toBe(404);
     }
+    expect((await request(app).get('/api/campaign/rooms/1/solution')).status).toBe(401);
+    expect(
+      (
+        await request(app)
+          .get('/api/campaign/rooms/1/solution')
+          .set('Authorization', 'Bearer qa-tok-user-a')
+      ).status
+    ).toBe(403);
   });
 
   it('blocks non-destructive prompt injection attempts and scrubs accidental private expectedAnswer leaks from grader output', async () => {

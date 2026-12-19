@@ -9,6 +9,7 @@ import {
   isTimeoutError,
   openManagedStream,
 } from './fetchWithTimeout';
+import { getGuestCampaignClientId } from './storage';
 
 export type TutorQuotaInfo = TutorQuotaSummary;
 
@@ -131,6 +132,8 @@ export async function streamTutorQuestion(
   };
   if (idToken) {
     headers.Authorization = `Bearer ${idToken}`;
+  } else if (payload.challengeType === 'campaign') {
+    headers['X-Guest-Session'] = getGuestCampaignClientId();
   }
   if (idempotencyKey) {
     headers['X-Idempotency-Key'] = idempotencyKey;

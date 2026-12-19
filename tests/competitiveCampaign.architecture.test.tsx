@@ -20,6 +20,7 @@ import { RoomWorkspace } from '../src/components/RoomWorkspace';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
 import type { PlayerProgress } from '../src/types/game';
+import { createCampaignFetchHandler } from './helpers/campaignApiMock';
 
 const compAuthOverride = vi.hoisted(() => ({
   enabled: false,
@@ -461,15 +462,20 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
   });
 
   it('enforces 3 attempts and View Solution confirmation in RoomWorkspace UI, unlocking Solution & Analysis, Next Room, and Educational Replay', async () => {
+    const campaignMock = createCampaignFetchHandler();
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          authenticated: false,
-          tier: 'guest',
-          tutor: { used: 0, limit: 3, remaining: 3, period: 'hourly' },
-        }),
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await campaignMock.handle(input, init);
+        if (res) return res;
+        return new Response(
+          JSON.stringify({
+            authenticated: false,
+            tier: 'guest',
+            tutor: { used: 0, limit: 3, remaining: 3, period: 'hourly' },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
       })
     );
 
@@ -509,10 +515,10 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mark Safe' }));
 
     fireEvent.click(submitBtn);
-    expect(screen.getByText('Attempts: 2 / 3 left')).toBeInTheDocument();
+    expect(await screen.findByText('Attempts: 2 / 3 left')).toBeInTheDocument();
 
     fireEvent.click(submitBtn);
-    expect(screen.getByText('Attempts: 1 / 3 left')).toBeInTheDocument();
+    expect(await screen.findByText('Attempts: 1 / 3 left')).toBeInTheDocument();
 
     fireEvent.click(submitBtn);
 

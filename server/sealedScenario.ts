@@ -70,7 +70,7 @@ export type ScenarioSealConfig = Pick<ServerConfig, 'isProduction' | 'geminiApiK
   scenarioSealPreviousSecrets?: string[];
 };
 
-function resolveCandidateSealSecretKeys(
+export function resolveCandidateSealSecretKeys(
   config: ScenarioSealConfig
 ): Buffer[] {
   const rawSecrets: string[] = [];
@@ -119,7 +119,7 @@ function resolveCandidateSealSecretKeys(
   return keys;
 }
 
-function resolveSealSecretKey(config: ScenarioSealConfig): Buffer {
+export function resolveSealSecretKey(config: ScenarioSealConfig): Buffer {
   return resolveCandidateSealSecretKeys(config)[0];
 }
 

@@ -16,6 +16,7 @@ import {
 } from '../src/utils/academyStorage';
 import { saveGuestChallengeToLocalLibrary } from '../src/utils/guestChallengeLibrary';
 import { buildGuestSamplePublicChallenge } from '../shared/guestSamplePublic';
+import { createCampaignFetchHandler } from './helpers/campaignApiMock';
 
 const authMock = vi.hoisted(() => ({
   user: null as null | {
@@ -371,25 +372,12 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
   });
 
   it('places Save Progress immediately before the primary Submit button across all 10 Campaign rooms (including both Stage 1 & Stage 2 of Room 05)', () => {
+    const campaignMock3 = createCampaignFetchHandler({ callsign: 'SaveRoomsOp' });
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        const sessMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/session/);
-        if (sessMatch) {
-          return new Response(
-            JSON.stringify({
-              sessionId: `sess-save-${sessMatch[1]}`,
-              hintsRevealed: 0,
-              mistakes: 0,
-              attemptsUsed: 0,
-              attemptsRemaining: 3,
-              maxAttempts: 3,
-              isReplay: false,
-            }),
-            { status: 200 }
-          );
-        }
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await campaignMock3.handle(input, init);
+        if (res) return res;
         return new Response(JSON.stringify({}), { status: 200 });
       })
     );
@@ -438,58 +426,12 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
   });
 
   it('saves and restores Campaign puzzle progress on room re-entry (Room 01, Room 03, Room 05) and clears saved draft on Replay Challenge', async () => {
+    const campaignMock4 = createCampaignFetchHandler({ callsign: 'SaveRestoreOp' });
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const url = String(input);
-        const sessMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/session/);
-        if (sessMatch) {
-          return new Response(
-            JSON.stringify({
-              sessionId: `sess-restore-${sessMatch[1]}`,
-              hintsRevealed: 0,
-              mistakes: 0,
-              attemptsUsed: 0,
-              attemptsRemaining: 3,
-              maxAttempts: 3,
-              isReplay: false,
-            }),
-            { status: 200 }
-          );
-        }
-        const forfeitMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/forfeit/);
-        if (forfeitMatch) {
-          return new Response(
-            JSON.stringify({
-              progress: {
-                uid: 'uid-save-campaign-restore',
-                callsign: 'SaveRestoreOp',
-                completedRooms: {},
-                readIntelIds: [],
-                unlockedAchievements: [],
-              },
-              roomScore: 0,
-              hintsUsed: 0,
-              evaluatedAttempts: 0,
-              outcome: 'unsuccessful',
-              forfeited: true,
-              alreadyFinalized: false,
-              leaderboardRank: null,
-            }),
-            { status: 200 }
-          );
-        }
-        if (url.includes('/draft')) {
-          return new Response(
-            JSON.stringify({
-              roomId: 1,
-              stale: false,
-              officialLocked: false,
-              drafts: { roomId: 1, officialDraft: null, replayDraft: null },
-            }),
-            { status: 200 }
-          );
-        }
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await campaignMock4.handle(input, init);
+        if (res) return res;
         return new Response(JSON.stringify({ entries: [] }), { status: 200 });
       })
     );
@@ -547,7 +489,9 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     fireEvent.click(screen.getByText('Unrecognized Login Attempt From Unknown Device'));
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
-    expect(onCompleteRoom1).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(onCompleteRoom1).toHaveBeenCalledTimes(1);
+    });
     r1Second.unmount();
 
     // 2. Room 03 (Authenticated): reordered firewall rules + toggled actions
@@ -643,6 +587,7 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     fireEvent.click(
       screen.getByRole('button', { name: /Confirm & (View|Reveal) Solution/i })
     );
+    await screen.findByText(/Finalized/i);
     const replayBtn = await screen.findByRole('button', { name: /Replay Challenge/i });
     fireEvent.click(replayBtn);
 

@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
 import { fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  getCampaignRoomHints,
+  getCampaignRoomSolutionAnalysis,
+} from '../../server/campaignSolutions';
 import { verifyCampaignRoomSolution } from '../../server/campaignSpecs';
 import { ROOMS } from '../../src/data/levels';
+import { createCampaignFetchHandler } from '../helpers/campaignApiMock';
 import { RoomWorkspace } from '../../src/components/RoomWorkspace';
 import { Room01Phishing } from '../../src/components/puzzles/Room01Phishing';
 import { Room02Hashing } from '../../src/components/puzzles/Room02Hashing';
@@ -87,12 +92,13 @@ function createServerBackedVerifier(roomId: number) {
   return vi.fn(async (solution: Record<string, unknown>): Promise<PuzzleVerifyResult> => {
     const verdict = verifyCampaignRoomSolution(roomId, solution);
     if (verdict.valid) {
-      return { ok: true };
+      return { ok: true, evaluationTrace: verdict.evaluationTrace };
     }
     return {
       ok: false,
       error: verdict.reason,
       penaltyApplied: true,
+      evaluationTrace: verdict.evaluationTrace,
     };
   });
 }
@@ -100,10 +106,23 @@ function createServerBackedVerifier(roomId: number) {
 describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite', () => {
   beforeEach(() => {
     window.localStorage.clear();
+    const campaignMock = createCampaignFetchHandler();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await campaignMock.handle(input, init);
+        if (res) return res;
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
   });
 
   afterEach(() => {
     vi.clearAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it('enforces strict neutral failed-submission feedback across all 10 rooms in server/campaignSpecs.ts', () => {
@@ -483,9 +502,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
       };
 
-      const g = render(<Room01Phishing onSolve={vi.fn()} />);
+      const g = render(<Room01Phishing onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(1)} />);
       triggerRoom1();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room01Phishing onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(1)} />);
@@ -504,9 +523,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: /Rotate Credentials & Unlock Door/i }));
       };
 
-      const g = render(<Room02Hashing onSolve={vi.fn()} />);
+      const g = render(<Room02Hashing onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(2)} />);
       triggerRoom2();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room02Hashing onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(2)} />);
@@ -518,9 +537,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
     // Room 03: failing firewall policy preserves live traffic simulation output AND shows neutral error in both modes
     {
       const expected = 'The firewall policy failed one or more traffic simulation checks.';
-      const g = render(<Room03Firewall onSolve={vi.fn()} />);
+      const g = render(<Room03Firewall onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(3)} />);
       fireEvent.click(screen.getByRole('button', { name: /Test Traffic Flow/i }));
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       expect(screen.getByText(/Packet Simulation Trace/i)).toBeInTheDocument();
       g.unmount();
 
@@ -542,9 +561,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: /Seal Wiretap & Unlock Door/i }));
       };
 
-      const g = render(<Room04PacketForensics onSolve={vi.fn()} />);
+      const g = render(<Room04PacketForensics onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(4)} />);
       triggerRoom4();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room04PacketForensics onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(4)} />);
@@ -564,9 +583,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: /Deploy Patch & Unlock Door/i }));
       };
 
-      const g = render(<Room05SqlInjection onSolve={vi.fn()} />);
+      const g = render(<Room05SqlInjection onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(5)} />);
       triggerRoom5();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room05SqlInjection onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(5)} />);
@@ -585,9 +604,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: 'Establish Trusted Tunnel' }));
       };
 
-      const g = render(<Room06DnsTls onSolve={vi.fn()} />);
+      const g = render(<Room06DnsTls onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(6)} />);
       triggerRoom6();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room06DnsTls onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(6)} />);
@@ -607,9 +626,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: 'Apply Identity Lockdown' }));
       };
 
-      const g = render(<Room07JwtMfa onSolve={vi.fn()} />);
+      const g = render(<Room07JwtMfa onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(7)} />);
       triggerRoom7();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room07JwtMfa onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(7)} />);
@@ -631,9 +650,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: /Execute Network Containment/i }));
       };
 
-      const g = render(<Room08Ransomware onSolve={vi.fn()} />);
+      const g = render(<Room08Ransomware onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(8)} />);
       triggerRoom8();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room08Ransomware onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(8)} />);
@@ -650,9 +669,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: /Deploy Cloud Hardening & Unlock/i }));
       };
 
-      const g = render(<Room09CloudSsrf onSolve={vi.fn()} />);
+      const g = render(<Room09CloudSsrf onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(9)} />);
       triggerRoom9();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room09CloudSsrf onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(9)} />);
@@ -674,9 +693,9 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         fireEvent.click(screen.getByRole('button', { name: /Seal Core Vault & Escape/i }));
       };
 
-      const g = render(<Room10SupplyChain onSolve={vi.fn()} />);
+      const g = render(<Room10SupplyChain onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(10)} />);
       triggerRoom10();
-      expect(screen.getByText(expected)).toBeInTheDocument();
+      expect(await screen.findByText(expected)).toBeInTheDocument();
       g.unmount();
 
       const a = render(<Room10SupplyChain onSolve={vi.fn()} onVerifySolution={createServerBackedVerifier(10)} />);
@@ -700,22 +719,24 @@ describe('Campaign Failed-Submission Feedback Leakage & Parity Regression Suite'
         />
       );
 
-      for (const hint of room.hints) {
+      const hints = getCampaignRoomHints(roomId, 3);
+      const solutionAnalysis = getCampaignRoomSolutionAnalysis(roomId)!;
+      for (const hint of hints) {
         expect(screen.queryByText(hint), `Room ${roomId} rendered unrevealed hint prematurely`).not.toBeInTheDocument();
       }
       expect(
-        screen.queryByText(room.solutionAnalysis.incidentSummary),
+        screen.queryByText(solutionAnalysis.incidentSummary),
         `Room ${roomId} rendered incidentSummary prematurely`
       ).not.toBeInTheDocument();
-      if (room.solutionAnalysis.rootCause) {
+      if (solutionAnalysis.rootCause) {
         expect(
-          screen.queryByText(room.solutionAnalysis.rootCause),
+          screen.queryByText(solutionAnalysis.rootCause),
           `Room ${roomId} rendered rootCause prematurely`
         ).not.toBeInTheDocument();
       }
-      if (room.solutionAnalysis.stepByStepSolution[0]) {
+      if (solutionAnalysis.stepByStepSolution[0]) {
         expect(
-          screen.queryByText(room.solutionAnalysis.stepByStepSolution[0]),
+          screen.queryByText(solutionAnalysis.stepByStepSolution[0]),
           `Room ${roomId} rendered stepByStepSolution prematurely`
         ).not.toBeInTheDocument();
       }

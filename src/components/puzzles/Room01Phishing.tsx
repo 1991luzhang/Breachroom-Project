@@ -22,9 +22,6 @@ interface EmailItem {
   body: string;
   linkLabel: string;
   linkHref: string;
-  isPhishing: boolean;
-  isActiveLure?: boolean;
-  spoofedDomain?: string;
 }
 
 const EMAILS: EmailItem[] = [
@@ -44,9 +41,6 @@ const EMAILS: EmailItem[] = [
     body: 'Your single sign-on credential expires today at 10:00 UTC. Verify your active session immediately to avoid lockout from corporate VPN and email.',
     linkLabel: 'Verify Corporate SSO Session',
     linkHref: 'https://rnicrosoft-sso.com/oauth2/verify',
-    isPhishing: true,
-    isActiveLure: true,
-    spoofedDomain: 'rnicrosoft-sso.com',
   },
   {
     id: 'mail-2',
@@ -64,7 +58,6 @@ const EMAILS: EmailItem[] = [
     body: 'Your Q4 compensation and tax withholding statement is ready inside the internal HR portal. No action is required unless updating bank details.',
     linkLabel: 'Open Internal HR Portal',
     linkHref: 'https://portal.acme-corp.com/payroll/q4',
-    isPhishing: false,
   },
   {
     id: 'mail-3',
@@ -82,7 +75,6 @@ const EMAILS: EmailItem[] = [
     body: 'Failure to settle invoice #88412 within 4 hours will suspend production cluster billing. Review the attached encrypted HTML remittance form.',
     linkLabel: 'Download invoice_88412.html',
     linkHref: 'https://acme-invoices.co/remit/88412.html',
-    isPhishing: true,
   },
   {
     id: 'mail-4',
@@ -100,11 +92,8 @@ const EMAILS: EmailItem[] = [
     body: 'We noticed a new sign-in to your corporate disbursement wallet. Confirm your card and security PIN to restore account access.',
     linkLabel: 'Confirm Account Activity',
     linkHref: 'https://paypa1-verify.org/session/restore',
-    isPhishing: true,
   },
 ];
-
-const EXPECTED_SSO_DOMAIN = 'rnicrosoft-sso.com';
 
 interface ExtractedDomainEntry {
   mailId: string;
@@ -118,7 +107,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room01Phishing({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -277,86 +265,39 @@ export function Room01Phishing({
       isolatedDomain: normalizedDomain,
     };
 
-    // Competitive server-authoritative verification when signed in
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const payload: PuzzleSolvePayload = { mistakes: mistakesRef.current };
-        const res = await onVerifySolution(solution, payload);
-        if (!res.ok) {
-          soundFX.error();
-          // Only increment mistake counter when the server actually rejected the solution (HTTP 422),
-          // never for network/auth/5xx application errors.
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
-          return;
+    if (!onVerifySolution) {
+      soundFX.error();
+      setFeedback({
+        type: 'error',
+        text: 'Server verification service is unavailable.',
+      });
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const payload: PuzzleSolvePayload = { mistakes: mistakesRef.current };
+      const res = await onVerifySolution(solution, payload);
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
         }
-        setFeedback((prev) => (prev?.type === 'error' ? null : prev));
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        setFeedback({ type: 'error', text: res.error || 'Server verification failed.' });
+        return;
       }
-      return;
+      setFeedback((prev) => (prev?.type === 'error' ? null : prev));
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    // Guest/local evaluation matching server/campaignSpecs.ts normalization & feedback
-    const correctClassification = EMAILS.every((m) =>
-      m.isPhishing ? latestVerdicts[m.id] === 'phishing' : latestVerdicts[m.id] === 'safe'
-    );
-
-    if (!correctClassification) {
-      soundFX.error();
-      const nextMistakes = mistakesRef.current + 1;
-      mistakesRef.current = nextMistakes;
-      setMistakes(nextMistakes);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'One or more email classifications are incorrect.',
-      });
-      return;
-    }
-
-    if (!normalizedDomain) {
-      soundFX.error();
-      const nextMistakes = mistakesRef.current + 1;
-      mistakesRef.current = nextMistakes;
-      setMistakes(nextMistakes);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: 'No domain IOC has been extracted yet.',
-      });
-      return;
-    }
-
-    if (normalizedDomain !== EXPECTED_SSO_DOMAIN) {
-      soundFX.error();
-      const nextMistakes = mistakesRef.current + 1;
-      mistakesRef.current = nextMistakes;
-      setMistakes(nextMistakes);
-      onMistake?.();
-      setFeedback({
-        type: 'error',
-        text: `The selected domain "${normalizedDomain}" is incorrect.`,
-      });
-      return;
-    }
-
-    const payload: PuzzleSolvePayload = { mistakes: mistakesRef.current };
-    setFeedback((prev) => (prev?.type === 'error' ? null : prev));
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve(payload);
   };
 
   const extractedEntries = Object.values(extractedByMail);

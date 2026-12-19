@@ -5,13 +5,13 @@ import { ROOMS } from '../../src/data/levels';
 import {
   CAMPAIGN_ROOM_SPECS,
   CAMPAIGN_TUTOR_SPECS,
+  ROOM3_PROBES,
   ROOM6_TRUSTED_SHA256,
   ROOM10_TAMPERED_SHA256,
   calculateCampaignRoomScore,
   verifyCampaignRoomSolution,
 } from '../../server/campaignSpecs';
 import {
-  ROOM3_PROBES,
   evaluateSimulatedSqlSandbox,
 } from '../../shared/campaignNormalization';
 import { getAllAcademyChallenges } from '../../server/academy';

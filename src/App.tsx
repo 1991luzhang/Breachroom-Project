@@ -630,6 +630,7 @@ export default function App() {
           forfeited: outcome === 'unsuccessful' ? Boolean(result.forfeited) : false,
           completedAt: new Date().toISOString(),
           verified: false,
+          ...(result.solutionProof ? { solutionProof: result.solutionProof } : {}),
         };
 
     const previewDraft: PlayerProgress = {

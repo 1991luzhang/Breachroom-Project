@@ -26,9 +26,11 @@ import { useAuth } from '../contexts/AuthContext';
 import type {
   CampaignRoomOutcome,
   PuzzleSolvePayload,
+  PuzzleVerifyResult,
   RoomCompletionRecord,
   RoomDefinition,
   TutorQuotaSummary,
+  UnifiedSolutionAnalysis,
 } from '../types/game';
 import { isSolvedRoomCompletion } from '../utils/achievements';
 import { formatCampaignRoomDraftSummary } from '../utils/campaignAssistantContext';
@@ -39,13 +41,18 @@ import { buildCampaignTutorThreadKey } from '../utils/tutorStorage';
 import {
   CampaignApiError,
   clearLocalActiveCampaignRoomState,
+  fetchGuestCampaignRoomSolution,
+  fetchServerCampaignRoomSolution,
+  forfeitGuestCampaignRoom,
   forfeitServerCampaignRoom,
+  type GuestVerifyRoomResponse,
   loadCampaignRoomDraftSlots,
   loadLocalActiveCampaignRoomState,
   mergeServerCampaignRoomDraftSlots,
   pickLatestCampaignRoomDraft,
   recordServerCampaignMistake,
   recordServerRoomCompletion,
+  revealGuestCampaignHint,
   revealServerCampaignHint,
   saveCampaignRoomDraft,
   saveLocalActiveCampaignRoomState,
@@ -54,11 +61,9 @@ import {
   type ServerProgressDTO,
   type ServerVerifiedCompletionResponse,
   startServerCampaignSession,
+  verifyGuestCampaignRoom,
 } from '../utils/storage';
-import {
-  buildCampaignSolutionAnalysis,
-  SolutionAndAnalysisSection,
-} from './SolutionAndAnalysisSection';
+import { SolutionAndAnalysisSection } from './SolutionAndAnalysisSection';
 import {
   ChallengeBriefingAndObjective,
   FloatingWorkspaceActions,
@@ -95,6 +100,7 @@ export interface RoomCompletionCallbackPayload {
   serverVerified?: ServerVerifiedCompletionResponse;
   serverProgressOverride?: ServerProgressDTO;
   leaderboardRank?: number | null;
+  solutionProof?: string | null;
 }
 
 interface FinalizedRoomSummary {
@@ -108,6 +114,7 @@ interface FinalizedRoomSummary {
   officialScore?: number;
   officialOutcome?: CampaignRoomOutcome;
   newAchievements: string[];
+  solutionProof?: string | null;
 }
 
 export type CampaignRoomLaunchMode = 'play' | 'review' | 'replay' | 'resume-replay';
@@ -264,6 +271,12 @@ export function RoomWorkspace({
   const lockedOfficialRecordRef = useRef<
     Record<number, { bestScore: number; outcome: CampaignRoomOutcome; verified: boolean }>
   >({});
+  const [revealedHints, setRevealedHints] = useState<string[]>([]);
+  const [solutionAnalysis, setSolutionAnalysis] = useState<UnifiedSolutionAnalysis | null>(null);
+  const [loadingSolution, setLoadingSolution] = useState(false);
+  const [guestSolutionProof, setGuestSolutionProof] = useState<string | null>(
+    () => existingCompletion?.solutionProof ?? null
+  );
 
   useEffect(() => {
     if (isGlobalHostActive || !showStandaloneAssistant) return;
@@ -319,6 +332,7 @@ export function RoomWorkspace({
       officialScore: score,
       officialOutcome: outcome,
       newAchievements: [],
+      solutionProof: comp?.solutionProof ?? null,
     };
   };
 
@@ -451,6 +465,10 @@ export function RoomWorkspace({
     roomId: number;
     data: ServerVerifiedCompletionResponse;
   } | null>(null);
+  const guestVerifiedResultRef = useRef<{
+    roomId: number;
+    data: GuestVerifyRoomResponse;
+  } | null>(null);
   const campaignSessionIdRef = useRef<string | null>(campaignSessionId);
   campaignSessionIdRef.current = campaignSessionId;
   const sessionInitPromiseRef = useRef<Promise<string | null> | null>(null);
@@ -514,8 +532,15 @@ export function RoomWorkspace({
     sessionInitPromiseRef.current = null;
     setRoomLockedOnServer(false);
     verifiedResultRef.current = null;
+    guestVerifiedResultRef.current = null;
+    setRevealedHints([]);
+    setSolutionAnalysis(null);
+    setLoadingSolution(false);
+    setGuestSolutionProof(existingCompletionRef.current?.solutionProof ?? null);
     forfeitingRef.current = false;
     verifyingRef.current = false;
+
+    let initialHintsForGuestHydration = 0;
 
     if (effectiveMode === 'review' && (prior || existingCompletionRef.current)) {
       const reviewDraft = pickLatestCampaignRoomDraft(slotsAtEnter);
@@ -524,7 +549,9 @@ export function RoomWorkspace({
       finalizedGuardRef.current = true;
       setIsReplaySession(false);
       isReplaySessionRef.current = false;
-      setHintsRevealed(lockedComp?.hintsUsed ?? 0);
+      const reviewHints = lockedComp?.hintsUsed ?? 0;
+      initialHintsForGuestHydration = reviewHints;
+      setHintsRevealed(reviewHints);
       setAttemptsUsed(lockedComp?.evaluatedAttempts ?? lockedComp?.attempts ?? 0);
       setInvestigationNotes(reviewDraft?.notes ?? '');
       investigationNotesRef.current = reviewDraft?.notes ?? '';
@@ -544,6 +571,7 @@ export function RoomWorkspace({
       isReplaySessionRef.current = true;
       const replayHints = unfinishedReplay?.hintsRevealed ?? 0;
       const replayAttempts = unfinishedReplay?.attemptsUsed ?? 0;
+      initialHintsForGuestHydration = replayHints;
       setHintsRevealed(replayHints);
       setAttemptsUsed(replayAttempts);
       setInvestigationNotes(unfinishedReplay?.notes ?? '');
@@ -564,14 +592,40 @@ export function RoomWorkspace({
       finalizedGuardRef.current = false;
       setIsReplaySession(false);
       isReplaySessionRef.current = false;
-      setHintsRevealed(Math.max(localActive.hintsRevealed, unfinishedOfficial?.hintsRevealed ?? 0));
+      const mergedHints = Math.max(localActive.hintsRevealed, unfinishedOfficial?.hintsRevealed ?? 0);
+      initialHintsForGuestHydration = mergedHints;
+      setHintsRevealed(mergedHints);
       setAttemptsUsed(Math.max(localActive.attemptsUsed, unfinishedOfficial?.attemptsUsed ?? 0));
       setInvestigationNotes(unfinishedOfficial?.notes ?? '');
       investigationNotesRef.current = unfinishedOfficial?.notes ?? '';
       setFinalizedSummary(null);
     }
 
-    if (!user) return;
+    if (!user) {
+      if (
+        initialHintsForGuestHydration > 0 &&
+        !isCampaignRoomGuestLocked(false, room.id)
+      ) {
+        let guestCancelled = false;
+        void revealGuestCampaignHint(room.id, initialHintsForGuestHydration)
+          .then((res) => {
+            if (
+              !guestCancelled &&
+              authEpochRef.current === epoch &&
+              uidScopeRef.current === scopeAtEffect &&
+              res?.revealedHints
+            ) {
+              setRevealedHints(res.revealedHints);
+            }
+          })
+          .catch(() => {});
+        return () => {
+          guestCancelled = true;
+        };
+      }
+      return;
+    }
+
     let cancelled = false;
     const initSession = async (): Promise<string | null> => {
       try {
@@ -586,6 +640,9 @@ export function RoomWorkspace({
         if (started.sessionId) {
           campaignSessionIdRef.current = started.sessionId;
           setCampaignSessionId(started.sessionId);
+        }
+        if (Array.isArray(started.revealedHints) && started.revealedHints.length > 0) {
+          setRevealedHints(started.revealedHints);
         }
 
         const prevLatestMs = Date.parse(pickLatestCampaignRoomDraft(slotsAtEnter)?.updatedAt ?? '') || 0;
@@ -605,6 +662,18 @@ export function RoomWorkspace({
             investigationNotesRef.current = mergedLatest.notes ?? '';
             setHydrationSeed((s) => s + 1);
           }
+          const reviewHintCount = existingCompletionRef.current?.hintsUsed ?? 0;
+          if (
+            reviewHintCount > (started.revealedHints?.length ?? 0) &&
+            started.sessionId
+          ) {
+            const hydrated = await revealServerCampaignHint(started.sessionId, token, {
+              targetHintsRevealed: reviewHintCount,
+            }).catch(() => null);
+            if (!cancelled && hydrated?.revealedHints) {
+              setRevealedHints(hydrated.revealedHints);
+            }
+          }
         } else if (effectiveMode === 'replay') {
           setIsReplaySession(true);
           isReplaySessionRef.current = true;
@@ -617,12 +686,27 @@ export function RoomWorkspace({
               ? mergedSlots.replayDraft
               : null;
           const mergedReplayMs = Date.parse(mergedUnfinishedReplay?.updatedAt ?? '') || 0;
+          const targetReplayHints =
+            mergedUnfinishedReplay && !hasUserEditedSinceMountRef.current && mergedReplayMs > prevReplayMs
+              ? mergedUnfinishedReplay.hintsRevealed ?? 0
+              : initialHintsForGuestHydration;
           if (mergedUnfinishedReplay && !hasUserEditedSinceMountRef.current && mergedReplayMs > prevReplayMs) {
             setHintsRevealed(mergedUnfinishedReplay.hintsRevealed ?? 0);
             setAttemptsUsed(mergedUnfinishedReplay.attemptsUsed ?? 0);
             setInvestigationNotes(mergedUnfinishedReplay.notes ?? '');
             investigationNotesRef.current = mergedUnfinishedReplay.notes ?? '';
             setHydrationSeed((s) => s + 1);
+          }
+          if (
+            targetReplayHints > (started.revealedHints?.length ?? 0) &&
+            started.sessionId
+          ) {
+            const hydrated = await revealServerCampaignHint(started.sessionId, token, {
+              targetHintsRevealed: targetReplayHints,
+            }).catch(() => null);
+            if (!cancelled && hydrated?.revealedHints) {
+              setRevealedHints(hydrated.revealedHints);
+            }
           }
           clearLocalActiveCampaignRoomState(room.id, scopeAtEffect);
         } else {
@@ -643,6 +727,17 @@ export function RoomWorkspace({
           );
           setHintsRevealed(syncedHints);
           setAttemptsUsed(syncedAttempts);
+          if (
+            syncedHints > (started.revealedHints?.length ?? 0) &&
+            started.sessionId
+          ) {
+            const hydrated = await revealServerCampaignHint(started.sessionId, token, {
+              targetHintsRevealed: syncedHints,
+            }).catch(() => null);
+            if (!cancelled && hydrated?.revealedHints) {
+              setRevealedHints(hydrated.revealedHints);
+            }
+          }
           saveLocalActiveCampaignRoomState(
             room.id,
             {
@@ -675,6 +770,48 @@ export function RoomWorkspace({
       cancelled = true;
     };
   }, [room.id, resetSeed, uidScope, launchMode]);
+
+  // Fetch solutionAnalysis on review mount or when missing from a finalized state
+  useEffect(() => {
+    if (!finalizedSummary || solutionAnalysis) return;
+    if (isCampaignRoomGuestLocked(Boolean(user), room.id)) return;
+    let cancelled = false;
+    setLoadingSolution(true);
+    void (async () => {
+      try {
+        if (user) {
+          const token = await getFreshTokenRef.current();
+          if (!token || cancelled) return;
+          const loaded = await fetchServerCampaignRoomSolution(room.id, token);
+          if (!cancelled && loaded) {
+            setSolutionAnalysis(loaded);
+          }
+        } else {
+          const proof =
+            finalizedSummary.solutionProof ??
+            guestSolutionProof ??
+            existingCompletionRef.current?.solutionProof ??
+            null;
+          const loaded = await fetchGuestCampaignRoomSolution(room.id, proof);
+          if (!cancelled && loaded.solutionAnalysis) {
+            setSolutionAnalysis(loaded.solutionAnalysis);
+            if (loaded.solutionProof) {
+              setGuestSolutionProof(loaded.solutionProof);
+            }
+          }
+        }
+      } catch {
+        // Non-blocking: finalized summary still renders cleanly
+      } finally {
+        if (!cancelled) {
+          setLoadingSolution(false);
+        }
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [finalizedSummary, solutionAnalysis, user, room.id, guestSolutionProof]);
 
   useEffect(() => {
     if (!showOverflowMenu) return;
@@ -720,6 +857,8 @@ export function RoomWorkspace({
     verified: boolean;
     serverProgress?: ServerProgressDTO;
     leaderboardRank?: number | null;
+    solutionAnalysis?: UnifiedSolutionAnalysis | null;
+    solutionProof?: string | null;
   }) => {
     if (finalizedGuardRef.current) return;
     finalizedGuardRef.current = true;
@@ -738,6 +877,13 @@ export function RoomWorkspace({
     });
     onReadIntel(room.threatIntel.id);
 
+    if (params.solutionAnalysis) {
+      setSolutionAnalysis(params.solutionAnalysis);
+    }
+    if (params.solutionProof) {
+      setGuestSolutionProof(params.solutionProof);
+    }
+
     const newlyUnlocked = onCompleteRoom({
       roomId: room.id,
       score: 0,
@@ -748,6 +894,7 @@ export function RoomWorkspace({
       forfeited: params.forfeited,
       serverProgressOverride: params.serverProgress,
       leaderboardRank: params.leaderboardRank,
+      solutionProof: params.solutionProof,
     });
 
     lockedOfficialRecordRef.current[room.id] = {
@@ -765,6 +912,7 @@ export function RoomWorkspace({
       verified: params.verified,
       isReplay: false,
       newAchievements: newlyUnlocked,
+      solutionProof: params.solutionProof ?? null,
     });
   };
 
@@ -780,6 +928,12 @@ export function RoomWorkspace({
     const opId = ++hintOpIdRef.current;
     const scopeAtStart = uidScopeRef.current;
     const epochAtStart = authEpochRef.current;
+    const isFreshRequestScope = () =>
+      isMountedRef.current &&
+      hintOpIdRef.current === opId &&
+      authEpochRef.current === epochAtStart &&
+      uidScopeRef.current === scopeAtStart;
+
     lastHintRevealAtRef.current = now;
     revealingHintRef.current = true;
     setHintCooldownActive(true);
@@ -798,17 +952,11 @@ export function RoomWorkspace({
       scopeOverride: scopeAtStart,
     });
 
+    const isGuestLocked = !user && isCampaignRoomGuestLocked(false, room.id);
     let cooldownDone = false;
-    let requestDone = !(user && campaignSessionId);
+    let requestDone = isGuestLocked;
     const maybeReleaseLock = () => {
-      if (
-        cooldownDone &&
-        requestDone &&
-        isMountedRef.current &&
-        hintOpIdRef.current === opId &&
-        authEpochRef.current === epochAtStart &&
-        uidScopeRef.current === scopeAtStart
-      ) {
+      if (cooldownDone && requestDone && isFreshRequestScope()) {
         revealingHintRef.current = false;
         setHintCooldownActive(false);
       }
@@ -823,24 +971,47 @@ export function RoomWorkspace({
       maybeReleaseLock();
     }, CAMPAIGN_HINT_DOUBLE_CLICK_GUARD_MS);
 
-    if (user && campaignSessionId) {
-      const targetSessionId = campaignSessionId;
+    if (user) {
       const idempotencyKey = generateIdempotencyKey(`chint_${room.id}_${nextHints}`);
-      void getFreshToken()
-        .then((token) => {
-          if (
-            !isMountedRef.current ||
-            hintOpIdRef.current !== opId ||
-            authEpochRef.current !== epochAtStart ||
-            uidScopeRef.current !== scopeAtStart
-          ) {
-            return;
+      void (async () => {
+        try {
+          const token = await getFreshToken();
+          if (!isFreshRequestScope() || !token) return;
+          let targetSessionId = campaignSessionIdRef.current;
+          if (!targetSessionId && sessionInitPromiseRef.current) {
+            targetSessionId = await sessionInitPromiseRef.current.catch(() => null);
           }
-          if (token) {
-            return revealServerCampaignHint(targetSessionId, token, {
-              targetHintsRevealed: nextHints,
-              idempotencyKey,
-            });
+          if (!targetSessionId) {
+            const started = await startServerCampaignSession(room.id, token).catch(() => null);
+            if (started?.sessionId && isFreshRequestScope()) {
+              targetSessionId = started.sessionId;
+              campaignSessionIdRef.current = targetSessionId;
+              setCampaignSessionId(targetSessionId);
+            }
+          }
+          if (!targetSessionId || !isFreshRequestScope()) return;
+          const res = await revealServerCampaignHint(targetSessionId, token, {
+            targetHintsRevealed: nextHints,
+            idempotencyKey,
+          });
+          if (isFreshRequestScope() && res?.revealedHints) {
+            setRevealedHints(res.revealedHints);
+          }
+        } catch {
+          // Non-blocking fallback
+        } finally {
+          requestDone = true;
+          maybeReleaseLock();
+        }
+      })();
+      return;
+    }
+
+    if (!isGuestLocked) {
+      void revealGuestCampaignHint(room.id, nextHints)
+        .then((res) => {
+          if (isFreshRequestScope() && res?.revealedHints) {
+            setRevealedHints(res.revealedHints);
           }
         })
         .catch(() => {})
@@ -926,6 +1097,7 @@ export function RoomWorkspace({
                 verified: Boolean(serverRes.progress),
                 serverProgress: serverRes.progress,
                 leaderboardRank: serverRes.leaderboardRank,
+                solutionAnalysis: serverRes.solutionAnalysis,
               });
               return;
             }
@@ -992,36 +1164,71 @@ export function RoomWorkspace({
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
       }
-      finalizedGuardRef.current = true;
-      const { serverPromise } = persistCampaignDraft({
-        completed: true,
-        isReplayOverride: true,
-        hintsOverride: hintsRevealedRef.current,
-        attemptsOverride: attemptsUsedRef.current,
-        scopeOverride: scopeAtStart,
-        syncToServer: true,
-      });
-      if (user) {
-        void serverPromise;
+      forfeitingRef.current = true;
+      setForfeiting(true);
+      try {
+        let fetchedAnalysis: UnifiedSolutionAnalysis | null = null;
+        let fetchedProof: string | null = guestSolutionProof;
+        if (user) {
+          const token = await getFreshTokenRef.current();
+          if (token && isCurrentForfeitOp()) {
+            fetchedAnalysis = await fetchServerCampaignRoomSolution(room.id, token).catch(() => null);
+          }
+        } else {
+          const res = await forfeitGuestCampaignRoom(room.id, { isReplay: true }).catch(() => null);
+          if (res && isCurrentForfeitOp()) {
+            fetchedAnalysis = res.solutionAnalysis;
+            fetchedProof = res.solutionProof ?? fetchedProof;
+          }
+        }
+        if (!isCurrentForfeitOp()) return;
+
+        finalizedGuardRef.current = true;
+        const { serverPromise } = persistCampaignDraft({
+          completed: true,
+          isReplayOverride: true,
+          hintsOverride: hintsRevealedRef.current,
+          attemptsOverride: attemptsUsedRef.current,
+          scopeOverride: scopeAtStart,
+          syncToServer: true,
+        });
+        if (user) {
+          void serverPromise;
+        }
+        if (fetchedAnalysis) {
+          setSolutionAnalysis(fetchedAnalysis);
+        }
+        if (fetchedProof) {
+          setGuestSolutionProof(fetchedProof);
+        }
+        const lockedRec = existingCompletion ?? lockedOfficialRecordRef.current[room.id] ?? null;
+        const lockedScore = lockedRec?.bestScore ?? 0;
+        const lockedOutcome: CampaignRoomOutcome =
+          lockedRec?.outcome ??
+          (lockedRec && lockedRec.bestScore === 0 ? 'unsuccessful' : 'solved');
+        setShowForfeitConfirm(false);
+        setFinalizedSummary({
+          outcome: 'unsuccessful',
+          score: lockedScore,
+          hintsUsed: hintsRevealedRef.current,
+          evaluatedAttempts: attemptsUsedRef.current,
+          forfeited: true,
+          verified: Boolean(lockedRec?.verified),
+          isReplay: true,
+          officialScore: lockedScore,
+          officialOutcome: lockedOutcome,
+          newAchievements: [],
+          solutionProof:
+            fetchedProof ??
+            (lockedRec && 'solutionProof' in lockedRec ? lockedRec.solutionProof : null) ??
+            null,
+        });
+      } finally {
+        if (isCurrentForfeitOp()) {
+          forfeitingRef.current = false;
+          setForfeiting(false);
+        }
       }
-      const lockedRec = existingCompletion ?? lockedOfficialRecordRef.current[room.id] ?? null;
-      const lockedScore = lockedRec?.bestScore ?? 0;
-      const lockedOutcome: CampaignRoomOutcome =
-        lockedRec?.outcome ??
-        (lockedRec && lockedRec.bestScore === 0 ? 'unsuccessful' : 'solved');
-      setShowForfeitConfirm(false);
-      setFinalizedSummary({
-        outcome: 'unsuccessful',
-        score: lockedScore,
-        hintsUsed: hintsRevealedRef.current,
-        evaluatedAttempts: attemptsUsedRef.current,
-        forfeited: true,
-        verified: Boolean(lockedRec?.verified),
-        isReplay: true,
-        officialScore: lockedScore,
-        officialOutcome: lockedOutcome,
-        newAchievements: [],
-      });
       return;
     }
 
@@ -1077,6 +1284,7 @@ export function RoomWorkspace({
           verified: true,
           serverProgress: res.progress,
           leaderboardRank: res.leaderboardRank,
+          solutionAnalysis: res.solutionAnalysis,
         });
       } catch (err) {
         if (!isCurrentForfeitOp()) return;
@@ -1098,28 +1306,37 @@ export function RoomWorkspace({
       return;
     }
 
-    finalizeUnsuccessfulCompetitiveRun({
-      evaluatedAttempts: attemptsUsedRef.current,
-      hintsUsed: hintsRevealedRef.current,
-      forfeited: true,
-      verified: false,
-    });
+    // Guest forfeit via backend (Rooms 1-2 only)
+    forfeitingRef.current = true;
+    setForfeiting(true);
+    try {
+      const res = await forfeitGuestCampaignRoom(room.id, { isReplay: false });
+      if (!isCurrentForfeitOp()) return;
+      finalizeUnsuccessfulCompetitiveRun({
+        evaluatedAttempts: attemptsUsedRef.current,
+        hintsUsed: Math.max(res.hintsUsed, hintsRevealedRef.current),
+        forfeited: true,
+        verified: false,
+        solutionAnalysis: res.solutionAnalysis,
+        solutionProof: res.solutionProof,
+      });
+    } catch (err) {
+      if (!isCurrentForfeitOp()) return;
+      setForfeitError(
+        err instanceof Error ? err.message : 'Unable to reveal solution right now.'
+      );
+    } finally {
+      if (isCurrentForfeitOp()) {
+        forfeitingRef.current = false;
+        setForfeiting(false);
+      }
+    }
   };
 
   const handleVerifySolution = async (
     solution: Record<string, unknown>,
     payload: PuzzleSolvePayload
-  ): Promise<{
-    ok: boolean;
-    error?: string;
-    penaltyApplied?: boolean;
-    isApplicationError?: boolean;
-    attemptsUsed?: number;
-    finalized?: boolean;
-  }> => {
-    if (!user) {
-      return { ok: true };
-    }
+  ): Promise<PuzzleVerifyResult> => {
     if (verifyingRef.current) {
       return {
         ok: false,
@@ -1136,6 +1353,115 @@ export function RoomWorkspace({
       verifyOpIdRef.current === opId &&
       authEpochRef.current === epochAtStart &&
       uidScopeRef.current === scopeAtStart;
+
+    if (!user) {
+      if (isCampaignRoomGuestLocked(false, room.id)) {
+        return {
+          ok: false,
+          isApplicationError: true,
+          penaltyApplied: false,
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+        };
+      }
+      verifyingRef.current = true;
+      try {
+        const res = await verifyGuestCampaignRoom({
+          roomId: room.id,
+          solution,
+          isReplay: Boolean(isReplaySession || hasPriorCompletion),
+          hintsUsed: hintsRevealedRef.current,
+          mistakes: Math.max(payload.mistakes ?? 0, attemptsUsedRef.current),
+        });
+        if (!isCurrentVerifyOp()) {
+          return {
+            ok: false,
+            isApplicationError: true,
+            penaltyApplied: false,
+            error: 'Account session changed. No attempt was deducted—please retry.',
+          };
+        }
+        if (res.ok) {
+          guestVerifiedResultRef.current = { roomId: room.id, data: res };
+          if (res.solutionAnalysis) {
+            setSolutionAnalysis(res.solutionAnalysis);
+          }
+          if (res.solutionProof) {
+            setGuestSolutionProof(res.solutionProof);
+          }
+          return {
+            ok: true,
+            evaluationTrace: res.evaluationTrace,
+            solutionAnalysis: res.solutionAnalysis,
+            solutionProof: res.solutionProof,
+            roomScore: res.roomScore,
+          };
+        }
+
+        if (res.finalized) {
+          attemptsUsedRef.current = MAX_ROOM_ATTEMPTS;
+          setAttemptsUsed(MAX_ROOM_ATTEMPTS);
+          finalizeUnsuccessfulCompetitiveRun({
+            evaluatedAttempts: MAX_ROOM_ATTEMPTS,
+            hintsUsed: res.hintsUsed ?? hintsRevealedRef.current,
+            forfeited: false,
+            verified: false,
+            solutionAnalysis: res.solutionAnalysis,
+            solutionProof: res.solutionProof,
+          });
+          return {
+            ok: false,
+            penaltyApplied: res.penaltyApplied ?? true,
+            finalized: true,
+            attemptsUsed: MAX_ROOM_ATTEMPTS,
+            error: res.error,
+            evaluationTrace: res.evaluationTrace,
+            solutionAnalysis: res.solutionAnalysis,
+          };
+        }
+
+        if (res.penaltyApplied) {
+          const nextAttempts =
+            typeof res.attemptsUsed === 'number'
+              ? res.attemptsUsed
+              : attemptsUsedRef.current + 1;
+          attemptsUsedRef.current = nextAttempts;
+          setAttemptsUsed(nextAttempts);
+          if (res.isReplay || isReplaySession || hasPriorCompletion) {
+            setIsReplaySession(true);
+            clearLocalActiveCampaignRoomState(room.id, scopeAtStart);
+            hasUserEditedSinceMountRef.current = true;
+            persistCampaignDraft({
+              completed: false,
+              isReplayOverride: true,
+              attemptsOverride: nextAttempts,
+              scopeOverride: scopeAtStart,
+            });
+          } else {
+            saveLocalActiveCampaignRoomState(room.id, { attemptsUsed: nextAttempts }, scopeAtStart);
+            hasUserEditedSinceMountRef.current = true;
+            persistCampaignDraft({
+              completed: false,
+              isReplayOverride: false,
+              attemptsOverride: nextAttempts,
+              scopeOverride: scopeAtStart,
+            });
+          }
+        }
+
+        return {
+          ok: false,
+          penaltyApplied: res.penaltyApplied,
+          isApplicationError: res.isApplicationError,
+          attemptsUsed: res.attemptsUsed,
+          error: res.error,
+          evaluationTrace: res.evaluationTrace,
+        };
+      } finally {
+        if (isCurrentVerifyOp()) {
+          verifyingRef.current = false;
+        }
+      }
+    }
 
     const solutionFingerprint = `${scopeAtStart ?? 'guest'}|${room.id}|${attemptsUsedRef.current}|${JSON.stringify(solution)}`;
     const idempotencyKey =
@@ -1261,7 +1587,15 @@ export function RoomWorkspace({
       }
       pendingVerifyKeyRef.current = null;
       verifiedResultRef.current = { roomId: room.id, data: res };
-      return { ok: true };
+      if (res.solutionAnalysis) {
+        setSolutionAnalysis(res.solutionAnalysis);
+      }
+      return {
+        ok: true,
+        evaluationTrace: res.evaluationTrace,
+        solutionAnalysis: res.solutionAnalysis,
+        roomScore: res.roomScore,
+      };
     } catch (err) {
       if (!isCurrentVerifyOp()) {
         return {
@@ -1282,6 +1616,7 @@ export function RoomWorkspace({
           verified: true,
           serverProgress: err.progress,
           leaderboardRank: err.leaderboardRank,
+          solutionAnalysis: err.solutionAnalysis,
         });
         return {
           ok: false,
@@ -1289,6 +1624,8 @@ export function RoomWorkspace({
           finalized: true,
           attemptsUsed: MAX_ROOM_ATTEMPTS,
           error: err.message,
+          evaluationTrace: err.evaluationTrace,
+          solutionAnalysis: err.solutionAnalysis,
         };
       }
       // HTTP 422 is an authoritative server rejection of an incorrect solution (attempt deducted on server)
@@ -1329,6 +1666,7 @@ export function RoomWorkspace({
           penaltyApplied: true,
           attemptsUsed: nextAttempts,
           error: err.message,
+          evaluationTrace: err.evaluationTrace,
         };
       }
       // Keep the idempotency key on uncertain timeouts (504/408/TimeoutError) so retry replays exact outcome without deducting a second attempt
@@ -1365,26 +1703,37 @@ export function RoomWorkspace({
       verifiedResultRef.current && verifiedResultRef.current.roomId === room.id
         ? verifiedResultRef.current.data
         : undefined;
+    const guestVerifiedSnapshot =
+      guestVerifiedResultRef.current && guestVerifiedResultRef.current.roomId === room.id
+        ? guestVerifiedResultRef.current.data
+        : undefined;
+    guestVerifiedResultRef.current = null;
+
     const isSolvedReplay = Boolean(
-      serverVerifiedSnapshot?.isReplay || isReplaySessionRef.current || hasPriorCompletionRef.current
+      serverVerifiedSnapshot?.isReplay ||
+        guestVerifiedSnapshot?.isReplay ||
+        isReplaySessionRef.current ||
+        hasPriorCompletionRef.current
     );
     completedInCurrentMountRef.current[room.id] = true;
     clearLocalActiveCampaignRoomState(room.id, uidScopeRef.current);
     persistCampaignDraft({
       completed: true,
       isReplayOverride: isSolvedReplay,
-      hintsOverride: serverVerifiedSnapshot?.hintsUsed ?? hintsRevealedRef.current,
+      hintsOverride:
+        serverVerifiedSnapshot?.hintsUsed ??
+        guestVerifiedSnapshot?.hintsUsed ??
+        hintsRevealedRef.current,
       attemptsOverride: isSolvedReplay
         ? attemptsUsedRef.current
-        : serverVerifiedSnapshot?.evaluatedAttempts ?? Math.min(MAX_ROOM_ATTEMPTS, attemptsUsedRef.current + 1),
+        : serverVerifiedSnapshot?.evaluatedAttempts ??
+          guestVerifiedSnapshot?.evaluatedAttempts ??
+          Math.min(MAX_ROOM_ATTEMPTS, attemptsUsedRef.current + 1),
       syncToServer: true,
     });
     onReadIntel(room.threatIntel.id);
 
-    const serverVerified =
-      verifiedResultRef.current && verifiedResultRef.current.roomId === room.id
-        ? verifiedResultRef.current.data
-        : undefined;
+    const serverVerified = serverVerifiedSnapshot;
     verifiedResultRef.current = null;
 
     if (serverVerified) {
@@ -1392,6 +1741,9 @@ export function RoomWorkspace({
       const resolvedReplay = Boolean(
         serverVerified.isReplay || isReplaySessionRef.current || hasPriorCompletionRef.current
       );
+      if (serverVerified.solutionAnalysis) {
+        setSolutionAnalysis(serverVerified.solutionAnalysis);
+      }
       const newlyUnlocked = resolvedReplay
         ? []
         : onCompleteRoom({
@@ -1442,23 +1794,37 @@ export function RoomWorkspace({
       return;
     }
 
-    const effectiveMistakes = Math.max(payload.mistakes ?? 0, attemptsUsedRef.current);
-    const evaluatedAttempts = Math.min(MAX_ROOM_ATTEMPTS, effectiveMistakes + 1);
-    const hintPenalty = hintsRevealed * 75;
+    const effectiveMistakes =
+      guestVerifiedSnapshot?.mistakes ?? Math.max(payload.mistakes ?? 0, attemptsUsedRef.current);
+    const evaluatedAttempts =
+      guestVerifiedSnapshot?.evaluatedAttempts ?? Math.min(MAX_ROOM_ATTEMPTS, effectiveMistakes + 1);
+    const effectiveHintsUsed = guestVerifiedSnapshot?.hintsUsed ?? hintsRevealed;
+    const hintPenalty = effectiveHintsUsed * 75;
     const mistakePenalty = effectiveMistakes * 40;
-    const practiceScore = Math.max(250, room.basePoints - hintPenalty - mistakePenalty);
-    const replayFlag = Boolean(isReplaySession || hasPriorCompletion);
+    const practiceScore =
+      typeof guestVerifiedSnapshot?.roomScore === 'number'
+        ? guestVerifiedSnapshot.roomScore
+        : Math.max(250, room.basePoints - hintPenalty - mistakePenalty);
+    const replayFlag = Boolean(guestVerifiedSnapshot?.isReplay || isReplaySession || hasPriorCompletion);
+    const effectiveProof = guestVerifiedSnapshot?.solutionProof ?? guestSolutionProof ?? null;
+    if (guestVerifiedSnapshot?.solutionAnalysis) {
+      setSolutionAnalysis(guestVerifiedSnapshot.solutionAnalysis);
+    }
+    if (effectiveProof) {
+      setGuestSolutionProof(effectiveProof);
+    }
 
     const newlyUnlocked = replayFlag
       ? []
       : onCompleteRoom({
           roomId: room.id,
           score: practiceScore,
-          hintsUsed: hintsRevealed,
+          hintsUsed: effectiveHintsUsed,
           mistakes: effectiveMistakes,
           evaluatedAttempts,
           outcome: 'solved',
           firstTryBonus: payload.firstTryBonus,
+          solutionProof: effectiveProof,
         });
 
     if (!replayFlag) {
@@ -1474,7 +1840,7 @@ export function RoomWorkspace({
     setFinalizedSummary({
       outcome: 'solved',
       score: replayFlag && lockedRec ? lockedRec.bestScore : practiceScore,
-      hintsUsed: hintsRevealed,
+      hintsUsed: effectiveHintsUsed,
       evaluatedAttempts: replayFlag ? effectiveMistakes + 1 : evaluatedAttempts,
       forfeited: false,
       verified: Boolean(lockedRec?.verified),
@@ -1484,6 +1850,10 @@ export function RoomWorkspace({
         lockedRec?.outcome ??
         (lockedRec && lockedRec.bestScore === 0 ? 'unsuccessful' : 'solved'),
       newAchievements: newlyUnlocked,
+      solutionProof:
+        effectiveProof ??
+        (lockedRec && 'solutionProof' in lockedRec ? lockedRec.solutionProof : null) ??
+        null,
     });
   };
 
@@ -1521,6 +1891,8 @@ export function RoomWorkspace({
     setIsReplaySession(true);
     isReplaySessionRef.current = true;
     setFinalizedSummary(null);
+    setRevealedHints([]);
+    setSolutionAnalysis(null);
     setHintsRevealed(0);
     setAttemptsUsed(0);
     setShowForfeitConfirm(false);
@@ -1649,7 +2021,7 @@ export function RoomWorkspace({
     const key = puzzleRenderKey;
     const verifyProps = {
       onMistake: handlePuzzleMistake,
-      onVerifySolution: user ? handleVerifySolution : undefined,
+      onVerifySolution: handleVerifySolution,
       saveProgressControl,
       viewSolutionControl,
       readOnly: isPuzzleReadOnly,
@@ -1688,14 +2060,35 @@ export function RoomWorkspace({
   const isAssistantSolutionUnlocked = Boolean(
     finalizedSummary || hasPriorCompletion || completedInCurrentMountRef.current[room.id]
   );
+  const campaignCompletionProof = useMemo(
+    () =>
+      isAssistantSolutionUnlocked
+        ? guestSolutionProof ??
+          finalizedSummary?.solutionProof ??
+          existingCompletion?.solutionProof ??
+          null
+        : null,
+    [
+      isAssistantSolutionUnlocked,
+      guestSolutionProof,
+      finalizedSummary?.solutionProof,
+      existingCompletion?.solutionProof,
+    ]
+  );
   const campaignSolvedProof = useMemo(
-    () => (isAssistantSolutionUnlocked ? { campaignCompleted: true } : undefined),
-    [isAssistantSolutionUnlocked]
+    () =>
+      isAssistantSolutionUnlocked
+        ? {
+            campaignCompleted: true,
+            ...(campaignCompletionProof ? { solutionProof: campaignCompletionProof } : {}),
+          }
+        : undefined,
+    [isAssistantSolutionUnlocked, campaignCompletionProof]
   );
 
   const revealedHintList = useMemo(
-    () => room.hints.slice(0, hintsRevealed),
-    [room.hints, hintsRevealed]
+    () => revealedHints.slice(0, hintsRevealed),
+    [revealedHints, hintsRevealed]
   );
   const hintPenaltyNotice =
     isReplaySession || hasPriorCompletion
@@ -1727,6 +2120,7 @@ export function RoomWorkspace({
       roomId: room.id,
       isCompleted: isAssistantSolutionUnlocked,
       solvedProof: campaignSolvedProof,
+      completionProof: campaignCompletionProof,
       revealedHintsCount: hintsRevealed,
       attemptsUsed,
       answerDraft: campaignDraftSummary,
@@ -1753,6 +2147,7 @@ export function RoomWorkspace({
     uidScope,
     isAssistantSolutionUnlocked,
     campaignSolvedProof,
+    campaignCompletionProof,
     hintsRevealed,
     attemptsUsed,
     campaignDraftSummary,
@@ -2294,10 +2689,16 @@ export function RoomWorkspace({
               </div>
             </div>
 
-            <SolutionAndAnalysisSection
-              analysis={buildCampaignSolutionAnalysis(room)}
-              variant="standalone"
-            />
+            {solutionAnalysis ? (
+              <SolutionAndAnalysisSection
+                analysis={solutionAnalysis}
+                variant="standalone"
+              />
+            ) : loadingSolution ? (
+              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs text-slate-600 dark:text-slate-400">
+                Loading official Solution &amp; Analysis...
+              </div>
+            ) : null}
 
             <div className="flex flex-wrap items-center justify-between gap-2.5 pt-3 border-t border-slate-200 dark:border-slate-800">
               <div>
@@ -2393,6 +2794,7 @@ export function RoomWorkspace({
                 roomId={room.id}
                 isCompleted={isAssistantSolutionUnlocked}
                 solvedProof={campaignSolvedProof}
+                completionProof={campaignCompletionProof}
                 revealedHintsCount={hintsRevealed}
                 attemptsUsed={attemptsUsed}
                 answerDraft={campaignDraftSummary}

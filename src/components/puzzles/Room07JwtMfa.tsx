@@ -29,7 +29,6 @@ interface SessionItem {
   authLogCorrelation: string;
   sigVerificationStatus: string;
   token: string;
-  isMalicious: boolean;
 }
 
 // Synthetic 2048-bit RSA test public JWK for offline RS256 fixture verification (non-production)
@@ -66,7 +65,6 @@ export const SESSIONS: SessionItem[] = [
       exp: 1797411852,
       jti: 'tok-8f12c9a1',
     })}.${SESS1_RS256_SIG}`,
-    isMalicious: false,
   },
   {
     id: 'sess-2',
@@ -84,7 +82,6 @@ export const SESSIONS: SessionItem[] = [
       exp: 1797495300,
       jti: 'tok-forged-001',
     })}.`,
-    isMalicious: true,
   },
   {
     id: 'sess-3',
@@ -102,7 +99,6 @@ export const SESSIONS: SessionItem[] = [
       exp: 1797412320,
       jti: 'tok-9e44a7c2',
     })}.${SESS3_RS256_SIG}`,
-    isMalicious: true,
   },
 ];
 
@@ -112,7 +108,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room07JwtMfa({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -226,104 +221,35 @@ export function Room07JwtMfa({
       rotateCredentials,
     };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
+    if (!onVerifySolution) {
+      soundFX.error();
+      setErrorMsg('Server verification service is unavailable.');
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
         }
-        setErrorMsg(null);
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        setErrorMsg(res.error || 'Server verification failed.');
+        return;
       }
-      return;
+      setErrorMsg(null);
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    if (latestRevoked.length === 0) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No active sessions have been revoked yet.');
-      return;
-    }
-
-    const expectedRevoked = SESSIONS.filter((s) => s.isMalicious).map((s) => s.id);
-    const revocationsMatch =
-      latestRevoked.length === expectedRevoked.length && expectedRevoked.every((id) => latestRevoked.includes(id));
-
-    if (!revocationsMatch) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The revoked session selection is incomplete or incorrect.');
-      return;
-    }
-
-    if (jwtPolicy === 'honor_header') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The selected JWT signature verification policy is insecure.');
-      return;
-    }
-
-    if (jwtPolicy === 'strict_hs256') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The selected JWT signature verification policy is incompatible with this environment.');
-      return;
-    }
-
-    if (!validateClaims) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The JWT claim validation setting is insufficient.');
-      return;
-    }
-
-    if (mfaPolicy !== 'fido2_webauthn') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The selected enterprise MFA policy is insufficient.');
-      return;
-    }
-
-    if (!rotateCredentials) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The session and credential containment configuration is incomplete.');
-      return;
-    }
-
-    setErrorMsg(null);
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

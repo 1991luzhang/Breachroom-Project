@@ -11,7 +11,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room09CloudSsrf({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -61,73 +60,35 @@ export function Room09CloudSsrf({
     if (readOnly || submittingRef.current || submitting) return;
     const solution = { blockLinkLocal, imdsVersion, revokeCompromisedCreds, iamAction, iamResource };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
+    if (!onVerifySolution) {
+      soundFX.error();
+      setErrorMsg('Server verification service is unavailable.');
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
         }
-        setErrorMsg(null);
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        setErrorMsg(res.error || 'Server verification failed.');
+        return;
       }
-      return;
+      setErrorMsg(null);
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    if (!blockLinkLocal) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The outbound SSRF egress configuration is insufficient.');
-      return;
-    }
-
-    if (imdsVersion !== 'v2') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The instance metadata configuration is insecure.');
-      return;
-    }
-
-    if (!revokeCompromisedCreds) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('Active credential containment is incomplete.');
-      return;
-    }
-
-    if (iamAction !== 's3_get' || iamResource !== 'specific_bucket') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The IAM role policy is overly permissive.');
-      return;
-    }
-
-    setErrorMsg(null);
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

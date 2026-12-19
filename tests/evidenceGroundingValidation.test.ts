@@ -8,6 +8,7 @@ import { runDeterministicQualityChecks } from '../server/scenarioPipeline';
 import { gradeAcademySubmission } from '../server/academy/grader';
 import { getAcademyChallengeById, getAllAcademyChallenges } from '../server/academy/index';
 import { validateAcademyChallenges } from '../server/academy/validator';
+import { getCampaignRoomSolutionAnalysis } from '../server/campaignSolutions';
 import { CAMPAIGN_TUTOR_SPECS } from '../server/campaignSpecs';
 import { ROOMS } from '../src/data/levels';
 import {
@@ -363,6 +364,7 @@ describe('Comprehensive Evidence-Grounded Solution Validation System', () => {
     expect(ROOMS).toHaveLength(10);
     for (const room of ROOMS) {
       const spec = CAMPAIGN_TUTOR_SPECS[room.id];
+      const serverAnalysis = getCampaignRoomSolutionAnalysis(room.id);
       const report = validateEvidenceGrounding({
         mode: 'campaign',
         id: `room-${room.id}`,
@@ -376,16 +378,16 @@ describe('Comprehensive Evidence-Grounded Solution Validation System', () => {
           category: a.category,
           content: a.content,
         })),
-        incidentSummary: room.solutionAnalysis.incidentSummary,
-        rootCause: room.solutionAnalysis.rootCause ?? undefined,
-        supportingEvidence: room.solutionAnalysis.supportingEvidence,
-        stepByStepExplanation: room.solutionAnalysis.stepByStepSolution,
+        incidentSummary: serverAnalysis!.incidentSummary,
+        rootCause: serverAnalysis!.rootCause ?? undefined,
+        supportingEvidence: serverAnalysis!.supportingEvidence,
+        stepByStepExplanation: serverAnalysis!.stepByStepSolution,
         expectedAnswer: spec?.expectedSolution,
-        containmentSteps: room.solutionAnalysis.containment,
-        remediationSteps: room.solutionAnalysis.remediation,
-        recoverySteps: room.solutionAnalysis.recovery,
-        verificationSteps: room.solutionAnalysis.verification,
-        keyTakeaways: room.solutionAnalysis.keyTakeaways,
+        containmentSteps: serverAnalysis!.containment,
+        remediationSteps: serverAnalysis!.remediation,
+        recoverySteps: serverAnalysis!.recovery,
+        verificationSteps: serverAnalysis!.verification,
+        keyTakeaways: serverAnalysis!.keyTakeaways,
       });
       expect(report.valid, `Campaign Room ${room.id} failed grounding: ${JSON.stringify(report.issues)}`).toBe(true);
     }

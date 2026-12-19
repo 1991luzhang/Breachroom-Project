@@ -1,13 +1,17 @@
 import crypto from 'crypto';
 import { describe, expect, it } from 'vitest';
 import { ROOMS } from '../../src/data/levels';
-import { CAMPAIGN_TUTOR_SPECS, verifyCampaignRoomSolution } from '../../server/campaignSpecs';
+import { getCampaignRoomSolutionAnalysis } from '../../server/campaignSolutions';
+import {
+  CAMPAIGN_TUTOR_SPECS,
+  ROOM3_PROBES,
+  verifyCampaignRoomSolution,
+  type Room3Probe,
+} from '../../server/campaignSpecs';
 import {
   evaluateSimulatedSqlSandbox,
   matchesFirewallRule,
-  ROOM3_PROBES,
   ROOM3_RULE_DEFS,
-  type Room3Probe,
 } from '../../shared/campaignNormalization';
 import {
   ROOM7_SYNTHETIC_JWKS_PUBLIC_JWK,
@@ -16,9 +20,9 @@ import {
 
 describe('Campaign Rooms 01–10 technical accuracy regression suite', () => {
   it('Room 01: distinguishes observed mail headers from uncorroborated OAuth consent spike', () => {
-    const level1 = ROOMS.find((l) => l.id === 1)!;
-    expect(level1.solutionAnalysis?.rootCause).toMatch(/does not establish whether any executive interacted/i);
-    expect(level1.solutionAnalysis?.verification.join(' ')).not.toMatch(/zero residual unauthorized OAuth grants/i);
+    const analysis1 = getCampaignRoomSolutionAnalysis(1)!;
+    expect(analysis1.rootCause).toMatch(/does not establish whether any executive interacted/i);
+    expect(analysis1.verification.join(' ')).not.toMatch(/zero residual unauthorized OAuth grants/i);
   });
 
   it('Room 02: validates MD5 hashes, accepts OWASP 5th Argon2id profile (m>=7, t>=5), and rejects m=8 t=4', () => {
@@ -100,8 +104,10 @@ describe('Campaign Rooms 01–10 technical accuracy regression suite', () => {
     expect(mismatches).toBe(0);
 
     const level3 = ROOMS.find((l) => l.id === 3)!;
-    expect(level3.solutionAnalysis?.rootCause).not.toMatch(/narrower downstream deny rules/i);
+    const analysis3 = getCampaignRoomSolutionAnalysis(3)!;
+    expect(analysis3.rootCause).not.toMatch(/narrower downstream deny rules/i);
     expect(JSON.stringify(level3)).not.toMatch(/Lateral SMB/i);
+    expect(JSON.stringify(analysis3)).not.toMatch(/Lateral SMB/i);
     expect(JSON.stringify(CAMPAIGN_TUTOR_SPECS[3])).not.toMatch(/Lateral SMB/i);
   });
 

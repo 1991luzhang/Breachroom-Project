@@ -16,6 +16,7 @@ import { Room06DnsTls } from '../src/components/puzzles/Room06DnsTls';
 import { Room08Ransomware } from '../src/components/puzzles/Room08Ransomware';
 import { Room10SupplyChain } from '../src/components/puzzles/Room10SupplyChain';
 import type { AcademyChallengePublic, AcademyChallengeSummary } from '../shared/academy';
+import { createServerBackedPuzzleVerifier } from './helpers/campaignApiMock';
 
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => ({
@@ -98,7 +99,7 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     ).toBe(true);
   });
 
-  it('distinguishes missing extraction from incorrect extraction in Room 1 UI and backend', () => {
+  it('distinguishes missing extraction from incorrect extraction in Room 1 UI and backend', async () => {
     const baseVerdicts = {
       'mail-1': 'phishing',
       'mail-2': 'safe',
@@ -124,7 +125,7 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     // Reproduce UI flow: classify all 4 emails without extracting any domain -> missing extraction message
     const onSolve = vi.fn();
     const onMistake = vi.fn();
-    render(<Room01Phishing onSolve={onSolve} onMistake={onMistake} />);
+    render(<Room01Phishing onSolve={onSolve} onMistake={onMistake} onVerifySolution={createServerBackedPuzzleVerifier(1, onMistake)} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByText('Q4 Direct Deposit Statement Available'));
@@ -135,14 +136,14 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
-    expect(screen.getByText(/no domain IOC has been extracted yet/i)).toBeInTheDocument();
+    expect(await screen.findByText(/no domain IOC has been extracted yet/i)).toBeInTheDocument();
     expect(onSolve).not.toHaveBeenCalled();
 
     // Extract from Message 04 (wrong email) -> incorrect extraction message naming paypa1-verify.org
     fireEvent.click(screen.getByRole('button', { name: 'Extract Domain IOC' }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
     expect(
-      screen.getByText('The selected domain "paypa1-verify.org" is incorrect.')
+      await screen.findByText('The selected domain "paypa1-verify.org" is incorrect.')
     ).toBeInTheDocument();
 
     // Now extract from Message 01 -> switch to rnicrosoft-sso.com and solve cleanly
@@ -152,7 +153,9 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     expect(screen.getByRole('button', { name: /M04: paypa1-verify\.org/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 2 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 2 });
+    });
   });
 
   it('prevents stale state on rapid Extract + Verify clicks and prevents double-submission races in Room 1', async () => {
@@ -267,9 +270,9 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     });
   });
 
-  it('normalizes Room 6 fingerprint and Room 10 hash/domain consistently before submission', () => {
+  it('normalizes Room 6 fingerprint and Room 10 hash/domain consistently before submission', async () => {
     const onSolve6 = vi.fn();
-    const { unmount } = render(<Room06DnsTls onSolve={onSolve6} />);
+    const { unmount } = render(<Room06DnsTls onSolve={onSolve6} onVerifySolution={createServerBackedPuzzleVerifier(6)} />);
     fireEvent.click(screen.getAllByRole('button', { name: 'Reject Rogue Certificate' })[0]);
     fireEvent.click(screen.getAllByRole('button', { name: 'Quarantine Poisoned DNS' })[1]);
     fireEvent.click(screen.getAllByRole('button', { name: /Pin & Trust Tunnel/ })[2]);
@@ -277,11 +280,13 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
       target: { value: 'SHA-256: 7C:4A:8D:09' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Establish Trusted Tunnel' }));
-    expect(onSolve6).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve6).toHaveBeenCalledWith({ mistakes: 0 });
+    });
     unmount();
 
     const onSolve10 = vi.fn();
-    render(<Room10SupplyChain onSolve={onSolve10} />);
+    render(<Room10SupplyChain onSolve={onSolve10} onVerifySolution={createServerBackedPuzzleVerifier(10)} />);
     fireEvent.click(screen.getByText('auth-helper-2.4.1.tgz'));
     fireEvent.change(screen.getByPlaceholderText('e.g. 3a7c9e'), {
       target: { value: 'sha256: 9F:8E:7D' },
@@ -294,7 +299,9 @@ describe('Campaign Mode Room 1 & Cross-Room Validation Regression Suite', () => 
     fireEvent.click(pendingButtons[0]);
     fireEvent.click(pendingButtons[1]);
     fireEvent.click(screen.getByRole('button', { name: /Seal Core Vault & Escape/ }));
-    expect(onSolve10).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve10).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
   it('distinguishes missing vs incorrect inputs across all other Campaign rooms on backend', () => {

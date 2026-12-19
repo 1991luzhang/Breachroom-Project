@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { getCampaignRoomHints } from '../server/campaignSolutions';
 import App from '../src/App';
 import { Room01Phishing } from '../src/components/puzzles/Room01Phishing';
 import { Room02Hashing } from '../src/components/puzzles/Room02Hashing';
@@ -15,6 +16,7 @@ import { Room10SupplyChain } from '../src/components/puzzles/Room10SupplyChain';
 import { RoomWorkspace } from '../src/components/RoomWorkspace';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
+import { createCampaignFetchHandler, createServerBackedPuzzleVerifier } from './helpers/campaignApiMock';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
 
 const dynAuthOverride = vi.hoisted(() => ({
@@ -50,29 +52,34 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
   beforeEach(() => {
     dynAuthOverride.enabled = false;
     window.localStorage.clear();
+    const campaignMock = createCampaignFetchHandler();
     vi.stubGlobal(
       'fetch',
-      vi.fn().mockResolvedValue({
-        ok: true,
-        json: async () => ({
-          authenticated: false,
-          tier: 'guest',
-          status: 'none',
-          dailyUsed: 0,
-          dailyLimit: 2,
-          monthlyUsed: 0,
-          monthlyLimit: 2,
-          allowedDifficulties: ['Easy', 'Medium'],
-          currentPeriodEnd: null,
-          entries: [],
-        }),
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await campaignMock.handle(input, init);
+        if (res) return res;
+        return new Response(
+          JSON.stringify({
+            authenticated: false,
+            tier: 'guest',
+            status: 'none',
+            dailyUsed: 0,
+            dailyLimit: 2,
+            monthlyUsed: 0,
+            monthlyLimit: 2,
+            allowedDifficulties: ['Easy', 'Medium'],
+            currentPeriodEnd: null,
+            entries: [],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
       })
     );
   });
 
-  it('solves Room 01 (Phishing) cleanly via original UI interactions', () => {
+  it('solves Room 01 (Phishing) cleanly via original UI interactions', async () => {
     const onSolve = vi.fn();
-    render(<Room01Phishing onSolve={onSolve} />);
+    render(<Room01Phishing onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(1)} />);
 
     // Message 01 is selected by default -> Flag Phishing + Extract Domain IOC
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
@@ -91,12 +98,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
 
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('solves Room 02 (Password Hashing) cleanly with Argon2id independent parameters', () => {
+  it('solves Room 02 (Password Hashing) cleanly with Argon2id independent parameters', async () => {
     const onSolve = vi.fn();
-    render(<Room02Hashing onSolve={onSolve} />);
+    render(<Room02Hashing onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(2)} />);
 
     fireEvent.change(screen.getByPlaceholderText('Enter cracked shared password...'), {
       target: { value: 'password' },
@@ -108,12 +117,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.change(screen.getByLabelText('Parallelism (p)'), { target: { value: '1' } });
 
     fireEvent.click(screen.getByRole('button', { name: 'Rotate Credentials & Unlock Door' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('solves Room 03 (Firewall ACLs) cleanly', () => {
+  it('solves Room 03 (Firewall ACLs) cleanly', async () => {
     const onSolve = vi.fn();
-    render(<Room03Firewall onSolve={onSolve} />);
+    render(<Room03Firewall onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(3)} />);
 
     // Move Admin VPN SSH (index 2 initially) up above Legacy Troubleshoot Rule (index 0)
     const moveUpButtons = screen.getAllByRole('button', { name: 'Move rule up' });
@@ -127,12 +138,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(allowButtons[3]); // Block Lateral SMB -> DENY
 
     fireEvent.click(screen.getByRole('button', { name: 'Test Traffic Flow' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('solves Room 04 (Packet Forensics) cleanly', () => {
+  it('solves Room 04 (Packet Forensics) cleanly', async () => {
     const onSolve = vi.fn();
-    render(<Room04PacketForensics onSolve={onSolve} />);
+    render(<Room04PacketForensics onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(4)} />);
 
     const flagButtons = screen.getAllByRole('button', { name: 'Flag Anomaly' });
     // Frames #5 and #6 (0-based indices 4 and 5)
@@ -144,13 +157,15 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Seal Wiretap & Unlock Door' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('solves Room 05 (SQL Injection) cleanly with Implementation C and Implementation D without spoiler presets, solution leaks, or correctness tags', () => {
+  it('solves Room 05 (SQL Injection) cleanly with Implementation C and Implementation D without spoiler presets, solution leaks, or correctness tags', async () => {
     const onSolve = vi.fn();
     const onMistake = vi.fn();
-    const { rerender } = render(<Room05SqlInjection onSolve={onSolve} onMistake={onMistake} />);
+    const { rerender } = render(<Room05SqlInjection onSolve={onSolve} onMistake={onMistake} onVerifySolution={createServerBackedPuzzleVerifier(5, onMistake)} />);
 
     // Spoiler presets must be removed; only ordinary baseline usernames remain
     expect(screen.queryByRole('button', { name: "' OR 1=1 --" })).not.toBeInTheDocument();
@@ -179,33 +194,41 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     // Rejects naive escaping (Implementation B)
     fireEvent.click(screen.getByText('Implementation B'));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
+    await waitFor(() => {
+      expect(onMistake).toHaveBeenCalledTimes(1);
+    });
     expect(onSolve).not.toHaveBeenCalled();
-    expect(onMistake).toHaveBeenCalledTimes(1);
 
     // Rejects parameterized query missing status = 'active' filter (Implementation E)
     fireEvent.click(screen.getByText('Implementation E'));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
+    await waitFor(() => {
+      expect(onMistake).toHaveBeenCalledTimes(2);
+    });
     expect(onSolve).not.toHaveBeenCalled();
-    expect(onMistake).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByText('Implementation C'));
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 2 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 2 });
+    });
 
     // Also verify Implementation D (named_params) solves cleanly with 0 mistakes
     const onSolveD = vi.fn();
-    rerender(<Room05SqlInjection key="room5-d" onSolve={onSolveD} />);
+    rerender(<Room05SqlInjection key="room5-d" onSolve={onSolveD} onVerifySolution={createServerBackedPuzzleVerifier(5)} />);
     fireEvent.change(screen.getByLabelText(/Login Form Input:/i), { target: { value: "admin' --" } });
     fireEvent.click(screen.getByRole('button', { name: 'Execute Sandbox Query' }));
     fireEvent.click(screen.getByText('Implementation D'));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Patch & Unlock Door' }));
-    expect(onSolveD).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolveD).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('solves Room 06 (DNS & TLS Trust) cleanly', () => {
+  it('solves Room 06 (DNS & TLS Trust) cleanly', async () => {
     const onSolve = vi.fn();
-    render(<Room06DnsTls onSolve={onSolve} />);
+    render(<Room06DnsTls onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(6)} />);
 
     // Capture A -> Reject Rogue Certificate
     fireEvent.click(screen.getAllByRole('button', { name: 'Reject Rogue Certificate' })[0]);
@@ -219,12 +242,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     });
 
     fireEvent.click(screen.getByRole('button', { name: 'Establish Trusted Tunnel' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('solves Room 07 (Identity & JWT) cleanly', () => {
+  it('solves Room 07 (Identity & JWT) cleanly', async () => {
     const onSolve = vi.fn();
-    render(<Room07JwtMfa onSolve={onSolve} />);
+    render(<Room07JwtMfa onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(7)} />);
 
     const revokeButtons = screen.getAllByRole('button', { name: 'Revoke' });
     // Session 2 (d.kim) & Session 3 (r.alvarez) are indices 1 and 2
@@ -235,12 +260,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: /FIDO2 \/ WebAuthn Hardware Keys/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' }));
     fireEvent.click(screen.getByRole('button', { name: 'Apply Identity Lockdown' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('solves Room 08 (Ransomware Containment) cleanly', () => {
+  it('solves Room 08 (Ransomware Containment) cleanly', async () => {
     const onSolve = vi.fn();
-    render(<Room08Ransomware onSolve={onSolve} />);
+    render(<Room08Ransomware onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(8)} />);
 
     const isolateButtons = screen.getAllByRole('button', { name: 'Isolate Host' });
     // First 4 hosts are compromised
@@ -253,12 +280,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: /preserve volatile memory\/logs/i }));
     fireEvent.click(screen.getByRole('button', { name: /Verify clean immutable snapshots/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Execute Network Containment (4 hosts)' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0, firstTryBonus: true });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0, firstTryBonus: true });
+    });
   });
 
-  it('solves Room 09 (Cloud SSRF & IAM) cleanly', () => {
+  it('solves Room 09 (Cloud SSRF & IAM) cleanly', async () => {
     const onSolve = vi.fn();
-    render(<Room09CloudSsrf onSolve={onSolve} />);
+    render(<Room09CloudSsrf onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(9)} />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Permitted' }));
     fireEvent.click(screen.getByRole('button', { name: 'IMDSv2 (HttpTokens: required)' }));
@@ -266,12 +295,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: '"*" (Admin Wildcard)' }));
     fireEvent.click(screen.getByRole('button', { name: '"*" (All Buckets)' }));
     fireEvent.click(screen.getByRole('button', { name: 'Deploy Cloud Hardening & Unlock' }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('solves Room 10 (Supply Chain APT) cleanly', () => {
+  it('solves Room 10 (Supply Chain APT) cleanly', async () => {
     const onSolve = vi.fn();
-    render(<Room10SupplyChain onSolve={onSolve} />);
+    render(<Room10SupplyChain onSolve={onSolve} onVerifySolution={createServerBackedPuzzleVerifier(10)} />);
 
     fireEvent.click(screen.getByText('auth-helper-2.4.1.tgz'));
     fireEvent.click(screen.getByRole('button', { name: '3. Runtime & DNS' }));
@@ -290,10 +321,12 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(pendingButtons[0]);
     fireEvent.click(pendingButtons[1]);
     fireEvent.click(screen.getByRole('button', { name: /Seal Core Vault & Escape/ }));
-    expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    await waitFor(() => {
+      expect(onSolve).toHaveBeenCalledWith({ mistakes: 0 });
+    });
   });
 
-  it('removes standalone Threat Brief button, protects solution until solved, and unlocks unified 7-section Solution & Analysis on completion', () => {
+  it('removes standalone Threat Brief button, protects solution until solved, and unlocks unified 7-section Solution & Analysis on completion', async () => {
     const onCompleteRoom = vi.fn().mockReturnValue(['First Breach']);
     const onReadIntel = vi.fn();
 
@@ -350,8 +383,10 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
 
     // Clicking Reveal Next Hint unlocks Hint 1 and updates counter to Hint (1/3)
     fireEvent.click(screen.getByRole('button', { name: /Reveal Next Hint/i }));
-    expect(floatingHintBtn).toHaveTextContent('Hint (1/3)');
-    expect(hintPanel).toHaveTextContent(ROOMS[0].hints[0]);
+    await waitFor(() => {
+      expect(floatingHintBtn).toHaveTextContent('Hint (1/3)');
+    });
+    expect(hintPanel).toHaveTextContent(getCampaignRoomHints(1, 3)[0]);
 
     // Solve Room 01 -> unlocks unified Solution & Analysis in canonical 7-section order
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
@@ -364,8 +399,8 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
 
+    const analysisRegion = await screen.findByRole('region', { name: 'Solution & Analysis' });
     expect(onReadIntel).toHaveBeenCalledWith(ROOMS[0].threatIntel.id);
-    const analysisRegion = screen.getByRole('region', { name: 'Solution & Analysis' });
     const headings = Array.from(analysisRegion.querySelectorAll('h4')).map((el) =>
       el.textContent?.trim()
     );
@@ -406,7 +441,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
 
-    expect(screen.getByText(/Room 01 Solved/)).toBeInTheDocument();
+    expect(await screen.findByText(/Room 01 Solved/)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Next Room/ })).toBeInTheDocument();
 
     // Navigate back from Campaign room -> Campaign hub -> Home -> Dynamic Challenge Mode
@@ -525,8 +560,9 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     fireEvent.click(screen.getByRole('button', { name: 'Flag Phishing' }));
     fireEvent.click(screen.getByRole('button', { name: 'Verify & Unlock Door' }));
 
+    expect(await screen.findByText(/Room 01 Solved/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Back to Campaign' }));
-    expect(screen.getByText('1 / 10')).toBeInTheDocument();
+    expect(await screen.findByText('1 / 10')).toBeInTheDocument();
   });
 
   it('reconcilePlayerAchievements normalizes legacy titles and unlocks milestone, stealth, intel, and grand_escape badges', async () => {

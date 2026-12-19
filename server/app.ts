@@ -7,6 +7,7 @@ import { createAcademyRouter } from './academyRoutes';
 import { getAcademyChallengeById } from './academy';
 import { ACADEMY_TOPIC_BY_SLUG } from '../shared/academy';
 import {
+  calculateCampaignRoomScore,
   CAMPAIGN_ROOM_SPECS,
   type CampaignRoomOutcome,
   CAMPAIGN_TUTOR_SPECS,
@@ -14,6 +15,12 @@ import {
   VALID_INTEL_IDS,
   verifyCampaignRoomSolution,
 } from './campaignSpecs';
+import {
+  getCampaignRoomHints,
+  getCampaignRoomSolutionAnalysis,
+  signGuestCampaignProof,
+  verifyGuestCampaignProof,
+} from './campaignSolutions';
 import { loadServerConfig, type ServerConfig } from './config';
 import { reconcileEvaluationFeedback } from './challengeConsistencyValidator';
 import {
@@ -478,6 +485,58 @@ export async function createApp(deps: AppDependencies = {}) {
   const inFlightGenerations = new Map<string, { requestId: string; aborted: boolean }>();
   const inFlightPoolClaimsByActor = new Map<string, Set<string>>();
   const idempotency = new IdempotencyStore({ ttlMs: 15 * 60_000, maxEntries: 2000 });
+  const guestCampaignStates = new Map<
+    string,
+    {
+      attemptsUsed: number;
+      hintsRevealed: number;
+      finalizedOutcome: CampaignRoomOutcome | null;
+      roomScore: number;
+      updatedAtMs: number;
+    }
+  >();
+
+  const resolveGuestCampaignSessionKey = (req: Request, roomId: number): string => {
+    const actor = resolveActor(req);
+    const headerGuestId = req.header('x-guest-session');
+    const bodyGuestId =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? (req.body as Record<string, unknown>).guestClientId
+        : undefined;
+    const rawGuestId =
+      typeof headerGuestId === 'string' && headerGuestId.trim()
+        ? headerGuestId.trim()
+        : typeof bodyGuestId === 'string' && bodyGuestId.trim()
+          ? bodyGuestId.trim()
+          : 'default';
+    const safeGuestId = /^[a-zA-Z0-9_-]{4,64}$/.test(rawGuestId) ? rawGuestId : 'default';
+    return `${actor.subjectKey}:${safeGuestId}:${roomId}`;
+  };
+
+  const getOrCreateGuestCampaignState = (key: string) => {
+    const now = Date.now();
+    if (guestCampaignStates.size > 5000) {
+      for (const [entryKey, entryVal] of guestCampaignStates.entries()) {
+        if (now - entryVal.updatedAtMs > 24 * 60 * 60_000) {
+          guestCampaignStates.delete(entryKey);
+        }
+      }
+    }
+    const existing = guestCampaignStates.get(key);
+    if (existing) {
+      existing.updatedAtMs = now;
+      return existing;
+    }
+    const created = {
+      attemptsUsed: 0,
+      hintsRevealed: 0,
+      finalizedOutcome: null as CampaignRoomOutcome | null,
+      roomScore: 0,
+      updatedAtMs: now,
+    };
+    guestCampaignStates.set(key, created);
+    return created;
+  };
 
   const beginJsonIdempotency = async (
     scope: string,
@@ -1263,6 +1322,7 @@ export async function createApp(deps: AppDependencies = {}) {
         startedAt: new Date(started.session.startedAt).toISOString(),
         expiresAt: new Date(started.session.expiresAt).toISOString(),
         hintsRevealed: started.session.hintsRevealed,
+        revealedHints: getCampaignRoomHints(roomId, started.session.hintsRevealed),
         mistakes: started.session.mistakes,
         attemptsUsed: started.session.mistakes,
         attemptsRemaining: started.isReplay
@@ -1401,9 +1461,11 @@ export async function createApp(deps: AppDependencies = {}) {
           return;
         }
 
+        const hintsRevealed = result.hintsRevealed ?? 0;
         const payload = {
           sessionId,
-          hintsRevealed: result.hintsRevealed ?? 0,
+          hintsRevealed,
+          revealedHints: result.roomId ? getCampaignRoomHints(result.roomId, hintsRevealed) : [],
           locked: result.status === 'locked',
         };
         if (idem.compositeKey) {
@@ -1468,6 +1530,9 @@ export async function createApp(deps: AppDependencies = {}) {
           finalized,
           outcome: finalized ? 'unsuccessful' : undefined,
           roomScore: finalized ? 0 : undefined,
+          ...(finalized && result.roomId
+            ? { solutionAnalysis: getCampaignRoomSolutionAnalysis(result.roomId) }
+            : {}),
           progress: result.progress,
           leaderboardRank: result.leaderboardRank ?? null,
         };
@@ -1544,6 +1609,7 @@ export async function createApp(deps: AppDependencies = {}) {
           hintsUsed: result.hintsUsed ?? 0,
           attemptsUsed: result.attemptsUsed ?? 0,
           leaderboardRank: result.leaderboardRank ?? null,
+          solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
         };
         if (idem.compositeKey) {
           idempotency.commit(idem.compositeKey, 200, payload);
@@ -1653,6 +1719,10 @@ export async function createApp(deps: AppDependencies = {}) {
             hintsUsed: result.hintsUsed ?? 0,
             progress: result.progress,
             leaderboardRank: result.leaderboardRank ?? null,
+            solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+            ...(verification.evaluationTrace
+              ? { evaluationTrace: verification.evaluationTrace }
+              : {}),
           };
           if (idem.compositeKey) {
             idempotency.commit(idem.compositeKey, 422, payload);
@@ -1669,6 +1739,9 @@ export async function createApp(deps: AppDependencies = {}) {
             attemptsRemaining: result.attemptsRemaining ?? null,
             maxAttempts: result.maxAttempts ?? MAX_CAMPAIGN_ROOM_ATTEMPTS,
             isReplay: Boolean(result.isReplay),
+            ...(verification.evaluationTrace
+              ? { evaluationTrace: verification.evaluationTrace }
+              : {}),
           };
           if (idem.compositeKey) {
             idempotency.commit(idem.compositeKey, 422, payload);
@@ -1693,6 +1766,10 @@ export async function createApp(deps: AppDependencies = {}) {
           mistakes: result.mistakes,
           newlyUnlocked: result.newlyUnlocked,
           leaderboardRank: result.leaderboardRank,
+          solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+          ...(verification.evaluationTrace
+            ? { evaluationTrace: verification.evaluationTrace }
+            : {}),
         };
         if (idem.compositeKey) {
           idempotency.commit(idem.compositeKey, 200, payload);
@@ -1704,6 +1781,380 @@ export async function createApp(deps: AppDependencies = {}) {
           idempotency.release(idem.compositeKey);
         }
       }
+    })
+  );
+
+  // Authorized solution review endpoint for already-finalized rooms
+  app.get(
+    '/api/campaign/rooms/:roomId/solution',
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const uid = req.authUser!.uid;
+      const rl = await store.consumeRateLimit(`campaign-sol:${uid}`, 60, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many solution requests. Please wait a moment.' });
+        return;
+      }
+
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+
+      const progress = await store.getUserProgress(uid);
+      if (progress?.completedRooms?.[roomId]?.verified !== true) {
+        res.status(403).json({ error: 'Solution is locked until this room is finalized.' });
+        return;
+      }
+
+      res.json({
+        roomId,
+        solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+      });
+    })
+  );
+
+  // Server-backed Room 02 MD5 hash lookup (keeps plaintext away from client bundle)
+  app.post(
+    '/api/campaign/rooms/2/lookup',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(`campaign-r2lookup:${actor.subjectKey}`, 60, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many lookup requests. Please wait a moment.' });
+        return;
+      }
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const digest = typeof body.digest === 'string' ? body.digest.trim().toLowerCase() : '';
+      let plaintext: string | null = null;
+      if (digest === '5f4dcc3b5aa765d61d8327deb882cf99') {
+        plaintext = 'password';
+      } else if (digest === 'e10adc3949ba59abbe56e057f20f883e') {
+        plaintext = '123456';
+      }
+      res.json({ digest, plaintext });
+    })
+  );
+
+  // Guest Campaign server verification, progressive hint delivery, forfeit, and proof-gated review (Rooms 1-2 only)
+  app.post(
+    '/api/campaign/guest/rooms/:roomId/hints',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(`guest-campaign-hint:${actor.subjectKey}`, 60, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many hint requests. Please wait a moment.' });
+        return;
+      }
+
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+      if (!canAccessCampaignRoom({ isAuthenticated: false, roomId })) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          roomId,
+        });
+        return;
+      }
+
+      const state = getOrCreateGuestCampaignState(resolveGuestCampaignSessionKey(req, roomId));
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const rawTarget = Number(body.targetHintsRevealed);
+      const clampedTarget =
+        Number.isInteger(rawTarget) && rawTarget >= 1 && rawTarget <= 3 ? rawTarget : null;
+      const currentHints = Math.min(3, Math.max(0, state.hintsRevealed));
+      const nextHints =
+        clampedTarget !== null
+          ? Math.min(3, Math.max(currentHints, clampedTarget))
+          : Math.min(3, currentHints + 1);
+      state.hintsRevealed = nextHints;
+
+      res.json({
+        roomId,
+        hintsRevealed: nextHints,
+        revealedHints: getCampaignRoomHints(roomId, nextHints),
+        locked: false,
+      });
+    })
+  );
+
+  app.post(
+    '/api/campaign/guest/rooms/:roomId/forfeit',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(`guest-campaign:${actor.subjectKey}`, 30, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many room actions. Please wait a moment.' });
+        return;
+      }
+
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+      if (!canAccessCampaignRoom({ isAuthenticated: false, roomId })) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          roomId,
+        });
+        return;
+      }
+
+      const state = getOrCreateGuestCampaignState(resolveGuestCampaignSessionKey(req, roomId));
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const isReplay = body.isReplay === true;
+      if (!isReplay && !state.finalizedOutcome) {
+        state.finalizedOutcome = 'unsuccessful';
+        state.roomScore = 0;
+      }
+
+      res.json({
+        roomId,
+        outcome: 'unsuccessful' as CampaignRoomOutcome,
+        forfeited: true,
+        roomScore: isReplay ? state.roomScore : 0,
+        hintsUsed: state.hintsRevealed,
+        attemptsUsed: state.attemptsUsed,
+        isReplay,
+        solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+        solutionProof: signGuestCampaignProof(
+          roomId,
+          state.finalizedOutcome === 'solved' ? 'solved' : 'unsuccessful',
+          config
+        ),
+      });
+    })
+  );
+
+  app.post(
+    '/api/campaign/guest/rooms/:roomId/verify',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(`guest-campaign:${actor.subjectKey}`, 45, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many room verification submissions. Please wait a moment.' });
+        return;
+      }
+
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+      if (!canAccessCampaignRoom({ isAuthenticated: false, roomId })) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          roomId,
+        });
+        return;
+      }
+
+      const state = getOrCreateGuestCampaignState(resolveGuestCampaignSessionKey(req, roomId));
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const isReplay = body.isReplay === true;
+      const clientHintsRaw = Number(body.hintsUsed);
+      const clientHints = Number.isFinite(clientHintsRaw)
+        ? Math.min(3, Math.max(0, Math.floor(clientHintsRaw)))
+        : 0;
+      const verification = verifyCampaignRoomSolution(roomId, body.solution);
+
+      if (isReplay) {
+        if (!verification.valid) {
+          res.status(422).json({
+            ok: false,
+            error: verification.reason || 'Submitted puzzle solution did not pass verification.',
+            penaltyApplied: true,
+            isReplay: true,
+            ...(verification.evaluationTrace
+              ? { evaluationTrace: verification.evaluationTrace }
+              : {}),
+          });
+          return;
+        }
+        const effectiveHints = Math.max(state.hintsRevealed, clientHints);
+        res.json({
+          ok: true,
+          isReplay: true,
+          outcome: 'solved' as CampaignRoomOutcome,
+          roomScore: state.roomScore || calculateCampaignRoomScore({
+            roomId,
+            hintsUsed: effectiveHints,
+            mistakes: 0,
+          }),
+          hintsUsed: clientHints,
+          mistakes: Math.max(0, Math.floor(Number(body.mistakes) || 0)),
+          solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+          solutionProof: signGuestCampaignProof(
+            roomId,
+            state.finalizedOutcome ?? 'solved',
+            config
+          ),
+          ...(verification.evaluationTrace
+            ? { evaluationTrace: verification.evaluationTrace }
+            : {}),
+        });
+        return;
+      }
+
+      if (state.finalizedOutcome === 'unsuccessful') {
+        res.status(422).json({
+          ok: false,
+          error:
+            verification.reason ||
+            'Maximum of 3 evaluated attempts reached. Room finalized as unsuccessful with 0 points.',
+          errorCode: 'attempts_exhausted',
+          penaltyApplied: false,
+          finalized: true,
+          outcome: 'unsuccessful' as CampaignRoomOutcome,
+          attemptsUsed: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          attemptsRemaining: 0,
+          maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          roomScore: 0,
+          hintsUsed: state.hintsRevealed,
+          solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+          solutionProof: signGuestCampaignProof(roomId, 'unsuccessful', config),
+          ...(verification.evaluationTrace
+            ? { evaluationTrace: verification.evaluationTrace }
+            : {}),
+        });
+        return;
+      }
+
+      if (!verification.valid) {
+        const nextAttempts = Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, state.attemptsUsed + 1);
+        state.attemptsUsed = nextAttempts;
+        if (nextAttempts >= MAX_CAMPAIGN_ROOM_ATTEMPTS) {
+          state.finalizedOutcome = 'unsuccessful';
+          state.roomScore = 0;
+          res.status(422).json({
+            ok: false,
+            error:
+              verification.reason ||
+              'Maximum of 3 evaluated attempts reached. Room finalized as unsuccessful with 0 points.',
+            errorCode: 'attempts_exhausted',
+            penaltyApplied: true,
+            finalized: true,
+            outcome: 'unsuccessful' as CampaignRoomOutcome,
+            attemptsUsed: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            attemptsRemaining: 0,
+            maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+            roomScore: 0,
+            hintsUsed: state.hintsRevealed,
+            solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+            solutionProof: signGuestCampaignProof(roomId, 'unsuccessful', config),
+            ...(verification.evaluationTrace
+              ? { evaluationTrace: verification.evaluationTrace }
+              : {}),
+          });
+          return;
+        }
+        res.status(422).json({
+          ok: false,
+          error: verification.reason || 'Submitted puzzle solution did not pass verification.',
+          penaltyApplied: true,
+          finalized: false,
+          attemptsUsed: nextAttempts,
+          attemptsRemaining: MAX_CAMPAIGN_ROOM_ATTEMPTS - nextAttempts,
+          maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          isReplay: false,
+          ...(verification.evaluationTrace
+            ? { evaluationTrace: verification.evaluationTrace }
+            : {}),
+        });
+        return;
+      }
+
+      const priorMistakes = Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS - 1, Math.max(0, state.attemptsUsed));
+      const hintsUsed = Math.max(state.hintsRevealed, clientHints);
+      const roomScore = calculateCampaignRoomScore({
+        roomId,
+        hintsUsed,
+        mistakes: priorMistakes,
+      });
+      state.hintsRevealed = hintsUsed;
+      state.finalizedOutcome = 'solved';
+      state.roomScore = roomScore;
+
+      res.json({
+        ok: true,
+        isReplay: false,
+        outcome: 'solved' as CampaignRoomOutcome,
+        roomScore,
+        hintsUsed,
+        mistakes: priorMistakes,
+        evaluatedAttempts: priorMistakes + 1,
+        firstAttemptSuccess: priorMistakes === 0,
+        finalized: true,
+        solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+        solutionProof: signGuestCampaignProof(roomId, 'solved', config),
+        ...(verification.evaluationTrace
+          ? { evaluationTrace: verification.evaluationTrace }
+          : {}),
+      });
+    })
+  );
+
+  app.post(
+    '/api/campaign/guest/rooms/:roomId/solution',
+    optionalAuth,
+    asyncHandler(async (req, res) => {
+      const actor = resolveActor(req);
+      const rl = await store.consumeRateLimit(`guest-campaign-sol:${actor.subjectKey}`, 60, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({ error: 'Too many solution requests. Please wait a moment.' });
+        return;
+      }
+
+      const roomId = Number(req.params.roomId);
+      if (!Number.isInteger(roomId) || !CAMPAIGN_ROOM_SPECS[roomId]) {
+        res.status(400).json({ error: 'Invalid campaign room ID.' });
+        return;
+      }
+      if (!canAccessCampaignRoom({ isAuthenticated: false, roomId })) {
+        res.status(403).json({
+          error: SIGN_UP_TO_UNLOCK_LABEL,
+          errorCode: 'guest_access_locked',
+          roomId,
+        });
+        return;
+      }
+
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const state = guestCampaignStates.get(resolveGuestCampaignSessionKey(req, roomId));
+      const proofCheck = verifyGuestCampaignProof(body.solutionProof, roomId, config);
+      if (!proofCheck.valid && !state?.finalizedOutcome) {
+        res.status(403).json({ error: 'Solution is locked until this room is finalized.' });
+        return;
+      }
+
+      res.json({
+        roomId,
+        solutionAnalysis: getCampaignRoomSolutionAnalysis(roomId),
+      });
     })
   );
 
@@ -5443,11 +5894,20 @@ export async function createApp(deps: AppDependencies = {}) {
           }
         }
         const rawProof = body.solvedProof ?? clientProgress.solvedProof;
-        const verifiedByProof =
-          rawProof !== undefined && rawProof !== null
-            ? verifyCampaignRoomSolution(roomId, rawProof).valid
-            : false;
-        isCompleted = verifiedOnServer || verifiedByProof;
+        const guestProofToken =
+          typeof body.completionProof === 'string'
+            ? body.completionProof
+            : rawProof && typeof rawProof === 'object' && !Array.isArray(rawProof)
+              ? (rawProof as Record<string, unknown>).solutionProof
+              : rawProof;
+        const guestState = !actor.uid
+          ? guestCampaignStates.get(resolveGuestCampaignSessionKey(req, roomId))
+          : undefined;
+        const verifiedGuestProof =
+          !actor.uid &&
+          (verifyGuestCampaignProof(guestProofToken, roomId, config).valid ||
+            Boolean(guestState?.finalizedOutcome));
+        isCompleted = actor.uid ? verifiedOnServer : verifiedGuestProof;
 
         challengeTitle = spec.title;
         domain = spec.domain;

@@ -15,6 +15,7 @@ import {
   saveCampaignRoomDraft,
   saveLocalActiveCampaignRoomState,
 } from '../src/utils/storage';
+import { createCampaignFetchHandler } from './helpers/campaignApiMock';
 
 const mockAuthState: {
   user: null | {
@@ -157,6 +158,18 @@ describe('Campaign Mode Navigation — single status-driven button across all 10
     clearAllCampaignRoomDrafts(null);
     clearAllLocalActiveCampaignRoomStates(null);
     vi.clearAllMocks();
+    const campaignMock = createCampaignFetchHandler();
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await campaignMock.handle(input, init);
+        if (res) return res;
+        return new Response(JSON.stringify({}), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      })
+    );
   });
 
   it('resolves every required status transition identically across all 10 Campaign rooms (and locks Rooms 3-10 for guests)', () => {
@@ -385,6 +398,7 @@ describe('Campaign Mode Navigation — single status-driven button across all 10
     expect((screen.getByPlaceholderText('Enter cracked shared password...') as HTMLInputElement).value).toBe('Draft-Pass-1');
     fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
     fireEvent.click(screen.getByRole('button', { name: /Confirm & Reveal Solution/i }));
+    await screen.findByRole('region', { name: 'Solution & Analysis' });
     ws.unmount();
 
     const record2 = makeRecord(2, { outcome: 'unsuccessful', bestScore: 0, forfeited: true });
@@ -482,6 +496,7 @@ describe('Campaign Mode Navigation — single status-driven button across all 10
     expect((screen.getByPlaceholderText('Enter cracked shared password...') as HTMLInputElement).value).toBe('Replay-Pass-2');
     fireEvent.click(screen.getByTestId('campaign-view-solution-btn'));
     fireEvent.click(screen.getByRole('button', { name: /Confirm & View Solution/i }));
+    await screen.findByRole('region', { name: 'Solution & Analysis' });
     ws.unmount();
 
     view = renderCampaignList(makeProgress({ 1: record1, 2: record2 }), vi.fn(), 3);

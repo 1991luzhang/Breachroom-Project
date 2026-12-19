@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { verifyCampaignRoomSolution } from '../server/campaignSpecs';
 import { RoomWorkspace } from '../src/components/RoomWorkspace';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
 import type { RoomCompletionRecord } from '../src/types/game';
+import { createCampaignFetchHandler } from './helpers/campaignApiMock';
 
 vi.mock('../src/contexts/AuthContext', () => ({
   AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -314,138 +314,16 @@ const ROOM_DRIVERS: RoomDriver[] = [
 describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', () => {
   let fetchSpy: ReturnType<typeof vi.fn>;
 
-  let mistakesByRoom: Record<number, number>;
-
   beforeEach(() => {
     window.localStorage.clear();
-    mistakesByRoom = {};
+    const campaignMock = createCampaignFetchHandler({ callsign: 'Retain Operator' });
     fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = String(input);
-      const parsedBody =
-        typeof init?.body === 'string' && init.body.trim().length > 0
-          ? (JSON.parse(init.body) as Record<string, unknown>)
-          : {};
-      const sessionMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/session/);
-      if (sessionMatch) {
-        const roomId = Number(sessionMatch[1]);
-        const mistakes = mistakesByRoom[roomId] ?? 0;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            sessionId: `sess-retain-${roomId}`,
-            hintsRevealed: 0,
-            mistakes,
-            attemptsUsed: mistakes,
-            attemptsRemaining: Math.max(0, 3 - mistakes),
-            maxAttempts: 3,
-            isReplay: false,
-          }),
-        };
-      }
-      const mistakeMatch = url.match(/\/api\/campaign\/sessions\/sess-retain-(\d+)\/mistake/);
-      if (mistakeMatch) {
-        const roomId = Number(mistakeMatch[1]);
-        const nextMistakes = (mistakesByRoom[roomId] ?? 0) + 1;
-        mistakesByRoom[roomId] = nextMistakes;
-        const finalized = nextMistakes >= 3;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            mistakes: nextMistakes,
-            attemptsUsed: nextMistakes,
-            attemptsRemaining: Math.max(0, 3 - nextMistakes),
-            maxAttempts: 3,
-            isReplay: false,
-            finalized,
-            outcome: finalized ? 'unsuccessful' : undefined,
-            roomScore: 0,
-            progress: finalized
-              ? { callsign: 'Retain Operator', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] }
-              : undefined,
-            leaderboardRank: null,
-          }),
-        };
-      }
-      const completeMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/complete/);
-      if (completeMatch) {
-        const roomId = Number(completeMatch[1]);
-        const verification = verifyCampaignRoomSolution(roomId, parsedBody.solution);
-        if (!verification.valid) {
-          const nextMistakes = (mistakesByRoom[roomId] ?? 0) + 1;
-          mistakesByRoom[roomId] = nextMistakes;
-          const finalized = nextMistakes >= 3;
-          return {
-            ok: false,
-            status: 422,
-            json: async () => ({
-              error: verification.reason || 'Submitted puzzle solution did not pass verification.',
-              ...(finalized ? { errorCode: 'attempts_exhausted', finalized: true, outcome: 'unsuccessful', roomScore: 0, pointsAwarded: 0, progress: { callsign: 'Retain Operator', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] } } : {}),
-              mistakes: nextMistakes,
-              attemptsUsed: nextMistakes,
-              attemptsRemaining: Math.max(0, 3 - nextMistakes),
-              maxAttempts: 3,
-              isReplay: false,
-            }),
-          };
-        }
-        const mistakes = mistakesByRoom[roomId] ?? 0;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            progress: { callsign: 'Retain Operator', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] },
-            roomScore: 1000,
-            pointsAwarded: 1000,
-            isReplay: false,
-            outcome: 'solved',
-            evaluatedAttempts: mistakes + 1,
-            firstAttemptSuccess: mistakes === 0,
-            elapsedSeconds: 12,
-            hintsUsed: 0,
-            mistakes,
-            newlyUnlocked: [],
-            leaderboardRank: null,
-          }),
-        };
-      }
-      const forfeitMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/forfeit/);
-      if (forfeitMatch) {
-        const roomId = Number(forfeitMatch[1]);
-        const mistakes = mistakesByRoom[roomId] ?? 0;
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            progress: { callsign: 'Retain Operator', completedRooms: {}, readIntelIds: [], unlockedAchievements: [] },
-            roomScore: 0,
-            hintsUsed: 0,
-            evaluatedAttempts: mistakes,
-            outcome: 'unsuccessful',
-            forfeited: true,
-            alreadyFinalized: false,
-            leaderboardRank: null,
-          }),
-        };
-      }
-      if (url.includes('/draft')) {
-        return {
-          ok: true,
-          status: 200,
-          json: async () => ({
-            roomId: 1,
-            stale: false,
-            officialLocked: false,
-            drafts: { roomId: 1, officialDraft: null, replayDraft: null },
-          }),
-        };
-      }
-      return {
-        ok: true,
+      const res = await campaignMock.handle(input, init);
+      if (res) return res;
+      return new Response(JSON.stringify({ entries: [] }), {
         status: 200,
-        json: async () => ({ entries: [] }),
-      };
+        headers: { 'Content-Type': 'application/json' },
+      });
     });
     vi.stubGlobal('fetch', fetchSpy);
   });
@@ -826,10 +704,10 @@ describe('Campaign Mode Workspace Retention After Submission (All 10 Rooms)', ()
     fireEvent.click(screen.getByRole('button', { name: 'Confirm & View Solution' }));
 
     // Puzzle retains partial state in read-only mode, Solution & Analysis renders below, and official score stays locked
+    const replaySolutionRegion = await screen.findByRole('region', { name: 'Solution & Analysis' });
     expect(mountedReplayChild.isConnected).toBe(true);
     expect(replayPuzzleWrapper).toHaveAttribute('data-readonly', 'true');
     expect(screen.getByText('1 / 4 reviewed')).toBeInTheDocument();
-    const replaySolutionRegion = screen.getByRole('region', { name: 'Solution & Analysis' });
     assertFollowsInDom(replayPuzzleWrapper, replaySolutionRegion);
     expect(screen.getByText('Room 01 Educational Replay · Solution Revealed')).toBeInTheDocument();
     expect(onCompleteRoom).toHaveBeenCalledTimes(1);

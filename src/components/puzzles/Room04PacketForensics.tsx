@@ -18,7 +18,6 @@ interface PacketFrame {
   layer3: string;
   layer4: string;
   layer7Payload: string;
-  isMalicious: boolean;
 }
 
 const FRAMES: PacketFrame[] = [
@@ -34,7 +33,6 @@ const FRAMES: PacketFrame[] = [
     layer3: 'IPv4 10.10.1.42 → 10.10.2.10 · TTL 64 · Proto 17 (UDP)',
     layer4: 'UDP SrcPort 54112 → DstPort 53 · Len 52',
     layer7Payload: 'DNS Standard Query (QR=0, RD=1): IN A internal-api.acme.internal (TxID 0x4b12)',
-    isMalicious: false,
   },
   {
     id: 2,
@@ -48,7 +46,6 @@ const FRAMES: PacketFrame[] = [
     layer3: 'N/A — ARP Frame (EtherType 0x0806, no IPv4 header) · Sender IP 10.10.1.1 → Target IP 10.10.1.42',
     layer4: 'N/A (ARP has no Transport Layer header)',
     layer7Payload: 'N/A (No Layer 7 payload) — ARP Data: Opcode 2 (Reply), Sender MAC 00:1a:2b:3c:4d:01, Sender IP 10.10.1.1 (matches Core-SW-SVI10 inventory)',
-    isMalicious: false,
   },
   {
     id: 3,
@@ -62,7 +59,6 @@ const FRAMES: PacketFrame[] = [
     layer3: 'IPv4 10.10.1.42 → 10.10.2.15 · TTL 64 · DF · Proto 6 (TCP)',
     layer4: 'TCP SrcPort 51920 → DstPort 443 · Flags [SYN] · Seq=0 · Win=64240',
     layer7Payload: '(No application payload — TCP 3-way handshake SYN)',
-    isMalicious: false,
   },
   {
     id: 4,
@@ -76,7 +72,6 @@ const FRAMES: PacketFrame[] = [
     layer3: 'IPv4 10.10.1.42 → 10.10.2.15 · TTL 64 · Proto 6 (TCP)',
     layer4: 'TCP SrcPort 51920 → DstPort 443 · Flags [PSH, ACK] · Seq=518 · Ack=1421',
     layer7Payload: 'TLS 1.3 Record (0x17 0x03 0x03 0x00 0xda): 8e d2 f4 91 b0 44 c9 11 ... (Encrypted Application Data)',
-    isMalicious: false,
   },
   {
     id: 5,
@@ -90,7 +85,6 @@ const FRAMES: PacketFrame[] = [
     layer3: 'N/A — ARP Frame (EtherType 0x0806, no IPv4 header) · Sender IP 10.10.1.1 → Target IP 10.10.1.42',
     layer4: 'N/A (ARP has no Transport Layer header)',
     layer7Payload: 'N/A (No Layer 7 payload) — ARP Data: Opcode 2 (Reply), Sender MAC 02:42:ac:11:99:02, Sender IP 10.10.1.1 (no preceding ARP Request observed)',
-    isMalicious: true,
   },
   {
     id: 6,
@@ -104,7 +98,6 @@ const FRAMES: PacketFrame[] = [
     layer3: 'IPv4 10.10.1.42 → 10.10.2.25 · TTL 64 · Proto 6 (TCP)',
     layer4: 'TCP SrcPort 52008 → DstPort 80 · Flags [PSH, ACK] · Seq=1 · Ack=1',
     layer7Payload: 'POST /api/v1/login HTTP/1.1 | Host: legacy-fin.acme.internal | Body: {"user":"svc_finance","override_key":"GATE-7492"}',
-    isMalicious: true,
   },
   {
     id: 7,
@@ -118,7 +111,6 @@ const FRAMES: PacketFrame[] = [
     layer3: 'IPv4 10.10.1.42 → 10.10.1.1 · TTL 64 · Proto 1 (ICMP Type 8)',
     layer4: 'ICMP Control Message (No transport port)',
     layer7Payload: 'Echo data: 32 bytes (0x61626364... standard reachability probe)',
-    isMalicious: false,
   },
 ];
 
@@ -128,7 +120,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room04PacketForensics({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -196,79 +187,35 @@ export function Room04PacketForensics({
     const normalizedKey = normalizeOverrideKey(overrideInput);
     const solution = { flaggedFrameIds: latestFlagged, overrideKey: normalizedKey };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
+    if (!onVerifySolution) {
+      soundFX.error();
+      setErrorMsg('Server verification service is unavailable.');
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
         }
-        setErrorMsg(null);
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        setErrorMsg(res.error || 'Server verification failed.');
+        return;
       }
-      return;
+      setErrorMsg(null);
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    if (latestFlagged.length === 0) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No packet frames have been flagged yet.');
-      return;
-    }
-
-    const sortedFlagged = [...latestFlagged].sort((a, b) => a - b);
-    const isPrimaryOnly = sortedFlagged.length === 2 && sortedFlagged[0] === 5 && sortedFlagged[1] === 6;
-    const isPrimaryWithCorroborating =
-      sortedFlagged.length === 3 && sortedFlagged[0] === 5 && sortedFlagged[1] === 6 && sortedFlagged[2] === 7;
-    const matchesFlags = isPrimaryOnly || isPrimaryWithCorroborating;
-
-    if (!matchesFlags) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The flagged frame selection is incomplete or incorrect.');
-      return;
-    }
-
-    if (!normalizedKey) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No override key has been entered yet.');
-      return;
-    }
-
-    if (normalizedKey !== 'GATE-7492') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The submitted override key is incorrect.');
-      return;
-    }
-
-    setErrorMsg(null);
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

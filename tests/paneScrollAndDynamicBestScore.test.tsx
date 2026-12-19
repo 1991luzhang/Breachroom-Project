@@ -25,6 +25,7 @@ import { Room08Ransomware } from '../src/components/puzzles/Room08Ransomware';
 import { Room09CloudSsrf } from '../src/components/puzzles/Room09CloudSsrf';
 import { Room10SupplyChain } from '../src/components/puzzles/Room10SupplyChain';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
+import { createServerBackedPuzzleVerifier } from './helpers/campaignApiMock';
 import { GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID } from '../shared/guestEntitlements';
 
 const authState = {
@@ -661,7 +662,7 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
     expect(mobileWheel.defaultPrevented).toBe(false);
   });
 
-  it('isolates left and right box hover-scrolling across Campaign Mode side-by-side rooms while keeping Room 03 simulation above buttons', () => {
+  it('isolates left and right box hover-scrolling across Campaign Mode side-by-side rooms while keeping Room 03 simulation above buttons', async () => {
     const baseProps = {
       onSolve: vi.fn(),
       onMistake: vi.fn(),
@@ -719,13 +720,14 @@ describe('Dynamic Best Score Parity & Isolated Left/Right Pane Hover-Scrolling (
     render(
       <Room03Firewall
         {...baseProps}
+        onVerifySolution={createServerBackedPuzzleVerifier(3)}
         viewSolutionControl={<button type="button">View Solution</button>}
       />
     );
     expect(screen.queryByTestId('room-left-scroll-pane')).not.toBeInTheDocument();
     const testFlowBtn = screen.getByRole('button', { name: /Test Traffic Flow/i });
     fireEvent.click(testFlowBtn);
-    const simHeading = screen.getByText(/Packet Simulation Trace/i);
+    const simHeading = await screen.findByText(/Packet Simulation Trace/i);
     expect(
       simHeading.compareDocumentPosition(testFlowBtn) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();

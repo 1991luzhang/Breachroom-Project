@@ -480,7 +480,10 @@ export function AskGeminiPanel({
                   ? {
                       ...(challengeId ? { challengeId } : {}),
                     }
-                  : { roomId }),
+                  : {
+                      roomId,
+                      ...(completionProof ? { completionProof } : {}),
+                    }),
               question: trimmed,
               history: historySnapshot,
               ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),

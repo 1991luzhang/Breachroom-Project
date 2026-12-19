@@ -3,6 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { ROOMS } from '../src/data/levels';
+import { getCampaignRoomSolutionAnalysis } from '../server/campaignSolutions';
 import {
   buildCampaignSolutionAnalysis,
   buildDynamicSolutionAnalysis,
@@ -167,7 +168,11 @@ describe('Solution & Analysis semantic validation & rendering', () => {
     expect(ROOMS).toHaveLength(10);
 
     for (const room of ROOMS) {
-      const analysis = buildCampaignSolutionAnalysis(room);
+      expect('solutionAnalysis' in room).toBe(false);
+      expect('hints' in room).toBe(false);
+      const analysis = buildCampaignSolutionAnalysis(
+        getCampaignRoomSolutionAnalysis(room.id)!
+      );
       expect(analysis.incidentSummary.length).toBeGreaterThan(40);
       expect(analysis.incidentSummary.trim()).not.toBe(room.briefing.trim());
       expect(analysis.rootCause, `Room ${room.id} rootCause`).toBeTruthy();
@@ -192,8 +197,8 @@ describe('Solution & Analysis semantic validation & rendering', () => {
     }
 
     // Recovery should be present on rooms with restoration steps (e.g. Room 08 Ransomware) and omitted where N/A (Room 01)
-    expect(buildCampaignSolutionAnalysis(ROOMS[0]).recovery).toBeUndefined();
-    expect(buildCampaignSolutionAnalysis(ROOMS[7]).recovery?.length).toBeGreaterThanOrEqual(1);
+    expect(buildCampaignSolutionAnalysis(getCampaignRoomSolutionAnalysis(1)!).recovery).toBeUndefined();
+    expect(buildCampaignSolutionAnalysis(getCampaignRoomSolutionAnalysis(8)!).recovery?.length).toBeGreaterThanOrEqual(1);
   });
 
   it('handles legacy saved challenges gracefully without inventing root cause or boilerplate verification', () => {
@@ -288,7 +293,7 @@ describe('Solution & Analysis semantic validation & rendering', () => {
   });
 
   it('renders all 9 canonical sections including Recovery when applicable', () => {
-    const analysis = buildCampaignSolutionAnalysis(ROOMS[7]); // Room 08 Ransomware Defense has Recovery
+    const analysis = buildCampaignSolutionAnalysis(getCampaignRoomSolutionAnalysis(8)!); // Room 08 Ransomware Defense has Recovery
     render(<SolutionAndAnalysisSection analysis={analysis} variant="standalone" />);
 
     const region = screen.getByRole('region', { name: 'Solution & Analysis' });

@@ -1,12 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowDown, ArrowUp, CheckCircle2, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
-import {
-  matchesFirewallRule,
-  ROOM3_PROBES,
-  ROOM3_RULE_DEFS,
-  type Room3Probe,
-} from '../../../shared/campaignNormalization';
-import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
+import type { PuzzleSolvePayload, PuzzleVerifyProps, Room3EvaluationTraceItem } from '../../types/game';
 import { soundFX } from '../../utils/sound';
 import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
@@ -29,19 +23,12 @@ const INITIAL_RULES: FirewallRule[] = [
   { id: 'r-catchall', label: 'Default Catch-All', srcCidr: '0.0.0.0/0', dstCidr: '0.0.0.0/0', dstLabel: 'Any', protocol: 'ANY', port: 'ANY', action: 'DENY' },
 ];
 
-function matchesRule(rule: FirewallRule, probe: Room3Probe): boolean {
-  const def = ROOM3_RULE_DEFS[rule.id];
-  if (!def) return false;
-  return matchesFirewallRule(def, probe);
-}
-
 interface Props extends PuzzleVerifyProps {
   onSolve: (payload: PuzzleSolvePayload) => void;
 }
 
 export function Room03Firewall({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -79,7 +66,7 @@ export function Room03Firewall({
     }
     return restored.length === INITIAL_RULES.length ? restored : INITIAL_RULES;
   });
-  const [results, setResults] = useState<{ probe: Room3Probe; actual: 'ALLOW' | 'DENY'; matchedRule: string; pass: boolean }[] | null>(null);
+  const [results, setResults] = useState<Room3EvaluationTraceItem[] | null>(null);
   const [mistakes, setMistakes] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
@@ -123,61 +110,40 @@ export function Room03Firewall({
 
   const runSimulation = async () => {
     if (readOnly || submittingRef.current || submitting) return;
+    if (!onVerifySolution) {
+      setServerError('Traffic simulation verification requires an active evaluation service.');
+      return;
+    }
+
     setServerError(null);
     const latestRules = rulesRef.current;
-    const evaluated = ROOM3_PROBES.map((probe) => {
-      const matched = latestRules.find((rule) => matchesRule(rule, probe));
-      const actual = matched ? matched.action : 'DENY';
-      return {
-        probe,
-        actual,
-        matchedRule: matched ? matched.label : 'Implicit Deny (Default)',
-        pass: actual === probe.expectedAction,
-      };
-    });
-
-    setResults(evaluated);
     const solution = { rules: latestRules.map(({ id, action }) => ({ id, action })) };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setServerError(res.error || 'Server verification failed.');
-          return;
-        }
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+      if (Array.isArray(res.evaluationTrace)) {
+        setResults(res.evaluationTrace);
       }
-      return;
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
+        }
+        setServerError(res.error || 'The firewall policy failed one or more traffic simulation checks.');
+        return;
+      }
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    const allPass = evaluated.every((item) => item.pass);
-    if (!allPass) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setServerError('The firewall policy failed one or more traffic simulation checks.');
-      return;
-    }
-
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (
@@ -285,27 +251,27 @@ export function Room03Firewall({
             </span>
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {results.map(({ probe, actual, matchedRule, pass }) => (
+            {results.map((item) => (
               <div
-                key={probe.id}
+                key={item.id}
                 className={`p-3 rounded-lg border flex items-start justify-between gap-3 ${
-                  pass
+                  item.pass
                     ? 'bg-emerald-50 dark:bg-emerald-950/20 border-emerald-200 dark:border-emerald-800/60'
                     : 'bg-rose-50 dark:bg-rose-950/30 border-rose-200 dark:border-rose-800/70'
                 }`}
               >
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{probe.label}</p>
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">{item.label}</p>
                   <p className="text-xs font-mono text-slate-600 dark:text-slate-400 truncate">
-                    {probe.srcIp} → {probe.dstIp} ({probe.dstLabel}) · {probe.protocol}/{probe.port}
+                    {item.srcIp} → {item.dstIp} ({item.dstLabel}) · {item.protocol}/{item.port}
                   </p>
                   <p className="text-xs text-slate-600 dark:text-slate-400 mt-1">
-                    Matched: <span className="text-slate-900 dark:text-slate-200">{matchedRule}</span> ({actual})
+                    Matched: <span className="text-slate-900 dark:text-slate-200">{item.matchedRule}</span> ({item.actual})
                   </p>
                 </div>
-                <span className={`inline-flex items-center gap-1 text-xs font-medium shrink-0 ${pass ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
-                  {pass ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
-                  {pass ? 'Pass' : `Need ${probe.expectedAction}`}
+                <span className={`inline-flex items-center gap-1 text-xs font-medium shrink-0 ${item.pass ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
+                  {item.pass ? <ShieldCheck className="w-4 h-4" /> : <ShieldAlert className="w-4 h-4" />}
+                  {item.pass ? 'Pass' : 'Fail'}
                 </span>
               </div>
             ))}

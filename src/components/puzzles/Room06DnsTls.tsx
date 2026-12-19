@@ -20,11 +20,7 @@ interface TunnelCapture {
   san: string;
   validity: string;
   sha256Fingerprint: string;
-  expectedAction: Exclude<TunnelAction, null>;
 }
-
-const TRUSTED_LEAF_SHA256 =
-  '7c4a8d09ca3762af61e59520943dc264e3b81f04d2a79c5601b4e8f239a6d0c1';
 
 const CAPTURES: TunnelCapture[] = [
   {
@@ -39,7 +35,6 @@ const CAPTURES: TunnelCapture[] = [
     san: '*.evil-proxy.example',
     validity: 'Expired 2025-11-04',
     sha256Fingerprint: 'd41d8cd98f00b204e9800998ecf8427e91a4c0b872f61d5e3a8c904b7e2f11a0',
-    expectedAction: 'reject_cert',
   },
   {
     id: 'B',
@@ -53,7 +48,6 @@ const CAPTURES: TunnelCapture[] = [
     san: 'vault.corp.internal',
     validity: 'Issued 2 hours ago',
     sha256Fingerprint: '8b1a9953c4611296a827abf8c47804d7e204b19c63f8a5417d9e02c4b6a18f35',
-    expectedAction: 'quarantine_dns',
   },
   {
     id: 'C',
@@ -66,8 +60,7 @@ const CAPTURES: TunnelCapture[] = [
     issuer: 'Acme Corp Internal Root CA v3',
     san: 'vault.corp.internal',
     validity: 'Valid through 2027-08-19',
-    sha256Fingerprint: TRUSTED_LEAF_SHA256,
-    expectedAction: 'pin_trust',
+    sha256Fingerprint: '7c4a8d09ca3762af61e59520943dc264e3b81f04d2a79c5601b4e8f239a6d0c1',
   },
 ];
 
@@ -77,7 +70,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room06DnsTls({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -147,74 +139,35 @@ export function Room06DnsTls({
     const cleanPin = normalizeHexFingerprint(pinPrefix);
     const solution = { actions: { ...latestActions }, pinPrefix: cleanPin };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
+    if (!onVerifySolution) {
+      soundFX.error();
+      setErrorMsg('Server verification service is unavailable.');
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solution, { mistakes: mistakesRef.current });
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
         }
-        setErrorMsg(null);
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        setErrorMsg(res.error || 'Server verification failed.');
+        return;
       }
-      return;
+      setErrorMsg(null);
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    const allCorrect = CAPTURES.every((c) => latestActions[c.id] === c.expectedAction);
-    if (!allCorrect) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('One or more capture response actions are incorrect.');
-      return;
-    }
-
-    if (!cleanPin) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No SHA-256 certificate fingerprint prefix has been entered yet.');
-      return;
-    }
-
-    if (cleanPin.length < 8) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The submitted SHA-256 certificate fingerprint prefix is too short.');
-      return;
-    }
-
-    if (cleanPin.length > 64 || !/^[0-9a-f]+$/.test(cleanPin) || !TRUSTED_LEAF_SHA256.startsWith(cleanPin)) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The submitted SHA-256 certificate fingerprint prefix is incorrect.');
-      return;
-    }
-
-    setErrorMsg(null);
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current });
   };
 
   return (

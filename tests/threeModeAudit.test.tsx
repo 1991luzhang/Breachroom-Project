@@ -20,6 +20,8 @@ import type {
   NetworkTopologyData,
 } from '../src/types/game';
 import { GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID } from '../shared/guestEntitlements';
+import { getCampaignRoomHints } from '../server/campaignSolutions';
+import { createCampaignFetchHandler } from './helpers/campaignApiMock';
 
 const auditAuthOverride = vi.hoisted(() => ({
   enabled: false,
@@ -372,8 +374,11 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
   }, 25000);
 
   it('keeps Hint (3/3) enabled for reviewing previously revealed hints with zero extra penalties across all 3 modes', async () => {
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+    const campaignMock = createCampaignFetchHandler();
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const campaignRes = await campaignMock.handle(input, init);
+      if (campaignRes) return campaignRes;
       if (url.includes(`/api/academy/challenges/${ACADEMY_SUMMARY.challengeId}`)) {
         return new Response(JSON.stringify(ACADEMY_PUBLIC), {
           status: 200,
@@ -516,15 +521,21 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
     fireEvent.click(screen.getByRole('button', { name: /Hint \(0\/3\)/i }));
     fireEvent.click(screen.getByRole('button', { name: /Reveal Next Hint/i }));
     await act(async () => {
+      await Promise.resolve();
       await vi.advanceTimersByTimeAsync(1000);
+      await Promise.resolve();
     });
     fireEvent.click(screen.getByRole('button', { name: /Reveal Next Hint/i }));
     await act(async () => {
+      await Promise.resolve();
       await vi.advanceTimersByTimeAsync(1000);
+      await Promise.resolve();
     });
     fireEvent.click(screen.getByRole('button', { name: /Reveal Next Hint/i }));
     await act(async () => {
+      await Promise.resolve();
       await vi.advanceTimersByTimeAsync(1000);
+      await Promise.resolve();
     });
     vi.useRealTimers();
     const campHintBtn = screen.getByRole('button', { name: /Hint \(3\/3\)/i });
@@ -536,31 +547,19 @@ describe('Comprehensive Three-Mode UI Consistency Audit (Viewports 375–1920 & 
     fireEvent.click(campHintBtn);
     const campPanel = document.body.querySelector('[data-hint-panel="true"]') as HTMLElement;
     expect(campPanel).toBeInTheDocument();
-    expect(campPanel).toHaveTextContent(ROOMS[0].hints[0]);
-    expect(campPanel).toHaveTextContent(ROOMS[0].hints[2]);
+    const room1Hints = getCampaignRoomHints(1, 3);
+    expect(campPanel).toHaveTextContent(room1Hints[0]);
+    expect(campPanel).toHaveTextContent(room1Hints[2]);
     expect(campPanel).toHaveTextContent(/-225 pts/);
     campaignView.unmount();
   });
 
   it('standardizes all 10 Campaign puzzles so primary action button precedes View Solution with >=44px touch targets and zero overlapping controls', async () => {
     setViewportAndTheme(375, 'light');
-    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-      const sessMatch = url.match(/\/api\/campaign\/rooms\/(\d+)\/session/);
-      if (sessMatch) {
-        return new Response(
-          JSON.stringify({
-            sessionId: `sess-audit-${sessMatch[1]}`,
-            hintsRevealed: 0,
-            mistakes: 0,
-            attemptsUsed: 0,
-            attemptsRemaining: 3,
-            maxAttempts: 3,
-            isReplay: false,
-          }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }
-        );
-      }
+    const campaignMock = createCampaignFetchHandler();
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const campaignRes = await campaignMock.handle(input, init);
+      if (campaignRes) return campaignRes;
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
     });
 

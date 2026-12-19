@@ -14,7 +14,6 @@ interface NetworkNode {
   impactNote: string;
   processes: string[];
   networkConnections: string[];
-  compromised: boolean;
 }
 
 const NODES: NetworkNode[] = [
@@ -34,7 +33,6 @@ const NODES: NetworkNode[] = [
       'TCP 10.20.12.44:51822 -> 198.51.100.74:443 (ESTABLISHED)',
       'TCP 10.20.12.44:51845 -> 10.20.10.12:445 (SMB auth as CORP\\svc_admin)',
     ],
-    compromised: true,
   },
   {
     id: 'jump02',
@@ -53,7 +51,6 @@ const NODES: NetworkNode[] = [
       'TCP 10.20.10.12:49210 -> 10.20.20.10:445 (Outbound SMB)',
       'TCP 10.20.10.12:49302 -> 10.20.1.5:135 (Outbound WMI/DCOM)',
     ],
-    compromised: true,
   },
   {
     id: 'fs01',
@@ -69,7 +66,6 @@ const NODES: NetworkNode[] = [
     networkConnections: [
       'TCP 10.20.10.12:49210 -> 10.20.20.10:445 (Inbound SMB)',
     ],
-    compromised: true,
   },
   {
     id: 'dc01',
@@ -85,7 +81,6 @@ const NODES: NetworkNode[] = [
     networkConnections: [
       'TCP 10.20.10.12:49302 -> 10.20.1.5:135 (Inbound WMI/DCOM)',
     ],
-    compromised: true,
   },
   {
     id: 'webdmz',
@@ -103,7 +98,6 @@ const NODES: NetworkNode[] = [
       'TCP 172.16.1.20:443 <- 198.51.100.14:52340 (ESTABLISHED · HTTPS)',
       'TCP 172.16.1.20:443 <- 203.0.113.19:54108 (ESTABLISHED · HTTPS)',
     ],
-    compromised: false,
   },
   {
     id: 'backup',
@@ -118,7 +112,6 @@ const NODES: NetworkNode[] = [
     networkConnections: [
       'TCP 10.20.99.5:443 (Management VLAN pull-only replication; inbound SMB/WMI/SSH blocked by VLAN ACL)',
     ],
-    compromised: false,
   },
 ];
 
@@ -128,7 +121,6 @@ interface Props extends PuzzleVerifyProps {
 
 export function Room08Ransomware({
   onSolve,
-  onMistake,
   onCaptureSolution,
   onVerifySolution,
   saveProgressControl,
@@ -208,89 +200,38 @@ export function Room08Ransomware({
       validateBackups,
     };
 
-    if (onVerifySolution) {
-      submittingRef.current = true;
-      setSubmitting(true);
-      try {
-        const res = await onVerifySolution(solution, {
-          mistakes: mistakesRef.current,
-          firstTryBonus: mistakesRef.current === 0,
-        });
-        if (!res.ok) {
-          soundFX.error();
-          if (res.penaltyApplied) {
-            const nextMistakes =
-              typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
-            mistakesRef.current = nextMistakes;
-            setMistakes(nextMistakes);
-          }
-          setErrorMsg(res.error || 'Server verification failed.');
-          return;
+    if (!onVerifySolution) {
+      soundFX.error();
+      setErrorMsg('Server verification service is unavailable.');
+      return;
+    }
+
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const res = await onVerifySolution(solution, {
+        mistakes: mistakesRef.current,
+        firstTryBonus: mistakesRef.current === 0,
+      });
+      if (!res.ok) {
+        soundFX.error();
+        if (res.penaltyApplied) {
+          const nextMistakes =
+            typeof res.attemptsUsed === 'number' ? res.attemptsUsed : mistakesRef.current + 1;
+          mistakesRef.current = nextMistakes;
+          setMistakes(nextMistakes);
         }
-        setErrorMsg(null);
-        onCaptureSolution?.(solution);
-        soundFX.unlock();
-        onSolve({ mistakes: mistakesRef.current, firstTryBonus: mistakesRef.current === 0 });
-      } finally {
-        submittingRef.current = false;
-        setSubmitting(false);
+        setErrorMsg(res.error || 'Server verification failed.');
+        return;
       }
-      return;
+      setErrorMsg(null);
+      onCaptureSolution?.(solution);
+      soundFX.unlock();
+      onSolve({ mistakes: mistakesRef.current, firstTryBonus: mistakesRef.current === 0 });
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
-
-    if (latestIsolated.length === 0) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No hosts have been isolated yet.');
-      return;
-    }
-
-    const expectedIds = NODES.filter((n) => n.compromised).map((n) => n.id);
-    const exactMatch =
-      latestIsolated.length === expectedIds.length && expectedIds.every((id) => latestIsolated.includes(id));
-
-    if (!exactMatch) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The host isolation selection is incomplete or incorrect.');
-      return;
-    }
-
-    if (!shadowCmd) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('No shadow-copy deletion utility has been selected yet.');
-      return;
-    }
-
-    if (shadowCmd !== 'vssadmin') {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The selected shadow-copy deletion utility is incorrect.');
-      return;
-    }
-
-    if (!preserveEvidence || !validateBackups) {
-      soundFX.error();
-      mistakesRef.current += 1;
-      setMistakes(mistakesRef.current);
-      onMistake?.();
-      setErrorMsg('The selected operational response safeguards are incomplete.');
-      return;
-    }
-
-    setErrorMsg(null);
-    onCaptureSolution?.(solution);
-    soundFX.unlock();
-    onSolve({ mistakes: mistakesRef.current, firstTryBonus: mistakesRef.current === 0 });
   };
 
   return (
