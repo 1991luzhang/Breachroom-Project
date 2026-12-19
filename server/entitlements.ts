@@ -37,15 +37,15 @@ export function isVerifiedDeveloperUser(
   if (!authUser || !authUser.uid) {
     return false;
   }
-  const email = typeof authUser.email === 'string' ? authUser.email.trim().toLowerCase() : '';
-  if (email && (BUILTIN_DEVELOPER_EMAILS as readonly string[]).includes(email)) {
-    return true;
-  }
   if (authUser.emailVerified !== true) {
     return false;
   }
+  const email = typeof authUser.email === 'string' ? authUser.email.trim().toLowerCase() : '';
   if (!email) {
     return false;
+  }
+  if ((BUILTIN_DEVELOPER_EMAILS as readonly string[]).includes(email)) {
+    return true;
   }
   if (!Array.isArray(config.developerEmails) || config.developerEmails.length === 0) {
     return false;

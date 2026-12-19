@@ -1418,17 +1418,21 @@ export function selectBestFallbackScenario(
   );
 
   const candidates = params.pool.filter((item) => {
-    if (item.difficulty !== params.difficulty) return false;
+    if (!item || item.difficulty !== params.difficulty) return false;
     if (allowedSourceSet && !allowedSourceSet.has(item.source)) return false;
+    const itemIdLower = typeof item.id === 'string' ? item.id.trim().toLowerCase() : '';
+    const itemTitle = typeof item.title === 'string' ? item.title : '';
     if (
       excludedScenarioIdSet.size > 0 &&
-      (excludedScenarioIdSet.has(item.id.trim().toLowerCase()) ||
-        excludedScenarioIdSet.has(normalizeScenarioKey(item.difficulty, item.title)))
+      ((itemIdLower && excludedScenarioIdSet.has(itemIdLower)) ||
+        (itemTitle && excludedScenarioIdSet.has(normalizeScenarioKey(item.difficulty, itemTitle))))
     ) {
       return false;
     }
     if (params.requireExactDomain && requestedDomain) {
-      return item.domain.trim().toLowerCase() === requestedDomain;
+      const itemDomainLower =
+        typeof item.domain === 'string' ? item.domain.trim().toLowerCase() : '';
+      return itemDomainLower === requestedDomain;
     }
     return true;
   });
@@ -1446,7 +1450,7 @@ export function selectBestFallbackScenario(
   const sigCache = new Map<string, boolean>();
   const isSignatureDuplicate = (s: ValidatedPoolScenario): boolean => {
     if (encounteredSigList.length === 0) return false;
-    const cacheKey = `${s.id}::${s.title}`;
+    const cacheKey = `${s.id ?? ''}::${s.title ?? ''}`;
     const cached = sigCache.get(cacheKey);
     if (cached !== undefined) return cached;
     const dup = findDuplicateInHistory(buildSignatureFromPoolScenario(s), encounteredSigList).duplicate;
@@ -1455,21 +1459,25 @@ export function selectBestFallbackScenario(
   };
 
   const isCompleted = (s: ValidatedPoolScenario) =>
-    completedSet.has(normalizeScenarioKey(s.difficulty, s.title));
+    completedSet.has(normalizeScenarioKey(s.difficulty, s.title || ''));
   const isEncountered = (s: ValidatedPoolScenario) =>
-    encounteredSet.has(normalizeScenarioKey(s.difficulty, s.title));
+    encounteredSet.has(normalizeScenarioKey(s.difficulty, s.title || ''));
   const isUnseen = (s: ValidatedPoolScenario) =>
     !isCompleted(s) && !isEncountered(s) && !isSignatureDuplicate(s);
   const isExcluded = (s: ValidatedPoolScenario) =>
-    excludedTitleSet.has(normalizeScenarioKey(s.difficulty, s.title));
+    excludedTitleSet.has(normalizeScenarioKey(s.difficulty, s.title || ''));
   const matchesDomain = (s: ValidatedPoolScenario) =>
-    Boolean(requestedDomain) && s.domain.trim().toLowerCase() === requestedDomain;
+    Boolean(requestedDomain) &&
+    typeof s.domain === 'string' &&
+    s.domain.trim().toLowerCase() === requestedDomain;
 
   // Prefer pregenerated -> live_validated -> seed within the same priority bucket, then newest first
   const sorted = [...candidates].sort((a, b) => {
     const diff = (SOURCE_PRIORITY[a.source] ?? 9) - (SOURCE_PRIORITY[b.source] ?? 9);
     if (diff !== 0) return diff;
-    return b.validatedAt.localeCompare(a.validatedAt);
+    const bValidated = typeof b.validatedAt === 'string' ? b.validatedAt : '';
+    const aValidated = typeof a.validatedAt === 'string' ? a.validatedAt : '';
+    return bValidated.localeCompare(aValidated);
   });
 
   // Strict uniqueness invariant: ONLY truly unseen scenarios (never completed, encountered, or content-duplicate)
@@ -1834,7 +1842,10 @@ export class ValidatedPoolManager {
       for (const dom of targetDomains) {
         const domLower = dom.trim().toLowerCase();
         const matchingAll = pool.filter(
-          (item) => item.difficulty === diff && item.domain.trim().toLowerCase() === domLower
+          (item) =>
+            item.difficulty === diff &&
+            typeof item.domain === 'string' &&
+            item.domain.trim().toLowerCase() === domLower
         );
         const nonSeedCount = matchingAll.filter((item) => item.source !== 'seed').length;
         const bucketKey = `${diff}::${dom}`;
@@ -1858,7 +1869,7 @@ export class ValidatedPoolManager {
     neededBuckets.sort((a, b) => {
       if (a.totalCount !== b.totalCount) return a.totalCount - b.totalCount;
       if (a.nonSeedCount !== b.nonSeedCount) return a.nonSeedCount - b.nonSeedCount;
-      return a.key.localeCompare(b.key);
+      return (a.key || '').localeCompare(b.key || '');
     });
 
     if (neededBuckets.length === 0) {

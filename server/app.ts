@@ -584,7 +584,10 @@ export async function createApp(deps: AppDependencies = {}) {
     next();
   });
 
+  const dynamicGenerateJsonParser = express.json({ limit: config.dynamicGenerateMaxBodySize });
   const rehydrationJsonParser = express.json({ limit: '256kb' });
+  app.use('/api/dynamic-challenges/generate', dynamicGenerateJsonParser);
+  app.use('/api/dynamic-challenges/generate-stream', dynamicGenerateJsonParser);
   app.use('/api/dynamic-challenges/library', rehydrationJsonParser);
   app.use('/api/tutor/chat', rehydrationJsonParser);
   app.use(express.json({ limit: config.maxJsonBodySize }));
@@ -2539,48 +2542,83 @@ export async function createApp(deps: AppDependencies = {}) {
       );
       const encounteredTitleKeySet = new Set(
         encounteredSignatures
-          .map((sig) => sig.titleKey.trim().toLowerCase())
+          .map((sig) => (typeof sig.titleKey === 'string' ? sig.titleKey.trim().toLowerCase() : ''))
           .filter(Boolean)
       );
+      const requestedDomainLower = validatedDomain?.trim().toLowerCase() || '';
+      const domainMatchedSignatures = [...encounteredSignatures]
+        .filter(
+          (sig) =>
+            !requestedDomainLower ||
+            (typeof sig.domain === 'string' && sig.domain.trim().toLowerCase() === requestedDomainLower)
+        )
+        .sort((a, b) =>
+          (typeof b.seenAt === 'string' ? b.seenAt : '').localeCompare(
+            typeof a.seenAt === 'string' ? a.seenAt : ''
+          )
+        );
+
+      const domainMatchedPoolTitles = poolScenarios
+        .filter(
+          (item) =>
+            (!requestedDomainLower ||
+              (typeof item.domain === 'string' &&
+                item.domain.trim().toLowerCase() === requestedDomainLower)) &&
+            (seenKeySet.has(normalizeScenarioKey(item.difficulty, item.title)) ||
+              encounteredTitleKeySet.has(
+                item.title
+                  .toLowerCase()
+                  .replace(/[^a-z0-9]+/g, ' ')
+                  .trim()
+              ))
+        )
+        .map((item) => item.title);
+
+      const otherSeenPoolTitles = poolScenarios
+        .filter(
+          (item) =>
+            seenKeySet.has(normalizeScenarioKey(item.difficulty, item.title)) ||
+            encounteredTitleKeySet.has(
+              item.title
+                .toLowerCase()
+                .replace(/[^a-z0-9]+/g, ' ')
+                .trim()
+            )
+        )
+        .map((item) => item.title);
+
       const effectiveAvoidTitles = Array.from(
         new Set([
-          ...avoidTitles,
-          ...poolScenarios
-            .filter(
-              (item) =>
-                seenKeySet.has(normalizeScenarioKey(item.difficulty, item.title)) ||
-                encounteredTitleKeySet.has(
-                  item.title
-                    .toLowerCase()
-                    .replace(/[^a-z0-9]+/g, ' ')
-                    .trim()
-                )
-            )
-            .map((item) => item.title),
-          ...encounteredSignatures
-            .filter(
-              (sig) =>
-                !validatedDomain ||
-                sig.domain.trim().toLowerCase() === validatedDomain.trim().toLowerCase()
-            )
-            .map((sig) => sig.titleKey)
+          ...domainMatchedPoolTitles,
+          ...domainMatchedSignatures
+            .map((sig) => (typeof sig.titleKey === 'string' ? sig.titleKey : ''))
             .filter((t) => t.length >= 4),
+          ...avoidTitles,
+          ...otherSeenPoolTitles,
         ])
       ).slice(0, 24);
-
-      const requestedDomainLower = validatedDomain?.trim().toLowerCase() || '';
       const relevantAvoidSummaries = [...encounteredSignatures]
-        .filter((sig) => Boolean(sig.summary && sig.summary.trim()))
+        .filter((sig) => typeof sig.summary === 'string' && sig.summary.trim().length > 0)
         .sort((a, b) => {
           const aDomainMatch =
-            requestedDomainLower && a.domain.trim().toLowerCase() === requestedDomainLower ? 1 : 0;
+            requestedDomainLower &&
+            typeof a.domain === 'string' &&
+            a.domain.trim().toLowerCase() === requestedDomainLower
+              ? 1
+              : 0;
           const bDomainMatch =
-            requestedDomainLower && b.domain.trim().toLowerCase() === requestedDomainLower ? 1 : 0;
+            requestedDomainLower &&
+            typeof b.domain === 'string' &&
+            b.domain.trim().toLowerCase() === requestedDomainLower
+              ? 1
+              : 0;
           if (aDomainMatch !== bDomainMatch) return bDomainMatch - aDomainMatch;
           const aDiffMatch = a.difficulty === typedDifficulty ? 1 : 0;
           const bDiffMatch = b.difficulty === typedDifficulty ? 1 : 0;
           if (aDiffMatch !== bDiffMatch) return bDiffMatch - aDiffMatch;
-          return (b.seenAt || '').localeCompare(a.seenAt || '');
+          return (typeof b.seenAt === 'string' ? b.seenAt : '').localeCompare(
+            typeof a.seenAt === 'string' ? a.seenAt : ''
+          );
         })
         .slice(0, 12)
         .map((sig) => sig.summary);
@@ -2662,6 +2700,7 @@ export async function createApp(deps: AppDependencies = {}) {
           sendJsonOrSseError(503, {
             error: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
             errorCode: 'no_new_challenges_available',
+            detailCode: 'pool_exhausted',
             retryable: true,
             fallbackAvailable: false,
           });
@@ -2946,6 +2985,7 @@ export async function createApp(deps: AppDependencies = {}) {
           sendJsonOrSseError(503, {
             error: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
             errorCode: 'no_new_challenges_available',
+            detailCode: 'duplicate_scenario',
             retryable: true,
             fallbackAvailable: false,
           });
@@ -5833,7 +5873,11 @@ export async function createApp(deps: AppDependencies = {}) {
       'type' in err &&
       (err as { type?: string }).type === 'entity.too.large'
     ) {
-      res.status(413).json({ error: 'Request payload exceeds maximum allowed size.' });
+      res.status(413).json({
+        error: 'Request payload exceeds maximum allowed size.',
+        errorCode: 'payload_too_large',
+        retryable: false,
+      });
       return;
     }
     if (err instanceof SyntaxError && 'body' in err) {

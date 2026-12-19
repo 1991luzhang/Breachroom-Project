@@ -80,6 +80,7 @@ import { getFirebaseRuntimeIdentity } from '../utils/firebase';
 import {
   MAX_ENCOUNTER_HISTORY_ENTRIES,
   mergeEncounterSignatures,
+  prepareEncounterSignaturesForRequest,
   type EncounterScenarioSignature,
 } from '../../shared/scenarioFingerprint';
 import {
@@ -1925,20 +1926,13 @@ export function DynamicChallengeWorkspace({
             : baseEntries;
       }
 
-      const targetDomainLower = domainToRequest?.trim().toLowerCase() || '';
-      const prioritizedEncounterSignatures = [...allEncounteredSignatures]
-        .sort((a, b) => {
-          const aDomain =
-            targetDomainLower && a.domain.trim().toLowerCase() === targetDomainLower ? 1 : 0;
-          const bDomain =
-            targetDomainLower && b.domain.trim().toLowerCase() === targetDomainLower ? 1 : 0;
-          if (aDomain !== bDomain) return bDomain - aDomain;
-          const aDiff = a.difficulty === difficulty ? 1 : 0;
-          const bDiff = b.difficulty === difficulty ? 1 : 0;
-          if (aDiff !== bDiff) return bDiff - aDiff;
-          return (b.seenAt || '').localeCompare(a.seenAt || '');
-        })
-        .slice(0, 90);
+      const preparedEncounterSignatures = prepareEncounterSignaturesForRequest(
+        allEncounteredSignatures,
+        {
+          targetDomain: domainToRequest,
+          targetDifficulty: difficulty,
+        }
+      );
 
       const runStreamAttempt = () =>
         generateDynamicChallengeStream(
@@ -1946,8 +1940,8 @@ export function DynamicChallengeWorkspace({
             difficulty,
             domain: domainToRequest,
             preferValidatedPool: true,
-            ...(prioritizedEncounterSignatures.length > 0
-              ? { encounteredSignatures: prioritizedEncounterSignatures }
+            ...(preparedEncounterSignatures.length > 0
+              ? { encounteredSignatures: preparedEncounterSignatures }
               : {}),
           },
           token,

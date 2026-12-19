@@ -2445,7 +2445,11 @@ export class LocalAtomicStore implements PersistenceStore {
 
   private persistValidatedPool(): void {
     const items = Array.from(this.validatedPool.values())
-      .sort((a, b) => b.validatedAt.localeCompare(a.validatedAt))
+      .sort((a, b) =>
+        (typeof b.validatedAt === 'string' ? b.validatedAt : '').localeCompare(
+          typeof a.validatedAt === 'string' ? a.validatedAt : ''
+        )
+      )
       .slice(0, 60);
     this.writeJsonAtomic(this.files.validatedPool, items);
   }
@@ -3593,7 +3597,11 @@ export class LocalAtomicStore implements PersistenceStore {
       );
       if (this.validatedPool.size > maxPersistedPoolEntries) {
         const sortedKeys = Array.from(this.validatedPool.entries())
-          .sort((a, b) => b[1].validatedAt.localeCompare(a[1].validatedAt))
+          .sort((a, b) =>
+            (typeof b[1].validatedAt === 'string' ? b[1].validatedAt : '').localeCompare(
+              typeof a[1].validatedAt === 'string' ? a[1].validatedAt : ''
+            )
+          )
           .slice(maxPersistedPoolEntries)
           .map(([k]) => k);
         for (const oldKey of sortedKeys) {
@@ -6653,7 +6661,7 @@ export async function createPersistenceStore(
         const snap = await db
           .collection('validatedFallbackPool')
           .where('difficulty', '==', scenario.difficulty)
-          .limit(120)
+          .limit(300)
           .get();
         const remoteSigs = snap.docs
           .filter((d) => d.id !== docId)
@@ -6683,13 +6691,39 @@ export async function createPersistenceStore(
         if (difficulty) {
           query = query.where('difficulty', '==', difficulty);
         }
-        const snap = await query.limit(120).get();
+        const snap = await query.limit(400).get();
         for (const doc of snap.docs) {
           const item = doc.data() as Partial<ValidatedPoolScenario>;
-          if (item && typeof item.title === 'string' && typeof item.difficulty === 'string') {
+          if (
+            item &&
+            typeof item.title === 'string' &&
+            item.title.trim().length > 0 &&
+            typeof item.difficulty === 'string' &&
+            typeof item.objective === 'string' &&
+            Array.isArray(item.evidence) &&
+            item.evidence.length > 0
+          ) {
+            const normalized: ValidatedPoolScenario = {
+              ...(item as ValidatedPoolScenario),
+              id: typeof item.id === 'string' && item.id.trim() ? item.id.trim() : doc.id,
+              domain:
+                typeof item.domain === 'string' && item.domain.trim()
+                  ? item.domain.trim()
+                  : 'Security Operations',
+              source:
+                item.source === 'pregenerated' ||
+                item.source === 'live_validated' ||
+                item.source === 'seed'
+                  ? item.source
+                  : 'live_validated',
+              validatedAt:
+                typeof item.validatedAt === 'string' && item.validatedAt.trim()
+                  ? item.validatedAt
+                  : '1970-01-01T00:00:00.000Z',
+            };
             merged.set(
-              normalizeScenarioKey(item.difficulty as ChallengeDifficulty, item.title),
-              item as ValidatedPoolScenario
+              normalizeScenarioKey(normalized.difficulty as ChallengeDifficulty, normalized.title),
+              normalized
             );
           }
         }
@@ -6854,10 +6888,20 @@ export async function createPersistenceStore(
           for (const s of mergedResult) {
             keySet.add(normalizeScenarioKey(s.difficulty, s.titleKey));
           }
+          const nextKeys = Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES);
+          const unchanged =
+            snap.exists &&
+            mergedResult.length === existingSigs.length &&
+            nextKeys.length === existingKeys.length &&
+            JSON.stringify(mergedResult) === JSON.stringify(existingSigs) &&
+            JSON.stringify(nextKeys) === JSON.stringify(existingKeys);
+          if (unchanged) {
+            return;
+          }
           tx.set(
             ref,
             {
-              keys: Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES),
+              keys: nextKeys,
               signatures: mergedResult,
               updatedAt: new Date().toISOString(),
             },

@@ -120,6 +120,7 @@ export interface ServerConfig {
   maxScenarioQcAttempts: number;
   maxScenarioCorrectionRounds: number;
   maxJsonBodySize: string;
+  dynamicGenerateMaxBodySize: string;
   maxAnswerChars: number;
   maxGeminiOutputChars: number;
   dynamicSessionTtlMs: number;
@@ -415,6 +416,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     maxScenarioQcAttempts: parsePositiveInt(process.env.MAX_SCENARIO_QC_ATTEMPTS, 2, 1, 3),
     maxScenarioCorrectionRounds: parsePositiveInt(process.env.MAX_SCENARIO_CORRECTION_ROUNDS, 2, 1, 3),
     maxJsonBodySize: process.env.MAX_JSON_BODY_SIZE?.trim() || '64kb',
+    dynamicGenerateMaxBodySize: process.env.DYNAMIC_GENERATE_MAX_BODY_SIZE?.trim() || '512kb',
     maxAnswerChars: parsePositiveInt(process.env.MAX_ANSWER_CHARS, 6000, 100, 16000),
     maxGeminiOutputChars: parsePositiveInt(process.env.MAX_GEMINI_OUTPUT_CHARS, 40000, 1000, 120000),
     dynamicSessionTtlMs: parsePositiveInt(process.env.DYNAMIC_SESSION_TTL_MS, 30 * 60 * 1000, 1000, 86_400_000),

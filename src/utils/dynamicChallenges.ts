@@ -502,12 +502,23 @@ export const CUSTOMER_CONFIGURATION_FAILURE_MESSAGE =
 export const CUSTOMER_AUTH_REQUIRED_MESSAGE =
   'Your sign-in session expired or is required for this selection. Please sign in and try again.';
 
+export const CUSTOMER_PAYLOAD_TOO_LARGE_MESSAGE =
+  'The challenge request payload exceeded the server size limit. Your saved history and quota are intact — please refresh or try generating again.';
+
+export const CUSTOMER_DUPLICATE_DETECTED_MESSAGE =
+  'All generated drafts closely matched challenges you have already encountered for this selection, and no unseen cached challenge remained. Try another domain or difficulty.';
+
+export const CUSTOMER_POOL_EXHAUSTED_MESSAGE =
+  'All cached challenges matching this topic and difficulty have already been encountered. Live AI generation was unavailable or skipped — try another topic or difficulty.';
+
 export type DynamicGenerationErrorCategory =
   | 'user_quota_exhausted'
   | 'provider_limitation'
   | 'generation_timeout'
   | 'quality_validation_rejection'
+  | 'duplicate_detected'
   | 'no_unseen_challenge'
+  | 'payload_too_large'
   | 'storage_or_session_failure'
   | 'authentication_failure'
   | 'configuration_failure';
@@ -526,6 +537,7 @@ export interface ClassifiedDynamicGenerationUiError {
 export class GenerateChallengeError extends Error {
   public readonly status: number;
   public readonly errorCode?: string;
+  public readonly detailCode?: string;
   public readonly retryable: boolean;
   public readonly fallbackAvailable: boolean;
 
@@ -534,6 +546,7 @@ export class GenerateChallengeError extends Error {
     options: {
       status: number;
       errorCode?: string;
+      detailCode?: string;
       retryable?: boolean;
       fallbackAvailable?: boolean;
     }
@@ -542,6 +555,7 @@ export class GenerateChallengeError extends Error {
     this.name = 'GenerateChallengeError';
     this.status = options.status;
     this.errorCode = options.errorCode;
+    this.detailCode = options.detailCode;
     this.retryable = Boolean(options.retryable);
     this.fallbackAvailable = Boolean(options.fallbackAvailable);
   }
@@ -572,8 +586,23 @@ export function classifyDynamicGenerationError(
 
   if (err instanceof GenerateChallengeError) {
     const code = err.errorCode ?? null;
+    const detailCode = err.detailCode ?? null;
     const status = err.status;
     const rawMsg = (err.message || '').trim();
+
+    // 0. Request payload exceeded body size limit (HTTP 413)
+    if (status === 413 || code === 'payload_too_large') {
+      return {
+        category: 'payload_too_large',
+        errorCode: 'payload_too_large',
+        title: 'Request Payload Limit Exceeded',
+        message: CUSTOMER_PAYLOAD_TOO_LARGE_MESSAGE,
+        canRetry: false,
+        suggestChangeSelection: false,
+        suggestSignIn: false,
+        keepIdempotencyKey: false,
+      };
+    }
 
     // 7. Authentication failure (HTTP 401/403 user sign-in or tier entitlement)
     if (status === 401 || status === 403 || (code === 'auth_error' && status < 500)) {
@@ -678,13 +707,31 @@ export function classifyDynamicGenerationError(
       };
     }
 
-    // 5. No unseen challenge available
-    if (code === 'no_new_challenges_available' || code === 'duplicate_scenario') {
+    // 5a. Duplicate detection exhaustion
+    if (code === 'duplicate_scenario' || detailCode === 'duplicate_scenario') {
+      return {
+        category: 'duplicate_detected',
+        errorCode: 'duplicate_scenario',
+        title: 'Duplicate Challenge Filtered',
+        message: CUSTOMER_DUPLICATE_DETECTED_MESSAGE,
+        canRetry: true,
+        suggestChangeSelection: true,
+        suggestSignIn: false,
+        keepIdempotencyKey: false,
+      };
+    }
+
+    // 5b. Cached challenge exhaustion / no unseen challenge available
+    if (
+      code === 'no_new_challenges_available' ||
+      code === 'pool_exhausted' ||
+      detailCode === 'pool_exhausted'
+    ) {
       return {
         category: 'no_unseen_challenge',
-        errorCode: code,
-        title: 'No Unseen Challenges Available',
-        message: CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+        errorCode: code === 'pool_exhausted' ? 'pool_exhausted' : (code ?? 'no_new_challenges_available'),
+        title: 'Cached Challenges Exhausted',
+        message: CUSTOMER_POOL_EXHAUSTED_MESSAGE,
         canRetry: true,
         suggestChangeSelection: true,
         suggestSignIn: false,
@@ -815,6 +862,7 @@ export async function generateDynamicChallenge(
       DynamicChallengePublic & {
         error?: string;
         errorCode?: string;
+        detailCode?: string;
         retryable?: boolean;
         fallbackAvailable?: boolean;
       }
@@ -830,11 +878,20 @@ export async function generateDynamicChallenge(
 
     if (!response.ok) {
       throw new GenerateChallengeError(
-        data?.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE,
+        data?.error ||
+          (response.status === 413
+            ? CUSTOMER_PAYLOAD_TOO_LARGE_MESSAGE
+            : CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE),
         {
           status: response.status,
-          errorCode: typeof data?.errorCode === 'string' ? data.errorCode : undefined,
-          retryable: Boolean(data?.retryable),
+          errorCode:
+            typeof data?.errorCode === 'string'
+              ? data.errorCode
+              : response.status === 413
+                ? 'payload_too_large'
+                : undefined,
+          detailCode: typeof data?.detailCode === 'string' ? data.detailCode : undefined,
+          retryable: response.status === 413 ? false : Boolean(data?.retryable),
           fallbackAvailable: Boolean(data?.fallbackAvailable),
         }
       );
@@ -946,6 +1003,7 @@ export async function generateDynamicChallengeStream(
       let data: {
         error?: string;
         errorCode?: string;
+        detailCode?: string;
         retryable?: boolean;
         fallbackAvailable?: boolean;
       } = {};
@@ -965,12 +1023,24 @@ export async function generateDynamicChallengeStream(
         }
         if (isAbortError(err)) throw err;
       }
-      throw new GenerateChallengeError(data.error || CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE, {
-        status: response.status,
-        errorCode: typeof data.errorCode === 'string' ? data.errorCode : undefined,
-        retryable: Boolean(data.retryable),
-        fallbackAvailable: Boolean(data.fallbackAvailable),
-      });
+      throw new GenerateChallengeError(
+        data.error ||
+          (response.status === 413
+            ? CUSTOMER_PAYLOAD_TOO_LARGE_MESSAGE
+            : CUSTOMER_GENERATION_UNAVAILABLE_MESSAGE),
+        {
+          status: response.status,
+          errorCode:
+            typeof data.errorCode === 'string'
+              ? data.errorCode
+              : response.status === 413
+                ? 'payload_too_large'
+                : undefined,
+          detailCode: typeof data.detailCode === 'string' ? data.detailCode : undefined,
+          retryable: response.status === 413 ? false : Boolean(data.retryable),
+          fallbackAvailable: Boolean(data.fallbackAvailable),
+        }
+      );
     }
 
     // Seamless JSON fallback (for environments or unit tests returning JSON directly)
@@ -1050,6 +1120,7 @@ export async function generateDynamicChallengeStream(
           status?: number;
           error?: string;
           errorCode?: string;
+          detailCode?: string;
           retryable?: boolean;
           fallbackAvailable?: boolean;
         };
@@ -1058,6 +1129,7 @@ export async function generateDynamicChallengeStream(
           {
             status: typeof errObj.status === 'number' ? errObj.status : 503,
             errorCode: typeof errObj.errorCode === 'string' ? errObj.errorCode : undefined,
+            detailCode: typeof errObj.detailCode === 'string' ? errObj.detailCode : undefined,
             retryable: Boolean(errObj.retryable),
             fallbackAvailable: Boolean(errObj.fallbackAvailable),
           }

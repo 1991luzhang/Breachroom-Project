@@ -629,11 +629,27 @@ function tokenSetSimilarity(a: Set<string>, b: Set<string>): number {
   if (intersection === 0) return 0;
   const dice = (2 * intersection) / (a.size + b.size);
   const minSize = Math.min(a.size, b.size);
-  if (minSize >= 5) {
+  if (minSize >= 7 && intersection >= 4) {
     const containment = intersection / minSize;
     return dice * 0.7 + containment * 0.3;
   }
   return dice;
+}
+
+function areDomainsComparableForOverlap(aDomain: string, bDomain: string): boolean {
+  const a = aDomain.trim().toLowerCase();
+  const b = bDomain.trim().toLowerCase();
+  if (
+    !a ||
+    !b ||
+    a === 'general' ||
+    b === 'general' ||
+    a === 'security operations' ||
+    b === 'security operations'
+  ) {
+    return true;
+  }
+  return a === b;
 }
 
 /**
@@ -722,6 +738,16 @@ export function compareScenarioSignatures(
       objectiveSimilarity: 1,
       evidenceSimilarity: 1,
       solutionSimilarity: 1,
+    };
+  }
+
+  if (!areDomainsComparableForOverlap(candidate.domain || '', prior.domain || '')) {
+    return {
+      duplicate: false,
+      similarityScore: 0,
+      objectiveSimilarity: 0,
+      evidenceSimilarity: 0,
+      solutionSimilarity: 0,
     };
   }
 
@@ -995,3 +1021,116 @@ export function mergeEncounterSignatures(
   }
   return result;
 }
+
+export interface PrepareEncounterPayloadOptions {
+  targetDomain?: string;
+  targetDifficulty?: FingerprintDifficulty;
+  maxEntries?: number;
+  maxBytes?: number;
+  summaryCount?: number;
+}
+
+export const DEFAULT_CLIENT_ENCOUNTER_PAYLOAD_MAX_BYTES = 180_000;
+
+export function compactEncounterSignatureForTransport(
+  sig: EncounterScenarioSignature,
+  options: { includeSummary?: boolean; minimalTokenSigs?: boolean } = {}
+): EncounterScenarioSignature {
+  const includeSummary = options.includeSummary === true;
+  const minimalTokenSigs = options.minimalTokenSigs === true;
+  const safeSummary = typeof sig.summary === 'string' ? sig.summary : '';
+  return {
+    id: typeof sig.id === 'string' ? sig.id : '',
+    titleKey: typeof sig.titleKey === 'string' ? sig.titleKey : '',
+    domain: typeof sig.domain === 'string' ? sig.domain : '',
+    difficulty: sig.difficulty,
+    publicHash: typeof sig.publicHash === 'string' ? sig.publicHash : '',
+    canonicalHash: typeof sig.canonicalHash === 'string' ? sig.canonicalHash : '',
+    objSig: minimalTokenSigs ? '' : typeof sig.objSig === 'string' ? sig.objSig : '',
+    evSig: minimalTokenSigs ? '' : typeof sig.evSig === 'string' ? sig.evSig : '',
+    solSig: minimalTokenSigs ? '' : typeof sig.solSig === 'string' ? sig.solSig : '',
+    summary: includeSummary ? safeSummary.slice(0, 180) : '',
+    seenAt: typeof sig.seenAt === 'string' ? sig.seenAt : '',
+  };
+}
+
+/**
+ * Optimizes encounter history for transmission on Dynamic generation requests:
+ * prioritizes matching domain/difficulty entries, retains up to 300 entries, strips
+ * redundant verbose summaries beyond top prompt context and off-domain token vectors,
+ * and respects a strict serialized JSON byte ceiling without dropping saved history.
+ */
+export function prepareEncounterSignaturesForRequest(
+  signatures: Iterable<EncounterScenarioSignature>,
+  options: PrepareEncounterPayloadOptions = {}
+): EncounterScenarioSignature[] {
+  const maxEntries = Math.max(1, Math.min(MAX_ENCOUNTER_HISTORY_ENTRIES, options.maxEntries ?? MAX_ENCOUNTER_HISTORY_ENTRIES));
+  const maxBytes = Math.max(4_096, options.maxBytes ?? DEFAULT_CLIENT_ENCOUNTER_PAYLOAD_MAX_BYTES);
+  const summaryCount = Math.max(0, Math.min(24, options.summaryCount ?? 16));
+  const targetDomainLower = options.targetDomain?.trim().toLowerCase() || '';
+
+  const deduped = mergeEncounterSignatures([], signatures, maxEntries);
+  if (deduped.length === 0) return [];
+
+  const getDomainLower = (sig: EncounterScenarioSignature): string =>
+    typeof sig.domain === 'string' ? sig.domain.trim().toLowerCase() : '';
+
+  const prioritized = [...deduped].sort((a, b) => {
+    const aDomain = targetDomainLower && getDomainLower(a) === targetDomainLower ? 1 : 0;
+    const bDomain = targetDomainLower && getDomainLower(b) === targetDomainLower ? 1 : 0;
+    if (aDomain !== bDomain) return bDomain - aDomain;
+    const aDiff = options.targetDifficulty && a.difficulty === options.targetDifficulty ? 1 : 0;
+    const bDiff = options.targetDifficulty && b.difficulty === options.targetDifficulty ? 1 : 0;
+    if (aDiff !== bDiff) return bDiff - aDiff;
+    return (typeof b.seenAt === 'string' ? b.seenAt : '').localeCompare(
+      typeof a.seenAt === 'string' ? a.seenAt : ''
+    );
+  });
+
+  const estimateBytes = (entries: EncounterScenarioSignature[]): number => {
+    const serialized = JSON.stringify(entries);
+    if (typeof TextEncoder !== 'undefined') {
+      return new TextEncoder().encode(serialized).length;
+    }
+    return serialized.length * 2;
+  };
+
+  let packed = prioritized.map((sig, idx) => {
+    const domLower = getDomainLower(sig);
+    const isOffDomain =
+      Boolean(targetDomainLower) &&
+      Boolean(domLower) &&
+      domLower !== targetDomainLower &&
+      domLower !== 'general' &&
+      domLower !== 'security operations';
+    return compactEncounterSignatureForTransport(sig, {
+      includeSummary: idx < summaryCount && !isOffDomain,
+      minimalTokenSigs: isOffDomain,
+    });
+  });
+
+  if (estimateBytes(packed) <= maxBytes) {
+    return packed;
+  }
+
+  // Pass 2: strip token signatures on older non-priority tail entries first
+  for (let i = packed.length - 1; i >= summaryCount; i--) {
+    packed[i] = compactEncounterSignatureForTransport(prioritized[i], {
+      includeSummary: false,
+      minimalTokenSigs: true,
+    });
+    if (i % 10 === 0 && estimateBytes(packed) <= maxBytes) {
+      return packed;
+    }
+  }
+  if (estimateBytes(packed) <= maxBytes) {
+    return packed;
+  }
+
+  // Pass 3: trim to fit strict byte cap while preserving highest-priority entries
+  while (packed.length > 0 && estimateBytes(packed) > maxBytes) {
+    packed.pop();
+  }
+  return packed;
+}
+
