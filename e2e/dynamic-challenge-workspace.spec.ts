@@ -365,27 +365,32 @@ test.describe('Dynamic Challenge Mode — Selection-Based Deterministic Grading,
       });
     });
 
-    await page.route('**/api/dynamic-challenges/library', async (route) => {
-      // Simulate filtering legacy free-text entries out on the backend
-      const validOnly = libraryItems.filter((i) => i.isLegacyFreeText !== true);
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          items: validOnly,
-          page: 1,
-          pageSize: 12,
-          totalPages: 1,
-          totalFiltered: validOnly.length,
-          summary: {
-            total: validOnly.length,
-            unfinished: validOnly.filter((i) => i.status === 'unfinished').length,
-            completed: validOnly.filter((i) => i.status === 'completed').length,
-            favorites: validOnly.filter((i) => Boolean(i.favorite)).length,
-            limit: 100,
-          },
-        }),
-      });
+    await page.route('**/api/dynamic-challenges/library**', async (route) => {
+      const reqUrl = new URL(route.request().url());
+      if (reqUrl.pathname === '/api/dynamic-challenges/library' && route.request().method() === 'GET') {
+        // Simulate filtering legacy free-text entries out on the backend
+        const validOnly = libraryItems.filter((i) => i.isLegacyFreeText !== true);
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            items: validOnly,
+            page: 1,
+            pageSize: 12,
+            totalPages: 1,
+            totalFiltered: validOnly.length,
+            summary: {
+              total: validOnly.length,
+              unfinished: validOnly.filter((i) => i.status === 'unfinished').length,
+              completed: validOnly.filter((i) => i.status === 'completed').length,
+              favorites: validOnly.filter((i) => Boolean(i.favorite)).length,
+              limit: 100,
+            },
+          }),
+        });
+        return;
+      }
+      await route.fallback();
     });
 
     await page.route('**/api/dynamic-challenges/library/*/draft', async (route) => {

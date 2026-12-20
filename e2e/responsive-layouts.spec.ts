@@ -107,6 +107,22 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     });
 
     const savedItems: Array<Record<string, unknown>> = [];
+    const deletedIds: string[] = [];
+
+    const entitlementPayload = {
+      authenticated: true,
+      tier: 'free',
+      status: 'active',
+      unlimitedQuota: false,
+      isDeveloper: false,
+      dailyUsed: 0,
+      dailyLimit: 5,
+      monthlyUsed: 0,
+      monthlyLimit: 30,
+      allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+      currentPeriodEnd: null,
+      canGenerateDynamic: true,
+    };
 
     await page.route('**/api/account/progress', async (route) => {
       await route.fulfill({
@@ -121,22 +137,33 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
             readIntelIds: [],
             leaderboardHidden: false,
           },
-          entitlement: {
-            authenticated: true,
-            tier: 'free',
-            status: 'active',
-            unlimitedQuota: false,
-            isDeveloper: false,
-            dailyUsed: 0,
-            dailyLimit: 5,
-            monthlyUsed: 0,
-            monthlyLimit: 30,
-            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
-            currentPeriodEnd: null,
-            canGenerateDynamic: true,
-          },
+          entitlement: entitlementPayload,
           leaderboardRank: null,
           totalRankedPlayers: 0,
+        }),
+      });
+    });
+
+    await page.route('**/api/account/entitlements', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(entitlementPayload),
+      });
+    });
+
+    await page.route('**/api/dynamic-challenges/stats*', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          challengesAttempted: 0,
+          challengesSolved: 0,
+          solutionsViewed: 0,
+          accuracyPercent: 0,
+          totalPoints: 0,
+          byDifficulty: {},
+          byDomain: {},
         }),
       });
     });
@@ -178,25 +205,31 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
       });
     });
 
-    await page.route('**/api/dynamic-challenges/library', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          items: savedItems,
-          page: 1,
-          pageSize: 12,
-          totalPages: 1,
-          totalFiltered: savedItems.length,
-          summary: {
-            total: savedItems.length,
-            unfinished: savedItems.length,
-            completed: 0,
-            favorites: savedItems.filter((i) => Boolean(i.favorite)).length,
-            limit: 100,
-          },
-        }),
-      });
+    await page.route('**/api/dynamic-challenges/library**', async (route) => {
+      const reqUrl = new URL(route.request().url());
+      if (reqUrl.pathname === '/api/dynamic-challenges/library' && route.request().method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            items: savedItems,
+            page: 1,
+            pageSize: 12,
+            totalPages: 1,
+            totalFiltered: savedItems.length,
+            deletedIds,
+            summary: {
+              total: savedItems.length,
+              unfinished: savedItems.length,
+              completed: 0,
+              favorites: savedItems.filter((i) => Boolean(i.favorite)).length,
+              limit: 100,
+            },
+          }),
+        });
+        return;
+      }
+      await route.fallback();
     });
 
     await page.route('**/api/dynamic-challenges/library/*/favorite', async (route) => {
@@ -225,13 +258,21 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
     });
 
+    await page.route('**/api/dynamic-challenges/library/*/sync', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+    });
+
     await page.route('**/api/dynamic-challenges/library/*', async (route) => {
       if (route.request().method() === 'DELETE') {
+        const challengeId = new URL(route.request().url()).pathname.split('/').pop() ?? scenario.challengeId;
         savedItems.length = 0;
+        if (!deletedIds.includes(challengeId)) {
+          deletedIds.push(challengeId);
+        }
         await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
         return;
       }
-      await route.continue();
+      await route.fallback();
     });
 
     await page.goto('/');

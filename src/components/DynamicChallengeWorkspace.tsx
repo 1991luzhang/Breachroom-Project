@@ -326,7 +326,18 @@ export function DynamicChallengeWorkspace({
       }
     >
   >(new Map());
-  const pendingRetryOpsRef = useRef<Array<() => Promise<void>>>([]);
+  const pendingRetryOpsRef = useRef<Array<{ key?: string; run: () => Promise<void> }>>([]);
+  const failedDeleteIdRef = useRef<string | null>(null);
+  const deleteInFlightRef = useRef<boolean>(false);
+  const updateFailedDeleteId = useCallback((id: string | null) => {
+    failedDeleteIdRef.current = id;
+    setFailedDeleteId(id);
+  }, []);
+  const clearPendingRetryOp = useCallback((retryKey: string) => {
+    pendingRetryOpsRef.current = pendingRetryOpsRef.current.filter(
+      (entry) => entry.key !== retryKey
+    );
+  }, []);
   const encounterHistoryRef = useRef<{
     uid: string | null;
     loaded: boolean;
@@ -515,6 +526,7 @@ export function DynamicChallengeWorkspace({
       submittingRef.current = false;
       revealingHintRef.current = false;
       viewingSolutionRef.current = false;
+      deleteInFlightRef.current = false;
     };
   }, []);
 
@@ -833,7 +845,9 @@ export function DynamicChallengeWorkspace({
     setLibraryData(null);
     setRawLibrarySummaries(null);
     setLibraryError(null);
+    failedDeleteIdRef.current = null;
     setFailedDeleteId(null);
+    deleteInFlightRef.current = false;
     setLibraryLoading(false);
     setCloudSyncStatus('idle');
     setCloudSyncError(null);
@@ -877,7 +891,13 @@ export function DynamicChallengeWorkspace({
   }, [uidScope, onDraftChange, onStatsChange]);
 
   const recordCloudSyncFailure = useCallback(
-    (err: unknown, retryOp?: () => Promise<void>, expectedEpoch?: number, expectedScope?: string | null) => {
+    (
+      err: unknown,
+      retryOp?: () => Promise<void>,
+      expectedEpoch?: number,
+      expectedScope?: string | null,
+      retryKey?: string
+    ) => {
       if (
         expectedEpoch !== undefined &&
         (authEpochRef.current !== expectedEpoch || uidScopeRef.current !== expectedScope)
@@ -897,10 +917,15 @@ export function DynamicChallengeWorkspace({
       setCloudSyncStatus('error');
       setCloudSyncError(message);
       if (retryOp) {
+        if (retryKey) {
+          pendingRetryOpsRef.current = pendingRetryOpsRef.current.filter(
+            (entry) => entry.key !== retryKey
+          );
+        }
         if (pendingRetryOpsRef.current.length >= 20) {
           pendingRetryOpsRef.current.shift();
         }
-        pendingRetryOpsRef.current.push(retryOp);
+        pendingRetryOpsRef.current.push({ key: retryKey, run: retryOp });
       }
     },
     []
@@ -1118,7 +1143,7 @@ export function DynamicChallengeWorkspace({
 
   const refreshLibrary = useCallback(
     async (queryOverride?: SavedChallengeLibraryQuery) => {
-      if (!authReady) return;
+      if (!authReady || deleteInFlightRef.current) return;
       libraryAbortRef.current?.abort();
       const controller = new AbortController();
       libraryAbortRef.current = controller;
@@ -1126,7 +1151,9 @@ export function DynamicChallengeWorkspace({
       const scopeAtStart = uidScopeRef.current;
 
       const effectiveQuery = queryOverride ?? libraryQueryRef.current;
-      setLibraryError(null);
+      if (!failedDeleteIdRef.current) {
+        setLibraryError(null);
+      }
       if (!scopeAtStart) {
         setCloudSyncStatus('idle');
         setCloudSyncError(null);
@@ -1142,12 +1169,15 @@ export function DynamicChallengeWorkspace({
         return;
       }
       setLibraryLoading(true);
-      setCloudSyncStatus('syncing');
-      setCloudSyncError(null);
+      if (!failedDeleteIdRef.current) {
+        setCloudSyncStatus('syncing');
+        setCloudSyncError(null);
+      }
       try {
         const token = await getFreshToken();
         if (
           controller.signal.aborted ||
+          deleteInFlightRef.current ||
           authEpochRef.current !== epoch ||
           uidScopeRef.current !== scopeAtStart
         ) {
@@ -1165,6 +1195,7 @@ export function DynamicChallengeWorkspace({
         ]);
         if (
           controller.signal.aborted ||
+          deleteInFlightRef.current ||
           authEpochRef.current !== epoch ||
           uidScopeRef.current !== scopeAtStart
         ) {
@@ -1178,7 +1209,7 @@ export function DynamicChallengeWorkspace({
         const firestoreErr =
           firestoreResult.status === 'rejected' ? firestoreResult.reason : null;
 
-        if (firestoreErr) {
+        if (firestoreErr && !failedDeleteIdRef.current) {
           recordCloudSyncFailure(firestoreErr, undefined, epoch, scopeAtStart);
         }
 
@@ -1253,6 +1284,15 @@ export function DynamicChallengeWorkspace({
               continue;
             }
             byId.set(s.challengeId, s);
+          }
+          if (
+            failedDeleteIdRef.current &&
+            deletedSet.has(failedDeleteIdRef.current) &&
+            !staleFirestoreDeleteIds.includes(failedDeleteIdRef.current)
+          ) {
+            clearPendingRetryOp(`delete:${failedDeleteIdRef.current}`);
+            updateFailedDeleteId(null);
+            setLibraryError(null);
           }
 
           const reconcileToFirestoreIds: Array<{ id: string; isCompleted: boolean }> = [];
@@ -1674,6 +1714,7 @@ export function DynamicChallengeWorkspace({
       } catch (err) {
         if (
           controller.signal.aborted ||
+          deleteInFlightRef.current ||
           authEpochRef.current !== epoch ||
           uidScopeRef.current !== scopeAtStart
         ) {
@@ -1687,9 +1728,11 @@ export function DynamicChallengeWorkspace({
           requestId && !rawMessage.includes(requestId)
             ? `${rawMessage} (Ref: ${requestId})`
             : rawMessage;
-        setLibraryError(msg);
+        if (!failedDeleteIdRef.current) {
+          setLibraryError(msg);
+          setCloudSyncError(msg);
+        }
         setCloudSyncStatus('error');
-        setCloudSyncError(msg);
       } finally {
         if (
           !controller.signal.aborted &&
@@ -1700,7 +1743,7 @@ export function DynamicChallengeWorkspace({
         }
       }
     },
-    [authReady, getFreshToken, user, recordCloudSyncFailure]
+    [authReady, getFreshToken, user, recordCloudSyncFailure, clearPendingRetryOp, updateFailedDeleteId]
   );
 
   const handleRetryCloudSync = useCallback(async () => {
@@ -1708,9 +1751,12 @@ export function DynamicChallengeWorkspace({
     const scopeAtStart = uidScopeRef.current;
     if (!scopeAtStart || !user) return;
     const queued = pendingRetryOpsRef.current.splice(0, pendingRetryOpsRef.current.length);
+    const hadQueuedDeleteCleanup = queued.some((entry) => entry.key?.startsWith('delete:'));
     setCloudSyncStatus('syncing');
     setCloudSyncError(null);
-    setLibraryError(null);
+    if (!failedDeleteIdRef.current || hadQueuedDeleteCleanup) {
+      setLibraryError(null);
+    }
 
     // Force-refresh Firebase Auth user & ID token so any stale verification claim self-heals
     await getFreshToken(true).catch(() => null);
@@ -1722,7 +1768,7 @@ export function DynamicChallengeWorkspace({
     for (let i = 0; i < queued.length; i += 1) {
       const op = queued[i];
       try {
-        await op();
+        await op.run();
       } catch (err) {
         failed = true;
         for (let j = i; j < queued.length; j += 1) {
@@ -1731,8 +1777,21 @@ export function DynamicChallengeWorkspace({
           }
         }
         recordCloudSyncFailure(err, undefined, epoch, scopeAtStart);
+        if (op.key?.startsWith('delete:')) {
+          const failedId = op.key.slice('delete:'.length);
+          const details =
+            err instanceof Error ? err.message : 'Cloud library cleanup failed.';
+          setLibraryError(
+            `Challenge deleted on server, but cloud sync cleanup failed (${details}). Click Retry Delete to finish cleanup.`
+          );
+          updateFailedDeleteId(failedId);
+        }
         break;
       }
+    }
+    if (!failed && hadQueuedDeleteCleanup && authEpochRef.current === epoch && uidScopeRef.current === scopeAtStart) {
+      updateFailedDeleteId(null);
+      setLibraryError(null);
     }
 
     // Reconcile any active workspace challenge/draft that may have missed a cloud save
@@ -1823,6 +1882,7 @@ export function DynamicChallengeWorkspace({
     getFreshToken,
     refreshLibrary,
     recordCloudSyncFailure,
+    updateFailedDeleteId,
     challenge,
     isReviewMode,
     hasSelectionTasks,
@@ -6351,10 +6411,16 @@ export function DynamicChallengeWorkspace({
       libraryActionOpIdRef.current === opId &&
       authEpochRef.current === epochAtStart &&
       uidScopeRef.current === scopeAtStart;
+    // Abort any in-flight background library refresh so a slow Firestore/backend read
+    // cannot settle after deletion and overwrite the delete status or cleanup warning.
+    libraryAbortRef.current?.abort();
+    libraryAbortRef.current = null;
+    setLibraryLoading(false);
+    deleteInFlightRef.current = true;
     setBusyChallengeId(challengeId);
     setBusyAction('delete');
     setLibraryError(null);
-    setFailedDeleteId(null);
+    updateFailedDeleteId(null);
     try {
       const token = await getFreshToken();
       if (!token) {
@@ -6383,6 +6449,7 @@ export function DynamicChallengeWorkspace({
       if (opUser.emailVerified) {
         setCloudSyncStatus('syncing');
         setCloudSyncError(null);
+        const deleteRetryKey = `delete:${challengeId}`;
         const cleanupFirestore = async () => {
           const nextDeleted = await deleteSavedChallengeFromFirestore(opUser, challengeId);
           if (authEpochRef.current === epochAtStart && uidScopeRef.current === scopeAtStart) {
@@ -6396,27 +6463,42 @@ export function DynamicChallengeWorkspace({
         };
         try {
           await cleanupFirestore();
-          if (isCurrentLibOp() && pendingRetryOpsRef.current.length === 0) {
-            setCloudSyncStatus('synced');
+          clearPendingRetryOp(deleteRetryKey);
+          if (isCurrentLibOp()) {
+            updateFailedDeleteId(null);
+            setLibraryError(null);
+            if (pendingRetryOpsRef.current.length === 0) {
+              setCloudSyncStatus('synced');
+              setCloudSyncError(null);
+            }
           }
         } catch (fsErr) {
-          recordCloudSyncFailure(fsErr, cleanupFirestore, epochAtStart, scopeAtStart);
+          recordCloudSyncFailure(
+            fsErr,
+            cleanupFirestore,
+            epochAtStart,
+            scopeAtStart,
+            deleteRetryKey
+          );
           if (isCurrentLibOp()) {
             const details =
               fsErr instanceof Error ? fsErr.message : 'Cloud library cleanup failed.';
             setLibraryError(
               `Challenge deleted on server, but cloud sync cleanup failed (${details}). Click Retry Delete to finish cleanup.`
             );
-            setFailedDeleteId(challengeId);
+            updateFailedDeleteId(challengeId);
           }
         }
       }
     } catch (err) {
       if (!isCurrentLibOp()) return;
       soundFX.error();
-      setFailedDeleteId(challengeId);
+      updateFailedDeleteId(challengeId);
       setLibraryError(err instanceof Error ? err.message : 'Unable to delete saved challenge.');
     } finally {
+      if (libraryActionOpIdRef.current === opId) {
+        deleteInFlightRef.current = false;
+      }
       if (isCurrentLibOp()) {
         setBusyChallengeId(null);
         setBusyAction(null);

@@ -337,4 +337,139 @@ describe('Dynamic Challenge Deletion Consistency — Client Authority, Sync & Re
     expect(loadLocalDeletedChallengeIds(userB.uid)).not.toContain(CID_1);
     expect(deleteFirestoreMock).not.toHaveBeenCalledWith(userB, CID_1);
   });
+
+  it('prevents a slow in-flight library refresh error from overwriting the delete cloud-cleanup warning', async () => {
+    const item = makeSummary(CID_1, 'Edge Firewall SSH Incident');
+    // Initial render loads the item so the user can delete it
+    fetchLibraryMock.mockResolvedValueOnce(mockLibraryWith([item]));
+    loadAllFirestoreMock.mockResolvedValueOnce({
+      summaries: [item],
+      deletedIds: [],
+      hasSealedById: {},
+      hasCompletionProofById: {},
+      rawDocsById: {},
+    });
+
+    renderWorkspace();
+    await waitForLibraryCard();
+
+    // Trigger a slow background refresh (simulating clicking Library right before Confirm Delete)
+    // where both backend and Firestore fail slowly (matching the real WebChannel offline timeout race).
+    let rejectSlowBackend!: (err: Error) => void;
+    let rejectSlowFirestore!: (err: Error) => void;
+    fetchLibraryMock.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSlowBackend = reject;
+        })
+    );
+    loadAllFirestoreMock.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectSlowFirestore = reject;
+        })
+    );
+
+    const libraryTab = await screen.findByRole('button', { name: /Library/i });
+    fireEvent.click(libraryTab);
+    await waitFor(() => {
+      expect(loadAllFirestoreMock).toHaveBeenCalledTimes(2);
+    });
+
+    // Now user confirms delete while the slow refresh is still in flight; Firestore cleanup fails with 403
+    deleteFirestoreMock.mockRejectedValueOnce(
+      new Error('Cloud sync permission was denied while removing Challenge Library.')
+    );
+    await clickDeleteAndConfirm();
+
+    await screen.findByText(/Challenge deleted on server, but cloud sync cleanup failed/i);
+    expect(screen.getByTestId('dynamic-retry-delete-btn')).toBeTruthy();
+    expect(screen.queryByText('Edge Firewall SSH Incident')).toBeNull();
+
+    // Now the stale pre-delete refresh settles with an offline/ledger error
+    rejectSlowBackend(new Error('HTTP 401 Unauthorized'));
+    rejectSlowFirestore(
+      new Error('Unable to reach Cloud Firestore while loading deletion ledger. Check your network connection and click Retry Sync.')
+    );
+
+    // Wait a tick and verify the delete warning & Retry Delete button were NOT clobbered
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Challenge deleted on server, but cloud sync cleanup failed/i)
+      ).toBeTruthy();
+    });
+    expect(
+      screen.queryByText(/Unable to reach Cloud Firestore while loading deletion ledger/i)
+    ).toBeNull();
+    expect(screen.getByTestId('dynamic-retry-delete-btn')).toBeTruthy();
+  });
+
+  it('transitions cloud sync status back to synced after Retry Delete succeeds following Firestore cleanup failure', async () => {
+    deleteFirestoreMock.mockRejectedValueOnce(
+      new Error('Cloud sync permission was denied while removing Challenge Library.')
+    );
+
+    renderWorkspace();
+    await waitForLibraryCard();
+    await clickDeleteAndConfirm();
+
+    await screen.findByText(/Challenge deleted on server, but cloud sync cleanup failed/i);
+    expect(screen.getByText(/Cloud sync failed/i)).toBeTruthy();
+    expect(screen.getByTestId('dynamic-retry-delete-btn')).toBeTruthy();
+
+    // Retry Delete succeeds -> warning, Retry Delete, and failed sync badge must all clear cleanly
+    fireEvent.click(screen.getByTestId('dynamic-retry-delete-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('dynamic-retry-delete-btn')).toBeNull();
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText(/Cloud synced/i).length).toBeGreaterThan(0);
+    });
+    expect(
+      screen.queryByText(/Challenge deleted on server, but cloud sync cleanup failed/i)
+    ).toBeNull();
+  });
+
+  it('completes queued Firestore delete cleanup and clears Retry Delete when Retry Sync is clicked', async () => {
+    const item = makeSummary(CID_1, 'Edge Firewall SSH Incident');
+    fetchLibraryMock
+      .mockResolvedValueOnce(mockLibraryWith([item]))
+      .mockResolvedValue(mockLibraryWith([], [CID_1]));
+    loadAllFirestoreMock
+      .mockResolvedValueOnce({
+        summaries: [item],
+        deletedIds: [],
+        hasSealedById: {},
+        hasCompletionProofById: {},
+        rawDocsById: {},
+      })
+      .mockResolvedValue({
+        summaries: [],
+        deletedIds: [CID_1],
+        hasSealedById: {},
+        hasCompletionProofById: {},
+        rawDocsById: {},
+      });
+    deleteFirestoreMock.mockRejectedValueOnce(
+      new Error('Cloud sync permission was denied while removing Challenge Library.')
+    );
+
+    renderWorkspace();
+    await waitForLibraryCard();
+    await clickDeleteAndConfirm();
+
+    await screen.findByText(/Challenge deleted on server, but cloud sync cleanup failed/i);
+    expect(screen.getByTestId('dynamic-retry-delete-btn')).toBeTruthy();
+
+    // Click Retry button in the cloud sync header indicator
+    fireEvent.click(screen.getByRole('button', { name: /^Retry$/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('dynamic-retry-delete-btn')).toBeNull();
+    });
+    await waitFor(() => {
+      expect(screen.getAllByText(/Cloud synced/i).length).toBeGreaterThan(0);
+    });
+    expect(deleteFirestoreMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText('Edge Firewall SSH Incident')).toBeNull();
+  });
 });
