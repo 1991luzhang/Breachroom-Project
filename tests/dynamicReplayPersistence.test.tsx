@@ -243,10 +243,10 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
     fetchSavedChallengeLibraryMock.mockReset();
     recordSavedChallengeReplayInFirestoreMock.mockReset();
 
-    saveDraftServerMock.mockResolvedValue({ ok: true, updatedAt: new Date().toISOString() });
-    updateDraftFirestoreMock.mockResolvedValue(undefined);
-    saveChallengeFirestoreMock.mockResolvedValue(undefined);
-    recordSavedChallengeReplayInFirestoreMock.mockResolvedValue(undefined);
+    saveDraftServerMock.mockResolvedValue({ ok: true, status: 'written', updatedAt: new Date().toISOString() });
+    updateDraftFirestoreMock.mockResolvedValue({ ok: true, status: 'written', draftRevision: 1 });
+    saveChallengeFirestoreMock.mockResolvedValue({ ok: true, status: 'written' });
+    recordSavedChallengeReplayInFirestoreMock.mockResolvedValue({ ok: true, status: 'written' });
     fetchSavedChallengeLibraryMock.mockResolvedValue({
       items: [],
       totalFiltered: 0,
@@ -391,6 +391,11 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
       expect('replayDraftState' in replayStart.body).toBe(false);
       const replaySessionId = replayStart.body.challenge.sessionId as string;
 
+      let currentRev =
+        typeof replayStart.body.draftState?.revision === 'number'
+          ? replayStart.body.draftState.revision
+          : undefined;
+
       if (rp.saveProgress) {
         const saveRes = await request(app)
           .put(`/api/dynamic-challenges/library/${challengeId}/draft`)
@@ -402,9 +407,13 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
             notes: rp.note,
             bookmarkedEvidenceIds: ['ev-1'],
             markedLines: {},
+            ...(currentRev !== undefined ? { expectedRevision: currentRev } : {}),
             updatedAt: rp.saveTs,
           });
         expect(saveRes.status).toBe(200);
+        if (typeof saveRes.body.revision === 'number') {
+          currentRev = saveRes.body.revision;
+        }
 
         const midReview = await request(app)
           .get(`/api/dynamic-challenges/library/${challengeId}/review`)
@@ -425,6 +434,7 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
             notes: rp.note,
             bookmarkedEvidenceIds: ['ev-1'],
             markedLines: {},
+            ...(currentRev !== undefined ? { revision: currentRev } : {}),
             updatedAt: rp.giveUpTs,
           },
         });
@@ -459,7 +469,8 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
         markedLines: {},
         updatedAt: ts(10),
       });
-    expect(staleRes.status).toBe(200);
+    expect(staleRes.status).toBe(409);
+    expect(staleRes.body.errorCode).toBe('draft_conflict');
 
     // Simulate logout & login on a brand-new server instance reading the same persisted store
     const restartedStore = new LocalAtomicStore(config);

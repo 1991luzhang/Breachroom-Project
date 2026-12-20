@@ -83,6 +83,29 @@ export class FirestoreSyncError extends Error {
   }
 }
 
+export type FirestoreWriteStatus =
+  | 'written'
+  | 'no_op'
+  | 'stale_conflict'
+  | 'not_found'
+  | 'deleted'
+  | 'auth_changed'
+  | 'skipped_invalid';
+
+export interface FirestoreWriteResult {
+  ok: boolean;
+  status: FirestoreWriteStatus;
+  draftRevision?: number;
+  updatedAt?: string;
+  message?: string;
+}
+
+function getFirestoreDraftRevision(draft: SavedInvestigationDraft | Record<string, unknown> | null | undefined): number {
+  if (!draft || typeof draft !== 'object') return 0;
+  const rev = (draft as { revision?: unknown }).revision;
+  return typeof rev === 'number' && Number.isInteger(rev) && rev >= 0 ? rev : 0;
+}
+
 export function extractFirestoreErrorCode(err: unknown): string {
   if (!err || typeof err !== 'object') return 'unknown';
   if ('code' in err && typeof (err as { code?: unknown }).code === 'string') {
@@ -528,8 +551,10 @@ export async function saveAccountDisplayNameToFirestore(
 export async function syncRoomCompletionToFirestore(
   user: User,
   record: RoomCompletionRecord
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
+): Promise<FirestoreWriteResult> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { ok: false, status: 'auth_changed', message: 'Authentication state changed before saving.' };
+  }
   const roomIdStr = String(record.roomId);
   const path = `users/${user.uid}/rooms/${roomIdStr}`;
   const ref = doc(db, 'users', user.uid, 'rooms', roomIdStr);
@@ -560,10 +585,17 @@ export async function syncRoomCompletionToFirestore(
         forfeited: isUnsuccessful && Boolean(record.forfeited),
         completedAt: serverTimestamp(),
       });
+      return { ok: true, status: 'written' };
     }
     // Once a room completion document exists, its finalized competitive outcome is immutable.
+    return { ok: false, status: 'no_op', message: 'Room completion was already recorded.' };
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
+    if (isSignedOutPermissionError(err, user)) {
+      return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
+    }
+    if (isFirestoreOfflineError(err)) {
+      return { ok: false, status: 'skipped_invalid', message: 'Offline — cloud save pending.' };
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -600,13 +632,15 @@ export async function syncCampaignSummaryToFirestore(
     unlockedAchievements: string[];
     muted: boolean;
   }
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
+): Promise<FirestoreWriteResult> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { ok: false, status: 'auth_changed', message: 'Authentication state changed before saving.' };
+  }
   const path = `users/${user.uid}/progress/campaign`;
   const ref = doc(db, 'users', user.uid, 'progress', 'campaign');
 
   try {
-    await runTransaction(db, async (tx) => {
+    return await runTransaction(db, async (tx): Promise<FirestoreWriteResult> => {
       const snap = await tx.get(ref);
       const existingData = snap.exists()
         ? (snap.data() as {
@@ -624,31 +658,38 @@ export async function syncCampaignSummaryToFirestore(
           muted: merged.muted,
           updatedAt: serverTimestamp(),
         });
-      } else {
-        const existingIntel = Array.isArray(existingData?.readIntelIds)
-          ? existingData.readIntelIds.filter((s): s is string => typeof s === 'string')
-          : [];
-        const existingAch = Array.isArray(existingData?.unlockedAchievements)
-          ? existingData.unlockedAchievements.filter((s): s is string => typeof s === 'string')
-          : [];
-        const arraysEqual = (a: string[], b: string[]) =>
-          a.length === b.length && a.every((v, idx) => v === b[idx]);
-        const unchanged =
-          arraysEqual(existingIntel, merged.readIntelIds) &&
-          arraysEqual(existingAch, merged.unlockedAchievements) &&
-          Boolean(existingData?.muted) === merged.muted;
-        if (!unchanged) {
-          tx.update(ref, {
-            readIntelIds: merged.readIntelIds,
-            unlockedAchievements: merged.unlockedAchievements,
-            muted: merged.muted,
-            updatedAt: serverTimestamp(),
-          });
-        }
+        return { ok: true, status: 'written' };
       }
+      const existingIntel = Array.isArray(existingData?.readIntelIds)
+        ? existingData.readIntelIds.filter((s): s is string => typeof s === 'string')
+        : [];
+      const existingAch = Array.isArray(existingData?.unlockedAchievements)
+        ? existingData.unlockedAchievements.filter((s): s is string => typeof s === 'string')
+        : [];
+      const arraysEqual = (a: string[], b: string[]) =>
+        a.length === b.length && a.every((v, idx) => v === b[idx]);
+      const unchanged =
+        arraysEqual(existingIntel, merged.readIntelIds) &&
+        arraysEqual(existingAch, merged.unlockedAchievements) &&
+        Boolean(existingData?.muted) === merged.muted;
+      if (!unchanged) {
+        tx.update(ref, {
+          readIntelIds: merged.readIntelIds,
+          unlockedAchievements: merged.unlockedAchievements,
+          muted: merged.muted,
+          updatedAt: serverTimestamp(),
+        });
+        return { ok: true, status: 'written' };
+      }
+      return { ok: false, status: 'no_op', message: 'Campaign summary already up to date.' };
     });
   } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return;
+    if (isSignedOutPermissionError(err, user)) {
+      return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
+    }
+    if (isFirestoreOfflineError(err)) {
+      return { ok: false, status: 'skipped_invalid', message: 'Offline — cloud save pending.' };
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -1970,15 +2011,21 @@ export async function saveChallengeToFirestore(
     completionProof?: string | null;
     isNewCreation?: boolean;
   }
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
+): Promise<FirestoreWriteResult> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { ok: false, status: 'auth_changed', message: 'Authentication state changed before saving.' };
+  }
   if (!isSelectionBasedFirestoreChallenge(params.challenge as unknown as Record<string, unknown>)) {
-    return;
+    return { ok: false, status: 'skipped_invalid', message: 'Challenge format is not eligible for cloud save.' };
   }
   const rawId = params.challenge.challengeId || params.summary?.challengeId;
-  if (!rawId) return;
+  if (!rawId) {
+    return { ok: false, status: 'skipped_invalid', message: 'Missing challenge identifier.' };
+  }
   const challengeId = toSafeChallengeDocId(rawId);
-  if (!challengeId) return;
+  if (!challengeId) {
+    return { ok: false, status: 'skipped_invalid', message: 'Invalid challenge identifier.' };
+  }
 
   const docPath = `users/${user.uid}/savedChallenges/${challengeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', challengeId);
@@ -1995,8 +2042,8 @@ export async function saveChallengeToFirestore(
     payload: null,
   };
 
-  const executeSaveTransaction = async (includeTopLevelProof: boolean): Promise<void> => {
-    await runTransaction(db, async (tx) => {
+  const executeSaveTransaction = async (includeTopLevelProof: boolean): Promise<FirestoreWriteResult> => {
+    return runTransaction(db, async (tx): Promise<FirestoreWriteResult> => {
       txDiag.stage = 'get';
       const existingSnap = await tx.get(docRef);
       const nowIso = new Date().toISOString();
@@ -2034,7 +2081,7 @@ export async function saveChallengeToFirestore(
         if (tombstoneSnap.exists()) {
           const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
           if (Array.isArray(rawDeleted) && rawDeleted.includes(challengeId)) {
-            return;
+            return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
           }
         }
       }
@@ -2116,10 +2163,14 @@ export async function saveChallengeToFirestore(
         const existingDraftTs = existingDraft?.updatedAt
           ? Date.parse(existingDraft.updatedAt)
           : NaN;
+        const existingDraftRev = getFirestoreDraftRevision(existingDraft);
+        const incomingDraftRev = getFirestoreDraftRevision(incomingDraft);
         const hasDraftAdvance = Boolean(
           incomingDraft &&
             (!existingDraft ||
-              (Number.isFinite(incomingDraftTs) &&
+              (incomingDraftRev > 0 && incomingDraftRev > existingDraftRev) ||
+              (incomingDraftRev === existingDraftRev &&
+                Number.isFinite(incomingDraftTs) &&
                 (!Number.isFinite(existingDraftTs) || incomingDraftTs >= existingDraftTs)))
         );
 
@@ -2134,9 +2185,10 @@ export async function saveChallengeToFirestore(
           !hasLastPlayedAdvance
         ) {
           // Skip redundant write on completed challenge to avoid unnecessary Firestore writes
-          return;
+          return { ok: false, status: 'no_op', draftRevision: existingDraftRev, message: 'No newer changes to save.' };
         }
 
+        const nextDraftRevision = Math.max(existingDraftRev, incomingDraftRev) + (hasDraftAdvance ? 1 : 0);
         txDiag.stage = 'update_completed';
         const completedUpdate = {
           ...(hasFavoriteChange ? { favorite: s!.favorite } : {}),
@@ -2144,7 +2196,10 @@ export async function saveChallengeToFirestore(
           ...(hasBestScoreAdvance ? { bestScore: nextBestScore } : {}),
           ...(hasBestScorePercentAdvance ? { bestScorePercent: nextBestScorePercent } : {}),
           ...(hasDraftAdvance && incomingDraft
-            ? { draftState: incomingDraft, hasDraft: hasDraftContent(incomingDraft) }
+            ? {
+                draftState: { ...incomingDraft, revision: nextDraftRevision },
+                hasDraft: hasDraftContent(incomingDraft),
+              }
             : {}),
           ...(hasLastPlayedAdvance ? { lastPlayedAt: explicitLastPlayed } : {}),
           ...(needsSealedBackfill ? { sealedScenario: incomingSealed } : {}),
@@ -2153,7 +2208,11 @@ export async function saveChallengeToFirestore(
         };
         txDiag.payload = completedUpdate;
         tx.update(docRef, completedUpdate);
-        return;
+        return {
+          ok: true,
+          status: 'written',
+          ...(hasDraftAdvance ? { draftRevision: nextDraftRevision, updatedAt: incomingDraft?.updatedAt } : {}),
+        };
       }
 
       const rawSolution = params.solutionBreakdown ?? evalObj?.solutionBreakdown ?? null;
@@ -2391,13 +2450,23 @@ export async function saveChallengeToFirestore(
         encounterSolution =
           (safeSolutionBreakdown as DynamicSolutionBreakdown | null) ?? rawSolution ?? null;
       }
+      const persistedDraft =
+        params.draftState !== undefined ? draftState : null;
+      return {
+        ok: true,
+        status: 'written',
+        ...(persistedDraft ? { draftRevision: getFirestoreDraftRevision(persistedDraft), updatedAt: persistedDraft.updatedAt } : {}),
+      };
     });
   };
 
+  let txResult: FirestoreWriteResult = { ok: false, status: 'skipped_invalid' };
   try {
-    await runWithFreshAuthTokenRetry(user, () => executeSaveTransaction(true));
+    txResult = await runWithFreshAuthTokenRetry(user, () => executeSaveTransaction(true));
   } catch (err) {
-    if (isSignedOutPermissionError(err, user)) return;
+    if (isSignedOutPermissionError(err, user)) {
+      return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
+    }
     let finalErr: unknown = err;
     let fallbackDetailSuffix = '';
 
@@ -2419,13 +2488,15 @@ export async function saveChallengeToFirestore(
       });
       if (preDiag.violations.length === 0) {
         try {
-          await executeSaveTransaction(false);
+          txResult = await executeSaveTransaction(false);
           console.warn(
             'SavedChallenge cloud sync reconciled via latestEvaluation.completionProof compatibility fallback.'
           );
           finalErr = null;
         } catch (fallbackErr) {
-          if (isSignedOutPermissionError(fallbackErr, user)) return;
+          if (isSignedOutPermissionError(fallbackErr, user)) {
+            return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
+          }
           finalErr = fallbackErr;
           fallbackDetailSuffix = ':no_proof_denied';
         }
@@ -2479,7 +2550,7 @@ export async function saveChallengeToFirestore(
 
   // Persist/enrich encounter fingerprint in users/{uid}/private/encounterHistory independently
   // so challenge data is always saved first and any encounterHistory error reports its exact path.
-  if (shouldRecordEncounter && isActiveAuthenticatedUser(user)) {
+  if (txResult.ok && shouldRecordEncounter && isActiveAuthenticatedUser(user)) {
     const rawSig = buildSignatureFromPublicChallenge(
       { ...params.challenge, challengeId },
       encounterSolution
@@ -2491,6 +2562,7 @@ export async function saveChallengeToFirestore(
       });
     }
   }
+  return txResult;
 }
 
 export interface FirestoreLibraryLoadResult {
@@ -2889,11 +2961,16 @@ export async function backfillSavedChallengeSealsInFirestore(
 export async function updateSavedChallengeDraftInFirestore(
   user: User,
   challengeId: string,
-  draft: SavedInvestigationDraft
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
+  draft: SavedInvestigationDraft,
+  options?: { expectedRevision?: number }
+): Promise<FirestoreWriteResult> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { ok: false, status: 'auth_changed', message: 'Authentication state changed before saving.' };
+  }
   const safeId = toSafeChallengeDocId(challengeId);
-  if (!safeId) return;
+  if (!safeId) {
+    return { ok: false, status: 'skipped_invalid', message: 'Invalid challenge identifier.' };
+  }
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
@@ -2918,8 +2995,8 @@ export async function updateSavedChallengeDraftInFirestore(
   };
 
   try {
-    await runWithFreshAuthTokenRetry(user, () =>
-      runTransaction(db, async (tx) => {
+    return await runWithFreshAuthTokenRetry(user, () =>
+      runTransaction(db, async (tx): Promise<FirestoreWriteResult> => {
         const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
         const [snap, tombstoneSnap] = await Promise.all([
           tx.get(docRef),
@@ -2928,35 +3005,87 @@ export async function updateSavedChallengeDraftInFirestore(
         if (tombstoneSnap.exists()) {
           const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
           if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
-            return;
+            return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
           }
         }
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
+        }
         const existingData = snap.data() as Record<string, unknown>;
         const existingDraft = resolveEffectiveSavedDraft(existingData);
+        const existingRev = getFirestoreDraftRevision(existingDraft);
+        const rawExpectedRev =
+          options?.expectedRevision !== undefined ? options.expectedRevision : draft.revision;
+        const hasExpectedRev =
+          typeof rawExpectedRev === 'number' &&
+          Number.isInteger(rawExpectedRev) &&
+          rawExpectedRev >= 0;
         const existingTs = existingDraft?.updatedAt ? Date.parse(existingDraft.updatedAt) : NaN;
-        if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
-          return;
+
+        if (hasExpectedRev && rawExpectedRev < existingRev) {
+          return {
+            ok: false,
+            status: 'stale_conflict',
+            draftRevision: existingRev,
+            updatedAt: existingDraft?.updatedAt,
+            message: 'A newer draft version exists in cloud storage. Your local edits were preserved.',
+          };
         }
+        if (
+          !hasExpectedRev &&
+          Number.isFinite(existingTs) &&
+          Number.isFinite(incomingTs) &&
+          existingTs > incomingTs
+        ) {
+          return {
+            ok: false,
+            status: 'stale_conflict',
+            draftRevision: existingRev,
+            updatedAt: existingDraft?.updatedAt,
+            message: 'A newer draft version exists in cloud storage. Your local edits were preserved.',
+          };
+        }
+
+        const nextRevision = Math.max(existingRev, hasExpectedRev ? rawExpectedRev : 0) + 1;
+        const draftToPersist: SavedInvestigationDraft = {
+          ...cleanedDraft,
+          revision: nextRevision,
+          updatedAt: effectiveUpdatedAt,
+        };
         const prevLastPlayed =
           typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
         tx.update(docRef, {
-          draftState: cleanedDraft,
-          hasDraft: hasDraftContent(cleanedDraft),
+          draftState: draftToPersist,
+          hasDraft: hasDraftContent(draftToPersist),
           lastPlayedAt: !prevLastPlayed || nowIso > prevLastPlayed ? nowIso : prevLastPlayed,
           updatedAt: serverTimestamp(),
         });
+        return {
+          ok: true,
+          status: 'written',
+          draftRevision: nextRevision,
+          updatedAt: effectiveUpdatedAt,
+        };
       })
     );
   } catch (err) {
-    if (isSignedOutPermissionError(err, user)) return;
-    if (extractFirestoreErrorCode(err) === 'not-found') return;
+    if (isSignedOutPermissionError(err, user)) {
+      return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
+    }
+    if (extractFirestoreErrorCode(err) === 'not-found') {
+      return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
+    }
     let detailTag: string | null = 'draft';
     if (isFirestorePermissionError(err) && isActiveAuthenticatedUser(user)) {
       const snap = await getDoc(docRef).catch(() => null);
       if (snap) {
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
+        }
         const existing = snap.data() as Record<string, unknown>;
+        if (existing.status === 'completed') {
+          return { ok: false, status: 'no_op', message: 'Challenge is already completed.' };
+        }
         const diag = diagnoseSavedChallengeRuleFailure({
           stage: 'draft',
           userId: user.uid,
@@ -2991,10 +3120,14 @@ export async function updateSavedChallengeHintsInFirestore(
   challengeId: string,
   hintsRevealed: number,
   revealedHints: string[]
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
+): Promise<FirestoreWriteResult> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { ok: false, status: 'auth_changed', message: 'Authentication state changed before saving.' };
+  }
   const safeId = toSafeChallengeDocId(challengeId);
-  if (!safeId) return;
+  if (!safeId) {
+    return { ok: false, status: 'skipped_invalid', message: 'Invalid challenge identifier.' };
+  }
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
@@ -3010,17 +3143,26 @@ export async function updateSavedChallengeHintsInFirestore(
 
   try {
     await runWithFreshAuthTokenRetry(user, () => updateDoc(docRef, payload));
+    return { ok: true, status: 'written' };
   } catch (err) {
-    if (isSignedOutPermissionError(err, user)) return;
-    if (extractFirestoreErrorCode(err) === 'not-found') return;
+    if (isSignedOutPermissionError(err, user)) {
+      return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
+    }
+    if (extractFirestoreErrorCode(err) === 'not-found') {
+      return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
+    }
     let detailTag: string | null = 'hints';
     if (isFirestorePermissionError(err) && isActiveAuthenticatedUser(user)) {
       const snap = await getDoc(docRef).catch(() => null);
       if (snap) {
-        if (!snap.exists()) return;
+        if (!snap.exists()) {
+          return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
+        }
         const existing = snap.data() as Record<string, unknown>;
         // Completed challenges are terminal-state-locked; late/retried hint updates are clean no-ops
-        if (existing.status === 'completed') return;
+        if (existing.status === 'completed') {
+          return { ok: false, status: 'no_op', message: 'Challenge is already completed.' };
+        }
         const diag = diagnoseSavedChallengeRuleFailure({
           stage: 'hints',
           userId: user.uid,
@@ -3054,10 +3196,14 @@ export async function toggleSavedChallengeFavoriteInFirestore(
   user: User,
   challengeId: string,
   favorite: boolean
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
+): Promise<FirestoreWriteResult> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { ok: false, status: 'auth_changed', message: 'Authentication state changed before saving.' };
+  }
   const safeId = toSafeChallengeDocId(challengeId);
-  if (!safeId) return;
+  if (!safeId) {
+    return { ok: false, status: 'skipped_invalid', message: 'Invalid challenge identifier.' };
+  }
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
@@ -3068,9 +3214,14 @@ export async function toggleSavedChallengeFavoriteInFirestore(
 
   try {
     await runWithFreshAuthTokenRetry(user, () => updateDoc(docRef, payload));
+    return { ok: true, status: 'written' };
   } catch (err) {
-    if (isSignedOutPermissionError(err, user)) return;
-    if (extractFirestoreErrorCode(err) === 'not-found') return;
+    if (isSignedOutPermissionError(err, user)) {
+      return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
+    }
+    if (extractFirestoreErrorCode(err) === 'not-found') {
+      return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
+    }
     let detailTag: string | null = 'favorite';
     if (isFirestorePermissionError(err) && isActiveAuthenticatedUser(user)) {
       const snap = await getDoc(docRef).catch(() => null);
@@ -3109,10 +3260,14 @@ export async function recordSavedChallengeReplayInFirestore(
   user: User,
   challengeId: string,
   replayCount: number
-): Promise<void> {
-  if (!isActiveAuthenticatedUser(user)) return;
+): Promise<FirestoreWriteResult> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { ok: false, status: 'auth_changed', message: 'Authentication state changed before saving.' };
+  }
   const safeId = toSafeChallengeDocId(challengeId);
-  if (!safeId) return;
+  if (!safeId) {
+    return { ok: false, status: 'skipped_invalid', message: 'Invalid challenge identifier.' };
+  }
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
 
@@ -3124,9 +3279,14 @@ export async function recordSavedChallengeReplayInFirestore(
 
   try {
     await runWithFreshAuthTokenRetry(user, () => updateDoc(docRef, payload));
+    return { ok: true, status: 'written' };
   } catch (err) {
-    if (isSignedOutPermissionError(err, user)) return;
-    if (extractFirestoreErrorCode(err) === 'not-found') return;
+    if (isSignedOutPermissionError(err, user)) {
+      return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
+    }
+    if (extractFirestoreErrorCode(err) === 'not-found') {
+      return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
+    }
     let detailTag: string | null = 'replay';
     if (isFirestorePermissionError(err) && isActiveAuthenticatedUser(user)) {
       const snap = await getDoc(docRef).catch(() => null);

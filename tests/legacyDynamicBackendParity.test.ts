@@ -444,14 +444,16 @@ describe('Legacy Dynamic Challenge Backend Parity & Safe Migration', () => {
     expect(await store.getDynamicSessionById(legacySessA.sessionId, 'user', userA)).toBeNull();
     expect(await store.getDynamicSessionById(validSessA.sessionId, 'user', userA)).not.toBeNull();
     expect(
-      await store.saveChallengeDraft(userA, legacyA.challengeId, {
-        answer: '',
-        answerFormat: 'selection',
-        notes: 'should not save',
-        bookmarkedEvidenceIds: [],
-        markedLines: {},
-        updatedAt: new Date().toISOString(),
-      })
+      (
+        await store.saveChallengeDraft(userA, legacyA.challengeId, {
+          answer: '',
+          answerFormat: 'selection',
+          notes: 'should not save',
+          bookmarkedEvidenceIds: [],
+          markedLines: {},
+          updatedAt: new Date().toISOString(),
+        })
+      ).status
     ).toBe('not_found');
     expect((await store.setChallengeFavorite(userA, legacyA.challengeId, false)).status).toBe('not_found');
 

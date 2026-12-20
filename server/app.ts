@@ -261,6 +261,9 @@ function sanitizeDraftPayload(
     ...(elapsedSeconds !== undefined ? { elapsedSeconds } : {}),
     ...(playMode !== undefined ? { playMode } : {}),
     ...(typeof obj.completed === 'boolean' ? { completed: obj.completed } : {}),
+    ...(typeof obj.revision === 'number' && Number.isInteger(obj.revision) && obj.revision >= 0
+      ? { revision: obj.revision }
+      : {}),
     updatedAt,
   };
 }
@@ -4520,17 +4523,22 @@ export async function createApp(deps: AppDependencies = {}) {
         throw err;
       }
       await store.recordSavedChallengeReplayStart(uid, scenario.challengeId, replaySession.sessionId);
+      const updatedLookup = await store.getSavedChallengeForOwner(uid, scenario.challengeId);
+      const updatedEntry =
+        updatedLookup.status === 'ok' && updatedLookup.entry
+          ? updatedLookup.entry
+          : {
+              ...entry,
+              replayCount: (entry.replayCount ?? 0) + 1,
+            };
 
       res.json({
         challenge: buildPublicChallengePayload(replaySession, {
           savedToLibrary: true,
           sealedScenario: trySealScenario(scenario),
         }),
-        entry: summarizeSavedChallengeEntry({
-          ...entry,
-          replayCount: (entry.replayCount ?? 0) + 1,
-        }),
-        draftState: resolveEffectiveDynamicDraft(entry),
+        entry: summarizeSavedChallengeEntry(updatedEntry),
+        draftState: resolveEffectiveDynamicDraft(updatedEntry),
       });
     })
   );
@@ -4741,21 +4749,47 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const status = await store.saveChallengeDraft(uid, challengeId, draft);
-      if (status === 'deleted') {
+      const rawExpectedRevision =
+        req.body && typeof req.body === 'object' && 'expectedRevision' in req.body
+          ? (req.body as { expectedRevision?: unknown }).expectedRevision
+          : draft.revision;
+      const expectedRevision =
+        typeof rawExpectedRevision === 'number' &&
+        Number.isInteger(rawExpectedRevision) &&
+        rawExpectedRevision >= 0
+          ? rawExpectedRevision
+          : undefined;
+
+      const result = await store.saveChallengeDraft(uid, challengeId, draft, { expectedRevision });
+      if (result.status === 'deleted') {
         sendChallengeDeletedResponse(res);
         return;
       }
-      if (status === 'not_found') {
+      if (result.status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
       }
-      if (status === 'forbidden') {
+      if (result.status === 'forbidden') {
         res.status(403).json({ error: 'You do not have access to this saved challenge.' });
         return;
       }
+      if (result.status === 'conflict') {
+        res.status(409).json({
+          error: 'A newer draft version already exists. Your local edits were preserved.',
+          errorCode: 'draft_conflict',
+          revision: result.revision,
+          updatedAt: result.updatedAt,
+          existingDraft: result.existingDraft ?? null,
+        });
+        return;
+      }
 
-      res.json({ ok: true, updatedAt: draft.updatedAt });
+      res.json({
+        ok: true,
+        status: 'written',
+        revision: result.revision,
+        updatedAt: result.updatedAt ?? draft.updatedAt,
+      });
     })
   );
 
@@ -5390,7 +5424,11 @@ export async function createApp(deps: AppDependencies = {}) {
                   ? { ...incomingDraft, completed: true }
                   : incomingDraft;
               await store
-                .saveChallengeDraft(actor.uid, session.challengeId, draftToPersist)
+                .saveChallengeDraft(actor.uid, session.challengeId, draftToPersist, {
+                  ...(typeof incomingDraft.revision === 'number'
+                    ? { expectedRevision: incomingDraft.revision }
+                    : {}),
+                })
                 .catch(() => {});
             }
             if (!result.evaluation.alreadySubmitted) {

@@ -596,6 +596,14 @@ service cloud.firestore {
               && (!('sealedScenario' in existing()) || existing().sealedScenario == null || existing().sealedScenario == '' || ('sealedScenario' in incoming() && incoming().sealedScenario == existing().sealedScenario))
               && (!('completionProof' in existing()) || existing().completionProof == null || existing().completionProof == '' || ('completionProof' in incoming() && incoming().completionProof == existing().completionProof))
             )
+          )
+          && (
+            !('draftState' in incoming().diff(existing()).affectedKeys())
+            || incoming().draftState == null
+            || !('draftState' in existing())
+            || existing().draftState == null
+            || !('revision' in existing().draftState)
+            || ('revision' in incoming().draftState && incoming().draftState.revision is int && incoming().draftState.revision >= existing().draftState.revision)
           );
         allow delete: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
       }

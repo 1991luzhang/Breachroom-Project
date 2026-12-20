@@ -68,7 +68,7 @@ vi.mock('../src/utils/firestoreSync', async () => {
     loadAllSavedChallengesWithTombstonesFromFirestore: (...args: unknown[]) =>
       loadAllFirestoreMock(...args),
     updateSavedChallengeDraftInFirestore: (...args: unknown[]) => updateDraftFirestoreMock(...args),
-    saveChallengeToFirestore: vi.fn(async () => ({})),
+    saveChallengeToFirestore: vi.fn(async () => ({ ok: true, status: 'written' })),
     getSavedChallengeHydrationFromFirestore: vi.fn(async () => null),
   };
 });

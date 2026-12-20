@@ -182,9 +182,9 @@ describe('Dynamic mode View Solution draft synchronization', () => {
     saveDraftServerMock.mockReset();
     updateDraftFirestoreMock.mockReset();
     saveChallengeFirestoreMock.mockReset();
-    saveDraftServerMock.mockResolvedValue({ ok: true, updatedAt: new Date().toISOString() });
-    updateDraftFirestoreMock.mockResolvedValue(undefined);
-    saveChallengeFirestoreMock.mockResolvedValue(undefined);
+    saveDraftServerMock.mockResolvedValue({ ok: true, status: 'written', updatedAt: new Date().toISOString() });
+    updateDraftFirestoreMock.mockResolvedValue({ ok: true, status: 'written', draftRevision: 1 });
+    saveChallengeFirestoreMock.mockResolvedValue({ ok: true, status: 'written' });
   });
 
   afterEach(() => {
@@ -298,7 +298,8 @@ describe('Dynamic mode View Solution draft synchronization', () => {
         markedLines: {},
         updatedAt: olderIso,
       });
-    expect(staleDraftRes.status).toBe(200);
+    expect(staleDraftRes.status).toBe(409);
+    expect(staleDraftRes.body.errorCode).toBe('draft_conflict');
 
     // 4. Review must return the up-to-date answers from draft B, never stale draft A
     const reviewRes = await request(app)

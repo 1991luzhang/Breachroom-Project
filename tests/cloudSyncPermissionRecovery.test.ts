@@ -232,8 +232,8 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
     mockAuthState.currentUser = user;
 
     const txUpdate = vi.fn();
-    mockRunTransaction.mockImplementationOnce(async (_db: unknown, cb: (tx: unknown) => Promise<void>) => {
-      await cb({
+    mockRunTransaction.mockImplementationOnce(async (_db: unknown, cb: (tx: unknown) => Promise<unknown>) => {
+      return await cb({
         get: vi.fn(async () => ({
           exists: () => true,
           data: () => ({
@@ -483,6 +483,7 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
     const permErr = Object.assign(new Error('Missing or insufficient permissions.'), {
       code: 'permission-denied',
     });
+    mockRunTransaction.mockRejectedValueOnce(permErr).mockRejectedValueOnce(permErr);
     mockUpdateDoc.mockRejectedValue(permErr);
     mockGetDoc.mockResolvedValue({
       exists: () => true,
@@ -502,11 +503,11 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
         bookmarkedEvidenceIds: [],
         markedLines: {},
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ ok: false, status: 'no_op' });
 
     await expect(
       updateSavedChallengeHintsInFirestore(user, 'ch-finished-9', 1, ['Hint 1'])
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ ok: false, status: 'no_op' });
   });
 
   it('surfaces a structured detailTag when backfillSavedChallengeSealsInFirestore encounters a schema permission denial', async () => {
@@ -682,7 +683,7 @@ describe('Cloud Sync Permission Diagnostics, Token Refresh & Schema Recovery', (
         },
         completionProof: 'hmac-proof-fallback-xyz',
       })
-    ).resolves.toBeUndefined();
+    ).resolves.toMatchObject({ ok: true, status: 'written' });
 
     // First 2 savedChallenge tx attempts (initial + fresh-token retry) included top-level completionProof
     // and were rejected; 3rd omitted top-level completionProof while preserving it in latestEvaluation and succeeded.

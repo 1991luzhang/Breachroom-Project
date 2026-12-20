@@ -412,6 +412,7 @@ export interface SavedInvestigationDraft {
   elapsedSeconds?: number;
   playMode?: PlayMode;
   completed?: boolean;
+  revision?: number;
   updatedAt?: string;
 }
 

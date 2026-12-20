@@ -157,8 +157,9 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
       );
       const handleUpdate = (updated: ReturnType<typeof loadLocalAcademyProgressMap>[string]) => {
         const prev = loadLocalAcademyProgressMap(null);
-        saveLocalAcademyProgressMap({ ...prev, [updated.challengeId]: updated }, null);
+        const localOk = saveLocalAcademyProgressMap({ ...prev, [updated.challengeId]: updated }, null);
         setProgressState(updated);
+        return { localOk, cloudOk: false };
       };
       return (
         <AcademyChallengeWorkspace

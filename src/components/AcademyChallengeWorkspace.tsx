@@ -588,8 +588,11 @@ export function AcademyChallengeWorkspace({
       } else if (rawResult && typeof rawResult === 'object') {
         applySaveOutcome(rawResult as PersistenceSaveResult);
       } else {
-        // Legacy callback returning void (e.g. local-only test harness)
-        applySaveOutcome({ localOk: true, cloudOk: false });
+        applySaveOutcome({
+          localOk: false,
+          cloudOk: false,
+          error: 'Save confirmation was not received. Please retry.',
+        });
       }
     },
     []
@@ -901,7 +904,11 @@ export function AcademyChallengeWorkspace({
       } else if (rawSubmitSave && typeof rawSubmitSave === 'object') {
         applySubmitSave(rawSubmitSave as PersistenceSaveResult);
       } else {
-        applySubmitSave({ localOk: true, cloudOk: false });
+        applySubmitSave({
+          localOk: false,
+          cloudOk: false,
+          error: 'Save confirmation was not received. Please retry.',
+        });
       }
 
       window.setTimeout(() => {
@@ -999,7 +1006,11 @@ export function AcademyChallengeWorkspace({
       } else if (rawSolSave && typeof rawSolSave === 'object') {
         applySolutionSave(rawSolSave as PersistenceSaveResult);
       } else {
-        applySolutionSave({ localOk: true, cloudOk: false });
+        applySolutionSave({
+          localOk: false,
+          cloudOk: false,
+          error: 'Save confirmation was not received. Please retry.',
+        });
       }
       window.setTimeout(() => {
         solutionSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });

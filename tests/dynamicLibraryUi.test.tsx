@@ -504,7 +504,7 @@ describe('DynamicChallengeWorkspace — Challenge Library UI, Resume, Replay, Re
   it('never displays Cloud Synced when backend /library returns HTTP 500, reconciles via read-only /sync, and recovers once on Retry Sync', async () => {
     const saveFirestoreSpy = vi
       .spyOn(firestoreSync, 'saveChallengeToFirestore')
-      .mockResolvedValue(undefined);
+      .mockResolvedValue({ ok: true, status: 'written' });
 
     const loadFirestoreSpy = vi
       .spyOn(firestoreSync, 'loadAllSavedChallengesWithTombstonesFromFirestore')

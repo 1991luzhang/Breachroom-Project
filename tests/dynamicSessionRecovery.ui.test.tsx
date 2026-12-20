@@ -46,9 +46,9 @@ vi.mock('../src/utils/firestoreSync', async () => {
       tombstones: new Set<string>(),
     })),
     loadEncounterHistoryFromFirestore: vi.fn(async () => []),
-    saveChallengeToFirestore: vi.fn(async () => {}),
-    updateSavedChallengeDraftInFirestore: vi.fn(async () => {}),
-    updateSavedChallengeHintsInFirestore: vi.fn(async () => {}),
+    saveChallengeToFirestore: vi.fn(async () => ({ ok: true, status: 'written' })),
+    updateSavedChallengeDraftInFirestore: vi.fn(async () => ({ ok: true, status: 'written', draftRevision: 1 })),
+    updateSavedChallengeHintsInFirestore: vi.fn(async () => ({ ok: true, status: 'written' })),
     getSavedChallengeHydrationFromFirestore: vi.fn(async () => null),
     backfillSavedChallengeSealsInFirestore: vi.fn(async () => {}),
   };

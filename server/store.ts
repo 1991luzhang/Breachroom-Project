@@ -182,7 +182,15 @@ export interface SavedInvestigationDraft {
   elapsedSeconds?: number;
   playMode?: 'learning' | 'timed';
   completed?: boolean;
+  revision?: number;
   updatedAt: string;
+}
+
+export interface SaveChallengeDraftResult {
+  status: 'ok' | 'conflict' | 'not_found' | 'forbidden' | 'deleted';
+  revision?: number;
+  updatedAt?: string;
+  existingDraft?: SavedInvestigationDraft | null;
 }
 
 export interface SavedScenarioRecord {
@@ -921,8 +929,9 @@ export interface PersistenceStore {
   saveChallengeDraft(
     uid: string,
     challengeId: string,
-    draft: SavedInvestigationDraft
-  ): Promise<'ok' | 'not_found' | 'forbidden' | 'deleted'>;
+    draft: SavedInvestigationDraft,
+    options?: { expectedRevision?: number }
+  ): Promise<SaveChallengeDraftResult>;
   setChallengeFavorite(
     uid: string,
     challengeId: string,
@@ -1822,6 +1831,11 @@ export function buildSessionSolutionBreakdown(
 
 function buildUserEntryId(uid: string, challengeId: string): string {
   return `${uid}__${challengeId}`;
+}
+
+function getDraftRevision(draft: SavedInvestigationDraft | null | undefined): number {
+  const rev = draft?.revision;
+  return typeof rev === 'number' && Number.isInteger(rev) && rev >= 0 ? rev : 0;
 }
 
 function toFirestoreThreadDocId(threadKey: string): string {
@@ -4669,35 +4683,62 @@ export class LocalAtomicStore implements PersistenceStore {
   async saveChallengeDraft(
     uid: string,
     challengeId: string,
-    draft: SavedInvestigationDraft
-  ): Promise<'ok' | 'not_found' | 'forbidden' | 'deleted'> {
+    draft: SavedInvestigationDraft,
+    options?: { expectedRevision?: number }
+  ): Promise<SaveChallengeDraftResult> {
     return this.runWithLock(`library:${uid}`, () => {
       this.assertTombstonesAvailable();
       const entryId = buildUserEntryId(uid, challengeId);
-      if (this.deletedChallenges.has(entryId)) return 'deleted';
+      if (this.deletedChallenges.has(entryId)) return { status: 'deleted' };
       const scenario = this.savedScenarios.get(challengeId);
-      if (!scenario || !hasSelectionGradingTasks(scenario)) return 'not_found';
-      if (scenario.ownerUid !== uid) return 'forbidden';
+      if (!scenario || !hasSelectionGradingTasks(scenario)) return { status: 'not_found' };
+      if (scenario.ownerUid !== uid) return { status: 'forbidden' };
       const entry = this.userSavedChallenges.get(entryId);
-      if (!entry || hasExplicitLegacyDynamicMarker(entry)) return 'not_found';
+      if (!entry || hasExplicitLegacyDynamicMarker(entry)) return { status: 'not_found' };
       const nowIso = new Date().toISOString();
       const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
       const targetExisting = resolveEffectiveDynamicDraft(entry);
+      const existingRev = getDraftRevision(targetExisting);
+      const rawExpectedRev =
+        options?.expectedRevision !== undefined ? options.expectedRevision : draft.revision;
+      const hasExpectedRev =
+        typeof rawExpectedRev === 'number' && Number.isInteger(rawExpectedRev) && rawExpectedRev >= 0;
       const existingTs = targetExisting?.updatedAt ? Date.parse(targetExisting.updatedAt) : NaN;
-      if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
-        return 'ok';
+
+      if (hasExpectedRev && rawExpectedRev < existingRev) {
+        return {
+          status: 'conflict',
+          revision: existingRev,
+          updatedAt: targetExisting?.updatedAt,
+          existingDraft: targetExisting ? structuredClone(targetExisting) : null,
+        };
       }
+      if (
+        !hasExpectedRev &&
+        Number.isFinite(existingTs) &&
+        Number.isFinite(incomingTs) &&
+        existingTs > incomingTs
+      ) {
+        return {
+          status: 'conflict',
+          revision: existingRev,
+          updatedAt: targetExisting?.updatedAt,
+          existingDraft: targetExisting ? structuredClone(targetExisting) : null,
+        };
+      }
+
+      const nextRevision = existingRev + 1;
       const effectiveUpdatedAt = Number.isFinite(incomingTs)
         ? new Date(incomingTs).toISOString()
         : nowIso;
-      entry.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
+      entry.draftState = { ...draft, revision: nextRevision, updatedAt: effectiveUpdatedAt };
       delete (entry as { replayDraftState?: SavedInvestigationDraft | null }).replayDraftState;
       if (!entry.lastPlayedAt || nowIso > entry.lastPlayedAt) {
         entry.lastPlayedAt = nowIso;
       }
       this.userSavedChallenges.set(entryId, entry);
       this.persistUserSavedChallenges();
-      return 'ok';
+      return { status: 'ok', revision: nextRevision, updatedAt: effectiveUpdatedAt };
     });
   }
 
@@ -4749,16 +4790,8 @@ export class LocalAtomicStore implements PersistenceStore {
       }
       const hasAttempts = this.challengeAttempts.has(entryId);
 
-      if (
-        !existingTombstone &&
-        !scenario &&
-        !entry &&
-        linkedSessionIds.length === 0 &&
-        !hasAttempts
-      ) {
-        return 'not_found' as const;
-      }
-
+      // Even if a challenge existed only in client Firestore or local storage (missing from backend),
+      // persist a durable user-scoped tombstone once ownership is validated so stale copies never resurrect.
       // Phase 1: Persist durable user-scoped deletion tombstone BEFORE removing any associated records
       const nowIso = new Date().toISOString();
       const tombstone: DeletedChallengeTombstoneRecord = {
@@ -4953,9 +4986,22 @@ export class LocalAtomicStore implements PersistenceStore {
       if (!scenario || scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry || entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
+      const nowIso = new Date().toISOString();
+      const existingDraft = resolveEffectiveDynamicDraft(entry);
+      const nextRevision = getDraftRevision(existingDraft) + 1;
       entry.replayCount = (entry.replayCount ?? 0) + 1;
-      entry.lastPlayedAt = new Date().toISOString();
+      entry.lastPlayedAt = nowIso;
       entry.activeSessionId = sessionId;
+      entry.draftState = {
+        answer: '',
+        answerFormat: 'selection',
+        notes: existingDraft?.notes ?? '',
+        bookmarkedEvidenceIds: existingDraft?.bookmarkedEvidenceIds ?? [],
+        markedLines: existingDraft?.markedLines ?? {},
+        revision: nextRevision,
+        updatedAt: nowIso,
+      };
+      delete (entry as { replayDraftState?: SavedInvestigationDraft | null }).replayDraftState;
       this.userSavedChallenges.set(entryId, entry);
       this.persistUserSavedChallenges();
     });
@@ -8097,41 +8143,75 @@ export async function createPersistenceStore(
         attempts,
       };
     },
-    async saveChallengeDraft(uid, challengeId, draft) {
+    async saveChallengeDraft(uid, challengeId, draft, options) {
       const entryId = buildUserEntryId(uid, challengeId);
-      const [tombSnap, scenarioSnap] = await Promise.all([
-        db.collection('deletedDynamicChallenges').doc(entryId).get(),
-        db.collection('savedScenarios').doc(challengeId).get(),
-      ]);
-      if (tombSnap.exists) return 'deleted';
-      if (!scenarioSnap.exists) return 'not_found';
-      const scenario = scenarioSnap.data() as SavedScenarioRecord;
-      if (!hasSelectionGradingTasks(scenario)) return 'not_found';
-      if (scenario.ownerUid !== uid) return 'forbidden';
+      const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
+      const scenarioRef = db.collection('savedScenarios').doc(challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
-      const entrySnap = await entryRef.get();
-      if (!entrySnap.exists) return 'not_found';
-      const existingEntry = entrySnap.data() as UserSavedChallengeEntry;
-      if (hasExplicitLegacyDynamicMarker(existingEntry)) return 'not_found';
-      const nowIso = new Date().toISOString();
-      const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
-      const targetExisting = resolveEffectiveDynamicDraft(existingEntry);
-      const existingTs = targetExisting?.updatedAt ? Date.parse(targetExisting.updatedAt) : NaN;
-      if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
-        return 'ok';
-      }
-      const effectiveUpdatedAt = Number.isFinite(incomingTs)
-        ? new Date(incomingTs).toISOString()
-        : nowIso;
-      await updateDocSafe(entryRef, {
-        draftState: { ...draft, updatedAt: effectiveUpdatedAt },
-        replayDraftState: null,
-        lastPlayedAt:
-          !existingEntry.lastPlayedAt || nowIso > existingEntry.lastPlayedAt
-            ? nowIso
-            : existingEntry.lastPlayedAt,
+
+      return db.runTransaction<SaveChallengeDraftResult>(async (tx) => {
+        const [tombSnap, scenarioSnap, entrySnap] = await Promise.all([
+          tx.get(tombRef),
+          tx.get(scenarioRef),
+          tx.get(entryRef),
+        ]);
+        if (tombSnap.exists) return { status: 'deleted' };
+        if (!scenarioSnap.exists) return { status: 'not_found' };
+        const scenario = scenarioSnap.data() as SavedScenarioRecord;
+        if (!hasSelectionGradingTasks(scenario)) return { status: 'not_found' };
+        if (scenario.ownerUid !== uid) return { status: 'forbidden' };
+        if (!entrySnap.exists) return { status: 'not_found' };
+        const existingEntry = entrySnap.data() as UserSavedChallengeEntry;
+        if (hasExplicitLegacyDynamicMarker(existingEntry)) return { status: 'not_found' };
+
+        const nowIso = new Date().toISOString();
+        const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
+        const targetExisting = resolveEffectiveDynamicDraft(existingEntry);
+        const existingRev = getDraftRevision(targetExisting);
+        const rawExpectedRev =
+          options?.expectedRevision !== undefined ? options.expectedRevision : draft.revision;
+        const hasExpectedRev =
+          typeof rawExpectedRev === 'number' &&
+          Number.isInteger(rawExpectedRev) &&
+          rawExpectedRev >= 0;
+        const existingTs = targetExisting?.updatedAt ? Date.parse(targetExisting.updatedAt) : NaN;
+
+        if (hasExpectedRev && rawExpectedRev < existingRev) {
+          return {
+            status: 'conflict',
+            revision: existingRev,
+            updatedAt: targetExisting?.updatedAt,
+            existingDraft: targetExisting ? structuredClone(targetExisting) : null,
+          };
+        }
+        if (
+          !hasExpectedRev &&
+          Number.isFinite(existingTs) &&
+          Number.isFinite(incomingTs) &&
+          existingTs > incomingTs
+        ) {
+          return {
+            status: 'conflict',
+            revision: existingRev,
+            updatedAt: targetExisting?.updatedAt,
+            existingDraft: targetExisting ? structuredClone(targetExisting) : null,
+          };
+        }
+
+        const nextRevision = existingRev + 1;
+        const effectiveUpdatedAt = Number.isFinite(incomingTs)
+          ? new Date(incomingTs).toISOString()
+          : nowIso;
+        tx.update(entryRef, {
+          draftState: { ...draft, revision: nextRevision, updatedAt: effectiveUpdatedAt },
+          replayDraftState: null,
+          lastPlayedAt:
+            !existingEntry.lastPlayedAt || nowIso > existingEntry.lastPlayedAt
+              ? nowIso
+              : existingEntry.lastPlayedAt,
+        });
+        return { status: 'ok', revision: nextRevision, updatedAt: effectiveUpdatedAt };
       });
-      return 'ok';
     },
     async setChallengeFavorite(uid, challengeId, favorite) {
       const entryId = buildUserEntryId(uid, challengeId);
@@ -8200,12 +8280,34 @@ export async function createPersistenceStore(
         }
       }
 
-      // Check for linked AI Assistant tutor threads & messages (safe on both real Admin SDK and test fakes)
+      // Check for linked client Firestore savedChallenges doc AND AI Assistant tutor threads & messages
+      const clientSavedDeleteRefs: FirebaseFirestore.DocumentReference[] = [];
       const tutorDeleteRefs: FirebaseFirestore.DocumentReference[] = [];
       const userDocRef = db.collection('users').doc(uid) as FirebaseFirestore.DocumentReference & {
         collection?: (name: string) => FirebaseFirestore.CollectionReference;
       };
       if (typeof userDocRef.collection === 'function') {
+        const clientSavedRef = userDocRef.collection('savedChallenges').doc(challengeId);
+        const clientSavedSnap = await clientSavedRef.get();
+        if (clientSavedSnap.exists) {
+          const clientData = clientSavedSnap.data() as Record<string, unknown> | undefined;
+          if (!clientData?.uid || clientData.uid === uid) {
+            clientSavedDeleteRefs.push(clientSavedRef);
+            if (!preservedSig && typeof clientData?.title === 'string' && typeof clientData?.difficulty === 'string') {
+              const legacy = legacyScenarioKeyToSignature(
+                normalizeScenarioKey(clientData.difficulty as ChallengeDifficulty, clientData.title)
+              );
+              if (legacy) {
+                preservedSig = {
+                  ...legacy,
+                  id: challengeId,
+                  domain: typeof clientData.domain === 'string' ? clientData.domain : legacy.domain,
+                  seenAt: typeof clientData.generatedAt === 'string' ? clientData.generatedAt : legacy.seenAt,
+                };
+              }
+            }
+          }
+        }
         const threadDocId = toFirestoreThreadDocId(`dynamic:${challengeId}`);
         const threadRef = userDocRef.collection('tutorThreads').doc(threadDocId) as FirebaseFirestore.DocumentReference & {
           collection?: (name: string) => FirebaseFirestore.CollectionReference;
@@ -8222,17 +8324,8 @@ export async function createPersistenceStore(
         }
       }
 
-      if (
-        !tombSnap.exists &&
-        !scenarioSnap.exists &&
-        !entrySnap.exists &&
-        attemptsSnap.docs.length === 0 &&
-        ownedSessionRefs.length === 0 &&
-        tutorDeleteRefs.length === 0
-      ) {
-        return 'not_found';
-      }
-
+      // Even if no backend record existed (e.g. challenge existed only in client Firestore or local storage),
+      // persist a durable user-scoped tombstone once ownership is validated so stale copies never resurrect.
       // Phase 1: Persist durable user-scoped deletion tombstone BEFORE removing any associated records
       const nowIso = new Date().toISOString();
       const existingTomb = tombSnap.exists
@@ -8255,7 +8348,7 @@ export async function createPersistenceStore(
         await firestoreStore.recordEncounterScenarioSignatures(`user:${uid}`, [preservedSig]);
       }
 
-      // Phase 3: Delete entry, scenario, attempts, linked sessions, and tutor threads/messages in safe <=400 batches
+      // Phase 3: Delete entry, scenario, attempts, linked sessions, client saved doc, and tutor threads/messages in safe <=400 batches
       const deleteRefs: FirebaseFirestore.DocumentReference[] = [];
       if (entrySnap.exists) deleteRefs.push(entryRef);
       if (scenarioSnap.exists) deleteRefs.push(scenarioRef);
@@ -8263,6 +8356,9 @@ export async function createPersistenceStore(
         deleteRefs.push(doc.ref);
       }
       for (const ref of ownedSessionRefs) {
+        deleteRefs.push(ref);
+      }
+      for (const ref of clientSavedDeleteRefs) {
         deleteRefs.push(ref);
       }
       for (const ref of tutorDeleteRefs) {
@@ -8405,10 +8501,23 @@ export async function createPersistenceStore(
         if (txTomb.exists || !snap.exists) return;
         const entry = snap.data() as UserSavedChallengeEntry;
         if (entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
+        const nowIso = new Date().toISOString();
+        const existingDraft = resolveEffectiveDynamicDraft(entry);
+        const nextRevision = getDraftRevision(existingDraft) + 1;
         tx.update(entryRef, {
           replayCount: (entry.replayCount ?? 0) + 1,
           activeSessionId: sessionId,
-          lastPlayedAt: new Date().toISOString(),
+          lastPlayedAt: nowIso,
+          draftState: {
+            answer: '',
+            answerFormat: 'selection',
+            notes: existingDraft?.notes ?? '',
+            bookmarkedEvidenceIds: existingDraft?.bookmarkedEvidenceIds ?? [],
+            markedLines: existingDraft?.markedLines ?? {},
+            revision: nextRevision,
+            updatedAt: nowIso,
+          },
+          replayDraftState: null,
         });
       });
     },

@@ -2092,12 +2092,16 @@ export async function saveChallengeDraftToServer(
   draft: SavedInvestigationDraft,
   idToken: string,
   activeSessionId?: string,
-  signal?: AbortSignal
-): Promise<{ ok: boolean; updatedAt: string }> {
+  signal?: AbortSignal,
+  expectedRevision?: number
+): Promise<{ ok: boolean; status: 'written'; revision?: number; updatedAt: string }> {
   const { response, data } = await fetchJsonWithTimeout<{
     ok?: boolean;
+    status?: string;
+    revision?: number;
     updatedAt?: string;
     error?: string;
+    errorCode?: string;
   }>(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/draft`, {
     method: 'PUT',
     headers: buildHeaders(idToken),
@@ -2105,16 +2109,30 @@ export async function saveChallengeDraftToServer(
     timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
     body: JSON.stringify({
       ...draft,
+      ...(typeof expectedRevision === 'number' && Number.isInteger(expectedRevision) && expectedRevision >= 0
+        ? { expectedRevision }
+        : {}),
       ...(activeSessionId ? { activeSessionId } : {}),
     }),
   });
-  if (!response.ok) {
+  if (!response.ok || data?.ok !== true) {
     throw new DynamicChallengeApiError(
       data?.error || `Unable to save investigation draft (${response.status}).`,
-      { status: response.status }
+      { status: response.status, errorCode: data?.errorCode }
     );
   }
-  return { ok: true, updatedAt: data?.updatedAt ?? new Date().toISOString() };
+  return {
+    ok: true,
+    status: 'written',
+    ...(typeof data.revision === 'number' ? { revision: data.revision } : {}),
+    updatedAt: data?.updatedAt ?? new Date().toISOString(),
+  };
+}
+
+export function isDraftConflictError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const apiErr = err as { status?: unknown; errorCode?: unknown };
+  return apiErr.status === 409 || apiErr.errorCode === 'draft_conflict';
 }
 
 export async function toggleSavedChallengeFavorite(

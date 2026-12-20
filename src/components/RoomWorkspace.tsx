@@ -458,7 +458,14 @@ export function RoomWorkspace({
           if (serverRes.officialLocked && !saved.isReplay) {
             return { serverOk: false, error: 'Official room record is already finalized.' };
           }
-          return { serverOk: true, stale: serverRes.stale, error: null };
+          if (serverRes.stale) {
+            return {
+              serverOk: false,
+              stale: true,
+              error: 'A newer draft version already exists on the server.',
+            };
+          }
+          return { serverOk: true, stale: false, error: null };
         } catch (err) {
           return {
             serverOk: false,

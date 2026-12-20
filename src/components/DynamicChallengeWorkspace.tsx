@@ -57,6 +57,7 @@ import {
   getDynamicDeletedIdsStorageKey,
   giveUpDynamicChallenge,
   isChallengeDeletedError,
+  isDraftConflictError,
   isRecoverableDynamicSessionError,
   isValidDynamicSessionId,
   loadLocalDeletedChallengeIds,
@@ -102,6 +103,8 @@ import {
   deleteTutorThreadFromFirestore,
   extractSavedChallengeHydration,
   filterAndPaginateSavedSummaries,
+  type FirestoreWriteResult,
+  type FirestoreWriteStatus,
   getSavedChallengeHydrationFromFirestore,
   loadAllSavedChallengesWithTombstonesFromFirestore,
   loadEncounterHistoryFromFirestore,
@@ -355,6 +358,7 @@ export function DynamicChallengeWorkspace({
 
   const challengeIdentity = challenge?.challengeId || challenge?.sessionId || null;
   const hydratedLocalDraftKeyRef = useRef<string | null>(null);
+  const draftRevisionByChallengeRef = useRef<Map<string, number>>(new Map());
   const computedOrderByChallengeRef = useRef<Record<string, Record<string, string[]>>>({});
   const persistedInitialOrderKeyRef = useRef<string | null>(null);
 
@@ -760,6 +764,7 @@ export function DynamicChallengeWorkspace({
     setCloudSyncStatus('idle');
     setCloudSyncError(null);
     deletedIdsRef.current = new Set(loadLocalDeletedChallengeIds(uidScope));
+    draftRevisionByChallengeRef.current.clear();
     hydrationCacheRef.current.clear();
     encounterHistoryRef.current = { uid: uidScope, loaded: false, entries: [] };
     pendingRetryOpsRef.current = [];
@@ -822,32 +827,95 @@ export function DynamicChallengeWorkspace({
     []
   );
 
-  const runTrackedFirestoreWrite = useCallback(
+  const recordDraftRevision = useCallback((challengeId: string | null | undefined, revision: unknown) => {
+    if (!challengeId || typeof revision !== 'number' || !Number.isInteger(revision) || revision < 0) {
+      return;
+    }
+    const prev = draftRevisionByChallengeRef.current.get(challengeId);
+    if (prev === undefined || revision > prev) {
+      draftRevisionByChallengeRef.current.set(challengeId, revision);
+    }
+  }, []);
+
+  const runTrackedFirestoreWriteDetailed = useCallback(
     async (
-      op: () => Promise<void>,
+      op: () => Promise<FirestoreWriteResult | void>,
       expectedEpoch: number,
       expectedScope: string | null
-    ): Promise<boolean> => {
+    ): Promise<FirestoreWriteResult> => {
       if (!expectedScope || authEpochRef.current !== expectedEpoch || uidScopeRef.current !== expectedScope) {
-        return false;
+        return { ok: false, status: 'auth_changed', message: 'Authentication state changed before saving.' };
       }
       setCloudSyncStatus('syncing');
       setCloudSyncError(null);
       try {
-        await op();
+        const result = await op();
+        const confirmed = Boolean(result && result.ok === true && result.status === 'written');
+        if (!confirmed) {
+          const status: FirestoreWriteStatus = result?.status ?? 'no_op';
+          const message =
+            result?.message ||
+            (status === 'stale_conflict'
+              ? 'A newer draft version exists in cloud storage. Your local edits were preserved.'
+              : status === 'deleted'
+                ? 'This challenge has been permanently deleted.'
+                : status === 'not_found'
+                  ? 'Saved challenge record was not found in cloud storage.'
+                  : status === 'auth_changed'
+                    ? 'Authentication state changed before saving.'
+                    : 'Cloud save did not confirm that data was written.');
+          if (
+            status !== 'auth_changed' &&
+            status !== 'deleted' &&
+            authEpochRef.current === expectedEpoch &&
+            uidScopeRef.current === expectedScope
+          ) {
+            setCloudSyncStatus('error');
+            setCloudSyncError(message);
+          }
+          return {
+            ok: false,
+            status,
+            ...(typeof result?.draftRevision === 'number' ? { draftRevision: result.draftRevision } : {}),
+            ...(result?.updatedAt ? { updatedAt: result.updatedAt } : {}),
+            message,
+          };
+        }
         if (authEpochRef.current === expectedEpoch && uidScopeRef.current === expectedScope) {
           if (pendingRetryOpsRef.current.length === 0) {
             setCloudSyncStatus('synced');
             setCloudSyncError(null);
           }
         }
-        return true;
+        return result as FirestoreWriteResult;
       } catch (err) {
-        recordCloudSyncFailure(err, op, expectedEpoch, expectedScope);
-        return false;
+        const retryWrapper = async () => {
+          const retryRes = await op();
+          if (!retryRes || !retryRes.ok || retryRes.status !== 'written') {
+            throw new Error(retryRes?.message || 'Cloud save did not confirm that data was written.');
+          }
+        };
+        recordCloudSyncFailure(err, retryWrapper, expectedEpoch, expectedScope);
+        return {
+          ok: false,
+          status: 'no_op',
+          message: err instanceof Error ? err.message : 'Cloud Firestore write failed.',
+        };
       }
     },
     [recordCloudSyncFailure]
+  );
+
+  const runTrackedFirestoreWrite = useCallback(
+    async (
+      op: () => Promise<FirestoreWriteResult | void>,
+      expectedEpoch: number,
+      expectedScope: string | null
+    ): Promise<boolean> => {
+      const res = await runTrackedFirestoreWriteDetailed(op, expectedEpoch, expectedScope);
+      return Boolean(res.ok && res.status === 'written');
+    },
+    [runTrackedFirestoreWriteDetailed]
   );
 
   const applyAuthoritativeDeletion = useCallback(
@@ -867,6 +935,7 @@ export function DynamicChallengeWorkspace({
       if (uidScopeRef.current !== scope) return;
 
       deletedIdsRef.current.add(challengeId);
+      draftRevisionByChallengeRef.current.delete(challengeId);
       hydrationCacheRef.current.delete(challengeId);
       setReplayDraftIds(listLocalDynamicReplayDraftIds(scope));
       setRawLibrarySummaries((prev) => {
@@ -1155,6 +1224,7 @@ export function DynamicChallengeWorkspace({
                     user,
                     buildDynamicTutorThreadKey(staleFsId)
                   ).catch(() => {});
+                  return { ok: true, status: 'written' as const };
                 },
                 epoch,
                 scopeAtStart
@@ -1786,25 +1856,46 @@ export function DynamicChallengeWorkspace({
         const requiresVerifiedFirestore = Boolean(opUser && opUser.emailVerified);
         const targetChallengeId = challengeIdAtEffect;
         void (async () => {
-          let firestoreOk = false;
-          let firestoreError: string | null = null;
+          const expectedRevision = draftRevisionByChallengeRef.current.get(targetChallengeId);
+          let firestoreRes: FirestoreWriteResult = {
+            ok: false,
+            status: 'skipped_invalid',
+          };
           if (requiresVerifiedFirestore && opUser) {
             try {
-              firestoreOk = await runTrackedFirestoreWrite(
-                () => updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload),
+              firestoreRes = await runTrackedFirestoreWriteDetailed(
+                () =>
+                  updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload, {
+                    expectedRevision,
+                  }),
                 epochAtEffect,
                 scopeAtEffect
               );
-              if (!firestoreOk) {
-                firestoreError = 'Cloud Firestore draft sync failed.';
+              if (firestoreRes.status === 'deleted') {
+                applyAuthoritativeDeletion(targetChallengeId, scopeAtEffect, {
+                  closeIfOpen: true,
+                  notice: 'This challenge was deleted on another device or tab.',
+                });
+                return;
+              }
+              if (firestoreRes.status === 'auth_changed') {
+                return;
+              }
+              if (firestoreRes.ok && firestoreRes.status === 'written') {
+                recordDraftRevision(targetChallengeId, firestoreRes.draftRevision);
               }
             } catch (err) {
-              firestoreOk = false;
-              firestoreError = err instanceof Error ? err.message : 'Cloud Firestore draft sync failed.';
+              firestoreRes = {
+                ok: false,
+                status: 'no_op',
+                message: err instanceof Error ? err.message : 'Cloud Firestore draft sync failed.',
+              };
             }
           }
           let serverOk = false;
+          let serverConflict = false;
           let serverError: string | null = null;
+          let confirmedRevision: number | undefined = firestoreRes.draftRevision;
           try {
             const token = await getFreshToken();
             if (
@@ -1817,8 +1908,22 @@ export function DynamicChallengeWorkspace({
               uidScopeRef.current === scopeAtEffect &&
               activeChallengeIdRef.current === targetChallengeId
             ) {
-              const serverRes = await saveChallengeDraftToServer(targetChallengeId, payload, token);
-              serverOk = Boolean(serverRes?.ok);
+              const serverRes = await saveChallengeDraftToServer(
+                targetChallengeId,
+                payload,
+                token,
+                undefined,
+                undefined,
+                expectedRevision
+              );
+              serverOk = Boolean(serverRes?.ok && serverRes.status === 'written');
+              if (serverOk && typeof serverRes.revision === 'number') {
+                recordDraftRevision(targetChallengeId, serverRes.revision);
+                confirmedRevision =
+                  confirmedRevision !== undefined
+                    ? Math.max(confirmedRevision, serverRes.revision)
+                    : serverRes.revision;
+              }
             }
           } catch (err) {
             if (isChallengeDeletedError(err)) {
@@ -1827,6 +1932,9 @@ export function DynamicChallengeWorkspace({
                 notice: 'This challenge was deleted on another device or tab.',
               });
               return;
+            }
+            if (isDraftConflictError(err)) {
+              serverConflict = true;
             }
             serverError = err instanceof Error ? err.message : 'Backend draft save failed.';
           }
@@ -1838,32 +1946,54 @@ export function DynamicChallengeWorkspace({
             uidScopeRef.current === scopeAtEffect &&
             activeChallengeIdentityRef.current === challengeKeyAtEffect
           ) {
-            const cloudOk = requiresVerifiedFirestore ? firestoreOk : serverOk;
-            const nextState = resolveSaveProgressState({
-              requiresCloud: true,
-              localOk,
-              cloudOk,
-            });
+            const firestoreOk = Boolean(firestoreRes.ok && firestoreRes.status === 'written');
+            const isConflict = firestoreRes.status === 'stale_conflict' || serverConflict;
+            const isNotFound = firestoreRes.status === 'not_found';
+            const cloudOk =
+              !isConflict && !isNotFound && (requiresVerifiedFirestore ? firestoreOk : serverOk);
+            const nextState =
+              isConflict || isNotFound
+                ? 'failed'
+                : resolveSaveProgressState({
+                    requiresCloud: true,
+                    localOk,
+                    cloudOk,
+                  });
             if (cloudOk) {
+              const confirmedDraft =
+                confirmedRevision !== undefined ? { ...payload, revision: confirmedRevision } : payload;
               const cachedHydration = hydrationCacheRef.current.get(targetChallengeId);
               if (cachedHydration) {
                 hydrationCacheRef.current.set(targetChallengeId, {
                   ...cachedHydration,
                   reviewResponse: {
                     ...cachedHydration.reviewResponse,
-                    draftState: payload,
+                    draftState: confirmedDraft,
                   },
                   clientSnapshot: {
                     ...cachedHydration.clientSnapshot,
-                    draftState: payload,
+                    draftState: confirmedDraft,
                   },
                 });
               }
               lastSavedDraftRef.current = { challengeKey: challengeKeyAtEffect, sig: signatureAtEffect };
               setSaveError(null);
             } else {
-              const details = [localError, firestoreError, serverError].filter(Boolean).join(' ');
-              setSaveError(details || 'Unable to save draft to cloud storage.');
+              const details = [
+                localError,
+                !firestoreOk ? firestoreRes.message : null,
+                serverError,
+              ]
+                .filter(Boolean)
+                .join(' ');
+              setSaveError(
+                details ||
+                  (isConflict
+                    ? 'A newer draft version already exists. Your local edits were preserved.'
+                    : isNotFound
+                      ? 'Saved challenge record was not found in cloud storage.'
+                      : 'Unable to save draft to cloud storage.')
+              );
             }
             setDraftSyncState(nextState);
           }
@@ -2036,25 +2166,46 @@ export function DynamicChallengeWorkspace({
     setSaveError(null);
     const opUser = user;
     const requiresVerifiedFirestore = Boolean(opUser && opUser.emailVerified);
-    let firestoreOk = false;
-    let firestoreError: string | null = null;
+    const expectedRevision = draftRevisionByChallengeRef.current.get(targetChallengeId);
+    let firestoreRes: FirestoreWriteResult = {
+      ok: false,
+      status: 'skipped_invalid',
+    };
     if (requiresVerifiedFirestore && opUser) {
       try {
-        firestoreOk = await runTrackedFirestoreWrite(
-          () => updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload),
+        firestoreRes = await runTrackedFirestoreWriteDetailed(
+          () =>
+            updateSavedChallengeDraftInFirestore(opUser, targetChallengeId, payload, {
+              expectedRevision,
+            }),
           epochAtSave,
           scopeAtSave
         );
-        if (!firestoreOk) {
-          firestoreError = 'Cloud Firestore save failed.';
+        if (firestoreRes.status === 'deleted') {
+          applyAuthoritativeDeletion(targetChallengeId, scopeAtSave, {
+            closeIfOpen: true,
+            notice: 'This challenge was deleted on another device or tab.',
+          });
+          return;
+        }
+        if (firestoreRes.status === 'auth_changed') {
+          return;
+        }
+        if (firestoreRes.ok && firestoreRes.status === 'written') {
+          recordDraftRevision(targetChallengeId, firestoreRes.draftRevision);
         }
       } catch (err) {
-        firestoreOk = false;
-        firestoreError = err instanceof Error ? err.message : 'Cloud Firestore save failed.';
+        firestoreRes = {
+          ok: false,
+          status: 'no_op',
+          message: err instanceof Error ? err.message : 'Cloud Firestore save failed.',
+        };
       }
     }
     let serverOk = false;
+    let serverConflict = false;
     let serverError: string | null = null;
+    let confirmedRevision: number | undefined = firestoreRes.draftRevision;
     try {
       const token = await getFreshToken();
       if (
@@ -2067,8 +2218,22 @@ export function DynamicChallengeWorkspace({
         uidScopeRef.current === scopeAtSave &&
         activeChallengeIdRef.current === targetChallengeId
       ) {
-        const serverRes = await saveChallengeDraftToServer(targetChallengeId, payload, token);
-        serverOk = Boolean(serverRes?.ok);
+        const serverRes = await saveChallengeDraftToServer(
+          targetChallengeId,
+          payload,
+          token,
+          undefined,
+          undefined,
+          expectedRevision
+        );
+        serverOk = Boolean(serverRes?.ok && serverRes.status === 'written');
+        if (serverOk && typeof serverRes.revision === 'number') {
+          recordDraftRevision(targetChallengeId, serverRes.revision);
+          confirmedRevision =
+            confirmedRevision !== undefined
+              ? Math.max(confirmedRevision, serverRes.revision)
+              : serverRes.revision;
+        }
       }
     } catch (err) {
       if (isChallengeDeletedError(err)) {
@@ -2077,6 +2242,9 @@ export function DynamicChallengeWorkspace({
           notice: 'This challenge was deleted on another device or tab.',
         });
         return;
+      }
+      if (isDraftConflictError(err)) {
+        serverConflict = true;
       }
       serverError = err instanceof Error ? err.message : 'Backend draft save failed.';
     }
@@ -2088,13 +2256,22 @@ export function DynamicChallengeWorkspace({
       uidScopeRef.current === scopeAtSave &&
       activeChallengeIdentityRef.current === challengeKey
     ) {
-      const cloudOk = requiresVerifiedFirestore ? firestoreOk : serverOk;
-      const nextState = resolveSaveProgressState({
-        requiresCloud: true,
-        localOk,
-        cloudOk,
-      });
+      const firestoreOk = Boolean(firestoreRes.ok && firestoreRes.status === 'written');
+      const isConflict = firestoreRes.status === 'stale_conflict' || serverConflict;
+      const isNotFound = firestoreRes.status === 'not_found';
+      const cloudOk =
+        !isConflict && !isNotFound && (requiresVerifiedFirestore ? firestoreOk : serverOk);
+      const nextState =
+        isConflict || isNotFound
+          ? 'failed'
+          : resolveSaveProgressState({
+              requiresCloud: true,
+              localOk,
+              cloudOk,
+            });
       if (cloudOk) {
+        const confirmedDraft =
+          confirmedRevision !== undefined ? { ...payload, revision: confirmedRevision } : payload;
         if (draftSignature) {
           lastSavedDraftRef.current = { challengeKey: challengeIdentity, sig: draftSignature };
         }
@@ -2104,11 +2281,11 @@ export function DynamicChallengeWorkspace({
             ...cachedHydration,
             reviewResponse: {
               ...cachedHydration.reviewResponse,
-              draftState: payload,
+              draftState: confirmedDraft,
             },
             clientSnapshot: {
               ...cachedHydration.clientSnapshot,
-              draftState: payload,
+              draftState: confirmedDraft,
             },
           });
         }
@@ -2130,8 +2307,21 @@ export function DynamicChallengeWorkspace({
         );
         setSaveError(null);
       } else {
-        const details = [localError, firestoreError, serverError].filter(Boolean).join(' ');
-        setSaveError(details || 'Unable to save progress. Please retry.');
+        const details = [
+          localError,
+          !firestoreOk ? firestoreRes.message : null,
+          serverError,
+        ]
+          .filter(Boolean)
+          .join(' ');
+        setSaveError(
+          details ||
+            (isConflict
+              ? 'A newer draft version already exists. Your local edits were preserved.'
+              : isNotFound
+                ? 'Saved challenge record was not found in cloud storage.'
+                : 'Unable to save progress. Please retry.')
+        );
       }
       setDraftSyncState(nextState);
       setSaveButtonState(nextState);
@@ -3412,15 +3602,37 @@ export function DynamicChallengeWorkspace({
             }
           : undefined;
 
-        let serverSubmitTask: Promise<boolean> | null = null;
-        let firestoreSubmitTask: Promise<boolean> | null = null;
+        const expectedSubmitRevision = draftRevisionByChallengeRef.current.get(targetId);
+        let serverSubmitTask: Promise<{
+          ok: boolean;
+          deleted?: boolean;
+          conflict?: boolean;
+          revision?: number;
+          message?: string;
+        }> | null = null;
+        let firestoreSubmitTask: Promise<FirestoreWriteResult> | null = null;
         if (token && challenge.savedToLibrary !== false) {
-          serverSubmitTask = saveChallengeDraftToServer(targetId, submittedDraftSnapshot, token)
-            .then((res) => Boolean(res?.ok))
-            .catch(() => false);
+          serverSubmitTask = saveChallengeDraftToServer(
+            targetId,
+            submittedDraftSnapshot,
+            token,
+            undefined,
+            undefined,
+            expectedSubmitRevision
+          )
+            .then((res) => ({
+              ok: Boolean(res?.ok && res.status === 'written'),
+              revision: res?.revision,
+            }))
+            .catch((err) => ({
+              ok: false,
+              deleted: isChallengeDeletedError(err),
+              conflict: isDraftConflictError(err),
+              message: err instanceof Error ? err.message : undefined,
+            }));
         }
         if (user.emailVerified) {
-          firestoreSubmitTask = runTrackedFirestoreWrite(
+          firestoreSubmitTask = runTrackedFirestoreWriteDetailed(
             () =>
               saveChallengeToFirestore(user, {
                 challenge: updatedChallenge,
@@ -3446,13 +3658,40 @@ export function DynamicChallengeWorkspace({
           const capturedUpdatedAt = submittedDraftSnapshot.updatedAt;
           const requiresVerifiedFirestore = Boolean(user.emailVerified);
           void Promise.all([
-            serverSubmitTask ?? Promise.resolve(false),
-            firestoreSubmitTask ?? Promise.resolve(false),
-          ]).then(([serverOk, firestoreOk]) => {
+            serverSubmitTask ??
+              Promise.resolve<{
+                ok: boolean;
+                deleted?: boolean;
+                conflict?: boolean;
+                revision?: number;
+                message?: string;
+              }>({ ok: false }),
+            firestoreSubmitTask ?? Promise.resolve<FirestoreWriteResult>({ ok: false, status: 'skipped_invalid' }),
+          ]).then(([serverRes, fsRes]) => {
+            if (fsRes.status === 'deleted' || serverRes.deleted) {
+              applyAuthoritativeDeletion(capturedChallengeId, scopeAtStart, {
+                closeIfOpen: true,
+                notice: 'This challenge was deleted on another device or tab.',
+              });
+              return;
+            }
+            if (fsRes.status === 'auth_changed' || authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+              return;
+            }
             if (deletedIdsRef.current.has(capturedChallengeId)) {
               return;
             }
-            const cloudOk = requiresVerifiedFirestore ? firestoreOk : serverOk;
+            if (fsRes.ok && fsRes.status === 'written') {
+              recordDraftRevision(capturedChallengeId, fsRes.draftRevision);
+            }
+            if (serverRes.ok) {
+              recordDraftRevision(capturedChallengeId, serverRes.revision);
+            }
+            const firestoreOk = Boolean(fsRes.ok && fsRes.status === 'written');
+            const isConflict = fsRes.status === 'stale_conflict' || Boolean(serverRes.conflict);
+            const isNotFound = fsRes.status === 'not_found';
+            const cloudOk =
+              !isConflict && !isNotFound && (requiresVerifiedFirestore ? firestoreOk : serverRes.ok);
             if (completedResultNow && cloudOk && uidScopeRef.current === scopeAtStart) {
               const currentByChallenge = loadLocalDynamicDraft(scopeAtStart, capturedChallengeId);
               if (currentByChallenge && currentByChallenge.updatedAt === capturedUpdatedAt) {
@@ -3473,18 +3712,25 @@ export function DynamicChallengeWorkspace({
               uidScopeRef.current === scopeAtStart &&
               activeChallengeIdRef.current === capturedChallengeId
             ) {
-              const nextState = resolveSaveProgressState({
-                requiresCloud: true,
-                localOk: submitLocalOk,
-                cloudOk,
-              });
+              const nextState =
+                isConflict || isNotFound
+                  ? 'failed'
+                  : resolveSaveProgressState({
+                      requiresCloud: true,
+                      localOk: submitLocalOk,
+                      cloudOk,
+                    });
               setDraftSyncState(nextState);
               setSaveError(
                 cloudOk
                   ? null
-                  : submitLocalOk
-                    ? 'Submission graded, but cloud save failed. Local copy preserved.'
-                    : 'Unable to persist submission progress locally or to cloud.'
+                  : isConflict
+                    ? fsRes.message || serverRes.message || 'A newer draft version exists. Local edits were preserved.'
+                    : isNotFound
+                      ? fsRes.message || 'Saved challenge record was not found in cloud storage.'
+                      : submitLocalOk
+                        ? 'Submission graded, but cloud save failed. Local copy preserved.'
+                        : 'Unable to persist submission progress locally or to cloud.'
               );
             }
           });
@@ -3632,8 +3878,12 @@ export function DynamicChallengeWorkspace({
       if (isStale()) return;
 
       const isReplayGiveUp = Boolean(challenge.isReplay);
+      const giveUpBaseRevision = expectedChallengeId
+        ? draftRevisionByChallengeRef.current.get(expectedChallengeId)
+        : undefined;
       const giveUpDraftPayload: SavedInvestigationDraft = {
         ...preGiveUpDraftState,
+        ...(giveUpBaseRevision !== undefined ? { revision: giveUpBaseRevision } : {}),
         completed: true,
       };
       const giveUpOptions = { idempotencyKey, draftState: giveUpDraftPayload };
@@ -3707,8 +3957,6 @@ export function DynamicChallengeWorkspace({
         }
       } else if (user && challenge.challengeId) {
         const targetId = challenge.challengeId;
-        let serverGiveUpTask: Promise<boolean> | null = null;
-        let firestoreGiveUpTask: Promise<boolean> | null = null;
         // Keep local draft as a safety net until remote persistence succeeds so rapid refresh/review retains latest answers
         const giveUpLocalOk = saveLocalDynamicDraftWithStatus(
           scopeAtStart,
@@ -3716,10 +3964,34 @@ export function DynamicChallengeWorkspace({
           currentDraftState,
           { isReplay: isReplayGiveUp }
         ).ok;
+        const expectedGiveUpRevision = draftRevisionByChallengeRef.current.get(targetId);
+        let serverGiveUpTask: Promise<{
+          ok: boolean;
+          deleted?: boolean;
+          conflict?: boolean;
+          revision?: number;
+          message?: string;
+        }> | null = null;
+        let firestoreGiveUpTask: Promise<FirestoreWriteResult> | null = null;
         if (token && challenge.savedToLibrary !== false) {
-          serverGiveUpTask = saveChallengeDraftToServer(targetId, currentDraftState, token)
-            .then((res) => Boolean(res?.ok))
-            .catch(() => false);
+          serverGiveUpTask = saveChallengeDraftToServer(
+            targetId,
+            currentDraftState,
+            token,
+            undefined,
+            undefined,
+            expectedGiveUpRevision
+          )
+            .then((res) => ({
+              ok: Boolean(res?.ok && res.status === 'written'),
+              revision: res?.revision,
+            }))
+            .catch((err) => ({
+              ok: false,
+              deleted: isChallengeDeletedError(err),
+              conflict: isDraftConflictError(err),
+              message: err instanceof Error ? err.message : undefined,
+            }));
         }
         if (user.emailVerified) {
           const cachedHydrationBefore = hydrationCacheRef.current.get(targetId);
@@ -3793,10 +4065,12 @@ export function DynamicChallengeWorkspace({
               },
             });
           }
-          firestoreGiveUpTask = runTrackedFirestoreWrite(
+          firestoreGiveUpTask = runTrackedFirestoreWriteDetailed(
             () =>
               isReplayGiveUp
-                ? updateSavedChallengeDraftInFirestore(user, targetId, currentDraftState)
+                ? updateSavedChallengeDraftInFirestore(user, targetId, currentDraftState, {
+                    expectedRevision: expectedGiveUpRevision,
+                  })
                 : saveChallengeToFirestore(user, {
                     challenge: updatedChallenge,
                     draftState: currentDraftState,
@@ -3813,10 +4087,40 @@ export function DynamicChallengeWorkspace({
         const capturedDraftUpdatedAt = currentDraftState.updatedAt;
         const requiresVerifiedFirestore = Boolean(user.emailVerified);
         void Promise.all([
-          serverGiveUpTask ?? Promise.resolve(false),
-          firestoreGiveUpTask ?? Promise.resolve(false),
-        ]).then(([serverOk, firestoreOk]) => {
-          const cloudOk = requiresVerifiedFirestore ? firestoreOk : serverOk;
+          serverGiveUpTask ??
+            Promise.resolve<{
+              ok: boolean;
+              deleted?: boolean;
+              conflict?: boolean;
+              revision?: number;
+              message?: string;
+            }>({ ok: false }),
+          firestoreGiveUpTask ?? Promise.resolve<FirestoreWriteResult>({ ok: false, status: 'skipped_invalid' }),
+        ]).then(([serverRes, fsRes]) => {
+          if (fsRes.status === 'deleted' || serverRes.deleted) {
+            applyAuthoritativeDeletion(capturedChallengeId, scopeAtStart, {
+              closeIfOpen: true,
+              notice: 'This challenge was deleted on another device or tab.',
+            });
+            return;
+          }
+          if (fsRes.status === 'auth_changed' || authEpochRef.current !== epochAtStart || uidScopeRef.current !== scopeAtStart) {
+            return;
+          }
+          if (deletedIdsRef.current.has(capturedChallengeId)) {
+            return;
+          }
+          if (fsRes.ok && fsRes.status === 'written') {
+            recordDraftRevision(capturedChallengeId, fsRes.draftRevision);
+          }
+          if (serverRes.ok) {
+            recordDraftRevision(capturedChallengeId, serverRes.revision);
+          }
+          const firestoreOk = Boolean(fsRes.ok && fsRes.status === 'written');
+          const isConflict = fsRes.status === 'stale_conflict' || Boolean(serverRes.conflict);
+          const isNotFound = fsRes.status === 'not_found';
+          const cloudOk =
+            !isConflict && !isNotFound && (requiresVerifiedFirestore ? firestoreOk : serverRes.ok);
           if (cloudOk && uidScopeRef.current === scopeAtStart) {
             const currentByChallenge = loadLocalDynamicDraft(scopeAtStart, capturedChallengeId);
             if (currentByChallenge && currentByChallenge.updatedAt === capturedDraftUpdatedAt) {
@@ -3832,22 +4136,30 @@ export function DynamicChallengeWorkspace({
           }
           if (
             isMountedRef.current &&
+            !deletedIdsRef.current.has(capturedChallengeId) &&
             authEpochRef.current === epochAtStart &&
             uidScopeRef.current === scopeAtStart &&
             activeChallengeIdRef.current === capturedChallengeId
           ) {
-            const nextState = resolveSaveProgressState({
-              requiresCloud: true,
-              localOk: giveUpLocalOk,
-              cloudOk,
-            });
+            const nextState =
+              isConflict || isNotFound
+                ? 'failed'
+                : resolveSaveProgressState({
+                    requiresCloud: true,
+                    localOk: giveUpLocalOk,
+                    cloudOk,
+                  });
             setDraftSyncState(nextState);
             setSaveError(
               cloudOk
                 ? null
-                : giveUpLocalOk
-                  ? 'Solution revealed, but cloud save failed. Local copy preserved.'
-                  : 'Unable to persist solution review state locally or to cloud.'
+                : isConflict
+                  ? fsRes.message || serverRes.message || 'A newer draft version exists. Local edits were preserved.'
+                  : isNotFound
+                    ? fsRes.message || 'Saved challenge record was not found in cloud storage.'
+                    : giveUpLocalOk
+                      ? 'Solution revealed, but cloud save failed. Local copy preserved.'
+                      : 'Unable to persist solution review state locally or to cloud.'
             );
           }
         });
@@ -4087,6 +4399,7 @@ export function DynamicChallengeWorkspace({
         data.draftState,
         loadLocalDynamicDraft(scopeAtStart, challengeId)
       );
+      recordDraftRevision(challengeId, data.draftState?.revision ?? mergedSignedInDraft?.revision);
       const resumedHasSelection = Boolean(
         data.challenge.investigationFields &&
           data.challenge.investigationFields.length > 0 &&
@@ -4368,6 +4681,15 @@ export function DynamicChallengeWorkspace({
       const cachedHydrationEntry = hydrationCacheRef.current.get(challengeId);
       const existingSingleDraft =
         data.draftState ?? cachedHydrationEntry?.reviewResponse.draftState ?? null;
+      const replayBaseRevision =
+        typeof data.draftState?.revision === 'number' && Number.isInteger(data.draftState.revision) && data.draftState.revision >= 0
+          ? data.draftState.revision
+          : typeof existingSingleDraft?.revision === 'number' && Number.isInteger(existingSingleDraft.revision) && existingSingleDraft.revision >= 0
+            ? existingSingleDraft.revision
+            : undefined;
+      if (replayBaseRevision !== undefined) {
+        recordDraftRevision(challengeId, replayBaseRevision);
+      }
       const preservedOrder =
         existingSingleDraft?.optionOrderByField &&
         typeof existingSingleDraft.optionOrderByField === 'object'
@@ -4386,6 +4708,7 @@ export function DynamicChallengeWorkspace({
           bookmarkedEvidenceIds: [],
           markedLines: {},
           completed: false,
+          ...(replayBaseRevision !== undefined ? { revision: replayBaseRevision } : {}),
           updatedAt: clearedAt,
         };
         clearLocalDynamicDraft(scopeAtStart, challengeId);
@@ -4419,39 +4742,84 @@ export function DynamicChallengeWorkspace({
             : prev
         );
         const replayResetSeq = ++draftSaveSeqRef.current;
-        const replayServerTask = saveChallengeDraftToServer(challengeId, clearedDraft, token)
+        const replayServerTask = saveChallengeDraftToServer(
+          challengeId,
+          clearedDraft,
+          token,
+          undefined,
+          undefined,
+          replayBaseRevision
+        )
           .then((res) => ({
-            ok: Boolean(res?.ok),
-            error: res?.ok ? null : 'Unable to save replay reset to server.',
+            ok: Boolean(res?.ok && res.status === 'written'),
+            deleted: false,
+            conflict: false,
+            revision: res?.revision,
+            error: res?.ok && res.status === 'written' ? null : 'Unable to save replay reset to server.',
           }))
           .catch((err) => ({
             ok: false,
+            deleted: isChallengeDeletedError(err),
+            conflict: isDraftConflictError(err),
+            revision: undefined as number | undefined,
             error: err instanceof Error ? err.message : 'Unable to save replay reset to server.',
           }));
         const replayFirestoreTask = user.emailVerified
-          ? runTrackedFirestoreWrite(
-              () => updateSavedChallengeDraftInFirestore(user, challengeId, clearedDraft),
+          ? runTrackedFirestoreWriteDetailed(
+              () =>
+                updateSavedChallengeDraftInFirestore(user, challengeId, clearedDraft, {
+                  expectedRevision: replayBaseRevision,
+                }),
               epochAtStart,
               scopeAtStart
-            ).then((ok) => ({
-              ok,
-              error: ok ? null : 'Cloud sync failed while resetting replay draft.',
+            ).then((res) => ({
+              ok: Boolean(res.ok && res.status === 'written'),
+              status: res.status,
+              revision: res.draftRevision,
+              error: res.ok && res.status === 'written' ? null : res.message || 'Cloud sync failed while resetting replay draft.',
             }))
-          : Promise.resolve({ ok: false, error: null as string | null });
+          : Promise.resolve({
+              ok: false,
+              status: 'skipped_invalid' as FirestoreWriteStatus,
+              revision: undefined as number | undefined,
+              error: null as string | null,
+            });
         void Promise.all([replayServerTask, replayFirestoreTask]).then(([serverRes, fsRes]) => {
+          if (fsRes.status === 'deleted' || serverRes.deleted) {
+            applyAuthoritativeDeletion(challengeId, scopeAtStart, {
+              closeIfOpen: true,
+              notice: 'This challenge was deleted on another device or tab.',
+            });
+            return;
+          }
+          if (fsRes.status === 'auth_changed') {
+            return;
+          }
           if (
             !isCurrentLibOp() ||
+            deletedIdsRef.current.has(challengeId) ||
             draftSaveSeqRef.current !== replayResetSeq ||
             activeChallengeIdRef.current !== challengeId
           ) {
             return;
           }
-          const cloudOk = user.emailVerified ? fsRes.ok : serverRes.ok;
-          const nextState = resolveSaveProgressState({
-            requiresCloud: true,
-            localOk: true,
-            cloudOk,
-          });
+          if (fsRes.ok) {
+            recordDraftRevision(challengeId, fsRes.revision);
+          }
+          if (serverRes.ok) {
+            recordDraftRevision(challengeId, serverRes.revision);
+          }
+          const isConflict = fsRes.status === 'stale_conflict' || serverRes.conflict;
+          const isNotFound = fsRes.status === 'not_found';
+          const cloudOk = !isConflict && !isNotFound && (user.emailVerified ? fsRes.ok : serverRes.ok);
+          const nextState =
+            isConflict || isNotFound
+              ? 'failed'
+              : resolveSaveProgressState({
+                  requiresCloud: true,
+                  localOk: true,
+                  cloudOk,
+                });
           setDraftSyncState(nextState);
           setSaveError(
             nextState === 'saved'
@@ -4932,6 +5300,7 @@ export function DynamicChallengeWorkspace({
           null,
         loadLocalDynamicDraft(scopeAtStart, challengeId)
       );
+      recordDraftRevision(challengeId, data.draftState?.revision ?? mergedReviewedDraft?.revision);
       const reviewedHasSelection = isSelectionBasedPublicChallenge(data.challenge);
       if (!reviewedHasSelection) {
         deletedIdsRef.current.add(challengeId);

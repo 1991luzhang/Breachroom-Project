@@ -594,7 +594,7 @@ describe('Dynamic Challenge Deletion Consistency — Backend Parity & Tombstones
         store.createDynamicSession(makeSession(UID_A, SID_2, scenario))
       ).rejects.toBeInstanceOf(ChallengeDeletedError);
       expect((await store.getSavedChallengeForOwner(UID_A, CID_2)).status, label).toBe('deleted');
-      expect(await store.saveChallengeDraft(UID_A, CID_2, makeDraft('stale')), label).toBe('deleted');
+      expect((await store.saveChallengeDraft(UID_A, CID_2, makeDraft('stale'))).status, label).toBe('deleted');
       expect((await store.setChallengeFavorite(UID_A, CID_2, true)).status, label).toBe('deleted');
       expect(
         (

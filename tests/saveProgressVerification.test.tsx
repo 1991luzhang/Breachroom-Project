@@ -69,8 +69,8 @@ vi.mock('../src/utils/academySync', () => ({
 }));
 
 const firestoreSyncSpies = vi.hoisted(() => ({
-  updateSavedChallengeDraftInFirestore: vi.fn(async () => undefined as unknown),
-  saveChallengeToFirestore: vi.fn(async () => true),
+  updateSavedChallengeDraftInFirestore: vi.fn(async () => ({ ok: true, status: 'written', draftRevision: 1 } as unknown)),
+  saveChallengeToFirestore: vi.fn(async () => ({ ok: true, status: 'written' })),
   loadAllSavedChallengesWithTombstonesFromFirestore: vi.fn(async () => ({
     summaries: [] as unknown[],
     deletedIds: [] as string[],
@@ -91,9 +91,9 @@ const firestoreSyncSpies = vi.hoisted(() => ({
   buildSignatureFromPublicChallenge: vi.fn(() => null),
   deleteSavedChallengeFromFirestore: vi.fn(async () => undefined),
   deleteTutorThreadFromFirestore: vi.fn(async () => undefined),
-  recordSavedChallengeReplayInFirestore: vi.fn(async () => undefined),
-  toggleSavedChallengeFavoriteInFirestore: vi.fn(async () => undefined),
-  updateSavedChallengeHintsInFirestore: vi.fn(async () => undefined),
+  recordSavedChallengeReplayInFirestore: vi.fn(async () => ({ ok: true, status: 'written' })),
+  toggleSavedChallengeFavoriteInFirestore: vi.fn(async () => ({ ok: true, status: 'written' })),
+  updateSavedChallengeHintsInFirestore: vi.fn(async () => ({ ok: true, status: 'written' })),
 }));
 
 vi.mock('../src/utils/firestoreSync', () => firestoreSyncSpies);
@@ -292,7 +292,7 @@ describe('Save Progress Verification & Failure Recovery Across All 3 Modes', () 
       .mockImplementation(async (_user: unknown, progress: unknown) => progress);
     firestoreSyncSpies.updateSavedChallengeDraftInFirestore
       .mockReset()
-      .mockResolvedValue(undefined);
+      .mockResolvedValue({ ok: true, status: 'written', draftRevision: 1 });
     firestoreSyncSpies.loadAllSavedChallengesWithTombstonesFromFirestore
       .mockReset()
       .mockResolvedValue({
@@ -456,7 +456,11 @@ describe('Save Progress Verification & Failure Recovery Across All 3 Modes', () 
       'Preserved IOC note'
     );
 
-    firestoreSyncSpies.updateSavedChallengeDraftInFirestore.mockResolvedValueOnce(undefined);
+    firestoreSyncSpies.updateSavedChallengeDraftInFirestore.mockResolvedValueOnce({
+      ok: true,
+      status: 'written',
+      draftRevision: 2,
+    });
     fireEvent.click(screen.getByTestId('workspace-save-progress-btn'));
 
     await waitFor(() => {
