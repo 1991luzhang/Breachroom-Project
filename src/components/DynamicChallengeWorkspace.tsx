@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -147,6 +147,7 @@ import {
   type SaveProgressState,
 } from '../utils/saveStatus';
 import { soundFX } from '../utils/sound';
+import { scrollToPageTopImmediate } from '../utils/scrollNavigation';
 import { buildDynamicTutorThreadKey, clearLocalTutorThread } from '../utils/tutorStorage';
 import { useIsolatedPaneScroll } from '../utils/useIsolatedPaneScroll';
 import { DynamicChallengeSetup } from './dynamic/DynamicChallengeSetup';
@@ -210,6 +211,9 @@ interface Props {
   onStatsChange?: (stats: DynamicChallengeStats) => void;
   initialView?: DynamicView;
   openLibraryNonce?: number;
+  scrollResetNonce?: number;
+  libraryQuery?: SavedChallengeLibraryQuery;
+  onLibraryQueryChange?: React.Dispatch<React.SetStateAction<SavedChallengeLibraryQuery>>;
 }
 
 export function DynamicChallengeWorkspace({
@@ -221,6 +225,9 @@ export function DynamicChallengeWorkspace({
   onStatsChange,
   initialView,
   openLibraryNonce = 0,
+  scrollResetNonce = 0,
+  libraryQuery: controlledLibraryQuery,
+  onLibraryQueryChange,
 }: Props) {
   const assistantActions = useAiAssistantActionsOptional();
   const isGlobalHostActive = assistantActions.isGlobalHostActive;
@@ -275,7 +282,12 @@ export function DynamicChallengeWorkspace({
     return draft?.challenge ? 'workspace' : 'generate';
   });
   const lastHandledLibraryNonceRef = useRef(openLibraryNonce);
-  const [libraryQuery, setLibraryQuery] = useState<SavedChallengeLibraryQuery>(INITIAL_LIBRARY_QUERY);
+  const lastHandledScrollNonceRef = useRef(scrollResetNonce);
+  const pendingScrollResetRef = useRef(scrollResetNonce > 0);
+  const [uncontrolledLibraryQuery, setUncontrolledLibraryQuery] =
+    useState<SavedChallengeLibraryQuery>(INITIAL_LIBRARY_QUERY);
+  const libraryQuery = controlledLibraryQuery ?? uncontrolledLibraryQuery;
+  const setLibraryQuery = onLibraryQueryChange ?? setUncontrolledLibraryQuery;
   const [libraryData, setLibraryData] = useState<SavedChallengeLibraryResponse | null>(null);
   const [rawLibrarySummaries, setRawLibrarySummaries] = useState<SavedChallengeSummary[] | null>(null);
   const [libraryLoading, setLibraryLoading] = useState(false);
@@ -1877,9 +1889,17 @@ export function DynamicChallengeWorkspace({
     void refreshLibrary();
   }, [refreshLibrary, uidScope]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (scrollResetNonce > 0 && lastHandledScrollNonceRef.current !== scrollResetNonce) {
+      lastHandledScrollNonceRef.current = scrollResetNonce;
+      pendingScrollResetRef.current = true;
+    }
+  }, [scrollResetNonce]);
+
+  useLayoutEffect(() => {
     if (openLibraryNonce > 0 && lastHandledLibraryNonceRef.current !== openLibraryNonce) {
       lastHandledLibraryNonceRef.current = openLibraryNonce;
+      pendingScrollResetRef.current = true;
       setShowHeaderMenu(false);
       setConfirmViewSolution(false);
       if (isCompleted && !isReviewMode) {
@@ -1889,6 +1909,13 @@ export function DynamicChallengeWorkspace({
       void refreshLibrary();
     }
   }, [openLibraryNonce, refreshLibrary, isCompleted, isReviewMode, setActiveDraft]);
+
+  useLayoutEffect(() => {
+    if (pendingScrollResetRef.current && activeView === 'library') {
+      pendingScrollResetRef.current = false;
+      scrollToPageTopImmediate();
+    }
+  }, [activeView, scrollResetNonce, openLibraryNonce]);
 
   // Zero-read local filtering, sorting, and pagination
   useEffect(() => {

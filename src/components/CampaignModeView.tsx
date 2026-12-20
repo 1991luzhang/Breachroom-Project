@@ -1,4 +1,4 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useLayoutEffect } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -22,6 +22,7 @@ import {
   computeSummaryStats,
   resolveCampaignRoomAction,
 } from '../utils/storage';
+import { scrollToPageTopImmediate } from '../utils/scrollNavigation';
 import type { CampaignRoomLaunchMode } from './RoomWorkspace';
 import { LoadingStateCard } from './workspace';
 
@@ -45,6 +46,7 @@ interface Props {
   onBackHome: () => void;
   onSwitchToDynamic?: () => void;
   onRequestSignIn: () => void;
+  scrollResetNonce?: number;
 }
 
 export function CampaignModeView({
@@ -60,9 +62,16 @@ export function CampaignModeView({
   onLeaderboardPrivacyChange,
   onBackHome,
   onRequestSignIn,
+  scrollResetNonce = 0,
 }: Props) {
   const { user } = useAuth();
   const isSignedIn = Boolean(user);
+
+  useLayoutEffect(() => {
+    if (scrollResetNonce > 0) {
+      scrollToPageTopImmediate();
+    }
+  }, [scrollResetNonce]);
 
   const scopedProgress: PlayerProgress = isSignedIn
     ? {

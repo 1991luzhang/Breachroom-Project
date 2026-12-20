@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   LogIn,
   LogOut,
@@ -16,8 +16,15 @@ import {
   canAccessCampaignRoom,
   getCampaignAccessibleRoomLimit,
 } from '../shared/guestEntitlements';
+import {
+  INITIAL_ACADEMY_HUB_FILTERS,
+  type AcademyHubFilters,
+} from './components/AcademyHubView';
 import type { CampaignSubView } from './components/CampaignModeView';
-import { INITIAL_DYNAMIC_DRAFT } from './components/dynamic/dynamicWorkspaceHelpers';
+import {
+  INITIAL_DYNAMIC_DRAFT,
+  INITIAL_LIBRARY_QUERY,
+} from './components/dynamic/dynamicWorkspaceHelpers';
 import { GlobalFooter } from './components/GlobalFooter';
 import { LandingPage } from './components/LandingPage';
 import type {
@@ -35,6 +42,7 @@ import type {
   DynamicSessionDraft,
   PlayerProgress,
   RoomCompletionRecord,
+  SavedChallengeLibraryQuery,
 } from './types/game';
 import {
   achievementIdsToTitles,
@@ -48,6 +56,7 @@ import {
   syncUserProfileToFirestore,
 } from './utils/firestoreSync';
 import { isAbortError, isTimeoutError } from './utils/fetchWithTimeout';
+import { scrollToPageTopImmediate } from './utils/scrollNavigation';
 import { soundFX } from './utils/sound';
 import {
   CampaignApiError,
@@ -170,6 +179,11 @@ export default function App() {
     useState<CampaignRoomLaunchMode>('play');
   const [activeRoomLaunchNonce, setActiveRoomLaunchNonce] = useState(0);
   const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
+  const [academyFilters, setAcademyFilters] = useState<AcademyHubFilters>(
+    INITIAL_ACADEMY_HUB_FILTERS
+  );
+  const [dynamicLibraryQuery, setDynamicLibraryQuery] =
+    useState<SavedChallengeLibraryQuery>(INITIAL_LIBRARY_QUERY);
   const [dynamicDraft, setDynamicDraft] = useState<DynamicSessionDraft>(INITIAL_DYNAMIC_DRAFT);
   const [activeAcademyChallenge, setActiveAcademyChallenge] =
     useState<AcademyChallengeSummary | null>(null);
@@ -180,7 +194,9 @@ export default function App() {
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
   const [academyResetNonce, setAcademyResetNonce] = useState(0);
   const [dynamicOpenLibraryNonce, setDynamicOpenLibraryNonce] = useState(0);
-  const [dynamicInitialView, setDynamicInitialView] = useState<'library' | undefined>(undefined);
+  const [dynamicInitialView, setDynamicInitialView] = useState<'library'>('library');
+  const [navigationScrollNonce, setNavigationScrollNonce] = useState(0);
+  const mainRef = useRef<HTMLElement | null>(null);
   const [accountSyncNonce, setAccountSyncNonce] = useState(0);
   const [initializingAccount, setInitializingAccount] = useState(false);
   const [migrationError, setMigrationError] = useState<string | null>(null);
@@ -240,6 +256,47 @@ export default function App() {
     setAccountModalUid(null);
     setFeedbackModalKind(kind);
   };
+
+  const navigateToMode = (
+    target:
+      | { view: 'home' }
+      | { view: 'campaign'; subView?: CampaignSubView }
+      | { view: 'academy' }
+      | { view: 'dynamic' }
+      | { view: 'admin' },
+    options?: { playSound?: boolean }
+  ) => {
+    if (options?.playSound !== false) {
+      soundFX.click();
+    }
+    setActiveRoomId(null);
+    setActiveAcademyChallenge(null);
+    setNavigationScrollNonce((n) => n + 1);
+
+    if (target.view === 'campaign') {
+      setCampaignSubView(target.subView ?? 'rooms');
+      setActiveView('campaign');
+      return;
+    }
+    if (target.view === 'academy') {
+      setAcademyResetNonce((n) => n + 1);
+      setActiveView('academy');
+      return;
+    }
+    if (target.view === 'dynamic') {
+      setDynamicInitialView('library');
+      setDynamicOpenLibraryNonce((n) => n + 1);
+      setActiveView('dynamic');
+      return;
+    }
+    setActiveView(target.view);
+  };
+
+  useLayoutEffect(() => {
+    if (navigationScrollNonce > 0) {
+      scrollToPageTopImmediate(mainRef.current);
+    }
+  }, [navigationScrollNonce, activeView, campaignSubView]);
 
   const navDisplayName = resolveAccountNavDisplayName({
     accountDisplayName,
@@ -352,6 +409,8 @@ export default function App() {
       setActiveAcademyChallenge(null);
       setAccountModalUid((prev) => (prev && prev === targetUid ? prev : null));
       setDynamicDraft(INITIAL_DYNAMIC_DRAFT);
+      setDynamicLibraryQuery(INITIAL_LIBRARY_QUERY);
+      setAcademyFilters(INITIAL_ACADEMY_HUB_FILTERS);
       setMigrationError(null);
       setMigrationNotice(null);
       setPendingGuestMigration(null);
@@ -894,12 +953,7 @@ export default function App() {
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-15 flex items-center justify-between gap-4 sm:gap-8">
           <button
             type="button"
-            onClick={() => {
-              soundFX.click();
-              setActiveView('home');
-              setActiveRoomId(null);
-              setActiveAcademyChallenge(null);
-            }}
+            onClick={() => navigateToMode({ view: 'home' })}
             className="inline-flex items-center gap-2 text-lg sm:text-xl font-bold font-display tracking-tight text-slate-900 dark:text-slate-100 hover:text-sky-600 dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 min-h-[40px]"
           >
             <Shield className="w-5 h-5 text-sky-600 dark:text-sky-400" />
@@ -912,12 +966,7 @@ export default function App() {
           >
             <button
               type="button"
-              onClick={() => {
-                soundFX.click();
-                setActiveRoomId(null);
-                setActiveAcademyChallenge(null);
-                setActiveView('home');
-              }}
+              onClick={() => navigateToMode({ view: 'home' })}
               className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'home'
                   ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
@@ -928,13 +977,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                soundFX.click();
-                setActiveRoomId(null);
-                setActiveAcademyChallenge(null);
-                setCampaignSubView('rooms');
-                setActiveView('campaign');
-              }}
+              onClick={() => navigateToMode({ view: 'campaign', subView: 'rooms' })}
               className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'campaign' && campaignSubView === 'rooms'
                   ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
@@ -945,13 +988,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                soundFX.click();
-                setActiveRoomId(null);
-                setActiveAcademyChallenge(null);
-                setAcademyResetNonce((n) => n + 1);
-                setActiveView('academy');
-              }}
+              onClick={() => navigateToMode({ view: 'academy' })}
               className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'academy'
                   ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
@@ -962,14 +999,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                soundFX.click();
-                setActiveRoomId(null);
-                setActiveAcademyChallenge(null);
-                setDynamicInitialView('library');
-                setDynamicOpenLibraryNonce((n) => n + 1);
-                setActiveView('dynamic');
-              }}
+              onClick={() => navigateToMode({ view: 'dynamic' })}
               className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'dynamic'
                   ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
@@ -980,13 +1010,7 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => {
-                soundFX.click();
-                setActiveRoomId(null);
-                setActiveAcademyChallenge(null);
-                setCampaignSubView('leaderboard');
-                setActiveView('campaign');
-              }}
+              onClick={() => navigateToMode({ view: 'campaign', subView: 'leaderboard' })}
               className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
                 activeView === 'campaign' && campaignSubView === 'leaderboard'
                   ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
@@ -999,12 +1023,7 @@ export default function App() {
               <button
                 type="button"
                 data-testid="nav-admin-activity"
-                onClick={() => {
-                  soundFX.click();
-                  setActiveRoomId(null);
-                  setActiveAcademyChallenge(null);
-                  setActiveView('admin');
-                }}
+                onClick={() => navigateToMode({ view: 'admin' })}
                 className={`hover:text-slate-950 dark:hover:text-white transition-colors whitespace-nowrap shrink-0 ${
                   activeView === 'admin'
                     ? 'text-slate-950 dark:text-white underline underline-offset-8 decoration-sky-500 dark:decoration-sky-400'
@@ -1020,12 +1039,7 @@ export default function App() {
             {activeView !== 'home' && (
               <button
                 type="button"
-                onClick={() => {
-                  soundFX.click();
-                  setActiveView('home');
-                  setActiveRoomId(null);
-                  setActiveAcademyChallenge(null);
-                }}
+                onClick={() => navigateToMode({ view: 'home' })}
                 className="md:hidden px-3 py-1.5 min-h-[38px] text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white bg-slate-100 dark:bg-slate-900/90 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-800 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 Home
@@ -1126,7 +1140,7 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
+      <main ref={mainRef} className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
         {user && activeCampaignSync.error && !initializingAccount && (
           <StatusBanner
             tone={isCampaignUnavailable ? 'error' : 'warning'}
@@ -1255,10 +1269,7 @@ export default function App() {
               callsign={progress.callsign}
               muted={muted}
               onBack={() => setActiveRoomId(null)}
-              onBackHome={() => {
-                setActiveRoomId(null);
-                setActiveView('home');
-              }}
+              onBackHome={() => navigateToMode({ view: 'home' }, { playSound: false })}
               onReadIntel={handleMarkIntelRead}
               onCompleteRoom={handleCompleteRoom}
               onGoNextRoom={(nextId) => handleLaunchRoom(nextId, 'play')}
@@ -1298,7 +1309,7 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveView('home')}
+                onClick={() => navigateToMode({ view: 'home' })}
                 className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 Back to Home
@@ -1329,8 +1340,9 @@ export default function App() {
                   ...(callsign !== undefined ? { callsign } : {}),
                 }));
               }}
-              onBackHome={() => setActiveView('home')}
+              onBackHome={() => navigateToMode({ view: 'home' }, { playSound: false })}
               onRequestSignIn={openSignUpModal}
+              scrollResetNonce={navigationScrollNonce}
             />
           </Suspense>
         ) : activeView === 'academy' ? (
@@ -1338,13 +1350,13 @@ export default function App() {
             <AcademyHubView
               key={`academy:${user?.uid ?? 'guest'}`}
               muted={muted}
-              onBackHome={() => {
-                setActiveAcademyChallenge(null);
-                setActiveView('home');
-              }}
+              onBackHome={() => navigateToMode({ view: 'home' }, { playSound: false })}
               onRequestSignIn={openSignUpModal}
               onActiveChallengeChange={setActiveAcademyChallenge}
               resetHubNonce={academyResetNonce}
+              scrollResetNonce={navigationScrollNonce}
+              filters={academyFilters}
+              onFiltersChange={setAcademyFilters}
             />
           </Suspense>
         ) : activeView === 'dynamic' ? (
@@ -1352,43 +1364,30 @@ export default function App() {
             <DynamicChallengeWorkspace
               key={`dynamic:${user?.uid ?? 'guest'}`}
               muted={muted}
-              onBackHome={() => setActiveView('home')}
+              onBackHome={() => navigateToMode({ view: 'home' }, { playSound: false })}
               onRequestSignIn={openSignUpModal}
               draft={dynamicDraft}
               onDraftChange={setDynamicDraft}
               initialView={dynamicInitialView}
               openLibraryNonce={dynamicOpenLibraryNonce}
+              scrollResetNonce={navigationScrollNonce}
+              libraryQuery={dynamicLibraryQuery}
+              onLibraryQueryChange={setDynamicLibraryQuery}
             />
           </Suspense>
         ) : activeView === 'admin' ? (
           <Suspense fallback={<LoadingStateCard title="Loading Admin Activity..." />}>
             <AdminActivityView
               key={`admin:${user?.uid ?? 'guest'}`}
-              onBackHome={() => setActiveView('home')}
+              onBackHome={() => navigateToMode({ view: 'home' }, { playSound: false })}
               onRequestSignIn={openAuthModal}
             />
           </Suspense>
         ) : (
           <LandingPage
-            onEnterCampaign={() => {
-              soundFX.click();
-              setActiveRoomId(null);
-              setActiveAcademyChallenge(null);
-              setCampaignSubView('rooms');
-              setActiveView('campaign');
-            }}
-            onExploreAcademy={() => {
-              soundFX.click();
-              setActiveRoomId(null);
-              setActiveView('academy');
-            }}
-            onExploreDynamic={() => {
-              soundFX.click();
-              setActiveRoomId(null);
-              setActiveAcademyChallenge(null);
-              setDynamicInitialView(undefined);
-              setActiveView('dynamic');
-            }}
+            onEnterCampaign={() => navigateToMode({ view: 'campaign', subView: 'rooms' })}
+            onExploreAcademy={() => navigateToMode({ view: 'academy' })}
+            onExploreDynamic={() => navigateToMode({ view: 'dynamic' })}
           />
         )}
       </main>
@@ -1433,11 +1432,7 @@ export default function App() {
             onResetToProvider={resetAccountDisplayNameToProvider}
             onOpenAdminActivity={
               isAdmin
-                ? () => {
-                    setActiveRoomId(null);
-                    setActiveAcademyChallenge(null);
-                    setActiveView('admin');
-                  }
+                ? () => navigateToMode({ view: 'admin' }, { playSound: false })
                 : undefined
             }
             onSignOut={signOutUser}

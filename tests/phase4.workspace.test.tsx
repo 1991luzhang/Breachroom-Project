@@ -330,9 +330,11 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
 
   it('runs Campaign Mode and Dynamic Challenge Mode in unified untimed mode without timers or play-mode toggles, and preserves Dynamic draft state when switching modes in App', async () => {
     authOverride.enabled = true;
+    const savedDynamicItems: Array<Record<string, unknown>> = [];
+    let savedDynamicDraft: Record<string, unknown> | null = null;
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input);
         if (url.includes('/api/account/progress')) {
           return {
@@ -394,16 +396,50 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
             }),
           };
         }
+        if (url.includes('/api/dynamic-challenges/library/') && url.includes('/resume')) {
+          return {
+            ok: true,
+            json: async () => ({
+              challenge: {
+                ...SAMPLE_MEDIUM_CHALLENGE,
+                challengeId: SAMPLE_MEDIUM_CHALLENGE.sessionId,
+              },
+              entry: savedDynamicItems[0],
+              draftState: savedDynamicDraft,
+            }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/library/') && url.includes('/draft')) {
+          if (typeof init?.body === 'string') {
+            savedDynamicDraft = JSON.parse(init.body) as Record<string, unknown>;
+          }
+          return {
+            ok: true,
+            json: async () => ({ ok: true, draftRevision: 1 }),
+          };
+        }
+        if (url.includes('/api/dynamic-challenges/library/') && url.includes('/sync')) {
+          return {
+            ok: true,
+            json: async () => ({ ok: true, entry: savedDynamicItems[0] }),
+          };
+        }
         if (url.includes('/api/dynamic-challenges/library')) {
           return {
             ok: true,
             json: async () => ({
-              items: [],
-              totalFiltered: 0,
+              items: savedDynamicItems,
+              totalFiltered: savedDynamicItems.length,
               page: 1,
               pageSize: 12,
               totalPages: 1,
-              summary: { total: 0, unfinished: 0, completed: 0, favorites: 0, limit: 100 },
+              summary: {
+                total: savedDynamicItems.length,
+                unfinished: savedDynamicItems.length,
+                completed: 0,
+                favorites: 0,
+                limit: 100,
+              },
             }),
           };
         }
@@ -419,9 +455,42 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
           };
         }
         if (url.includes('/api/dynamic-challenges/generate')) {
+          const generatedChallenge = {
+            ...SAMPLE_MEDIUM_CHALLENGE,
+            challengeId: SAMPLE_MEDIUM_CHALLENGE.sessionId,
+          };
+          if (savedDynamicItems.length === 0) {
+            savedDynamicItems.push({
+              challengeId: generatedChallenge.challengeId,
+              incidentId: generatedChallenge.incidentId,
+              title: generatedChallenge.title,
+              domain: generatedChallenge.domain,
+              difficulty: generatedChallenge.difficulty,
+              severity: generatedChallenge.severity,
+              environment: generatedChallenge.environment,
+              maxScore: generatedChallenge.maxScore,
+              source: 'live_generated',
+              version: 2,
+              generatedAt: '2026-11-04T09:15:00.000Z',
+              status: 'unfinished',
+              solved: false,
+              gaveUp: false,
+              solutionUnlocked: false,
+              bestScore: 0,
+              bestScorePercent: 0,
+              attemptsCount: 0,
+              maxAttempts: 3,
+              replayCount: 0,
+              hintsRevealed: 0,
+              favorite: false,
+              lastPlayedAt: '2026-11-04T09:15:00.000Z',
+              completedAt: null,
+              hasDraft: false,
+            });
+          }
           return {
             ok: true,
-            json: async () => SAMPLE_MEDIUM_CHALLENGE,
+            json: async () => generatedChallenge,
           };
         }
         return { ok: true, json: async () => ({ entries: [] }) };
@@ -458,6 +527,8 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Explore Dynamic Mode' }));
+    expect(await screen.findByRole('region', { name: 'Saved Challenges Library' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'New Challenge' }));
     expect(await screen.findByRole('button', { name: 'Generate New Challenge' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Back to Home/i })).toBeInTheDocument();
     expect(
@@ -484,6 +555,8 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
 
     fireEvent.click(screen.getByRole('button', { name: /Back to Home/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Explore Dynamic Mode' }));
+    const dynamicLibrary = await screen.findByRole('region', { name: 'Saved Challenges Library' });
+    fireEvent.click(within(dynamicLibrary).getByRole('button', { name: /^Resume$/i }));
     await screen.findByText('TACACS+ Authorization Fallback & Privilege Escalation');
     expect(
       (document.querySelector('#dynamic-field-root_cause input[value="opt_b"]') as HTMLInputElement)

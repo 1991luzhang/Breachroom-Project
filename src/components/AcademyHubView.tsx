@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
@@ -38,6 +38,7 @@ import {
   saveAcademyProgressToFirestore,
 } from '../utils/academySync';
 import { type PersistenceSaveResult } from '../utils/saveStatus';
+import { scrollToPageTopImmediate } from '../utils/scrollNavigation';
 import { soundFX } from '../utils/sound';
 import { AcademyChallengeWorkspace } from './AcademyChallengeWorkspace';
 import {
@@ -47,6 +48,22 @@ import {
   StatusBanner,
 } from './workspace';
 
+export interface AcademyHubFilters {
+  selectedTopicSlug: 'all' | AcademyTopicSlug;
+  difficultyFilter: 'All' | Difficulty;
+  statusFilter: 'all' | 'not_started' | 'in_progress' | 'completed';
+  favoritesOnly: boolean;
+  searchQuery: string;
+}
+
+export const INITIAL_ACADEMY_HUB_FILTERS: AcademyHubFilters = {
+  selectedTopicSlug: 'all',
+  difficultyFilter: 'All',
+  statusFilter: 'all',
+  favoritesOnly: false,
+  searchQuery: '',
+};
+
 interface AcademyHubViewProps {
   muted?: boolean;
   onToggleMute?: () => void;
@@ -55,6 +72,9 @@ interface AcademyHubViewProps {
   onRequestSignIn: () => void;
   onActiveChallengeChange?: (challenge: AcademyChallengeSummary | null) => void;
   resetHubNonce?: number;
+  scrollResetNonce?: number;
+  filters?: AcademyHubFilters;
+  onFiltersChange?: React.Dispatch<React.SetStateAction<AcademyHubFilters>>;
 }
 
 const DIFFICULTIES: Array<'All' | Difficulty> = ['All', 'Easy', 'Medium', 'Hard', 'Expert'];
@@ -78,6 +98,9 @@ export function AcademyHubView({
   onRequestSignIn,
   onActiveChallengeChange,
   resetHubNonce = 0,
+  scrollResetNonce = 0,
+  filters: controlledFilters,
+  onFiltersChange,
 }: AcademyHubViewProps) {
   const { authReady, user, getFreshToken } = useAuth();
   const scopeUid = user?.uid ?? null;
@@ -98,15 +121,62 @@ export function AcademyHubView({
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
 
-  const [selectedTopicSlug, setSelectedTopicSlug] = useState<'all' | AcademyTopicSlug>('all');
-  const [difficultyFilter, setDifficultyFilter] = useState<'All' | Difficulty>('All');
-  const [statusFilter, setStatusFilter] = useState<'all' | 'not_started' | 'in_progress' | 'completed'>('all');
-  const [favoritesOnly, setFavoritesOnly] = useState(false);
-  const [searchQuery, setSearchQuery] = useState('');
+  const [uncontrolledFilters, setUncontrolledFilters] = useState<AcademyHubFilters>(
+    INITIAL_ACADEMY_HUB_FILTERS
+  );
+  const activeFilters = controlledFilters ?? uncontrolledFilters;
+  const setActiveFilters = onFiltersChange ?? setUncontrolledFilters;
+  const {
+    selectedTopicSlug,
+    difficultyFilter,
+    statusFilter,
+    favoritesOnly,
+    searchQuery,
+  } = activeFilters;
+  const setSelectedTopicSlug = useCallback(
+    (next: 'all' | AcademyTopicSlug) =>
+      setActiveFilters((prev) => ({ ...prev, selectedTopicSlug: next })),
+    [setActiveFilters]
+  );
+  const setDifficultyFilter = useCallback(
+    (next: 'All' | Difficulty) =>
+      setActiveFilters((prev) => ({ ...prev, difficultyFilter: next })),
+    [setActiveFilters]
+  );
+  const setStatusFilter = useCallback(
+    (next: 'all' | 'not_started' | 'in_progress' | 'completed') =>
+      setActiveFilters((prev) => ({ ...prev, statusFilter: next })),
+    [setActiveFilters]
+  );
+  const setFavoritesOnly = useCallback(
+    (next: boolean | ((prev: boolean) => boolean)) =>
+      setActiveFilters((prev) => ({
+        ...prev,
+        favoritesOnly: typeof next === 'function' ? next(prev.favoritesOnly) : next,
+      })),
+    [setActiveFilters]
+  );
+  const setSearchQuery = useCallback(
+    (next: string) =>
+      setActiveFilters((prev) => ({ ...prev, searchQuery: next })),
+    [setActiveFilters]
+  );
   const [activeChallengeId, setActiveChallengeId] = useState<string | null>(null);
+  const lastHandledResetNonceRef = useRef(resetHubNonce);
+  const lastHandledScrollNonceRef = useRef(scrollResetNonce);
+  const pendingScrollResetRef = useRef(scrollResetNonce > 0);
 
-  useEffect(() => {
-    if (resetHubNonce > 0) {
+  useLayoutEffect(() => {
+    if (scrollResetNonce > 0 && lastHandledScrollNonceRef.current !== scrollResetNonce) {
+      lastHandledScrollNonceRef.current = scrollResetNonce;
+      pendingScrollResetRef.current = true;
+    }
+  }, [scrollResetNonce]);
+
+  useLayoutEffect(() => {
+    if (resetHubNonce > 0 && lastHandledResetNonceRef.current !== resetHubNonce) {
+      lastHandledResetNonceRef.current = resetHubNonce;
+      pendingScrollResetRef.current = true;
       setActiveChallengeId(null);
       onActiveChallengeChange?.(null);
     }
@@ -325,6 +395,13 @@ export function AcademyHubView({
   useEffect(() => {
     onActiveChallengeChange?.(activeChallengeSummary);
   }, [activeChallengeSummary, onActiveChallengeChange]);
+
+  useLayoutEffect(() => {
+    if (pendingScrollResetRef.current && !activeChallengeSummary) {
+      pendingScrollResetRef.current = false;
+      scrollToPageTopImmediate();
+    }
+  }, [activeChallengeSummary, scrollResetNonce, resetHubNonce]);
 
   const isAuthenticated = Boolean(user);
 
