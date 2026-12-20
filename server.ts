@@ -34,7 +34,7 @@ async function main() {
     }
   };
 
-  const { app, poolManager } = await createApp({
+  const { app, poolManager, closeFrontendMiddleware } = await createApp({
     config,
     store,
     logger,
@@ -49,6 +49,14 @@ async function main() {
       nodeEnv: config.nodeEnv,
       databaseMode: store.mode,
       geminiModel: config.geminiModel,
+    });
+  });
+
+  server.on('error', (err) => {
+    logger.error('server_listen_error', {
+      host: config.host,
+      port: config.port,
+      error: err instanceof Error ? err.message : String(err),
     });
   });
 
@@ -70,9 +78,12 @@ async function main() {
       logger.error('server_shutdown_forced');
       process.exit(1);
     }, 10_000);
+    forceExitTimer.unref();
 
+    server.closeIdleConnections?.();
     server.close(async () => {
       try {
+        await closeFrontendMiddleware?.();
         await store.flush();
         clearTimeout(forceExitTimer);
         logger.info('server_shutdown_complete');
@@ -86,6 +97,12 @@ async function main() {
       }
     });
   };
+
+  process.on('unhandledRejection', (reason) => {
+    logger.error('unhandled_promise_rejection', {
+      error: reason instanceof Error ? reason.message : String(reason),
+    });
+  });
 
   process.on('SIGTERM', () => {
     void shutdown('SIGTERM');

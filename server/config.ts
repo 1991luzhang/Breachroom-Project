@@ -355,9 +355,31 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
         : undefined
   ).models;
 
+  const parseCliNetworkArgs = (argv: string[]): { port?: string; host?: string } => {
+    if (process.env.VITEST === 'true') return {};
+    let cliPort: string | undefined;
+    let cliHost: string | undefined;
+    for (let i = 2; i < argv.length; i += 1) {
+      const arg = argv[i];
+      if (arg === '--port' && i + 1 < argv.length) {
+        cliPort = argv[i + 1];
+        i += 1;
+      } else if (arg.startsWith('--port=')) {
+        cliPort = arg.slice('--port='.length);
+      } else if (arg === '--host' && i + 1 < argv.length) {
+        cliHost = argv[i + 1];
+        i += 1;
+      } else if (arg.startsWith('--host=')) {
+        cliHost = arg.slice('--host='.length);
+      }
+    }
+    return { port: cliPort, host: cliHost };
+  };
+  const cliNet = parseCliNetworkArgs(process.argv);
+
   const base: ServerConfig = {
-    port: parsePositiveInt(process.env.PORT, 3000, 1, 65535),
-    host: process.env.HOST?.trim() || '0.0.0.0',
+    port: parsePositiveInt(cliNet.port ?? process.env.PORT, 3000, 1, 65535),
+    host: (cliNet.host ?? process.env.HOST)?.trim() || '0.0.0.0',
     nodeEnv,
     isProduction: nodeEnv === 'production',
     geminiApiKey: process.env.GEMINI_API_KEY?.trim() || '',

@@ -6601,6 +6601,7 @@ export async function createApp(deps: AppDependencies = {}) {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
+  let closeFrontendMiddleware: (() => Promise<void>) | undefined;
   if (deps.enableFrontendMiddleware !== false) {
     if (config.isProduction) {
       if (fs.existsSync(config.distDir)) {
@@ -6644,6 +6645,7 @@ export async function createApp(deps: AppDependencies = {}) {
         appType: 'spa',
       });
       app.use(vite.middlewares);
+      closeFrontendMiddleware = () => vite.close();
     }
   }
 
@@ -6690,5 +6692,5 @@ export async function createApp(deps: AppDependencies = {}) {
     res.status(500).json({ error: 'Internal server error.' });
   });
 
-  return { app, config, store, logger, metrics, poolManager };
+  return { app, config, store, logger, metrics, poolManager, closeFrontendMiddleware };
 }
