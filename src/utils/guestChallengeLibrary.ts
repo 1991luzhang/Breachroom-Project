@@ -25,24 +25,14 @@ import {
   type EncounterScenarioSignature,
   type FingerprintDifficulty,
 } from '../../shared/scenarioFingerprint';
+import { isValidSelectionBasedChallengeRecord } from '../../shared/dynamicSelection';
 
 const GUEST_LIBRARY_KEY = 'breachroom_guest_challenge_library_v1';
 const GUEST_ENCOUNTER_HISTORY_KEY = 'breachroom_guest_encounter_history_v1';
 const GUEST_LIBRARY_LIMIT = 1;
 
 export function isSelectionBasedPublicChallenge(challenge: unknown): challenge is DynamicChallengePublic {
-  if (!challenge || typeof challenge !== 'object') return false;
-  const c = challenge as Record<string, unknown>;
-  if (c.isLegacyFreeText === true) return false;
-  const fields = c.investigationFields;
-  if (!Array.isArray(fields) || fields.length === 0) return false;
-  return fields.every((raw) => {
-    if (!raw || typeof raw !== 'object') return false;
-    const f = raw as Record<string, unknown>;
-    if (typeof f.id !== 'string' || f.id.trim().length === 0) return false;
-    if (f.type !== 'single_select' && f.type !== 'multi_select') return false;
-    return Array.isArray(f.options) && f.options.length >= 2;
-  });
+  return isValidSelectionBasedChallengeRecord(challenge);
 }
 
 function toFingerprintDifficulty(diff: unknown): FingerprintDifficulty {

@@ -15,6 +15,10 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import {
+  hasExplicitLegacyDynamicMarker,
+  isValidSelectionBasedChallengeRecord,
+} from '../../shared/dynamicSelection';
 import type {
   ClientRehydrationSnapshot,
   DynamicChallengeEvaluation,
@@ -940,16 +944,8 @@ export function isSelectionBasedFirestoreChallenge(
   raw: Record<string, unknown> | null | undefined
 ): boolean {
   if (!raw || typeof raw !== 'object') return false;
-  if (raw.isLegacyFreeText === true) return false;
-  const fields = raw.investigationFields;
-  if (!Array.isArray(fields) || fields.length === 0) return false;
-  return fields.every((item) => {
-    if (!item || typeof item !== 'object') return false;
-    const f = item as Record<string, unknown>;
-    if (typeof f.id !== 'string' || f.id.trim().length === 0) return false;
-    if (f.type !== 'single_select' && f.type !== 'multi_select') return false;
-    return Array.isArray(f.options) && f.options.length >= 2;
-  });
+  if (hasExplicitLegacyDynamicMarker(raw)) return false;
+  return isValidSelectionBasedChallengeRecord(raw);
 }
 
 function sanitizeDraftForFirestore(
@@ -2029,6 +2025,23 @@ export async function saveChallengeToFirestore(
         : null;
       txDiag.existingData = existingData;
 
+      // Prevent stale client tabs from resurrecting a deleted/purged legacy challenge
+      if (!existingData) {
+        try {
+          const tombstoneSnap = await tx.get(
+            doc(db, 'users', user.uid, 'private', 'deletedChallenges')
+          );
+          if (tombstoneSnap.exists()) {
+            const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+            if (Array.isArray(rawDeleted) && rawDeleted.includes(challengeId)) {
+              return;
+            }
+          }
+        } catch {
+          // If tombstones doc is transiently unreadable, proceed with normal rule-validated write
+        }
+      }
+
       if (existingData && existingData.status === 'completed') {
         // Terminal State Locking: update only allowed metadata fields, monotonic best scores, & strictly missing one-time seal/proof
         const prevReplay = clampInt(existingData.replayCount, 0, 500, 0);
@@ -2571,6 +2584,7 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
   const rawDocsById: Record<string, Record<string, unknown>> = {};
   const purgedLegacyIds: string[] = [];
 
+  const purgedLegacyDocIds: string[] = [];
   for (const d of snap.docs) {
     const raw = d.data() as Record<string, unknown>;
     const derivedSig = buildSignatureFromFirestoreChallengeDoc(raw, d.id);
@@ -2584,6 +2598,10 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
           ? raw.challengeId
           : d.id;
       purgedLegacyIds.push(resolvedId);
+      purgedLegacyDocIds.push(d.id);
+      if (resolvedId !== d.id) {
+        purgedLegacyDocIds.push(resolvedId);
+      }
       deletedSet.add(resolvedId);
       deletedSet.add(d.id);
       if (!deletedIds.includes(resolvedId)) deletedIds.push(resolvedId);
@@ -2608,35 +2626,57 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
           .filter((id): id is string => Boolean(id))
       )
     );
-    if (safePurgedIds.length > 0) {
+    const safePurgedDocIds = Array.from(
+      new Set(
+        purgedLegacyDocIds
+          .map((id) => toSafeChallengeDocId(id))
+          .filter((id): id is string => Boolean(id))
+      )
+    );
+    if (safePurgedIds.length > 0 || safePurgedDocIds.length > 0) {
       void (async () => {
         try {
           const mergedTombstones = Array.from(new Set([...deletedIds, ...safePurgedIds])).slice(
             -MAX_DELETED_TOMBSTONE_IDS
           );
-          const batch = writeBatch(db);
-          for (const legacyId of safePurgedIds) {
-            batch.delete(doc(db, 'users', user.uid, 'savedChallenges', legacyId));
-            batch.delete(
-              doc(
-                db,
-                'users',
-                user.uid,
-                'tutorThreads',
-                toFirestoreThreadDocId(`dynamic:${legacyId}`)
-              )
-            );
+          const deleteTargets: Array<{ kind: 'challenge' | 'thread'; id: string }> = [];
+          for (const docId of safePurgedDocIds) {
+            deleteTargets.push({ kind: 'challenge', id: docId });
           }
-          batch.set(
-            tombstoneRef,
-            {
-              uid: user.uid,
-              deletedIds: mergedTombstones,
-              updatedAt: serverTimestamp(),
-            },
-            { merge: true }
-          );
-          await batch.commit();
+          for (const legacyId of safePurgedIds) {
+            deleteTargets.push({ kind: 'thread', id: legacyId });
+          }
+          const CHUNK_SIZE = 400;
+          for (let i = 0; i < deleteTargets.length; i += CHUNK_SIZE) {
+            const batch = writeBatch(db);
+            for (const target of deleteTargets.slice(i, i + CHUNK_SIZE)) {
+              if (target.kind === 'challenge') {
+                batch.delete(doc(db, 'users', user.uid, 'savedChallenges', target.id));
+              } else {
+                batch.delete(
+                  doc(
+                    db,
+                    'users',
+                    user.uid,
+                    'tutorThreads',
+                    toFirestoreThreadDocId(`dynamic:${target.id}`)
+                  )
+                );
+              }
+            }
+            if (i + CHUNK_SIZE >= deleteTargets.length) {
+              batch.set(
+                tombstoneRef,
+                {
+                  uid: user.uid,
+                  deletedIds: mergedTombstones,
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            }
+            await batch.commit();
+          }
         } catch {
           // Best-effort client cleanup when online with permissions
         }

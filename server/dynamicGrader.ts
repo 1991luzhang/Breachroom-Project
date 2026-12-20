@@ -1,5 +1,9 @@
 import type { ChallengeDifficulty } from './entitlements';
 import type { RubricCategoryAssessment } from './scenarioQuality';
+import {
+  hasValidSelectionFields,
+  isLegacyAnswerFormatValue,
+} from '../shared/dynamicSelection';
 
 export type DynamicFieldType = 'single_select' | 'multi_select';
 
@@ -260,13 +264,14 @@ export function formatDynamicSelectionSummary(
 
 export function hasSelectionGradingTasks(scenario: {
   isLegacyFreeText?: boolean;
+  answerFormat?: unknown;
   investigationFields?: readonly DynamicInvestigationField[] | null;
   gradingRules?: readonly DynamicFieldGradingRule[] | null;
 } | null | undefined): boolean {
   if (!scenario || scenario.isLegacyFreeText === true) return false;
-  const fields: readonly DynamicInvestigationField[] = Array.isArray(scenario.investigationFields)
-    ? scenario.investigationFields
-    : [];
+  if (isLegacyAnswerFormatValue(scenario.answerFormat)) return false;
+  if (!hasValidSelectionFields(scenario.investigationFields)) return false;
+  const fields: readonly DynamicInvestigationField[] = scenario.investigationFields as readonly DynamicInvestigationField[];
   const rules: readonly DynamicFieldGradingRule[] = Array.isArray(scenario.gradingRules)
     ? scenario.gradingRules
     : [];
@@ -279,11 +284,7 @@ export function hasSelectionGradingTasks(scenario: {
   );
   let totalWeight = 0;
   for (const field of fields) {
-    if (!field || typeof field.id !== 'string' || !field.id.trim()) return false;
-    if (field.type !== 'single_select' && field.type !== 'multi_select') return false;
-    if (!Array.isArray(field.options) || field.options.length < 2) return false;
     const optionIds = new Set(field.options.map((o: DynamicFieldOption) => normalizeOptionId(o.id)));
-    if (optionIds.size < 2) return false;
     const rule = ruleMap.get(field.id);
     if (!rule) return false;
     if (field.type === 'multi_select') {

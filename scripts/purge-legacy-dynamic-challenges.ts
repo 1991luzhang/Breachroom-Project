@@ -4,24 +4,28 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { loadServerConfig } from '../server/config';
 import {
   runLegacyDynamicPurge,
+  type LegacyPurgeMode,
   type PurgeFirestoreDb,
 } from '../server/migration/purgeLegacyDynamic';
 
 function parseArgs(argv: string[]): {
-  apply: boolean;
+  mode: LegacyPurgeMode;
   backupDir?: string;
   dataDir?: string;
+  batchSize?: number;
   verbose: boolean;
 } {
-  let apply = false;
+  let mode: LegacyPurgeMode = 'dry-run';
   let backupDir: string | undefined;
   let dataDir: string | undefined;
+  let batchSize: number | undefined;
   let verbose = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (arg === '--apply') apply = true;
-    else if (arg === '--dry-run') apply = false;
+    if (arg === '--apply') mode = 'apply';
+    else if (arg === '--verify') mode = 'verify';
+    else if (arg === '--dry-run') mode = 'dry-run';
     else if (arg === '--verbose') verbose = true;
     else if (arg === '--backup-dir' && argv[i + 1]) {
       backupDir = argv[i + 1];
@@ -29,10 +33,16 @@ function parseArgs(argv: string[]): {
     } else if (arg === '--data-dir' && argv[i + 1]) {
       dataDir = argv[i + 1];
       i += 1;
+    } else if (arg === '--batch-size' && argv[i + 1]) {
+      const parsed = Number(argv[i + 1]);
+      if (Number.isFinite(parsed) && parsed > 0) {
+        batchSize = Math.floor(parsed);
+      }
+      i += 1;
     }
   }
 
-  return { apply, backupDir, dataDir, verbose };
+  return { mode, backupDir, dataDir, batchSize, verbose };
 }
 
 async function main() {
@@ -55,16 +65,29 @@ async function main() {
   const report = await runLegacyDynamicPurge({
     db,
     dataDir,
-    dryRun: !args.apply,
+    mode: args.mode,
+    dryRun: args.mode !== 'apply',
     backupDir: args.backupDir ?? null,
+    batchSize: args.batchSize,
   });
 
+  const event =
+    args.mode === 'apply'
+      ? 'legacy_dynamic_purge_applied'
+      : args.mode === 'verify'
+        ? 'legacy_dynamic_purge_verified'
+        : 'legacy_dynamic_purge_dry_run';
+
   const summary = {
-    event: args.apply ? 'legacy_dynamic_purge_applied' : 'legacy_dynamic_purge_dry_run',
+    event,
     projectId: config.firebaseProjectId || '(none)',
     databaseId: config.firebaseDatabaseId || '(default)',
+    mode: report.mode,
     dryRun: report.dryRun,
+    verifiedClean: report.verifiedClean,
     backupDir: report.backupDir,
+    totals: report.totals,
+    batchErrors: report.batchErrors,
     counts: report.counts,
     warnings: report.warnings,
     flaggedSummary: report.flaggedItems.map((item) => ({
@@ -94,6 +117,13 @@ async function main() {
   };
 
   console.log(JSON.stringify(summary, null, 2));
+
+  if (args.mode === 'verify' && !report.verifiedClean) {
+    process.exit(1);
+  }
+  if (args.mode === 'apply' && report.totals.failed > 0) {
+    process.exit(1);
+  }
 }
 
 main().catch((err) => {

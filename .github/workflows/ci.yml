@@ -30,11 +30,11 @@ jobs:
       - name: Audit Firestore security rules
         run: bun run lint:rules
 
-      - name: Run automated security & regression tests
-        run: bun run test
-
       - name: Build production client and server bundles
         run: bun run build
+
+      - name: Run automated security & regression tests
+        run: bun run test
 
       - name: Run dependency security audit
         run: bun audit --audit-level=high

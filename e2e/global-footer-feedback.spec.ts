@@ -1,15 +1,5 @@
 import { expect, test } from '@playwright/test';
-
-async function assertNoHorizontalOverflow(page: import('@playwright/test').Page, label: string) {
-  const metrics = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    clientWidth: document.documentElement.clientWidth,
-  }));
-  expect(
-    metrics.scrollWidth,
-    `Horizontal overflow on ${label}: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`
-  ).toBeLessThanOrEqual(metrics.clientWidth + 2);
-}
+import { assertDomAndLayoutIntegrity } from './helpers/breachroomFixtures';
 
 test.describe('Global Contact Footer & Feedback Workflows', () => {
   test.beforeEach(async ({ page }) => {
@@ -22,7 +12,7 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     page,
   }) => {
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: /Train in open labs/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
 
     const footer = page.locator('footer[aria-label="Global contact and feedback"]');
     await expect(footer).toBeVisible();
@@ -33,18 +23,18 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     await expect(footer.getByRole('button', { name: /Share Feedback/i })).toBeVisible();
     await expect(footer.getByRole('button', { name: /Report a Bug/i })).toBeVisible();
     await expect(footer.getByRole('button', { name: /Request a Feature/i })).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Home with Global Footer');
+    await assertDomAndLayoutIntegrity(page, 'Home with Global Footer');
 
     // Navigate to Campaign Mode -> Launch Room 01
-    await page.getByRole('button', { name: /Prove Your Skills/i }).click();
+    await page.getByRole('button', { name: 'Enter Campaign' }).click();
     await expect(page.getByRole('heading', { name: /Campaign Mode · Prove Your Skills/i })).toBeVisible();
     await expect(footer).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Campaign Hub with Global Footer');
+    await assertDomAndLayoutIntegrity(page, 'Campaign Hub with Global Footer');
 
     await page.getByRole('button', { name: /^Enter Room$/i }).first().click();
     await expect(page.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeVisible();
     await expect(footer).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Active Room 01 with Global Footer');
+    await assertDomAndLayoutIntegrity(page, 'Active Room 01 with Global Footer');
 
     // Make in-progress puzzle state in Room 01 (flag Message 01 as phishing & extract domain IOC)
     await page.getByRole('button', { name: /Flag Phishing/i }).click();
@@ -74,11 +64,11 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
 
     // Also verify footer exists in Dynamic Challenge Mode
     await page.getByRole('button', { name: /Back to Campaign/i }).click();
-    await page.getByRole('button', { name: /Breachroom/i }).click();
-    await page.getByRole('button', { name: /Train Your Skills/i }).click();
+    await page.getByRole('banner').getByRole('button', { name: 'Breachroom' }).click();
+    await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     await expect(page.getByRole('heading', { name: /Dynamic Challenge Mode/i })).toBeVisible();
     await expect(footer).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Dynamic Challenge Mode with Global Footer');
+    await assertDomAndLayoutIntegrity(page, 'Dynamic Challenge Mode with Global Footer');
   });
 
   test('supports direct email delivery confirmation when backend provider accepts feedback', async ({
@@ -216,9 +206,9 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
       .getByLabel(/Why the feature would be useful/i)
       .fill('Helps organize multi-artifact findings in Expert scenarios.');
 
-    // Wait briefly so anti-bot minimum dwell threshold passes naturally
-    await page.waitForTimeout(900);
-    await dialog.getByRole('button', { name: /Submit Feature Request/i }).click();
+    const submitBtn = dialog.getByRole('button', { name: /Submit Feature Request/i });
+    await expect(submitBtn).toBeEnabled();
+    await submitBtn.click();
 
     const fallbackPanel = dialog.getByTestId('feedback-mailto-fallback');
     await expect(fallbackPanel).toBeVisible();

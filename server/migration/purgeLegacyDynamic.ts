@@ -16,6 +16,11 @@ import type {
   UserSavedChallengeEntry,
 } from '../store';
 import type { ValidatedPoolScenario } from '../fallbackPool';
+import {
+  hasExplicitLegacyDynamicMarker,
+  hasValidSelectionFields,
+  isLegacyAnswerFormatValue,
+} from '../../shared/dynamicSelection';
 
 export interface PurgeClassification {
   isLegacy: boolean;
@@ -48,14 +53,25 @@ export interface StatsReconciliationPreview {
   changed: boolean;
 }
 
+export type LegacyPurgeMode = 'dry-run' | 'apply' | 'verify';
+
 export interface LegacyPurgeReport {
   startedAt: string;
   completedAt: string;
+  mode: LegacyPurgeMode;
   dryRun: boolean;
+  verifiedClean: boolean;
   backupDir: string | null;
   dataDir: string | null;
   firestoreScanned: boolean;
   localScanned: boolean;
+  totals: {
+    identified: number;
+    deleted: number;
+    skipped: number;
+    failed: number;
+  };
+  batchErrors: string[];
   counts: {
     savedScenarios: { total: number; legacy: number; preserved: number };
     validatedFallbackPool: { total: number; legacy: number; preserved: number };
@@ -90,21 +106,18 @@ function normalizeDifficulty(raw: unknown): ChallengeDifficulty {
   return 'Medium';
 }
 
-export function hasPlayableSelectionFields(fields: unknown): fields is DynamicInvestigationField[] {
-  if (!Array.isArray(fields) || fields.length === 0) return false;
-  for (const field of fields) {
-    if (!isPlainObject(field)) return false;
-    if (typeof field.id !== 'string' || !field.id.trim()) return false;
-    if (typeof field.label !== 'string' || !field.label.trim()) return false;
-    if (field.type !== 'single_select' && field.type !== 'multi_select') return false;
-    if (!Array.isArray(field.options) || field.options.length < 2) return false;
-    for (const opt of field.options) {
-      if (!isPlainObject(opt)) return false;
-      if (typeof opt.id !== 'string' || !opt.id.trim()) return false;
-      if (typeof opt.label !== 'string' || !opt.label.trim()) return false;
-    }
+function extractSessionChallengeId(data: Record<string, unknown>): string {
+  if (typeof data.challengeId === 'string' && data.challengeId.trim()) {
+    return data.challengeId.trim();
   }
-  return true;
+  if (typeof data.savedChallengeId === 'string' && data.savedChallengeId.trim()) {
+    return data.savedChallengeId.trim();
+  }
+  return '';
+}
+
+export function hasPlayableSelectionFields(fields: unknown): fields is DynamicInvestigationField[] {
+  return hasValidSelectionFields(fields);
 }
 
 export function canGradeDynamicSelectionDeterministically(
@@ -181,12 +194,12 @@ export function classifyServerScenarioRecord(data: unknown): PurgeClassification
       strictIssues: ['invalid_record'],
     };
   }
-  if (data.isLegacyFreeText === true) {
+  if (data.isLegacyFreeText === true || isLegacyAnswerFormatValue(data.answerFormat)) {
     return {
       isLegacy: true,
-      reason: 'explicit_legacy_flag',
+      reason: data.isLegacyFreeText === true ? 'explicit_legacy_flag' : 'legacy_answer_format',
       strictValidationValid: false,
-      strictIssues: ['explicit_legacy_flag'],
+      strictIssues: [data.isLegacyFreeText === true ? 'explicit_legacy_flag' : 'legacy_answer_format'],
     };
   }
   const deterministicCheck = canGradeDynamicSelectionDeterministically(
@@ -233,12 +246,12 @@ export function classifyClientSavedChallenge(
       strictIssues: ['invalid_record'],
     };
   }
-  if (data.isLegacyFreeText === true) {
+  if (hasExplicitLegacyDynamicMarker(data)) {
     return {
       isLegacy: true,
-      reason: 'explicit_legacy_flag',
+      reason: data.isLegacyFreeText === true ? 'explicit_legacy_flag' : 'legacy_answer_format',
       strictValidationValid: false,
-      strictIssues: ['explicit_legacy_flag'],
+      strictIssues: [data.isLegacyFreeText === true ? 'explicit_legacy_flag' : 'legacy_answer_format'],
     };
   }
   if (serverScenarioClassification?.isLegacy) {
@@ -468,20 +481,64 @@ interface PendingBatchOp {
   merge?: boolean;
 }
 
-async function commitBatchedOps(db: PurgeFirestoreDb, ops: PendingBatchOp[]): Promise<void> {
-  const CHUNK_SIZE = 400;
-  for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-    const chunk = ops.slice(i, i + CHUNK_SIZE);
+interface BatchCommitResult {
+  deleted: number;
+  failed: number;
+  errors: string[];
+}
+
+async function commitBatchedOps(
+  db: PurgeFirestoreDb,
+  ops: PendingBatchOp[],
+  chunkSize = 400
+): Promise<BatchCommitResult> {
+  const safeChunkSize = Math.min(450, Math.max(1, Math.floor(chunkSize)));
+  // Deduplicate ops targeting the same path while executing deletes strictly before sets
+  const dedupedDeletes = new Map<string, PendingBatchOp>();
+  const dedupedSets = new Map<string, PendingBatchOp>();
+  for (let i = 0; i < ops.length; i += 1) {
+    const op = ops[i];
+    const key = op.ref.path || `${op.type}:${op.ref.id}:${i}`;
+    if (op.type === 'delete') {
+      dedupedDeletes.set(key, op);
+      dedupedSets.delete(key);
+    } else if (!dedupedDeletes.has(key)) {
+      dedupedSets.set(key, op);
+    }
+  }
+  const orderedOps: PendingBatchOp[] = [
+    ...Array.from(dedupedDeletes.values()),
+    ...Array.from(dedupedSets.values()),
+  ];
+
+  let deleted = 0;
+  let failed = 0;
+  const errors: string[] = [];
+
+  for (let i = 0; i < orderedOps.length; i += safeChunkSize) {
+    const chunk = orderedOps.slice(i, i + safeChunkSize);
     const batch = db.batch();
+    let chunkDeleteCount = 0;
     for (const op of chunk) {
       if (op.type === 'delete') {
         batch.delete(op.ref);
+        chunkDeleteCount += 1;
       } else if (op.data) {
         batch.set(op.ref, op.data, op.merge ? { merge: true } : undefined);
       }
     }
-    await batch.commit();
+    try {
+      await batch.commit();
+      deleted += chunkDeleteCount;
+    } catch (err) {
+      failed += chunkDeleteCount;
+      errors.push(
+        `Batch ${Math.floor(i / safeChunkSize) + 1} (${chunk.length} ops) failed: ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
   }
+
+  return { deleted, failed, errors };
 }
 
 function readJsonIfExists<T>(filePath: string): { exists: boolean; data: T | null } {
@@ -531,13 +588,20 @@ function extractDynamicChallengeIdFromThread(threadDoc: Record<string, unknown>,
 export async function runLegacyDynamicPurge(params: {
   db?: PurgeFirestoreDb | null;
   dataDir?: string | null;
+  mode?: LegacyPurgeMode;
   dryRun?: boolean;
   backupDir?: string | null;
+  batchSize?: number;
   nowMs?: number;
 }): Promise<LegacyPurgeReport> {
   const nowMs = params.nowMs ?? Date.now();
   const startedAt = new Date(nowMs).toISOString();
-  const dryRun = params.dryRun !== false;
+  const mode: LegacyPurgeMode = params.mode
+    ? params.mode
+    : params.dryRun === false
+      ? 'apply'
+      : 'dry-run';
+  const dryRun = mode !== 'apply';
   const backupDir =
     params.backupDir && params.backupDir.trim()
       ? path.resolve(params.backupDir.trim())
@@ -550,9 +614,17 @@ export async function runLegacyDynamicPurge(params: {
         : null;
 
   const warnings: string[] = [];
+  const batchErrors: string[] = [];
   const flaggedItems: PurgeInventoryItem[] = [];
   const preservedItems: PurgeInventoryItem[] = [];
   const statsChanges: StatsReconciliationPreview[] = [];
+
+  const totals = {
+    identified: 0,
+    deleted: 0,
+    skipped: 0,
+    failed: 0,
+  };
 
   const counts: LegacyPurgeReport['counts'] = {
     savedScenarios: { total: 0, legacy: 0, preserved: 0 },
@@ -734,9 +806,11 @@ export async function runLegacyDynamicPurge(params: {
         strictIssues: cls.strictIssues,
       };
 
-      if (cls.isLegacy || removedChallengeIds.has(challengeId)) {
+      const isRemovedForUser = Boolean(
+        removedChallengeIds.has(challengeId) || removedChallengeIdsByUid.get(uid)?.has(challengeId)
+      );
+      if (cls.isLegacy || isRemovedForUser) {
         counts.usersSavedChallenges.legacy += 1;
-        removedChallengeIds.add(challengeId);
         trackUidRemovedChallenge(uid, challengeId);
         flaggedItems.push(invItem);
         backupPayload.usersSavedChallenges.push({
@@ -768,12 +842,11 @@ export async function runLegacyDynamicPurge(params: {
       allKnownUids.add(uid);
       const challengeId = typeof data.challengeId === 'string' ? data.challengeId : '';
 
-      const rawAnswerFormat = (data.draftState as { answerFormat?: unknown } | undefined)?.answerFormat;
       const isKnownLegacy =
         removedChallengeIds.has(challengeId) ||
+        Boolean(removedChallengeIdsByUid.get(uid)?.has(challengeId)) ||
         scenarioClassMap.get(challengeId)?.isLegacy === true ||
-        rawAnswerFormat === 'freeform' ||
-        rawAnswerFormat === 'structured';
+        hasExplicitLegacyDynamicMarker(data);
       const isOrphanedNonSelection =
         !isKnownLegacy && !validSelectionChallengeIds.has(challengeId);
 
@@ -829,9 +902,14 @@ export async function runLegacyDynamicPurge(params: {
       if (subjectKey) allKnownSubjects.add(subjectKey);
       if (ownerType === 'user' && ownerId) allKnownUids.add(ownerId);
 
-      const challengeId = typeof data.challengeId === 'string' ? data.challengeId : '';
+      const challengeId = extractSessionChallengeId(data);
       const cls = classifyServerScenarioRecord(data);
-      const isLegacy = cls.isLegacy || (challengeId ? removedChallengeIds.has(challengeId) : false);
+      const isRemovedForOwner = Boolean(
+        challengeId &&
+          (removedChallengeIds.has(challengeId) ||
+            (ownerType === 'user' && ownerId && removedChallengeIdsByUid.get(ownerId)?.has(challengeId)))
+      );
+      const isLegacy = cls.isLegacy || isRemovedForOwner;
 
       if (isLegacy) {
         counts.dynamicSessions.legacy += 1;
@@ -932,13 +1010,17 @@ export async function runLegacyDynamicPurge(params: {
         typeof data.uid === 'string' ? data.uid : undefined
       );
       const cid = extractDynamicChallengeIdFromThread(data, threadDoc.id);
-      if (cid && removedChallengeIds.has(cid)) {
+      const isRemovedForThreadOwner = Boolean(
+        cid &&
+          (removedChallengeIds.has(cid) || removedChallengeIdsByUid.get(uid)?.has(cid))
+      );
+      if (isRemovedForThreadOwner) {
         counts.dynamicTutorThreads.legacy += 1;
         flaggedItems.push({
           id: threadDoc.ref.path || `${uid}/tutorThreads/${threadDoc.id}`,
           collection: 'users/*/tutorThreads',
           uid,
-          challengeId: cid,
+          challengeId: cid ?? undefined,
           isLegacy: true,
           reason: 'tutor_thread_for_removed_legacy_challenge',
           strictValidationValid: false,
@@ -1132,7 +1214,10 @@ export async function runLegacyDynamicPurge(params: {
     }
 
     if (!dryRun && ops.length > 0) {
-      await commitBatchedOps(db, ops);
+      const commitResult = await commitBatchedOps(db, ops, params.batchSize);
+      totals.deleted += commitResult.deleted;
+      totals.failed += commitResult.failed;
+      batchErrors.push(...commitResult.errors);
     }
   }
 
@@ -1151,7 +1236,7 @@ export async function runLegacyDynamicPurge(params: {
     const poolFile = readJsonIfExists<ValidatedPoolScenario[]>(poolPath);
     const userSavedFile = readJsonIfExists<UserSavedChallengeEntry[]>(userSavedPath);
     const sessionsFile = readJsonIfExists<DynamicChallengeSession[]>(sessionsPath);
-    const attemptsFile = readJsonIfExists<Record<string, SavedChallengeAttemptRecord[]>>(attemptsPath);
+    const attemptsFile = readJsonIfExists<unknown>(attemptsPath);
     const statsFile = readJsonIfExists<Record<string, DynamicChallengeStats>>(statsPath);
 
     if (
@@ -1221,12 +1306,10 @@ export async function runLegacyDynamicPurge(params: {
       for (const entry of userSavedFile.data ?? []) {
         counts.userSavedChallenges.total += 1;
         localSubjects.add(`user:${entry.uid}`);
-        const rawLocalFormat = (entry.draftState as { answerFormat?: unknown } | undefined)?.answerFormat;
         const isLegacy =
           localRemovedChallengeIds.has(entry.challengeId) ||
           !localValidChallengeIds.has(entry.challengeId) ||
-          rawLocalFormat === 'freeform' ||
-          rawLocalFormat === 'structured';
+          hasExplicitLegacyDynamicMarker(entry);
         if (isLegacy) {
           counts.userSavedChallenges.legacy += 1;
           if (entry.challengeId) localRemovedChallengeIds.add(entry.challengeId);
@@ -1259,9 +1342,10 @@ export async function runLegacyDynamicPurge(params: {
         const subjectKey = `${sess.ownerType}:${sess.ownerId}`;
         localSubjects.add(subjectKey);
         const cls = classifyServerScenarioRecord(sess);
+        const sessChallengeId = extractSessionChallengeId(sess as unknown as Record<string, unknown>);
         const isLegacy =
           cls.isLegacy ||
-          Boolean(sess.challengeId && localRemovedChallengeIds.has(sess.challengeId));
+          Boolean(sessChallengeId && localRemovedChallengeIds.has(sessChallengeId));
         if (isLegacy) {
           counts.dynamicSessions.legacy += 1;
           localRemovedSessionIds.add(sess.sessionId);
@@ -1286,23 +1370,30 @@ export async function runLegacyDynamicPurge(params: {
         }
       }
 
-      const nextAttempts: Record<string, SavedChallengeAttemptRecord[]> = {};
-      for (const [entryId, list] of Object.entries(attemptsFile.data ?? {})) {
-        const kept: SavedChallengeAttemptRecord[] = [];
-        for (const att of list ?? []) {
-          counts.dynamicChallengeAttempts.total += 1;
-          if (
-            localRemovedChallengeIds.has(att.challengeId) ||
-            localRemovedSessionIds.has(att.sessionId)
-          ) {
-            counts.dynamicChallengeAttempts.legacy += 1;
-          } else {
-            counts.dynamicChallengeAttempts.preserved += 1;
-            kept.push(att);
-          }
-        }
-        if (kept.length > 0) {
-          nextAttempts[entryId] = kept;
+      // Store dynamic-attempts.json as SavedChallengeAttemptRecord[] (matching LocalAtomicStore).
+      // Also recover safely if an older migration run wrote a keyed object map.
+      const rawAttemptsList: SavedChallengeAttemptRecord[] = Array.isArray(attemptsFile.data)
+        ? attemptsFile.data
+        : isPlainObject(attemptsFile.data)
+          ? Object.values(attemptsFile.data).flatMap((v) =>
+              Array.isArray(v) ? (v as SavedChallengeAttemptRecord[]) : []
+            )
+          : [];
+      const nextAttempts: SavedChallengeAttemptRecord[] = [];
+      let localAttemptsDeleted = 0;
+      for (const att of rawAttemptsList) {
+        if (!att || typeof att !== 'object') continue;
+        counts.dynamicChallengeAttempts.total += 1;
+        const isRemoved =
+          (att.challengeId && localRemovedChallengeIds.has(att.challengeId)) ||
+          (att.sessionId && localRemovedSessionIds.has(att.sessionId)) ||
+          (att.challengeId && !localValidChallengeIds.has(att.challengeId));
+        if (isRemoved) {
+          counts.dynamicChallengeAttempts.legacy += 1;
+          localAttemptsDeleted += 1;
+        } else {
+          counts.dynamicChallengeAttempts.preserved += 1;
+          nextAttempts.push(att);
         }
       }
 
@@ -1347,25 +1438,51 @@ export async function runLegacyDynamicPurge(params: {
       }
 
       if (!dryRun) {
-        if (savedScenariosFile.exists) writeJsonAtomic(savedScenariosPath, nextScenarios);
-        if (poolFile.exists) writeJsonAtomic(poolPath, nextPool);
-        if (userSavedFile.exists) writeJsonAtomic(userSavedPath, nextUserSaved);
-        if (sessionsFile.exists) writeJsonAtomic(sessionsPath, nextSessions);
-        if (attemptsFile.exists) writeJsonAtomic(attemptsPath, nextAttempts);
-        if (statsFile.exists) writeJsonAtomic(statsPath, nextStats);
+        try {
+          if (savedScenariosFile.exists) writeJsonAtomic(savedScenariosPath, nextScenarios);
+          if (poolFile.exists) writeJsonAtomic(poolPath, nextPool);
+          if (userSavedFile.exists) writeJsonAtomic(userSavedPath, nextUserSaved);
+          if (sessionsFile.exists) writeJsonAtomic(sessionsPath, nextSessions);
+          if (attemptsFile.exists) writeJsonAtomic(attemptsPath, nextAttempts);
+          if (statsFile.exists) writeJsonAtomic(statsPath, nextStats);
+          totals.deleted +=
+            flaggedItems.filter((item) => item.collection.startsWith('local:')).length +
+            localAttemptsDeleted;
+        } catch (err) {
+          const msg = `Local dataDir write failed: ${err instanceof Error ? err.message : String(err)}`;
+          batchErrors.push(msg);
+          totals.failed +=
+            flaggedItems.filter((item) => item.collection.startsWith('local:')).length +
+            localAttemptsDeleted;
+        }
       }
     }
   }
+
+  totals.identified = flaggedItems.length;
+  totals.skipped = preservedItems.length;
+  if (dryRun) {
+    totals.deleted = 0;
+  }
+
+  const verifiedClean =
+    flaggedItems.length === 0 &&
+    statsChanges.every((s) => !s.changed) &&
+    batchErrors.length === 0;
 
   const completedAt = new Date().toISOString();
   const report: LegacyPurgeReport = {
     startedAt,
     completedAt,
+    mode,
     dryRun,
+    verifiedClean,
     backupDir,
     dataDir: params.dataDir ?? null,
     firestoreScanned,
     localScanned,
+    totals,
+    batchErrors,
     counts,
     flaggedItems,
     preservedItems,

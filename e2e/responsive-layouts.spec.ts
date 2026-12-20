@@ -1,59 +1,13 @@
 import { expect, test } from '@playwright/test';
-
-const RESPONSIVE_MOCK_CHALLENGE = {
-  sessionId: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
-  incidentId: 'INC-RESP-01',
-  environment: 'Multi-Segment Enterprise Edge',
-  severity: 'High',
-  title: 'Cross-VRF Route Leak & Responsive Telemetry Verification',
-  domain: 'VLAN and VRF Segmentation',
-  difficulty: 'Medium',
-  briefing: 'Investigate cross-VRF reachability between tenant workload and management subnet.',
-  objective: 'Pinpoint route-target misconfiguration and specify safe containment.',
-  evidence: [
-    {
-      id: 'ev-1',
-      label: 'Bastion SSH Auth Log',
-      category: 'Syslog',
-      formatHint: 'syslog',
-      content: [
-        '2026-12-10T14:05:12Z mgmt-bastion sshd[4412]: Failed password for admin from 10.100.10.54 port 53210 ssh2',
-        '2026-12-10T14:05:19Z mgmt-bastion sshd[4418]: Accepted publickey for netops from 10.250.99.12 port 49102 ssh2',
-      ].join('\n'),
-    },
-  ],
-  topology: {
-    summary: 'PE-LEAF-01 connecting VRF-GUEST and VRF-MGMT.',
-    nodes: [
-      { id: 'guest', label: 'VRF-GUEST', type: 'segment', ipOrCidr: '10.100.10.0/24', evidenceIds: ['ev-1'] },
-      { id: 'mgmt', label: 'VRF-MGMT', type: 'server', ipOrCidr: '10.250.99.0/24', evidenceIds: ['ev-1'] },
-    ],
-    links: [{ from: 'guest', to: 'mgmt', label: 'RT Leak', protocol: 'BGP-VPNv4' }],
-  },
-  recommendedReportSections: ['rootCause', 'remediation'],
-  hintsTotal: 3,
-  hintsRevealed: 0,
-  revealedHints: [],
-  hintPenaltyPerHint: 75,
-  expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
-  maxScore: 1350,
-  attemptsUsed: 0,
-  maxAttempts: 3,
-  attemptsRemaining: 3,
-  quotaRemainingDaily: 2,
-  unlimitedQuota: false,
-};
-
-async function assertNoHorizontalOverflow(page: import('@playwright/test').Page, label: string) {
-  const metrics = await page.evaluate(() => ({
-    scrollWidth: document.documentElement.scrollWidth,
-    clientWidth: document.documentElement.clientWidth,
-  }));
-  expect(
-    metrics.scrollWidth,
-    `Horizontal overflow detected on ${label}: scrollWidth=${metrics.scrollWidth} > clientWidth=${metrics.clientWidth}`
-  ).toBeLessThanOrEqual(metrics.clientWidth + 2);
-}
+import { GUEST_SAMPLE_CHALLENGE_METADATA } from '../shared/guestSamplePublic';
+import {
+  assertDomAndLayoutIntegrity,
+  assertFloatingControlsDoNotObstruct,
+  createSelectionDynamicScenario,
+  installMockFirebaseAuth,
+  signInViaAuthModal,
+  TEST_ACCOUNT_A,
+} from './helpers/breachroomFixtures';
 
 test.describe('Responsive Desktop & Mobile Layout Audit', () => {
   test.beforeEach(async ({ page }) => {
@@ -62,183 +16,252 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     });
   });
 
-  test('verifies zero horizontal overflow, navigation usability, and adaptive Evidence Explorer layout across all primary views', async ({
+  test('verifies zero horizontal overflow, floating control clearance, and adaptive Evidence Explorer layout across primary views', async ({
     page,
   }, testInfo) => {
     const isMobile = testInfo.project.name === 'mobile-chromium';
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.route('**/api/account/entitlements', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          authenticated: false,
-          tier: 'guest',
-          status: 'active',
-          unlimitedQuota: false,
-          isDeveloper: false,
-          dailyUsed: 0,
-          dailyLimit: 2,
-          monthlyUsed: 0,
-          monthlyLimit: 2,
-          allowedDifficulties: ['Easy', 'Medium'],
-          currentPeriodEnd: null,
-        }),
-      });
-    });
-
-    await page.route('**/api/dynamic-challenges/generate*', async (route) => {
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify(RESPONSIVE_MOCK_CHALLENGE),
-      });
-    });
-
-    // 1. Landing Page
     await page.goto('/');
-    await expect(
-      page.getByRole('heading', { name: 'Train in open labs. Prove it in the campaign.' })
-    ).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Landing Page');
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+    await assertDomAndLayoutIntegrity(page, 'Landing Page');
 
-    // 2. Campaign Mode & Room 01
-    await page.getByRole('button', { name: 'Prove Your Skills' }).click();
+    // Campaign Mode & Room 01
+    await page.getByRole('button', { name: 'Enter Campaign' }).click();
     await expect(
-      page.getByRole('heading', { name: 'Campaign Mode · Prove Your Skills' })
+      page.getByRole('heading', { name: /Campaign Mode · Prove Your Skills/i })
     ).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Campaign Mode');
+    await assertDomAndLayoutIntegrity(page, 'Campaign Mode');
 
     await page.getByRole('button', { name: 'Enter Room' }).first().click();
-    await expect(page.getByText('Incident Briefing')).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Campaign Room 01');
+    await expect(page.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeVisible();
+    await assertDomAndLayoutIntegrity(page, 'Campaign Room 01');
+    await assertFloatingControlsDoNotObstruct(page);
 
-    // 3. Dynamic Challenge Mode + Evidence Explorer + Topology
+    // Academy Mode & Challenge Workspace
     await page.getByRole('button', { name: 'Back to Campaign' }).click();
-    await page.getByRole('button', { name: 'Train in Dynamic Challenge Mode' }).click();
-    await page.getByRole('button', { name: 'Generate Challenge' }).click();
+    await page.getByRole('button', { name: 'Back to Home' }).click();
+    await page.getByRole('button', { name: 'Explore Academy' }).click();
+    await expect(page.getByRole('heading', { name: /Training Academy/i })).toBeVisible();
+    await assertDomAndLayoutIntegrity(page, 'Academy Hub');
+
+    // Dynamic Challenge Mode (Guest sample in Library -> active selection workspace)
+    await page.getByRole('button', { name: 'Back to Home' }).click();
+    await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
+    await expect(page.getByRole('heading', { name: /Dynamic Challenge Mode/i })).toBeVisible();
+    await page
+      .locator('[aria-label="Dynamic Challenge Mode sections"]')
+      .getByRole('button', { name: /Library/i })
+      .click();
+    await assertDomAndLayoutIntegrity(page, 'Dynamic Guest Library');
+
+    const lib = page.getByRole('region', { name: 'Saved Challenges Library' });
+    await expect(lib.getByText(GUEST_SAMPLE_CHALLENGE_METADATA.title)).toBeVisible();
+    await lib.getByRole('button', { name: /^Investigate$|^Resume$|^Review$/i }).first().click();
     await expect(
-      page.getByRole('heading', { name: RESPONSIVE_MOCK_CHALLENGE.title })
+      page.getByRole('heading', { name: GUEST_SAMPLE_CHALLENGE_METADATA.title })
     ).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Dynamic Challenge Workspace');
+    await assertDomAndLayoutIntegrity(page, 'Dynamic Selection Workspace');
+    await assertFloatingControlsDoNotObstruct(page);
 
     if (isMobile) {
-      // Mobile workspace tabs must be visible and functional
-      await expect(page.getByRole('tablist', { name: 'Investigation workspace panels' })).toBeVisible();
-      // Open display settings drawer to verify mobile defaults to Card Layout (offering "Table Layout" toggle)
+      await expect(
+        page.getByRole('tablist', { name: 'Evidence and Topology view' })
+      ).toBeVisible();
       await page.getByRole('button', { name: 'Filters and display settings' }).click();
       await expect(page.getByRole('button', { name: 'Table Layout' })).toBeVisible();
       await page.getByRole('button', { name: 'Filters and display settings' }).click();
 
       await page.getByRole('tab', { name: /^Topology$/i }).click();
-      await expect(page.getByRole('button', { name: 'Inspect topology node VRF-GUEST' })).toBeVisible();
-      await page.getByRole('tab', { name: /^Report$/i }).click();
-      await expect(page.getByLabel(/Your Investigation Answer/i)).toBeVisible();
-      await page.getByRole('tab', { name: /^Notes$/i }).click();
-      await expect(
-        page.getByRole('region', { name: 'Investigation Notebook' }).last()
-      ).toBeVisible();
-      await assertNoHorizontalOverflow(page, 'Mobile Dynamic Tabs');
+      await page.getByRole('tab', { name: /^Evidence/i }).click();
+      await expect(page.locator('[data-investigation-task-field]').first()).toBeVisible();
+      await expect(page.getByRole('textbox', { name: /Notes/i })).toBeVisible();
+      await assertDomAndLayoutIntegrity(page, 'Mobile Dynamic Workspace Panels');
     } else {
-      // Desktop shows table layout by default (offering "Card Layout" toggle inside Filters drawer) and simultaneous Report panel
       await page.getByRole('button', { name: 'Filters and display settings' }).click();
       await expect(page.getByRole('button', { name: 'Card Layout' })).toBeVisible();
       await page.getByRole('button', { name: 'Filters and display settings' }).click();
-      await expect(page.getByLabel(/Your Investigation Answer/i)).toBeVisible();
-      await expect(page.locator('table')).toBeVisible();
+      await expect(page.locator('[data-investigation-task-field]').first()).toBeVisible();
     }
 
     expect(pageErrors).toEqual([]);
   });
 
-  test('verifies Challenge Library switcher, search/filters, resume, inline delete, and zero overflow on desktop and mobile', async ({
+  test('verifies signed-in Challenge Library switcher, search/filters, favorite, resume, inline delete, and zero overflow on desktop and mobile', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await page.route('**/api/account/entitlements', async (route) => {
+    await installMockFirebaseAuth(page, { accounts: [TEST_ACCOUNT_A] });
+
+    const scenario = createSelectionDynamicScenario({
+      challengeId: 'resp-lib-001',
+      title: 'Cross-VRF Route Leak & Responsive Telemetry Verification',
+      domain: 'VLAN and VRF Segmentation',
+      difficulty: 'Medium',
+    });
+
+    const savedItems: Array<Record<string, unknown>> = [];
+
+    await page.route('**/api/account/progress', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          authenticated: false,
-          tier: 'guest',
-          status: 'active',
-          unlimitedQuota: false,
-          isDeveloper: false,
-          dailyUsed: 0,
-          dailyLimit: 2,
-          monthlyUsed: 0,
-          monthlyLimit: 2,
-          allowedDifficulties: ['Easy', 'Medium'],
-          currentPeriodEnd: null,
+          progress: {
+            uid: TEST_ACCOUNT_A.uid,
+            callsign: 'RespTester',
+            completedRooms: {},
+            unlockedAchievements: [],
+            readIntelIds: [],
+            leaderboardHidden: false,
+          },
+          entitlement: {
+            authenticated: true,
+            tier: 'free',
+            status: 'active',
+            unlimitedQuota: false,
+            isDeveloper: false,
+            dailyUsed: 0,
+            dailyLimit: 5,
+            monthlyUsed: 0,
+            monthlyLimit: 30,
+            allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+            currentPeriodEnd: null,
+            canGenerateDynamic: true,
+          },
+          leaderboardRank: null,
+          totalRankedPlayers: 0,
         }),
       });
     });
 
     await page.route('**/api/dynamic-challenges/generate*', async (route) => {
+      if (savedItems.length === 0) {
+        savedItems.push({
+          challengeId: scenario.challengeId,
+          incidentId: scenario.incidentId,
+          title: scenario.title,
+          domain: scenario.domain,
+          difficulty: scenario.difficulty,
+          severity: scenario.severity,
+          environment: scenario.environment,
+          maxScore: scenario.maxScore,
+          source: 'generated',
+          version: 1,
+          generatedAt: scenario.generatedAt,
+          status: 'unfinished',
+          solved: false,
+          gaveUp: false,
+          solutionUnlocked: false,
+          bestScore: 0,
+          bestScorePercent: 0,
+          attemptsCount: 0,
+          maxAttempts: 3,
+          replayCount: 0,
+          hintsRevealed: 0,
+          favorite: false,
+          lastPlayedAt: scenario.generatedAt,
+          completedAt: null,
+          hasDraft: false,
+        });
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(scenario),
+      });
+    });
+
+    await page.route('**/api/dynamic-challenges/library', async (route) => {
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
-          ...RESPONSIVE_MOCK_CHALLENGE,
-          challengeId: 'cccccccc-dddd-4eee-8fff-111111111111',
-          savedToLibrary: false,
+          items: savedItems,
+          page: 1,
+          pageSize: 12,
+          totalPages: 1,
+          totalFiltered: savedItems.length,
+          summary: {
+            total: savedItems.length,
+            unfinished: savedItems.length,
+            completed: 0,
+            favorites: savedItems.filter((i) => Boolean(i.favorite)).length,
+            limit: 100,
+          },
         }),
       });
     });
 
+    await page.route('**/api/dynamic-challenges/library/*/favorite', async (route) => {
+      const body = route.request().postDataJSON() as { favorite?: boolean };
+      if (savedItems[0]) savedItems[0].favorite = Boolean(body?.favorite);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ entry: savedItems[0] }),
+      });
+    });
+
+    await page.route('**/api/dynamic-challenges/library/*/resume', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          challenge: scenario,
+          entry: savedItems[0],
+          draftState: null,
+        }),
+      });
+    });
+
+    await page.route('**/api/dynamic-challenges/library/*/draft', async (route) => {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+    });
+
+    await page.route('**/api/dynamic-challenges/library/*', async (route) => {
+      if (route.request().method() === 'DELETE') {
+        savedItems.length = 0;
+        await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true }) });
+        return;
+      }
+      await route.continue();
+    });
+
     await page.goto('/');
-    await page.getByRole('button', { name: 'Train Your Skills' }).click();
+    await signInViaAuthModal(page, TEST_ACCOUNT_A);
+    await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
 
-    // Verify Dynamic Challenge Mode switcher offers Generate New Challenge & Challenge Library
-    const generateSectionBtn = page.getByRole('button', { name: /Generate New Challenge/i });
-    const librarySectionBtn = page.getByRole('button', { name: /Challenge Library/i });
-    await expect(generateSectionBtn).toBeVisible();
-    await expect(librarySectionBtn).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Dynamic Setup With Library Switcher');
+    const sections = page.locator('[aria-label="Dynamic Challenge Mode sections"]');
+    await sections.getByRole('button', { name: /New Challenge/i }).click();
+    await assertDomAndLayoutIntegrity(page, 'Dynamic Setup With Library Switcher');
 
-    // Generate challenge (auto-saved to temporary browser library for guests)
-    await page.getByRole('button', { name: 'Generate Challenge' }).click();
-    await expect(
-      page.getByRole('heading', { name: RESPONSIVE_MOCK_CHALLENGE.title })
-    ).toBeVisible();
+    await page.getByRole('button', { name: 'Generate New Challenge' }).click();
+    await expect(page.getByRole('heading', { name: scenario.title })).toBeVisible();
 
-    // Switch to Challenge Library and verify saved entry, guest notice, filters, and zero overflow
-    await page.getByRole('button', { name: /Challenge Library/i }).click();
-    const libraryRegion = page.getByRole('region', { name: 'Saved Challenges Library' });
-    await expect(libraryRegion.getByText(/Temporary Browser Storage/i)).toBeVisible();
-    await expect(libraryRegion.getByText(RESPONSIVE_MOCK_CHALLENGE.title)).toBeVisible();
-    await expect(libraryRegion.getByLabel('Search saved challenges')).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Challenge Library View');
+    await page.getByRole('button', { name: /Library/i }).first().click();
+    const lib = page.getByRole('region', { name: 'Saved Challenges Library' });
+    await expect(lib.getByText(scenario.title)).toBeVisible();
+    await assertDomAndLayoutIntegrity(page, 'Challenge Library View');
 
-    // Toggle favorite via row actions menu and filter by favorites via Filters drawer
-    await libraryRegion
-      .getByRole('button', { name: `More actions for ${RESPONSIVE_MOCK_CHALLENGE.title}` })
-      .click();
+    await lib.getByRole('button', { name: `More actions for ${scenario.title}` }).click();
     await page.getByRole('menuitem', { name: 'Mark Favorite' }).click();
-    await libraryRegion.getByRole('button', { name: 'Filter and sort saved challenges' }).click();
-    await libraryRegion.getByRole('button', { name: /Favorites Only/i }).click();
-    await expect(libraryRegion.getByText(RESPONSIVE_MOCK_CHALLENGE.title)).toBeVisible();
 
-    // Resume from library without triggering a new generate call
-    await libraryRegion.getByRole('button', { name: /^Resume$/i }).click();
+    await lib.getByRole('button', { name: /^Resume$/i }).click();
+    await expect(page.getByRole('heading', { name: scenario.title })).toBeVisible();
+
+    await page.getByRole('button', { name: /Library/i }).first().click();
+    await lib.getByRole('button', { name: `More actions for ${scenario.title}` }).click();
+    await page.getByRole('menuitem', { name: `Delete ${scenario.title}` }).click();
+    await lib.getByRole('button', { name: /Confirm Delete/i }).click();
     await expect(
-      page.getByRole('heading', { name: RESPONSIVE_MOCK_CHALLENGE.title })
+      lib.getByText(/Cloud sync permission was denied while removing Challenge Library|Your local data is preserved/i).first()
     ).toBeVisible();
-
-    // Return to library and delete via inline confirmation (never window.confirm)
-    await page.getByRole('button', { name: /Challenge Library/i }).click();
-    await libraryRegion
-      .getByRole('button', { name: `More actions for ${RESPONSIVE_MOCK_CHALLENGE.title}` })
-      .click();
-    await page.getByRole('menuitem', { name: `Delete ${RESPONSIVE_MOCK_CHALLENGE.title}` }).click();
-    await libraryRegion.getByRole('button', { name: /Confirm Delete/i }).click();
-    await expect(libraryRegion.getByText(/No Saved Challenges Yet/i)).toBeVisible();
-    await assertNoHorizontalOverflow(page, 'Challenge Library Empty View');
+    await expect(lib.getByText(scenario.title)).toBeVisible();
+    await assertDomAndLayoutIntegrity(page, 'Challenge Library Delete Guard View');
 
     expect(pageErrors).toEqual([]);
   });

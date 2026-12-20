@@ -112,6 +112,7 @@ import {
   deleteGuestChallenge,
   getGuestChallengeRecord,
   getGuestEncounterHistory,
+  isSelectionBasedPublicChallenge,
   listLocalDynamicReplayDraftIds,
   loadLocalDynamicDraft,
   pickNewerSavedInvestigationDraft,
@@ -4419,7 +4420,7 @@ export function DynamicChallengeWorkspace({
             maxScore: data.entry.maxScore,
             hintsUsed: data.entry.hintsRevealed,
             hintPenalty: data.entry.hintsRevealed * 75,
-            feedback: 'Archived investigation review loaded from your saved library.',
+            feedback: 'Saved investigation review loaded from your library.',
             keyPointsCovered: [],
             keyPointsMissed: [],
             attemptsUsed: 0,
@@ -4440,15 +4441,19 @@ export function DynamicChallengeWorkspace({
           null,
         loadLocalDynamicDraft(scopeAtStart, challengeId)
       );
-      const reviewedHasSelection = Boolean(
-        data.challenge.investigationFields &&
-          data.challenge.investigationFields.length > 0 &&
-          data.challenge.investigationFields.every(
-            (f) => f && Array.isArray(f.options) && f.options.length >= 2
-          )
-      );
+      const reviewedHasSelection = isSelectionBasedPublicChallenge(data.challenge);
       if (!reviewedHasSelection) {
-        throw new Error('This challenge is incompatible with selection-based grading.');
+        deletedIdsRef.current.add(challengeId);
+        hydrationCacheRef.current.delete(challengeId);
+        purgeLegacyLocalDynamicState(scopeAtStart, [challengeId]);
+        setRawLibrarySummaries((prev) => {
+          if (!prev) return prev;
+          const next = prev.filter((item) => item.challengeId !== challengeId);
+          setLibraryData(filterAndPaginateSavedSummaries(next, libraryQueryRef.current));
+          return next;
+        });
+        setActiveView('library');
+        return;
       }
       const reviewedSelections =
         data.challenge.investigationFields && mergedReviewedDraft?.selectedAnswers

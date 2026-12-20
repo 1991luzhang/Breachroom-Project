@@ -36,6 +36,9 @@ jobs:
       - name: TypeScript typecheck & Firestore rules lint
         run: npm run lint && npm run lint:rules
 
+      - name: Build production client and server bundles
+        run: npm run build
+
       - name: Run unit, integration, security & QA Vitest suites
         run: npm run test:vitest:report
 

@@ -710,10 +710,10 @@ describe('Permanent Removal of Legacy Free-Text Dynamic Challenges', () => {
     );
     fs.writeFileSync(
       path.join(dataDir, 'dynamic-attempts.json'),
-      JSON.stringify({
-        [legacyId1]: [{ attemptId: 'a1', challengeId: legacyId1 }],
-        [validId]: [{ attemptId: 'a2', challengeId: validId }],
-      })
+      JSON.stringify([
+        { attemptId: 'a1', challengeId: legacyId1, sessionId: 'sess-legacy-1', uid },
+        { attemptId: 'a2', challengeId: validId, sessionId: 'sess-valid-1', uid },
+      ])
     );
     fs.writeFileSync(
       path.join(dataDir, 'dynamic-stats.json'),
