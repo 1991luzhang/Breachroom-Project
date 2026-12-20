@@ -3,9 +3,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { SavedInvestigationDraft } from '../src/types/game';
 import {
   areDraftContentsEqual,
+  evaluateLocalReplayDraftValidity,
   reconcileDynamicDrafts,
+  selectAuthoritativeSummaryDraftMeta,
   selectNewestCommittedDraft,
 } from '../src/utils/dynamicDraftReconciliation';
+import type { SavedChallengeSummary } from '../src/types/game';
 import {
   loadLocalDynamicDraft,
   saveLocalDynamicDraftWithStatus,
@@ -272,5 +275,158 @@ describe('Cross-Device Dynamic Draft Reconciliation (Unit & LocalStorage)', () =
     expect(mixed.source).toBe('firestore');
     expect(mixed.revision).toBe(2);
     expect(areDraftContentsEqual(mixed.draft, revisioned)).toBe(true);
+  });
+
+  it('Stale Replay Invalidation: synced local replay rev 2 is invalidated when cloud completed rev 4 exists, while unsynced local replay edits preserve content and conflict', () => {
+    const syncedLocalRev2 = {
+      draft: makeDraft({
+        revision: 2,
+        completed: false,
+        answer: 'Old Replay Rev 2',
+        notes: 'Device A synced replay rev 2',
+        updatedAt: '2026-05-01T10:00:00.000Z',
+      }),
+      isReplay: true,
+      unsynced: false,
+      baseRevision: 2,
+      updatedAt: '2026-05-01T10:00:00.000Z',
+    };
+    const completedCloudRev4 = makeDraft({
+      revision: 4,
+      completed: true,
+      answer: 'Completed Rev 4',
+      selectedAnswers: { root_cause: 'rc_correct', remediation_actions: ['rem_1', 'rem_2'] },
+      notes: 'Device B completed attempt rev 4',
+      updatedAt: '2026-05-01T11:00:00.000Z',
+    });
+
+    // 1. Synced local replay rev 2 vs completed cloud rev 4 -> INVALIDATED (never restored, never inherits rev 4)
+    const validity = evaluateLocalReplayDraftValidity({
+      localEntry: syncedLocalRev2,
+      cloudDraft: completedCloudRev4,
+    });
+    expect(validity.status).toBe('stale_synced_invalidated');
+    expect(validity.shouldClearLocal).toBe(true);
+    expect(validity.authoritativeCloudRevision).toBe(4);
+
+    const reconciledStale = reconcileDynamicDrafts({
+      backendDraft: syncedLocalRev2.draft,
+      firestoreDraft: completedCloudRev4,
+      localEntry: syncedLocalRev2,
+      mode: 'resume_replay',
+    });
+    expect(reconciledStale.staleLocalReplayInvalidated).toBe(true);
+    expect(reconciledStale.draft).toBeNull();
+    expect(reconciledStale.source).toBe('none');
+    expect(reconciledStale.expectedRevision).toBe(4);
+    expect(reconciledStale.conflict).toBeNull();
+
+    // 2. Unsynchronized local replay edits (baseRevision 2) vs completed cloud rev 4 -> PRESERVED with conflict & expectedRevision=2
+    const unsyncedLocalRev2 = {
+      ...syncedLocalRev2,
+      unsynced: true,
+      draft: makeDraft({
+        revision: 2,
+        completed: false,
+        answer: 'Unsynced Offline Replay Edit',
+        notes: 'Offline edit on Device A',
+        updatedAt: '2026-05-01T10:30:00.000Z',
+      }),
+    };
+    const unsyncedValidity = evaluateLocalReplayDraftValidity({
+      localEntry: unsyncedLocalRev2,
+      cloudDraft: completedCloudRev4,
+    });
+    expect(unsyncedValidity.status).toBe('unsynced_conflict');
+    expect(unsyncedValidity.shouldClearLocal).toBe(false);
+
+    const reconciledUnsynced = reconcileDynamicDrafts({
+      backendDraft: completedCloudRev4,
+      firestoreDraft: completedCloudRev4,
+      localEntry: unsyncedLocalRev2,
+      mode: 'resume_replay',
+    });
+    expect(reconciledUnsynced.staleLocalReplayInvalidated).toBe(false);
+    expect(reconciledUnsynced.draft).toEqual(unsyncedLocalRev2.draft);
+    expect(reconciledUnsynced.expectedRevision).toBe(2);
+    expect(reconciledUnsynced.hasUnsyncedLocalEdits).toBe(true);
+    expect(reconciledUnsynced.conflict?.latestRevision).toBe(4);
+    expect(reconciledUnsynced.conflict?.cloudDraft).toEqual(completedCloudRev4);
+
+    // 3. Valid latest unfinished replay (rev 5 > stale cloud rev 4 OR unfinished cloud rev 3) stays resumable
+    const validNewerLocal = {
+      ...syncedLocalRev2,
+      baseRevision: 5,
+      draft: makeDraft({ revision: 5, completed: false, notes: 'Newer replay rev 5' }),
+    };
+    expect(
+      evaluateLocalReplayDraftValidity({
+        localEntry: validNewerLocal,
+        cloudDraft: completedCloudRev4,
+      })
+    ).toEqual({ status: 'valid_unfinished_replay', shouldClearLocal: false });
+
+    // 4. Authoritative summary draft metadata chooses backend rev 4 completed over lagging Firestore rev 2 unfinished
+    const baseSummary: SavedChallengeSummary = {
+      challengeId: 'chal-meta-1',
+      incidentId: 'INC-1',
+      title: 'Test',
+      domain: 'AAA',
+      difficulty: 'Medium',
+      severity: 'High',
+      environment: 'Core',
+      maxScore: 1000,
+      source: 'live_generated',
+      version: 2,
+      generatedAt: '2026-05-01T09:00:00.000Z',
+      status: 'completed',
+      solved: true,
+      gaveUp: false,
+      solutionUnlocked: true,
+      bestScore: 950,
+      bestScorePercent: 95,
+      attemptsCount: 1,
+      maxAttempts: 3,
+      replayCount: 2,
+      hintsRevealed: 0,
+      favorite: false,
+      lastPlayedAt: '2026-05-01T11:00:00.000Z',
+      completedAt: '2026-05-01T09:30:00.000Z',
+      hasDraft: true,
+    };
+    const meta = selectAuthoritativeSummaryDraftMeta({
+      firestoreSummary: {
+        ...baseSummary,
+        hasInProgressReplayDraft: true,
+        draftRevision: 2,
+        draftCompleted: false,
+      },
+      backendSummary: {
+        ...baseSummary,
+        hasInProgressReplayDraft: false,
+        draftRevision: 4,
+        draftCompleted: true,
+      },
+      firestoreDraft: syncedLocalRev2.draft,
+    });
+    expect(meta.source).toBe('backend');
+    expect(meta.draftRevision).toBe(4);
+    expect(meta.draftCompleted).toBe(true);
+    expect(meta.hasInProgressReplayDraft).toBe(false);
+
+    // Even when stale Firestore draft rev 2 is passed alongside newer merged summary rev 4, summary wins!
+    const validityWithLaggingFs = evaluateLocalReplayDraftValidity({
+      localEntry: syncedLocalRev2,
+      cloudDraft: syncedLocalRev2.draft,
+      cloudSummary: {
+        ...baseSummary,
+        hasInProgressReplayDraft: false,
+        draftRevision: 4,
+        draftCompleted: true,
+      },
+    });
+    expect(validityWithLaggingFs.status).toBe('stale_synced_invalidated');
+    expect(validityWithLaggingFs.shouldClearLocal).toBe(true);
+    expect(validityWithLaggingFs.authoritativeCloudRevision).toBe(4);
   });
 });

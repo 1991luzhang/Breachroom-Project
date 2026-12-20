@@ -136,8 +136,10 @@ import {
 import {
   areDraftContentsEqual,
   computeDynamicDraftContentSignature,
+  evaluateLocalReplayDraftValidity,
   getValidDraftRevision,
   reconcileDynamicDrafts,
+  selectAuthoritativeSummaryDraftMeta,
   selectNewestCommittedDraft,
 } from '../utils/dynamicDraftReconciliation';
 import {
@@ -1267,6 +1269,13 @@ export function DynamicChallengeWorkspace({
                   existing.status === 'completed' || item.status === 'completed'
                     ? 'completed'
                     : 'unfinished';
+                const fsDraftForItem =
+                  hydrationCacheRef.current.get(item.challengeId)?.reviewResponse.draftState ?? null;
+                const authoritativeDraftMeta = selectAuthoritativeSummaryDraftMeta({
+                  firestoreSummary: existing,
+                  backendSummary: item,
+                  firestoreDraft: fsDraftForItem,
+                });
                 const backendFresher =
                   (item.status === 'completed' && existing.status !== 'completed') ||
                   item.bestScore > existing.bestScore ||
@@ -1274,7 +1283,19 @@ export function DynamicChallengeWorkspace({
                 const firestoreHasHigherScore =
                   existing.bestScore > item.bestScore ||
                   existing.bestScorePercent > item.bestScorePercent;
-                if (backendFresher || firestoreHasHigherScore) {
+                const draftMetaDiffers =
+                  Boolean(existing.hasInProgressReplayDraft) !==
+                    authoritativeDraftMeta.hasInProgressReplayDraft ||
+                  Boolean(existing.hasDraft) !== authoritativeDraftMeta.hasDraft ||
+                  (existing.draftRevision ?? null) !== authoritativeDraftMeta.draftRevision ||
+                  existing.draftCompleted !== authoritativeDraftMeta.draftCompleted ||
+                  item.replayCount > existing.replayCount;
+                if (
+                  backendFresher ||
+                  firestoreHasHigherScore ||
+                  draftMetaDiffers ||
+                  authoritativeDraftMeta.source === 'backend'
+                ) {
                   const base = backendFresher ? item : existing;
                   byId.set(item.challengeId, {
                     ...base,
@@ -1288,7 +1309,12 @@ export function DynamicChallengeWorkspace({
                     hintsRevealed: Math.max(existing.hintsRevealed, item.hintsRevealed),
                     favorite: existing.favorite || item.favorite,
                     replayCount: Math.max(existing.replayCount, item.replayCount),
-                    hasDraft: existing.hasDraft || item.hasDraft,
+                    hasDraft: authoritativeDraftMeta.hasDraft,
+                    hasInProgressReplayDraft: authoritativeDraftMeta.hasInProgressReplayDraft,
+                    draftRevision: authoritativeDraftMeta.draftRevision,
+                    ...(typeof authoritativeDraftMeta.draftCompleted === 'boolean'
+                      ? { draftCompleted: authoritativeDraftMeta.draftCompleted }
+                      : {}),
                     completedAt: existing.completedAt ?? item.completedAt,
                   });
                   if (backendFresher) {
@@ -1303,18 +1329,34 @@ export function DynamicChallengeWorkspace({
           }
 
           const mergedList = Array.from(byId.values());
+          // Invalidate outdated synchronized local replay drafts superseded by newer completed cloud revisions
+          for (const summaryItem of mergedList) {
+            const localEntry = loadLocalDynamicDraft(scopeAtStart, summaryItem.challengeId);
+            if (!localEntry?.isReplay) continue;
+            const fsDraft =
+              hydrationCacheRef.current.get(summaryItem.challengeId)?.reviewResponse.draftState ??
+              null;
+            const replayValidity = evaluateLocalReplayDraftValidity({
+              localEntry,
+              cloudDraft: fsDraft,
+              cloudSummary: summaryItem,
+            });
+            if (replayValidity.shouldClearLocal) {
+              clearLocalDynamicDraft(scopeAtStart, summaryItem.challengeId);
+            }
+          }
           setRawLibrarySummaries(mergedList);
           setLibraryData(filterAndPaginateSavedSummaries(mergedList, effectiveQuery));
 
           const purgedOrDeletedIds = Array.from(deletedSet);
           purgeLegacyLocalDynamicState(scopeAtStart, purgedOrDeletedIds);
+          setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
           if (
             (firestoreLoaded.purgedLegacyIds?.length ?? 0) > 0 ||
             staleDeleteIds.length > 0 ||
             staleFirestoreDeleteIds.length > 0 ||
             deletedSet.size > 0
           ) {
-            setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
             reconcileLocalDynamicStatsFromValidChallenges(scopeAtStart, mergedList);
           }
 
@@ -1583,6 +1625,18 @@ export function DynamicChallengeWorkspace({
           const filteredItems = backendData.items.filter(
             (item) => !deletedIdsRef.current.has(item.challengeId)
           );
+          for (const summaryItem of filteredItems) {
+            const localEntry = loadLocalDynamicDraft(scopeAtStart, summaryItem.challengeId);
+            if (!localEntry?.isReplay) continue;
+            const replayValidity = evaluateLocalReplayDraftValidity({
+              localEntry,
+              cloudSummary: summaryItem,
+            });
+            if (replayValidity.shouldClearLocal) {
+              clearLocalDynamicDraft(scopeAtStart, summaryItem.challengeId);
+            }
+          }
+          setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
           setRawLibrarySummaries(filteredItems);
           setLibraryData(filterAndPaginateSavedSummaries(filteredItems, effectiveQuery));
           if (
@@ -2719,12 +2773,34 @@ export function DynamicChallengeWorkspace({
         ...(effectiveRevision !== undefined ? { revision: effectiveRevision } : {}),
       };
       if (scopeAtStart) {
-        saveLocalDynamicDraftWithStatus(scopeAtStart, targetId, resolvedDraft, {
-          isReplay: Boolean(challenge.isReplay),
-          unsynced: false,
-          baseRevision: effectiveRevision,
-          force: true,
-        });
+        if (challenge.isReplay && resolvedDraft.completed === true) {
+          clearLocalDynamicDraft(scopeAtStart, targetId);
+          clearLocalDynamicDraft(scopeAtStart, challenge.sessionId);
+          setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
+          setRawLibrarySummaries((prev) => {
+            if (!prev) return prev;
+            const next = prev.map((item) =>
+              item.challengeId === targetId
+                ? {
+                    ...item,
+                    hasInProgressReplayDraft: false,
+                    draftRevision: effectiveRevision ?? item.draftRevision ?? null,
+                    draftCompleted: true,
+                  }
+                : item
+            );
+            setLibraryData(filterAndPaginateSavedSummaries(next, libraryQueryRef.current));
+            return next;
+          });
+        } else {
+          saveLocalDynamicDraftWithStatus(scopeAtStart, targetId, resolvedDraft, {
+            isReplay: Boolean(challenge.isReplay),
+            unsynced: false,
+            baseRevision: effectiveRevision,
+            force: true,
+          });
+          setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
+        }
       }
       const nextOptionOrder = resolvedDraft.optionOrderByField ?? effectiveOptionOrderByField;
       const nextSig = computeDynamicDraftContentSignature({
@@ -5314,6 +5390,27 @@ export function DynamicChallengeWorkspace({
         : committedForReset.revision;
       setBoundDraftRevision(challengeId, replayBaseRevision);
 
+      if (reconciledReplay?.staleLocalReplayInvalidated) {
+        clearLocalDynamicDraft(scopeAtStart, challengeId);
+        clearLocalDynamicDraft(scopeAtStart, data.challenge.sessionId);
+        setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
+        setRawLibrarySummaries((prev) => {
+          if (!prev) return prev;
+          const next = prev.map((item) =>
+            item.challengeId === challengeId
+              ? {
+                  ...item,
+                  hasInProgressReplayDraft: false,
+                  draftRevision: reconciledReplay.committedCloudRevision ?? item.draftRevision ?? null,
+                  draftCompleted: true,
+                }
+              : item
+          );
+          setLibraryData(filterAndPaginateSavedSummaries(next, libraryQueryRef.current));
+          return next;
+        });
+      }
+
       const preservedOrder =
         existingSingleDraft?.optionOrderByField &&
         typeof existingSingleDraft.optionOrderByField === 'object'
@@ -5999,14 +6096,42 @@ export function DynamicChallengeWorkspace({
         : null;
 
       // Reconcile backend, client Firestore, and local storage as one inseparable (draft, revision) record.
+      const localEntryForReview = loadLocalDynamicDraft(scopeAtStart, challengeId);
       const reconciledReview = reconcileDynamicDrafts({
         backendDraft: backendSucceeded ? data.draftState : null,
         firestoreDraft: firestoreHydration?.reviewResponse.draftState ?? null,
-        localEntry: loadLocalDynamicDraft(scopeAtStart, challengeId),
+        localEntry: localEntryForReview,
         mode: 'review',
       });
       const mergedReviewedDraft = reconciledReview.draft;
       setBoundDraftRevision(challengeId, reconciledReview.expectedRevision);
+      if (localEntryForReview?.isReplay) {
+        const reviewReplayValidity = evaluateLocalReplayDraftValidity({
+          localEntry: localEntryForReview,
+          cloudDraft: reconciledReview.committedCloudDraft,
+          cloudSummary: data.entry,
+        });
+        if (reviewReplayValidity.shouldClearLocal) {
+          clearLocalDynamicDraft(scopeAtStart, challengeId);
+          setReplayDraftIds(listLocalDynamicReplayDraftIds(scopeAtStart));
+          setRawLibrarySummaries((prev) => {
+            if (!prev) return prev;
+            const next = prev.map((item) =>
+              item.challengeId === challengeId
+                ? {
+                    ...item,
+                    hasInProgressReplayDraft: false,
+                    draftRevision:
+                      reconciledReview.committedCloudRevision ?? item.draftRevision ?? null,
+                    draftCompleted: true,
+                  }
+                : item
+            );
+            setLibraryData(filterAndPaginateSavedSummaries(next, libraryQueryRef.current));
+            return next;
+          });
+        }
+      }
 
       // Only backfill Firestore from backend when backend actually holds the newer committed draft.
       if (user.emailVerified && backendSucceeded && reconciledReview.shouldSyncBackendToFirestore) {

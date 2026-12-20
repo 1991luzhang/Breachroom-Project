@@ -447,6 +447,8 @@ export interface SavedChallengeSummary {
   completedAt: string | null;
   hasDraft: boolean;
   hasInProgressReplayDraft?: boolean;
+  draftRevision?: number | null;
+  draftCompleted?: boolean;
 }
 
 export interface SavedChallengeLibrarySummary {

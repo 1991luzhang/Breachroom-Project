@@ -295,6 +295,8 @@ export interface UserSavedChallengeSummary {
   completedAt: string | null;
   hasDraft: boolean;
   hasInProgressReplayDraft?: boolean;
+  draftRevision?: number | null;
+  draftCompleted?: boolean;
 }
 
 export interface SavedChallengeAttemptRecord {
@@ -1856,6 +1858,23 @@ export function resolveEffectiveDynamicDraft(entry: {
   if (!primary && !replay) return null;
   if (!primary) return replay;
   if (!replay) return primary;
+  const primaryRev =
+    typeof primary.revision === 'number' && Number.isInteger(primary.revision) && primary.revision >= 0
+      ? primary.revision
+      : null;
+  const replayRev =
+    typeof replay.revision === 'number' && Number.isInteger(replay.revision) && replay.revision >= 0
+      ? replay.revision
+      : null;
+  if (primaryRev !== null && replayRev !== null && primaryRev !== replayRev) {
+    return replayRev > primaryRev ? replay : primary;
+  }
+  if (primaryRev !== null && primaryRev > 0 && replayRev === null) {
+    return primary;
+  }
+  if (replayRev !== null && replayRev > 0 && primaryRev === null) {
+    return replay;
+  }
   const primaryTs = primary.updatedAt ? Date.parse(primary.updatedAt) : NaN;
   const replayTs = replay.updatedAt ? Date.parse(replay.updatedAt) : NaN;
   if (Number.isFinite(replayTs) && (!Number.isFinite(primaryTs) || replayTs >= primaryTs)) {
@@ -1952,6 +1971,14 @@ export function summarizeSavedChallengeEntry(
     completedAt: entry.completedAt ?? null,
     hasDraft,
     hasInProgressReplayDraft,
+    draftRevision:
+      draft &&
+      typeof draft.revision === 'number' &&
+      Number.isInteger(draft.revision) &&
+      draft.revision >= 0
+        ? draft.revision
+        : null,
+    ...(draft ? { draftCompleted: draft.completed === true } : {}),
   };
 }
 

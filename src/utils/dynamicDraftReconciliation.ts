@@ -1,4 +1,4 @@
-import type { SavedInvestigationDraft } from '../types/game';
+import type { SavedChallengeSummary, SavedInvestigationDraft } from '../types/game';
 import type { LocalDynamicSavedDraftEntry } from './guestChallengeLibrary';
 
 export type CommittedDraftSource = 'backend' | 'firestore' | 'none';
@@ -16,6 +16,21 @@ export interface ReconciledDraftConflict {
   latestRevision: number;
   cloudDraft: SavedInvestigationDraft;
   message: string;
+}
+
+export type LocalReplayDraftValidityStatus =
+  | 'none'
+  | 'completed_or_empty'
+  | 'valid_unfinished_replay'
+  | 'stale_synced_invalidated'
+  | 'unsynced_conflict';
+
+export interface LocalReplayDraftValidityResult {
+  status: LocalReplayDraftValidityStatus;
+  /** True when the local replay draft is outdated and synchronized (safe and required to clear from localStorage). */
+  shouldClearLocal: boolean;
+  /** Authoritative committed cloud revision that superseded the local replay, if known. */
+  authoritativeCloudRevision?: number;
 }
 
 export interface ReconciledDynamicDraftResult {
@@ -37,6 +52,8 @@ export interface ReconciledDynamicDraftResult {
   conflict: ReconciledDraftConflict | null;
   /** True when backend has a newer committed draft than Firestore (safe to backfill Firestore). */
   shouldSyncBackendToFirestore: boolean;
+  /** True when an outdated synchronized local replay draft was invalidated by a newer completed cloud revision. */
+  staleLocalReplayInvalidated?: boolean;
 }
 
 export function getValidDraftRevision(
@@ -296,6 +313,240 @@ export function selectNewestCommittedDraft(
   };
 }
 
+function getValidSummaryDraftRevision(
+  summary: Pick<SavedChallengeSummary, 'draftRevision'> | null | undefined
+): number | null {
+  if (
+    summary &&
+    typeof summary.draftRevision === 'number' &&
+    Number.isInteger(summary.draftRevision) &&
+    summary.draftRevision >= 0
+  ) {
+    return summary.draftRevision;
+  }
+  return null;
+}
+
+/**
+ * Reconciles draft-derived library summary metadata (`hasDraft`, `hasInProgressReplayDraft`,
+ * `draftRevision`, `draftCompleted`) across Firestore and backend summaries by choosing the
+ * newest authoritative committed draft revision (falling back to completion/timestamps when
+ * revisions are absent).
+ */
+export function selectAuthoritativeSummaryDraftMeta(params: {
+  firestoreSummary: SavedChallengeSummary;
+  backendSummary: SavedChallengeSummary;
+  firestoreDraft?: SavedInvestigationDraft | null;
+}): {
+  hasDraft: boolean;
+  hasInProgressReplayDraft: boolean;
+  draftRevision: number | null;
+  draftCompleted?: boolean;
+  source: 'firestore' | 'backend';
+} {
+  const { firestoreSummary, backendSummary, firestoreDraft } = params;
+  const fsRev =
+    getValidDraftRevision(firestoreDraft) ?? getValidSummaryDraftRevision(firestoreSummary);
+  const beRev = getValidSummaryDraftRevision(backendSummary);
+
+  const fsCompleted =
+    firestoreDraft !== undefined && firestoreDraft !== null
+      ? firestoreDraft.completed === true
+      : firestoreSummary.draftCompleted;
+  const beCompleted = backendSummary.draftCompleted;
+
+  const fsHasInProgress =
+    firestoreSummary.status === 'completed' || backendSummary.status === 'completed'
+      ? firestoreDraft !== undefined && firestoreDraft !== null
+        ? firestoreDraft.completed !== true && hasMeaningfulDynamicDraftContent(firestoreDraft)
+        : Boolean(firestoreSummary.hasInProgressReplayDraft)
+      : false;
+  const beHasInProgress =
+    firestoreSummary.status === 'completed' || backendSummary.status === 'completed'
+      ? Boolean(backendSummary.hasInProgressReplayDraft)
+      : false;
+
+  const fromFirestore = () => ({
+    hasDraft:
+      firestoreDraft !== undefined && firestoreDraft !== null
+        ? hasMeaningfulDynamicDraftContent(firestoreDraft)
+        : Boolean(firestoreSummary.hasDraft),
+    hasInProgressReplayDraft: fsHasInProgress,
+    draftRevision: fsRev,
+    ...(typeof fsCompleted === 'boolean' ? { draftCompleted: fsCompleted } : {}),
+    source: 'firestore' as const,
+  });
+
+  const fromBackend = () => ({
+    hasDraft: Boolean(backendSummary.hasDraft),
+    hasInProgressReplayDraft: beHasInProgress,
+    draftRevision: beRev,
+    ...(typeof beCompleted === 'boolean' ? { draftCompleted: beCompleted } : {}),
+    source: 'backend' as const,
+  });
+
+  // 1. Authoritative integer revision always wins
+  if (fsRev !== null && beRev !== null && fsRev !== beRev) {
+    return beRev > fsRev ? fromBackend() : fromFirestore();
+  }
+  if (fsRev !== null && fsRev > 0 && beRev === null) {
+    return fromFirestore();
+  }
+  if (beRev !== null && beRev > 0 && fsRev === null) {
+    return fromBackend();
+  }
+
+  // 2. Same revision (or both missing): if one side completed the attempt while the other shows unfinished, completed wins
+  if (fsRev !== null && beRev !== null && fsRev === beRev) {
+    if (fsCompleted === true && beCompleted !== true) return fromFirestore();
+    if (beCompleted === true && fsCompleted !== true) return fromBackend();
+  }
+
+  // 3. Fallback when revisions are absent: newer lastPlayedAt or higher replayCount
+  const fsTs = firestoreSummary.lastPlayedAt ? Date.parse(firestoreSummary.lastPlayedAt) : NaN;
+  const beTs = backendSummary.lastPlayedAt ? Date.parse(backendSummary.lastPlayedAt) : NaN;
+  if (Number.isFinite(fsTs) && Number.isFinite(beTs) && fsTs !== beTs) {
+    return beTs > fsTs ? fromBackend() : fromFirestore();
+  }
+  if (backendSummary.replayCount !== firestoreSummary.replayCount) {
+    return backendSummary.replayCount > firestoreSummary.replayCount
+      ? fromBackend()
+      : fromFirestore();
+  }
+  if (beCompleted === true && fsCompleted !== true) return fromBackend();
+  if (fsCompleted === true && beCompleted !== true) return fromFirestore();
+
+  return fromFirestore();
+}
+
+/**
+ * Determines whether a locally cached replay draft is still a valid unfinished replay,
+ * an outdated synchronized replay that must be invalidated because another device completed
+ * a newer attempt, or an unsynchronized local replay that conflicts with a newer completed attempt.
+ */
+export function evaluateLocalReplayDraftValidity(params: {
+  localEntry: LocalDynamicSavedDraftEntry | null | undefined;
+  cloudDraft?: SavedInvestigationDraft | null | undefined;
+  cloudSummary?: Pick<
+    SavedChallengeSummary,
+    'status' | 'hasInProgressReplayDraft' | 'draftRevision' | 'draftCompleted' | 'lastPlayedAt' | 'completedAt'
+  > | null;
+}): LocalReplayDraftValidityResult {
+  const { localEntry, cloudDraft, cloudSummary } = params;
+  if (!localEntry || !localEntry.isReplay) {
+    return { status: 'none', shouldClearLocal: false };
+  }
+  if (
+    localEntry.draft.completed === true ||
+    !hasMeaningfulDynamicDraftContent(localEntry.draft)
+  ) {
+    return { status: 'completed_or_empty', shouldClearLocal: false };
+  }
+
+  const localRev = getValidDraftRevision(localEntry.draft);
+  const localBaseRev =
+    typeof localEntry.baseRevision === 'number' &&
+    Number.isInteger(localEntry.baseRevision) &&
+    localEntry.baseRevision >= 0
+      ? localEntry.baseRevision
+      : localRev;
+  const isSynchronized = localEntry.unsynced === false;
+  const isExplicitlyUnsynced = localEntry.unsynced === true;
+
+  const draftRev = getValidDraftRevision(cloudDraft);
+  const summaryRev = getValidSummaryDraftRevision(cloudSummary);
+  const summarySupersedesDraft =
+    summaryRev !== null && (draftRev === null || summaryRev > draftRev);
+
+  const cloudRev = summarySupersedesDraft
+    ? summaryRev
+    : (draftRev ?? summaryRev);
+
+  // Determine whether the authoritative cloud state represents a completed attempt (no unfinished cloud replay)
+  const cloudIsCompletedAttempt =
+    !summarySupersedesDraft && cloudDraft
+      ? cloudDraft.completed === true
+      : Boolean(
+          cloudSummary &&
+            cloudSummary.status === 'completed' &&
+            (cloudSummary.draftCompleted === true ||
+              cloudSummary.hasInProgressReplayDraft === false)
+        );
+
+  // If cloud itself holds an unfinished replay draft, the replay is still active & resumable.
+  if (!cloudIsCompletedAttempt) {
+    return { status: 'valid_unfinished_replay', shouldClearLocal: false };
+  }
+
+  const localTs = parseUpdatedAtMs(localEntry.draft);
+  const cloudTs =
+    !summarySupersedesDraft && cloudDraft
+      ? parseUpdatedAtMs(cloudDraft)
+      : cloudSummary?.lastPlayedAt
+        ? Date.parse(cloudSummary.lastPlayedAt)
+        : cloudSummary?.completedAt
+          ? Date.parse(cloudSummary.completedAt)
+          : NaN;
+
+  // Case 1: Authoritative cloud revision is known
+  if (cloudRev !== null) {
+    // Local replay is strictly newer than the completed cloud record -> still valid unfinished replay
+    if (localBaseRev !== null && localBaseRev > cloudRev) {
+      return { status: 'valid_unfinished_replay', shouldClearLocal: false };
+    }
+    // Unsynced local edits built on top of the current completed cloud revision (not superseded)
+    if (localBaseRev !== null && localBaseRev === cloudRev && !isSynchronized) {
+      return { status: 'valid_unfinished_replay', shouldClearLocal: false };
+    }
+    // Cloud completed revision supersedes (or finalized) this local replay
+    const supersededByRevision =
+      localBaseRev === null ||
+      cloudRev > localBaseRev ||
+      (isSynchronized && cloudRev === localBaseRev);
+
+    if (supersededByRevision) {
+      if (isSynchronized) {
+        return {
+          status: 'stale_synced_invalidated',
+          shouldClearLocal: true,
+          authoritativeCloudRevision: cloudRev,
+        };
+      }
+      // Unmarked legacy local cache with an older revision and older/equal timestamp -> stale cache
+      const unmarkedStaleCache =
+        !isExplicitlyUnsynced &&
+        localBaseRev !== null &&
+        cloudRev > localBaseRev &&
+        Number.isFinite(localTs) &&
+        Number.isFinite(cloudTs) &&
+        cloudTs >= localTs;
+      if (unmarkedStaleCache) {
+        return {
+          status: 'stale_synced_invalidated',
+          shouldClearLocal: true,
+          authoritativeCloudRevision: cloudRev,
+        };
+      }
+      // Genuinely unsynchronized local replay edits conflict with the newer completed cloud attempt
+      return {
+        status: 'unsynced_conflict',
+        shouldClearLocal: false,
+        authoritativeCloudRevision: cloudRev,
+      };
+    }
+  }
+
+  // Case 2: Cloud lacks a revision number (legacy record or summary without draftRevision) -> timestamp fallback
+  if (Number.isFinite(cloudTs) && (!Number.isFinite(localTs) || cloudTs > localTs || (localBaseRev === null && cloudTs >= localTs))) {
+    if (isSynchronized || !isExplicitlyUnsynced) {
+      return { status: 'stale_synced_invalidated', shouldClearLocal: true };
+    }
+    return { status: 'unsynced_conflict', shouldClearLocal: false };
+  }
+
+  return { status: 'valid_unfinished_replay', shouldClearLocal: false };
+}
+
 /**
  * Reconciles backend storage, client Firestore, and browser local storage into one inseparable
  * `(draft, expectedRevision)` record before initializing the workspace.
@@ -397,34 +648,48 @@ export function reconcileDynamicDrafts(params: {
 
   // Meaningful local draft exists, but no displayable cloud draft exists
   if (!displayableCloudDraft) {
-    // In resume_replay, cloud might still hold a completed draft with a higher revision than localBaseRev
-    if (
-      mode === 'resume_replay' &&
-      cloudDraft &&
-      cloudRev !== undefined &&
-      (localBaseRev === null || cloudRev > localBaseRev) &&
-      usableLocalEntry?.unsynced !== false
-    ) {
-      return {
-        draft: localDraft,
-        expectedRevision: localBaseRev ?? undefined,
-        source: 'local',
-        committedCloudDraft: cloudDraft,
-        committedCloudRevision: cloudRev,
-        committedCloudSource: cloudSource,
-        hasUnsyncedLocalEdits: true,
-        conflict: {
-          latestRevision: cloudRev,
-          cloudDraft,
-          message:
-            'A newer draft version exists in cloud storage. Your unsynchronized local edits were preserved—choose whether to keep your edits or load the latest cloud draft.',
-        },
-        shouldSyncBackendToFirestore,
-      };
+    if (mode === 'resume_replay' && cloudDraft?.completed === true) {
+      const replayValidity = evaluateLocalReplayDraftValidity({
+        localEntry: usableLocalEntry,
+        cloudDraft,
+      });
+      if (replayValidity.status === 'stale_synced_invalidated') {
+        return {
+          draft: null,
+          expectedRevision: cloudRev,
+          source: 'none',
+          committedCloudDraft: cloudDraft,
+          committedCloudRevision: cloudRev,
+          committedCloudSource: cloudSource,
+          hasUnsyncedLocalEdits: false,
+          conflict: null,
+          shouldSyncBackendToFirestore,
+          staleLocalReplayInvalidated: true,
+        };
+      }
+      if (replayValidity.status === 'unsynced_conflict') {
+        return {
+          draft: localDraft,
+          expectedRevision: localBaseRev ?? undefined,
+          source: 'local',
+          committedCloudDraft: cloudDraft,
+          committedCloudRevision: cloudRev,
+          committedCloudSource: cloudSource,
+          hasUnsyncedLocalEdits: true,
+          conflict: {
+            latestRevision: cloudRev ?? 0,
+            cloudDraft,
+            message:
+              'A newer completed attempt exists in cloud storage. Your unsynchronized local replay edits were preserved—choose whether to keep your edits or load the latest cloud draft.',
+          },
+          shouldSyncBackendToFirestore,
+          staleLocalReplayInvalidated: false,
+        };
+      }
     }
     return {
       draft: localDraft,
-      expectedRevision: localBaseRev ?? (mode === 'resume_replay' ? cloudRev : undefined),
+      expectedRevision: localBaseRev ?? undefined,
       source: 'local',
       committedCloudDraft: cloudDraft,
       committedCloudRevision: cloudRev,
@@ -432,6 +697,7 @@ export function reconcileDynamicDrafts(params: {
       hasUnsyncedLocalEdits: usableLocalEntry?.unsynced !== false,
       conflict: null,
       shouldSyncBackendToFirestore,
+      staleLocalReplayInvalidated: false,
     };
   }
 

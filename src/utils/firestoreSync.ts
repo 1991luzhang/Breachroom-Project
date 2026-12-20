@@ -1134,6 +1134,19 @@ function docToSavedSummary(data: Record<string, unknown>, docId: string): SavedC
         effectiveDraft && effectiveDraft.completed !== true && hasDraftContent(effectiveDraft)
       );
     })(),
+    draftRevision: (() => {
+      const effectiveDraft = resolveEffectiveSavedDraft(data);
+      return effectiveDraft &&
+        typeof effectiveDraft.revision === 'number' &&
+        Number.isInteger(effectiveDraft.revision) &&
+        effectiveDraft.revision >= 0
+        ? effectiveDraft.revision
+        : null;
+    })(),
+    ...(() => {
+      const effectiveDraft = resolveEffectiveSavedDraft(data);
+      return effectiveDraft ? { draftCompleted: effectiveDraft.completed === true } : {};
+    })(),
   };
 }
 
@@ -1151,6 +1164,25 @@ function resolveEffectiveSavedDraft(
   if (!primary && !legacyReplay) return null;
   if (!primary) return legacyReplay;
   if (!legacyReplay) return primary;
+  const primaryRev =
+    typeof primary.revision === 'number' && Number.isInteger(primary.revision) && primary.revision >= 0
+      ? primary.revision
+      : null;
+  const replayRev =
+    typeof legacyReplay.revision === 'number' &&
+    Number.isInteger(legacyReplay.revision) &&
+    legacyReplay.revision >= 0
+      ? legacyReplay.revision
+      : null;
+  if (primaryRev !== null && replayRev !== null && primaryRev !== replayRev) {
+    return replayRev > primaryRev ? legacyReplay : primary;
+  }
+  if (primaryRev !== null && primaryRev > 0 && replayRev === null) {
+    return primary;
+  }
+  if (replayRev !== null && replayRev > 0 && primaryRev === null) {
+    return legacyReplay;
+  }
   const primaryTs = primary.updatedAt ? Date.parse(primary.updatedAt) : NaN;
   const replayTs = legacyReplay.updatedAt ? Date.parse(legacyReplay.updatedAt) : NaN;
   if (Number.isFinite(replayTs) && (!Number.isFinite(primaryTs) || replayTs >= primaryTs)) {
