@@ -290,12 +290,13 @@ export function loadLocalAcademyProgressMap(
 export function saveLocalAcademyProgressMap(
   progressMap: Record<string, AcademyChallengeProgress>,
   scopeUid?: string | null
-): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
   try {
     window.localStorage.setItem(getStorageKey(scopeUid), JSON.stringify(progressMap));
+    return true;
   } catch {
-    // Best-effort local persistence
+    return false;
   }
 }
 

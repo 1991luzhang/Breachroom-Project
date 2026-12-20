@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowLeft,
   ArrowRight,
@@ -7,7 +8,9 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  CloudOff,
   Eye,
+  Loader2,
   Lock,
   LogIn,
   MoreHorizontal,
@@ -36,6 +39,11 @@ import { isSolvedRoomCompletion } from '../utils/achievements';
 import { formatCampaignRoomDraftSummary } from '../utils/campaignAssistantContext';
 import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import { generateIdempotencyKey, isTimeoutError } from '../utils/fetchWithTimeout';
+import {
+  resolveSaveProgressState,
+  SAVE_STATUS_LABELS,
+  type SaveProgressState,
+} from '../utils/saveStatus';
 import { soundFX } from '../utils/sound';
 import { buildCampaignTutorThreadKey } from '../utils/tutorStorage';
 import {
@@ -54,7 +62,7 @@ import {
   recordServerRoomCompletion,
   revealGuestCampaignHint,
   revealServerCampaignHint,
-  saveCampaignRoomDraft,
+  saveCampaignRoomDraftWithStatus,
   saveLocalActiveCampaignRoomState,
   saveServerCampaignRoomDraft,
   type CampaignRoomSavedDraft,
@@ -133,6 +141,7 @@ interface Props {
   existingCompletion?: RoomCompletionRecord | null;
   isRoomCompletedPreviously?: boolean;
   launchMode?: CampaignRoomLaunchMode;
+  progressReadOnly?: boolean;
   onRequestSignIn?: () => void;
 }
 
@@ -148,6 +157,7 @@ export function RoomWorkspace({
   existingCompletion = null,
   isRoomCompletedPreviously = false,
   launchMode = 'play',
+  progressReadOnly = false,
   onRequestSignIn,
 }: Props) {
   const assistantActions = useAiAssistantActionsOptional();
@@ -212,7 +222,7 @@ export function RoomWorkspace({
       ? slots.officialDraft.notes ?? ''
       : '';
   });
-  const [notesSyncState, setNotesSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [notesSyncState, setNotesSyncState] = useState<SaveProgressState>('idle');
   const [showForfeitConfirm, setShowForfeitConfirm] = useState(false);
   const [forfeiting, setForfeiting] = useState(false);
   const [forfeitError, setForfeitError] = useState<string | null>(null);
@@ -223,7 +233,8 @@ export function RoomWorkspace({
   const [hydrationSeed, setHydrationSeed] = useState(0);
   const [campaignSessionId, setCampaignSessionId] = useState<string | null>(null);
   const [roomLockedOnServer, setRoomLockedOnServer] = useState(false);
-  const [campaignSaveState, setCampaignSaveState] = useState<'idle' | 'saved'>('idle');
+  const [campaignSaveState, setCampaignSaveState] = useState<SaveProgressState>('idle');
+  const [saveError, setSaveError] = useState<string | null>(null);
   const [campaignDraftSummary, setCampaignDraftSummary] = useState('');
   const [showStandaloneAssistant, setShowStandaloneAssistant] = useState(false);
   const [hasOpenedStandaloneAssistant, setHasOpenedStandaloneAssistant] = useState(false);
@@ -346,7 +357,16 @@ export function RoomWorkspace({
       notesOverride?: string;
       scopeOverride?: string | null;
       syncToServer?: boolean;
-    }): { saved: CampaignRoomSavedDraft; serverPromise: Promise<void> } => {
+    }): {
+      saved: CampaignRoomSavedDraft;
+      localOk: boolean;
+      localError?: string;
+      requiresServer: boolean;
+      seq: number;
+      targetScope: string | null;
+      epochAtSave: number;
+      serverPromise: Promise<{ serverOk: boolean; stale?: boolean; error?: string | null }>;
+    } => {
       const targetScope =
         options?.scopeOverride !== undefined ? options.scopeOverride : uidScopeRef.current;
       const targetRoomId = mountedScopeRef.current.roomId;
@@ -362,7 +382,7 @@ export function RoomWorkspace({
       const attemptsSnapshot =
         options?.attemptsOverride !== undefined ? options.attemptsOverride : attemptsUsedRef.current;
 
-      const saved = saveCampaignRoomDraft(
+      const localResult = saveCampaignRoomDraftWithStatus(
         targetRoomId,
         {
           puzzleState: snapshot,
@@ -374,19 +394,36 @@ export function RoomWorkspace({
         },
         targetScope
       );
+      const saved = localResult.saved;
+      const localOk = localResult.ok;
 
-      lastSavedSignatureRef.current = buildDraftSignature(snapshot, notesSnapshot);
+      if (localOk) {
+        lastSavedSignatureRef.current = buildDraftSignature(snapshot, notesSnapshot);
+      }
 
       const activeUid = uidScopeRef.current;
       const shouldSyncServer =
         options?.syncToServer !== false && Boolean(activeUid && targetScope === activeUid);
-      if (!shouldSyncServer) {
-        return { saved, serverPromise: Promise.resolve() };
-      }
-
       const seq = ++draftSaveSeqRef.current;
       const epochAtSave = authEpochRef.current;
-      const serverPromise = (async () => {
+      if (!shouldSyncServer) {
+        return {
+          saved,
+          localOk,
+          localError: localResult.error,
+          requiresServer: false,
+          seq,
+          targetScope,
+          epochAtSave,
+          serverPromise: Promise.resolve({ serverOk: false }),
+        };
+      }
+
+      const serverPromise = (async (): Promise<{
+        serverOk: boolean;
+        stale?: boolean;
+        error?: string | null;
+      }> => {
         try {
           const token = await getFreshTokenRef.current();
           if (
@@ -396,9 +433,13 @@ export function RoomWorkspace({
             uidScopeRef.current !== targetScope ||
             seq !== draftSaveSeqRef.current
           ) {
-            return;
+            return {
+              serverOk: false,
+              stale: !token ? false : true,
+              error: !token ? 'Authentication session expired. Sign in to sync progress.' : null,
+            };
           }
-          await saveServerCampaignRoomDraft(
+          const serverRes = await saveServerCampaignRoomDraft(
             targetRoomId,
             {
               puzzleState: saved.puzzleState,
@@ -411,29 +452,91 @@ export function RoomWorkspace({
             },
             token
           );
-        } catch {
-          // Local account-scoped copy is already saved safely; server sync retries on next edit/action.
+          if (!serverRes) {
+            return { serverOk: false, error: 'Unable to save progress to server.' };
+          }
+          if (serverRes.officialLocked && !saved.isReplay) {
+            return { serverOk: false, error: 'Official room record is already finalized.' };
+          }
+          return { serverOk: true, stale: serverRes.stale, error: null };
+        } catch (err) {
+          return {
+            serverOk: false,
+            error: err instanceof Error ? err.message : 'Unable to save progress to server.',
+          };
         }
       })();
 
-      return { saved, serverPromise };
+      return {
+        saved,
+        localOk,
+        localError: localResult.error,
+        requiresServer: true,
+        seq,
+        targetScope,
+        epochAtSave,
+        serverPromise,
+      };
     },
     []
   );
 
+  const progressReadOnlyRef = useRef(progressReadOnly);
+  progressReadOnlyRef.current = progressReadOnly;
+
   const scheduleAutoSave = useCallback(() => {
-    if (finalizedGuardRef.current) return;
+    if (finalizedGuardRef.current || progressReadOnlyRef.current) return;
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
     }
     setNotesSyncState('saving');
+    setSaveError(null);
     autoSaveTimerRef.current = window.setTimeout(() => {
       autoSaveTimerRef.current = null;
-      if (finalizedGuardRef.current || !hasUserEditedSinceMountRef.current) return;
-      persistCampaignDraft({ completed: false });
-      if (isMountedRef.current) {
-        setNotesSyncState('saved');
+      if (finalizedGuardRef.current || progressReadOnlyRef.current || !hasUserEditedSinceMountRef.current) return;
+      const result = persistCampaignDraft({ completed: false });
+      if (!result.requiresServer) {
+        if (isMountedRef.current && result.seq === draftSaveSeqRef.current) {
+          const nextState = resolveSaveProgressState({
+            requiresCloud: false,
+            localOk: result.localOk,
+            cloudOk: false,
+          });
+          setNotesSyncState(nextState);
+          setSaveError(result.localOk ? null : result.localError || 'Unable to save progress locally.');
+        }
+        return;
       }
+      void result.serverPromise.then(({ serverOk, stale, error }) => {
+        if (
+          stale ||
+          !isMountedRef.current ||
+          authEpochRef.current !== result.epochAtSave ||
+          uidScopeRef.current !== result.targetScope ||
+          result.seq !== draftSaveSeqRef.current
+        ) {
+          return;
+        }
+        if (serverOk) {
+          lastSavedSignatureRef.current = buildDraftSignature(
+            result.saved.puzzleState,
+            result.saved.notes ?? ''
+          );
+          setSaveError(null);
+        } else {
+          setSaveError(
+            [result.localError, error].filter(Boolean).join(' ') ||
+              'Unable to save progress to server.'
+          );
+        }
+        setNotesSyncState(
+          resolveSaveProgressState({
+            requiresCloud: true,
+            localOk: result.localOk,
+            cloudOk: serverOk,
+          })
+        );
+      });
     }, 600);
   }, [persistCampaignDraft]);
 
@@ -524,6 +627,7 @@ export function RoomWorkspace({
     lastSavedSignatureRef.current = null;
     setCampaignSaveState('idle');
     setNotesSyncState('idle');
+    setSaveError(null);
     setShowForfeitConfirm(false);
     setForfeiting(false);
     setForfeitError(null);
@@ -628,6 +732,7 @@ export function RoomWorkspace({
 
     let cancelled = false;
     const initSession = async (): Promise<string | null> => {
+      if (progressReadOnlyRef.current) return null;
       try {
         const token = await getFreshTokenRef.current();
         if (!token || cancelled || authEpochRef.current !== epoch || uidScopeRef.current !== scopeAtEffect) return null;
@@ -917,6 +1022,7 @@ export function RoomWorkspace({
   };
 
   const handleRevealHint = () => {
+    if (progressReadOnly) return;
     const now = Date.now();
     if (
       hintsRevealedRef.current >= 3 ||
@@ -1147,7 +1253,7 @@ export function RoomWorkspace({
   };
 
   const handleConfirmViewSolution = async () => {
-    if (forfeitingRef.current || forfeiting || finalizedGuardRef.current) return;
+    if (progressReadOnly || forfeitingRef.current || forfeiting || finalizedGuardRef.current) return;
     const opId = ++forfeitOpIdRef.current;
     const scopeAtStart = uidScopeRef.current;
     const epochAtStart = authEpochRef.current;
@@ -1184,7 +1290,7 @@ export function RoomWorkspace({
         if (!isCurrentForfeitOp()) return;
 
         finalizedGuardRef.current = true;
-        const { serverPromise } = persistCampaignDraft({
+        const persistResult = persistCampaignDraft({
           completed: true,
           isReplayOverride: true,
           hintsOverride: hintsRevealedRef.current,
@@ -1192,8 +1298,43 @@ export function RoomWorkspace({
           scopeOverride: scopeAtStart,
           syncToServer: true,
         });
-        if (user) {
-          void serverPromise;
+        if (!persistResult.requiresServer) {
+          if (isCurrentForfeitOp() && persistResult.seq === draftSaveSeqRef.current) {
+            const nextState = resolveSaveProgressState({
+              requiresCloud: false,
+              localOk: persistResult.localOk,
+              cloudOk: false,
+            });
+            setNotesSyncState(nextState);
+            setSaveError(
+              nextState === 'saved'
+                ? null
+                : persistResult.localError || 'Unable to save progress in browser storage.'
+            );
+          }
+        } else {
+          void persistResult.serverPromise.then(({ serverOk, stale, error }) => {
+            if (
+              stale ||
+              !isMountedRef.current ||
+              authEpochRef.current !== persistResult.epochAtSave ||
+              uidScopeRef.current !== persistResult.targetScope ||
+              persistResult.seq !== draftSaveSeqRef.current
+            ) {
+              return;
+            }
+            const nextState = resolveSaveProgressState({
+              requiresCloud: true,
+              localOk: persistResult.localOk,
+              cloudOk: serverOk,
+            });
+            setNotesSyncState(nextState);
+            setSaveError(
+              nextState === 'saved'
+                ? null
+                : error || persistResult.localError || 'Unable to save progress to server.'
+            );
+          });
         }
         if (fetchedAnalysis) {
           setSolutionAnalysis(fetchedAnalysis);
@@ -1337,6 +1478,14 @@ export function RoomWorkspace({
     solution: Record<string, unknown>,
     payload: PuzzleSolvePayload
   ): Promise<PuzzleVerifyResult> => {
+    if (progressReadOnly) {
+      return {
+        ok: false,
+        isApplicationError: true,
+        penaltyApplied: false,
+        error: 'Unable to sync progress. Showing last saved progress.',
+      };
+    }
     if (verifyingRef.current) {
       return {
         ok: false,
@@ -1717,7 +1866,7 @@ export function RoomWorkspace({
     );
     completedInCurrentMountRef.current[room.id] = true;
     clearLocalActiveCampaignRoomState(room.id, uidScopeRef.current);
-    persistCampaignDraft({
+    const persistResult = persistCampaignDraft({
       completed: true,
       isReplayOverride: isSolvedReplay,
       hintsOverride:
@@ -1731,6 +1880,44 @@ export function RoomWorkspace({
           Math.min(MAX_ROOM_ATTEMPTS, attemptsUsedRef.current + 1),
       syncToServer: true,
     });
+    if (!persistResult.requiresServer) {
+      if (isMountedRef.current && persistResult.seq === draftSaveSeqRef.current) {
+        const nextState = resolveSaveProgressState({
+          requiresCloud: false,
+          localOk: persistResult.localOk,
+          cloudOk: false,
+        });
+        setNotesSyncState(nextState);
+        setSaveError(
+          nextState === 'saved'
+            ? null
+            : persistResult.localError || 'Unable to save progress in browser storage.'
+        );
+      }
+    } else {
+      void persistResult.serverPromise.then(({ serverOk, stale, error }) => {
+        if (
+          stale ||
+          !isMountedRef.current ||
+          authEpochRef.current !== persistResult.epochAtSave ||
+          uidScopeRef.current !== persistResult.targetScope ||
+          persistResult.seq !== draftSaveSeqRef.current
+        ) {
+          return;
+        }
+        const nextState = resolveSaveProgressState({
+          requiresCloud: true,
+          localOk: persistResult.localOk,
+          cloudOk: serverOk,
+        });
+        setNotesSyncState(nextState);
+        setSaveError(
+          nextState === 'saved'
+            ? null
+            : error || persistResult.localError || 'Unable to save progress to server.'
+        );
+      });
+    }
     onReadIntel(room.threatIntel.id);
 
     const serverVerified = serverVerifiedSnapshot;
@@ -1861,6 +2048,7 @@ export function RoomWorkspace({
   const canRevealSolution = !finalizedSummary;
 
   const handleStartEducationalReplay = () => {
+    if (progressReadOnly) return;
     soundFX.click();
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
@@ -1876,6 +2064,7 @@ export function RoomWorkspace({
     baselineDraftSignatureRef.current = null;
     hasUserEditedSinceMountRef.current = false;
     setCampaignSaveState('idle');
+    setSaveError(null);
     forfeitOpIdRef.current += 1;
     verifyOpIdRef.current += 1;
     hintOpIdRef.current += 1;
@@ -1916,13 +2105,14 @@ export function RoomWorkspace({
         baselineDraftSignatureRef.current = { key: currentKey, sig };
         return;
       }
-      if (sig !== baselineDraftSignatureRef.current.sig && !finalizedGuardRef.current) {
+      if (sig !== baselineDraftSignatureRef.current.sig && !finalizedGuardRef.current && !progressReadOnlyRef.current) {
         hasUserEditedSinceMountRef.current = true;
         scheduleAutoSave();
       }
       if (lastSavedSignatureRef.current !== null && sig !== lastSavedSignatureRef.current) {
         lastSavedSignatureRef.current = null;
         setCampaignSaveState('idle');
+        setSaveError(null);
       }
     },
     [room.id, scheduleAutoSave]
@@ -1930,53 +2120,110 @@ export function RoomWorkspace({
 
   const handleInvestigationNotesChange = useCallback(
     (nextNotes: string) => {
-      if (finalizedGuardRef.current) return;
+      if (finalizedGuardRef.current || progressReadOnlyRef.current) return;
       investigationNotesRef.current = nextNotes;
       setInvestigationNotes(nextNotes);
       hasUserEditedSinceMountRef.current = true;
       setCampaignSaveState('idle');
+      setSaveError(null);
       scheduleAutoSave();
     },
     [scheduleAutoSave]
   );
 
   const handleSaveCampaignProgress = () => {
-    if (finalizedSummary) return;
+    if (finalizedSummary || progressReadOnly) return;
     soundFX.click();
     if (autoSaveTimerRef.current !== null) {
       window.clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
     hasUserEditedSinceMountRef.current = true;
-    persistCampaignDraft({ completed: false, syncToServer: true });
-    setCampaignSaveState('saved');
-    setNotesSyncState('saved');
+    const result = persistCampaignDraft({ completed: false, syncToServer: true });
+    if (!result.requiresServer) {
+      const nextState = resolveSaveProgressState({
+        requiresCloud: false,
+        localOk: result.localOk,
+        cloudOk: false,
+      });
+      setCampaignSaveState(nextState);
+      setNotesSyncState(nextState);
+      setSaveError(result.localOk ? null : result.localError || 'Unable to save progress locally.');
+      return;
+    }
+    setCampaignSaveState('saving');
+    setNotesSyncState('saving');
+    setSaveError(null);
+    void result.serverPromise.then(({ serverOk, stale, error }) => {
+      if (
+        stale ||
+        !isMountedRef.current ||
+        authEpochRef.current !== result.epochAtSave ||
+        uidScopeRef.current !== result.targetScope ||
+        result.seq !== draftSaveSeqRef.current
+      ) {
+        return;
+      }
+      const nextState = resolveSaveProgressState({
+        requiresCloud: true,
+        localOk: result.localOk,
+        cloudOk: serverOk,
+      });
+      if (serverOk) {
+        lastSavedSignatureRef.current = buildDraftSignature(
+          result.saved.puzzleState,
+          result.saved.notes ?? ''
+        );
+        setSaveError(null);
+      } else {
+        setSaveError(
+          [result.localError, error].filter(Boolean).join(' ') ||
+            'Unable to save progress to server.'
+        );
+      }
+      setCampaignSaveState(nextState);
+      setNotesSyncState(nextState);
+    });
   };
 
-  const isPuzzleReadOnly = Boolean(finalizedSummary);
+  const isPuzzleReadOnly = Boolean(finalizedSummary || progressReadOnly);
+  const isCampaignSaving = campaignSaveState === 'saving';
 
-  const saveProgressControl = !finalizedSummary ? (
+  const saveProgressControl = !finalizedSummary && !progressReadOnly ? (
     <button
       type="button"
       data-testid="campaign-save-progress-btn"
-      disabled={isPuzzleReadOnly}
+      data-save-state={campaignSaveState}
+      title={saveError || undefined}
+      disabled={isPuzzleReadOnly || isCampaignSaving}
+      aria-busy={isCampaignSaving}
       onClick={handleSaveCampaignProgress}
       className={`inline-flex items-center justify-center gap-1.5 px-4 py-2.5 min-h-[44px] text-xs sm:text-sm font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
         campaignSaveState === 'saved'
           ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-500/50 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
-          : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+          : campaignSaveState === 'saved_local_pending_cloud'
+            ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-300 dark:border-amber-500/50 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40'
+            : campaignSaveState === 'failed'
+              ? 'bg-rose-50 dark:bg-rose-950/40 border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40'
+              : 'bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
       }`}
     >
-      {campaignSaveState === 'saved' ? (
-        <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+      {isCampaignSaving ? (
+        <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
+      ) : campaignSaveState === 'saved' ? (
+        <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+      ) : campaignSaveState === 'saved_local_pending_cloud' ? (
+        <CloudOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+      ) : campaignSaveState === 'failed' ? (
+        <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
       ) : (
-        <Save className="w-4 h-4 shrink-0" />
+        <Save className="w-4 h-4 shrink-0" aria-hidden="true" />
       )}
-      <span>{campaignSaveState === 'saved' ? 'Saved' : 'Save Progress'}</span>
+      <span>{SAVE_STATUS_LABELS[campaignSaveState]}</span>
     </button>
   ) : null;
 
-  const viewSolutionControl = canRevealSolution ? (
+  const viewSolutionControl = canRevealSolution && !progressReadOnly ? (
     <button
       type="button"
       data-testid="campaign-view-solution-btn"
@@ -2389,8 +2636,9 @@ export function RoomWorkspace({
             <button
               type="button"
               data-testid="campaign-top-replay-room-btn"
+              disabled={progressReadOnly}
               onClick={handleStartEducationalReplay}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-md transition-colors whitespace-nowrap"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[34px] text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 rounded-md transition-colors whitespace-nowrap"
             >
               <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
               Replay Room
@@ -2472,6 +2720,8 @@ export function RoomWorkspace({
           value={investigationNotes}
           onChange={handleInvestigationNotesChange}
           syncState={notesSyncState}
+          syncError={saveError}
+          onRetrySave={!isPuzzleReadOnly ? handleSaveCampaignProgress : undefined}
           disabled={isPuzzleReadOnly}
           helperText="Private scratchpad — not graded. Automatically saved with your answers and preserved across refreshes, replays, and solution reviews."
         />
@@ -2705,8 +2955,9 @@ export function RoomWorkspace({
                 {!isRoomReviewMode && (
                   <button
                     type="button"
+                    disabled={progressReadOnly}
                     onClick={handleStartEducationalReplay}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-4 py-2 text-xs sm:text-sm font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-100 rounded-lg transition-colors whitespace-nowrap shrink-0"
                   >
                     <RotateCcw className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" aria-hidden="true" />
                     Replay Challenge

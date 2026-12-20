@@ -496,22 +496,41 @@ export interface UserServerProgress {
   updatedAt: string;
 }
 
+export interface DeletedChallengeTombstoneRecord {
+  uid: string;
+  challengeId: string;
+  deletedAt: string;
+  cleanupComplete: boolean;
+  updatedAt: string;
+}
+
+export class ChallengeDeletedError extends Error {
+  readonly code = 'challenge_deleted';
+  readonly challengeId: string;
+
+  constructor(challengeId: string, message = 'This challenge has been permanently deleted.') {
+    super(message);
+    this.name = 'ChallengeDeletedError';
+    this.challengeId = challengeId;
+  }
+}
+
 export interface RevealHintResult {
-  status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'locked' | 'all_revealed';
+  status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'locked' | 'all_revealed' | 'deleted';
   hintsRevealed?: number;
   revealedHints?: string[];
   hintPenalty?: number;
 }
 
 export interface BeginGradingResult {
-  status: 'acquired' | 'not_found' | 'forbidden' | 'expired' | 'already_completed' | 'in_progress' | 'retry_exhausted';
+  status: 'acquired' | 'not_found' | 'forbidden' | 'expired' | 'already_completed' | 'in_progress' | 'retry_exhausted' | 'deleted';
   lockId?: string;
   session?: DynamicChallengeSession;
   cachedEvaluation?: DynamicEvaluationPayload;
 }
 
 export interface GiveUpSessionResult {
-  status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'in_progress';
+  status: 'ok' | 'not_found' | 'forbidden' | 'expired' | 'in_progress' | 'deleted';
   evaluation?: DynamicEvaluationPayload;
 }
 
@@ -878,6 +897,7 @@ export interface PersistenceStore {
   }): Promise<{
     saved: boolean;
     libraryFull?: boolean;
+    deleted?: boolean;
     count: number;
     limit: number;
     entry?: UserSavedChallengeEntry;
@@ -887,11 +907,13 @@ export interface PersistenceStore {
     query: SavedLibraryQuery,
     limitCap: number
   ): Promise<SavedLibraryPageResult>;
+  isSavedChallengeDeleted(uid: string, challengeId: string): Promise<boolean>;
+  getDeletedChallengeIds(uid: string): Promise<string[]>;
   getSavedChallengeForOwner(
     uid: string,
     challengeId: string
   ): Promise<{
-    status: 'ok' | 'not_found' | 'forbidden';
+    status: 'ok' | 'not_found' | 'forbidden' | 'deleted';
     scenario?: SavedScenarioRecord;
     entry?: UserSavedChallengeEntry;
     attempts?: SavedChallengeAttemptRecord[];
@@ -900,12 +922,12 @@ export interface PersistenceStore {
     uid: string,
     challengeId: string,
     draft: SavedInvestigationDraft
-  ): Promise<'ok' | 'not_found' | 'forbidden'>;
+  ): Promise<'ok' | 'not_found' | 'forbidden' | 'deleted'>;
   setChallengeFavorite(
     uid: string,
     challengeId: string,
     favorite: boolean
-  ): Promise<{ status: 'ok' | 'not_found' | 'forbidden'; entry?: UserSavedChallengeEntry }>;
+  ): Promise<{ status: 'ok' | 'not_found' | 'forbidden' | 'deleted'; entry?: UserSavedChallengeEntry }>;
   deleteSavedChallenge(uid: string, challengeId: string): Promise<'ok' | 'not_found' | 'forbidden'>;
   recordSavedChallengeHintReveal(
     uid: string,
@@ -932,7 +954,7 @@ export interface PersistenceStore {
     attempts?: SavedChallengeAttemptRecord[];
     maxSavedPerUser: number;
   }): Promise<{
-    status: 'ok' | 'forbidden';
+    status: 'ok' | 'forbidden' | 'deleted';
     scenario: SavedScenarioRecord;
     entry: UserSavedChallengeEntry;
     attempts: SavedChallengeAttemptRecord[];
@@ -1802,6 +1824,11 @@ function buildUserEntryId(uid: string, challengeId: string): string {
   return `${uid}__${challengeId}`;
 }
 
+function toFirestoreThreadDocId(threadKey: string): string {
+  const sanitized = threadKey.replace(/[^a-zA-Z0-9_-]/g, '_').replace(/^_+|_+$/g, '');
+  return (sanitized || 'thread').slice(0, 128);
+}
+
 export function resolveEffectiveDynamicDraft(entry: {
   draftState?: SavedInvestigationDraft | null;
   replayDraftState?: SavedInvestigationDraft | null;
@@ -2282,6 +2309,8 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly savedScenarios = new Map<string, SavedScenarioRecord>();
   private readonly userSavedChallenges = new Map<string, UserSavedChallengeEntry>();
   private readonly challengeAttempts = new Map<string, SavedChallengeAttemptRecord[]>();
+  private readonly deletedChallenges = new Map<string, DeletedChallengeTombstoneRecord>();
+  private tombstoneReadError: Error | null = null;
 
   private readonly files: {
     sessions: string;
@@ -2299,6 +2328,7 @@ export class LocalAtomicStore implements PersistenceStore {
     savedScenarios: string;
     userSavedChallenges: string;
     challengeAttempts: string;
+    deletedChallenges: string;
   };
 
   constructor(private readonly config: ServerConfig) {
@@ -2318,6 +2348,7 @@ export class LocalAtomicStore implements PersistenceStore {
       savedScenarios: path.join(config.dataDir, 'saved-scenarios.json'),
       userSavedChallenges: path.join(config.dataDir, 'user-saved-challenges.json'),
       challengeAttempts: path.join(config.dataDir, 'dynamic-attempts.json'),
+      deletedChallenges: path.join(config.dataDir, 'deleted-dynamic-challenges.json'),
     };
     this.ensureDir();
     this.hydrateFromDisk();
@@ -2346,8 +2377,47 @@ export class LocalAtomicStore implements PersistenceStore {
     fs.renameSync(tmp, filePath);
   }
 
+  private assertTombstonesAvailable(): void {
+    if (this.tombstoneReadError) {
+      throw new Error(
+        `Deletion tombstone store is unavailable: ${this.tombstoneReadError.message}`
+      );
+    }
+  }
+
   private hydrateFromDisk(): void {
     const now = Date.now();
+    // Hydrate durable deletion tombstones FIRST so deleted challenges never resurrect on restart
+    if (fs.existsSync(this.files.deletedChallenges)) {
+      try {
+        const rawText = fs.readFileSync(this.files.deletedChallenges, 'utf-8');
+        const parsed = JSON.parse(rawText) as unknown;
+        if (!Array.isArray(parsed)) {
+          throw new Error('Corrupted deleted-dynamic-challenges.json format (expected array).');
+        }
+        for (const item of parsed) {
+          if (
+            item &&
+            typeof item === 'object' &&
+            typeof (item as DeletedChallengeTombstoneRecord).uid === 'string' &&
+            typeof (item as DeletedChallengeTombstoneRecord).challengeId === 'string'
+          ) {
+            const rec = item as DeletedChallengeTombstoneRecord;
+            this.deletedChallenges.set(buildUserEntryId(rec.uid, rec.challengeId), {
+              uid: rec.uid,
+              challengeId: rec.challengeId,
+              deletedAt: typeof rec.deletedAt === 'string' ? rec.deletedAt : new Date(now).toISOString(),
+              cleanupComplete: Boolean(rec.cleanupComplete),
+              updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : new Date(now).toISOString(),
+            });
+          }
+        }
+      } catch (err) {
+        this.tombstoneReadError =
+          err instanceof Error ? err : new Error('Failed to load deletion tombstones.');
+      }
+    }
+
     const rawSessions = this.readJsonFile<DynamicChallengeSession[]>(this.files.sessions, []);
     let sessionsDirty = false;
     const purgedLegacySubjects = new Set<string>();
@@ -2527,7 +2597,9 @@ export class LocalAtomicStore implements PersistenceStore {
     if (Array.isArray(rawSavedScenarios)) {
       for (const sc of rawSavedScenarios) {
         if (sc && typeof sc.challengeId === 'string' && typeof sc.ownerUid === 'string') {
-          if (hasSelectionGradingTasks(sc)) {
+          if (this.deletedChallenges.has(buildUserEntryId(sc.ownerUid, sc.challengeId))) {
+            savedScenariosDirty = true;
+          } else if (hasSelectionGradingTasks(sc)) {
             this.savedScenarios.set(sc.challengeId, sc);
           } else {
             savedScenariosDirty = true;
@@ -2558,6 +2630,10 @@ export class LocalAtomicStore implements PersistenceStore {
           userSavedDirty = true;
           continue;
         }
+        if (this.deletedChallenges.has(buildUserEntryId(entry.uid, entry.challengeId))) {
+          userSavedDirty = true;
+          continue;
+        }
         const linkedScenario = this.savedScenarios.get(entry.challengeId);
         const isLegacyOrOrphan =
           purgedLegacyChallengeIds.has(entry.challengeId) ||
@@ -2577,11 +2653,19 @@ export class LocalAtomicStore implements PersistenceStore {
       userSavedDirty = true;
     }
 
-    // Populate in-memory sessions while excluding any session linked to a purged legacy challenge
+    // Populate in-memory sessions while excluding any session linked to a purged legacy or deleted challenge
     for (const s of validRawSessions) {
       const linkedCid = getSessionLinkedChallengeId(
         s as unknown as Record<string, unknown>
       );
+      if (
+        linkedCid &&
+        s.ownerType === 'user' &&
+        this.deletedChallenges.has(buildUserEntryId(s.ownerId, linkedCid))
+      ) {
+        sessionsDirty = true;
+        continue;
+      }
       if (linkedCid && purgedLegacyChallengeIds.has(linkedCid)) {
         sessionsDirty = true;
         purgedLegacySessionIds.add(s.sessionId);
@@ -2616,6 +2700,10 @@ export class LocalAtomicStore implements PersistenceStore {
         typeof attempt.challengeId !== 'string' ||
         typeof attempt.uid !== 'string'
       ) {
+        attemptsDirty = true;
+        continue;
+      }
+      if (this.deletedChallenges.has(buildUserEntryId(attempt.uid, attempt.challengeId))) {
         attemptsDirty = true;
         continue;
       }
@@ -2797,6 +2885,13 @@ export class LocalAtomicStore implements PersistenceStore {
       allAttempts.push(...list);
     }
     this.writeJsonAtomic(this.files.challengeAttempts, allAttempts);
+  }
+
+  private persistDeletedChallenges(): void {
+    this.writeJsonAtomic(
+      this.files.deletedChallenges,
+      Array.from(this.deletedChallenges.values())
+    );
   }
 
   private recordCompletedScenarioSync(
@@ -3822,6 +3917,17 @@ export class LocalAtomicStore implements PersistenceStore {
 
   async createDynamicSession(session: DynamicChallengeSession): Promise<void> {
     await this.runWithLock('sessions:global', () => {
+      if (session.ownerType === 'user') {
+        const linkedCid = getSessionLinkedChallengeId(
+          session as unknown as Record<string, unknown>
+        );
+        if (linkedCid) {
+          this.assertTombstonesAvailable();
+          if (this.deletedChallenges.has(buildUserEntryId(session.ownerId, linkedCid))) {
+            throw new ChallengeDeletedError(linkedCid);
+          }
+        }
+      }
       this.pruneSessions();
       this.sessions.set(session.sessionId, session);
       this.recentTitles.push(session.title);
@@ -4020,6 +4126,19 @@ export class LocalAtomicStore implements PersistenceStore {
       if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
         return { status: 'forbidden' };
       }
+      if (ownerType === 'user') {
+        const linkedCid = getSessionLinkedChallengeId(
+          session as unknown as Record<string, unknown>
+        );
+        if (linkedCid) {
+          this.assertTombstonesAvailable();
+          if (this.deletedChallenges.has(buildUserEntryId(ownerId, linkedCid))) {
+            this.sessions.delete(sessionId);
+            this.persistSessions();
+            return { status: 'deleted' };
+          }
+        }
+      }
       if (session.status === 'completed' || session.status === 'grading') {
         return {
           status: 'locked',
@@ -4070,6 +4189,19 @@ export class LocalAtomicStore implements PersistenceStore {
       this.pruneSessions();
       if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
         return { status: 'forbidden' };
+      }
+      if (ownerType === 'user') {
+        const linkedCid = getSessionLinkedChallengeId(
+          session as unknown as Record<string, unknown>
+        );
+        if (linkedCid) {
+          this.assertTombstonesAvailable();
+          if (this.deletedChallenges.has(buildUserEntryId(ownerId, linkedCid))) {
+            this.sessions.delete(sessionId);
+            this.persistSessions();
+            return { status: 'deleted' };
+          }
+        }
       }
       if (session.status === 'completed' && session.cachedEvaluation) {
         return {
@@ -4133,6 +4265,19 @@ export class LocalAtomicStore implements PersistenceStore {
         session.gradingLockId !== lockId
       ) {
         return false;
+      }
+      if (ownerType === 'user') {
+        const linkedCid = getSessionLinkedChallengeId(
+          session as unknown as Record<string, unknown>
+        );
+        if (linkedCid) {
+          this.assertTombstonesAvailable();
+          if (this.deletedChallenges.has(buildUserEntryId(ownerId, linkedCid))) {
+            this.sessions.delete(sessionId);
+            this.persistSessions();
+            return false;
+          }
+        }
       }
       const attemptsUsed = 0;
       const maxAttempts = session.maxAttempts ?? 3;
@@ -4255,6 +4400,19 @@ export class LocalAtomicStore implements PersistenceStore {
       if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
         return { status: 'forbidden' };
       }
+      if (ownerType === 'user') {
+        const linkedCid = getSessionLinkedChallengeId(
+          session as unknown as Record<string, unknown>
+        );
+        if (linkedCid) {
+          this.assertTombstonesAvailable();
+          if (this.deletedChallenges.has(buildUserEntryId(ownerId, linkedCid))) {
+            this.sessions.delete(sessionId);
+            this.persistSessions();
+            return { status: 'deleted' };
+          }
+        }
+      }
       if (session.status === 'grading') {
         const lockExpiresAt = session.gradingLockExpiresAt ?? 0;
         if (lockExpiresAt > nowMs) {
@@ -4319,6 +4477,19 @@ export class LocalAtomicStore implements PersistenceStore {
       if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
         return null;
       }
+      if (ownerType === 'user') {
+        const linkedCid = getSessionLinkedChallengeId(
+          session as unknown as Record<string, unknown>
+        );
+        if (linkedCid) {
+          this.assertTombstonesAvailable();
+          if (this.deletedChallenges.has(buildUserEntryId(ownerId, linkedCid))) {
+            this.sessions.delete(sessionId);
+            this.persistSessions();
+            return null;
+          }
+        }
+      }
       if (!hasSelectionGradingTasks(session)) {
         return null;
       }
@@ -4335,17 +4506,28 @@ export class LocalAtomicStore implements PersistenceStore {
   }): Promise<{
     saved: boolean;
     libraryFull?: boolean;
+    deleted?: boolean;
     count: number;
     limit: number;
     entry?: UserSavedChallengeEntry;
   }> {
     return this.runWithLock(`library:${params.uid}`, () => {
+      this.assertTombstonesAvailable();
       const userEntries = Array.from(this.userSavedChallenges.values()).filter((e) => {
         if (e.uid !== params.uid) return false;
+        if (this.deletedChallenges.has(buildUserEntryId(params.uid, e.challengeId))) return false;
         if (hasExplicitLegacyDynamicMarker(e)) return false;
         const sc = this.savedScenarios.get(e.challengeId);
         return Boolean(sc && sc.ownerUid === params.uid && hasSelectionGradingTasks(sc));
       });
+      if (this.deletedChallenges.has(buildUserEntryId(params.uid, params.scenario.challengeId))) {
+        return {
+          saved: false,
+          deleted: true,
+          count: userEntries.length,
+          limit: params.maxSavedPerUser,
+        };
+      }
       if (!hasSelectionGradingTasks(params.scenario)) {
         return {
           saved: false,
@@ -4412,14 +4594,32 @@ export class LocalAtomicStore implements PersistenceStore {
     });
   }
 
+  async isSavedChallengeDeleted(uid: string, challengeId: string): Promise<boolean> {
+    this.assertTombstonesAvailable();
+    return this.deletedChallenges.has(buildUserEntryId(uid, challengeId));
+  }
+
+  async getDeletedChallengeIds(uid: string): Promise<string[]> {
+    this.assertTombstonesAvailable();
+    const ids: string[] = [];
+    for (const rec of this.deletedChallenges.values()) {
+      if (rec.uid === uid) {
+        ids.push(rec.challengeId);
+      }
+    }
+    return ids;
+  }
+
   async listUserSavedChallenges(
     uid: string,
     query: SavedLibraryQuery,
     limitCap: number
   ): Promise<SavedLibraryPageResult> {
     return this.runWithLock(`library:${uid}`, () => {
+      this.assertTombstonesAvailable();
       const userEntries = Array.from(this.userSavedChallenges.values()).filter((e) => {
         if (e.uid !== uid) return false;
+        if (this.deletedChallenges.has(buildUserEntryId(uid, e.challengeId))) return false;
         if (hasExplicitLegacyDynamicMarker(e)) return false;
         const sc = this.savedScenarios.get(e.challengeId);
         return Boolean(sc && sc.ownerUid === uid && hasSelectionGradingTasks(sc));
@@ -4432,12 +4632,17 @@ export class LocalAtomicStore implements PersistenceStore {
     uid: string,
     challengeId: string
   ): Promise<{
-    status: 'ok' | 'not_found' | 'forbidden';
+    status: 'ok' | 'not_found' | 'forbidden' | 'deleted';
     scenario?: SavedScenarioRecord;
     entry?: UserSavedChallengeEntry;
     attempts?: SavedChallengeAttemptRecord[];
   }> {
     return this.runWithLock(`library:${uid}`, () => {
+      this.assertTombstonesAvailable();
+      const entryId = buildUserEntryId(uid, challengeId);
+      if (this.deletedChallenges.has(entryId)) {
+        return { status: 'deleted' };
+      }
       const scenario = this.savedScenarios.get(challengeId);
       if (!scenario || !hasSelectionGradingTasks(scenario)) {
         return { status: 'not_found' };
@@ -4445,7 +4650,6 @@ export class LocalAtomicStore implements PersistenceStore {
       if (scenario.ownerUid !== uid) {
         return { status: 'forbidden' };
       }
-      const entryId = buildUserEntryId(uid, challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry) {
         return { status: 'not_found' };
@@ -4466,12 +4670,14 @@ export class LocalAtomicStore implements PersistenceStore {
     uid: string,
     challengeId: string,
     draft: SavedInvestigationDraft
-  ): Promise<'ok' | 'not_found' | 'forbidden'> {
+  ): Promise<'ok' | 'not_found' | 'forbidden' | 'deleted'> {
     return this.runWithLock(`library:${uid}`, () => {
+      this.assertTombstonesAvailable();
+      const entryId = buildUserEntryId(uid, challengeId);
+      if (this.deletedChallenges.has(entryId)) return 'deleted';
       const scenario = this.savedScenarios.get(challengeId);
       if (!scenario || !hasSelectionGradingTasks(scenario)) return 'not_found';
       if (scenario.ownerUid !== uid) return 'forbidden';
-      const entryId = buildUserEntryId(uid, challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry || hasExplicitLegacyDynamicMarker(entry)) return 'not_found';
       const nowIso = new Date().toISOString();
@@ -4499,12 +4705,14 @@ export class LocalAtomicStore implements PersistenceStore {
     uid: string,
     challengeId: string,
     favorite: boolean
-  ): Promise<{ status: 'ok' | 'not_found' | 'forbidden'; entry?: UserSavedChallengeEntry }> {
+  ): Promise<{ status: 'ok' | 'not_found' | 'forbidden' | 'deleted'; entry?: UserSavedChallengeEntry }> {
     return this.runWithLock(`library:${uid}`, () => {
+      this.assertTombstonesAvailable();
+      const entryId = buildUserEntryId(uid, challengeId);
+      if (this.deletedChallenges.has(entryId)) return { status: 'deleted' };
       const scenario = this.savedScenarios.get(challengeId);
       if (!scenario || !hasSelectionGradingTasks(scenario)) return { status: 'not_found' };
       if (scenario.ownerUid !== uid) return { status: 'forbidden' };
-      const entryId = buildUserEntryId(uid, challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry || hasExplicitLegacyDynamicMarker(entry)) return { status: 'not_found' };
       entry.favorite = favorite;
@@ -4518,18 +4726,53 @@ export class LocalAtomicStore implements PersistenceStore {
     uid: string,
     challengeId: string
   ): Promise<'ok' | 'not_found' | 'forbidden'> {
-    let preservedSig: EncounterScenarioSignature | null = null;
-    const status = await this.runWithLock(`library:${uid}`, () => {
-      const scenario = this.savedScenarios.get(challengeId);
+    return this.runWithLock(`library:${uid}`, () => {
+      this.assertTombstonesAvailable();
       const entryId = buildUserEntryId(uid, challengeId);
+      const scenario = this.savedScenarios.get(challengeId);
       const entry = this.userSavedChallenges.get(entryId);
+      const existingTombstone = this.deletedChallenges.get(entryId);
+
       if (scenario && scenario.ownerUid !== uid) {
         return 'forbidden' as const;
       }
-      if (!scenario && !entry) {
+      if (entry && entry.uid !== uid) {
+        return 'forbidden' as const;
+      }
+
+      const linkedSessionIds: string[] = [];
+      for (const [sid, sess] of this.sessions.entries()) {
+        const linkedCid = getSessionLinkedChallengeId(sess as unknown as Record<string, unknown>);
+        if (sess.ownerType === 'user' && sess.ownerId === uid && linkedCid === challengeId) {
+          linkedSessionIds.push(sid);
+        }
+      }
+      const hasAttempts = this.challengeAttempts.has(entryId);
+
+      if (
+        !existingTombstone &&
+        !scenario &&
+        !entry &&
+        linkedSessionIds.length === 0 &&
+        !hasAttempts
+      ) {
         return 'not_found' as const;
       }
-      // Preserve permanent encounter signature BEFORE deleting library records
+
+      // Phase 1: Persist durable user-scoped deletion tombstone BEFORE removing any associated records
+      const nowIso = new Date().toISOString();
+      const tombstone: DeletedChallengeTombstoneRecord = {
+        uid,
+        challengeId,
+        deletedAt: existingTombstone?.deletedAt ?? nowIso,
+        cleanupComplete: false,
+        updatedAt: nowIso,
+      };
+      this.deletedChallenges.set(entryId, tombstone);
+      this.persistDeletedChallenges();
+
+      // Phase 2: Preserve permanent encounter signature BEFORE deleting library records
+      let preservedSig: EncounterScenarioSignature | null = null;
       if (scenario && scenario.ownerUid === uid) {
         preservedSig = buildSignatureFromServerScenario(scenario);
       } else if (entry && entry.uid === uid) {
@@ -4545,32 +4788,51 @@ export class LocalAtomicStore implements PersistenceStore {
           };
         }
       }
-      this.userSavedChallenges.delete(entryId);
-      if (scenario && scenario.ownerUid === uid) {
-        this.savedScenarios.delete(challengeId);
+      if (preservedSig) {
+        this.recordEncounterSignaturesSync(`user:${uid}`, [preservedSig]);
       }
-      this.challengeAttempts.delete(entryId);
+
+      // Phase 3: Remove challenge, entry, attempts, and linked sessions
+      let userSavedChanged = false;
+      if (this.userSavedChallenges.delete(entryId)) {
+        userSavedChanged = true;
+      }
+      let scenariosChanged = false;
+      if (scenario && scenario.ownerUid === uid && this.savedScenarios.delete(challengeId)) {
+        scenariosChanged = true;
+      }
+      let attemptsChanged = false;
+      if (this.challengeAttempts.delete(entryId)) {
+        attemptsChanged = true;
+      }
       let sessionsChanged = false;
-      for (const [sid, sess] of this.sessions.entries()) {
-        const linkedCid = getSessionLinkedChallengeId(sess as unknown as Record<string, unknown>);
-        if (sess.ownerType === 'user' && sess.ownerId === uid && linkedCid === challengeId) {
-          this.sessions.delete(sid);
+      for (const sid of linkedSessionIds) {
+        if (this.sessions.delete(sid)) {
           sessionsChanged = true;
         }
       }
-      this.persistUserSavedChallenges();
-      this.persistSavedScenarios();
-      this.persistChallengeAttempts();
+      if (userSavedChanged) {
+        this.persistUserSavedChallenges();
+      }
+      if (scenariosChanged) {
+        this.persistSavedScenarios();
+      }
+      if (attemptsChanged) {
+        this.persistChallengeAttempts();
+      }
       if (sessionsChanged) {
         this.persistSessions();
       }
+
+      // Phase 4: Mark tombstone cleanup complete
+      this.deletedChallenges.set(entryId, {
+        ...tombstone,
+        cleanupComplete: true,
+        updatedAt: new Date().toISOString(),
+      });
+      this.persistDeletedChallenges();
       return 'ok' as const;
     });
-
-    if (status === 'ok' && preservedSig) {
-      await this.recordEncounterScenarioSignatures(`user:${uid}`, [preservedSig]);
-    }
-    return status;
   }
 
   async recordSavedChallengeHintReveal(
@@ -4579,9 +4841,11 @@ export class LocalAtomicStore implements PersistenceStore {
     hintsRevealed: number
   ): Promise<void> {
     await this.runWithLock(`library:${uid}`, () => {
+      this.assertTombstonesAvailable();
+      const entryId = buildUserEntryId(uid, challengeId);
+      if (this.deletedChallenges.has(entryId)) return;
       const scenario = this.savedScenarios.get(challengeId);
       if (!scenario || scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
-      const entryId = buildUserEntryId(uid, challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry || entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
       entry.hintsRevealed = Math.max(entry.hintsRevealed, hintsRevealed);
@@ -4603,11 +4867,13 @@ export class LocalAtomicStore implements PersistenceStore {
     gaveUp?: boolean;
   }): Promise<void> {
     await this.runWithLock(`library:${params.uid}`, () => {
+      this.assertTombstonesAvailable();
+      const entryId = buildUserEntryId(params.uid, params.challengeId);
+      if (this.deletedChallenges.has(entryId)) return;
       const scenario = this.savedScenarios.get(params.challengeId);
       if (!scenario || scenario.ownerUid !== params.uid || !hasSelectionGradingTasks(scenario)) {
         return;
       }
-      const entryId = buildUserEntryId(params.uid, params.challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry || entry.uid !== params.uid || hasExplicitLegacyDynamicMarker(entry)) return;
 
@@ -4680,9 +4946,11 @@ export class LocalAtomicStore implements PersistenceStore {
     sessionId: string
   ): Promise<void> {
     await this.runWithLock(`library:${uid}`, () => {
+      this.assertTombstonesAvailable();
+      const entryId = buildUserEntryId(uid, challengeId);
+      if (this.deletedChallenges.has(entryId)) return;
       const scenario = this.savedScenarios.get(challengeId);
       if (!scenario || scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
-      const entryId = buildUserEntryId(uid, challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry || entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
       entry.replayCount = (entry.replayCount ?? 0) + 1;
@@ -4699,9 +4967,11 @@ export class LocalAtomicStore implements PersistenceStore {
     sessionId: string
   ): Promise<void> {
     await this.runWithLock(`library:${uid}`, () => {
+      this.assertTombstonesAvailable();
+      const entryId = buildUserEntryId(uid, challengeId);
+      if (this.deletedChallenges.has(entryId)) return;
       const scenario = this.savedScenarios.get(challengeId);
       if (!scenario || scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
-      const entryId = buildUserEntryId(uid, challengeId);
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry || entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
       entry.activeSessionId = sessionId;
@@ -4718,18 +4988,27 @@ export class LocalAtomicStore implements PersistenceStore {
     attempts?: SavedChallengeAttemptRecord[];
     maxSavedPerUser: number;
   }): Promise<{
-    status: 'ok' | 'forbidden';
+    status: 'ok' | 'forbidden' | 'deleted';
     scenario: SavedScenarioRecord;
     entry: UserSavedChallengeEntry;
     attempts: SavedChallengeAttemptRecord[];
   }> {
     return this.runWithLock(`library:${params.uid}`, () => {
+      this.assertTombstonesAvailable();
+      const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+      if (this.deletedChallenges.has(entryId)) {
+        return {
+          status: 'deleted' as const,
+          scenario: params.scenario,
+          entry: { ...params.entry, entryId },
+          attempts: [],
+        };
+      }
       if (
         params.scenario.ownerUid !== params.uid ||
         params.entry.uid !== params.uid ||
         !hasSelectionGradingTasks(params.scenario)
       ) {
-        const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
         return {
           status: 'forbidden' as const,
           scenario: params.scenario,
@@ -4739,7 +5018,6 @@ export class LocalAtomicStore implements PersistenceStore {
       }
       const existingScenario = this.savedScenarios.get(params.scenario.challengeId);
       if (existingScenario && existingScenario.ownerUid !== params.uid) {
-        const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
         return {
           status: 'forbidden' as const,
           scenario: params.scenario,
@@ -4748,7 +5026,6 @@ export class LocalAtomicStore implements PersistenceStore {
         };
       }
 
-      const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
       const existingEntry = this.userSavedChallenges.get(entryId);
       const existingAttempts = [...(this.challengeAttempts.get(entryId) ?? [])].sort((a, b) =>
         (a.createdAt ?? '').localeCompare(b.createdAt ?? '')
@@ -6931,6 +7208,20 @@ export async function createPersistenceStore(
       };
     },
     async createDynamicSession(session) {
+      if (session.ownerType === 'user') {
+        const linkedCid = getSessionLinkedChallengeId(
+          session as unknown as Record<string, unknown>
+        );
+        if (linkedCid) {
+          const tombSnap = await db
+            .collection('deletedDynamicChallenges')
+            .doc(buildUserEntryId(session.ownerId, linkedCid))
+            .get();
+          if (tombSnap.exists) {
+            throw new ChallengeDeletedError(linkedCid);
+          }
+        }
+      }
       const ref = db.collection('dynamicSessions').doc(session.sessionId);
       await setDocSafe(ref, {
         ...session,
@@ -7223,6 +7514,20 @@ export async function createPersistenceStore(
         if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
           return { status: 'forbidden' };
         }
+        if (ownerType === 'user') {
+          const linkedCid = getSessionLinkedChallengeId(
+            session as unknown as Record<string, unknown>
+          );
+          if (linkedCid) {
+            const tombSnap = await tx.get(
+              db.collection('deletedDynamicChallenges').doc(buildUserEntryId(ownerId, linkedCid))
+            );
+            if (tombSnap.exists) {
+              tx.delete(ref);
+              return { status: 'deleted' };
+            }
+          }
+        }
         if (session.status === 'completed' || session.status === 'grading') {
           return {
             status: 'locked',
@@ -7268,6 +7573,20 @@ export async function createPersistenceStore(
         }
         if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
           return { status: 'forbidden' };
+        }
+        if (ownerType === 'user') {
+          const linkedCid = getSessionLinkedChallengeId(
+            session as unknown as Record<string, unknown>
+          );
+          if (linkedCid) {
+            const tombSnap = await tx.get(
+              db.collection('deletedDynamicChallenges').doc(buildUserEntryId(ownerId, linkedCid))
+            );
+            if (tombSnap.exists) {
+              tx.delete(ref);
+              return { status: 'deleted' };
+            }
+          }
         }
         if (session.status === 'completed' && session.cachedEvaluation) {
           return {
@@ -7343,6 +7662,20 @@ export async function createPersistenceStore(
           session.gradingLockId !== lockId
         ) {
           return false;
+        }
+        if (ownerType === 'user') {
+          const linkedCid = getSessionLinkedChallengeId(
+            session as unknown as Record<string, unknown>
+          );
+          if (linkedCid) {
+            const tombSnap = await tx.get(
+              db.collection('deletedDynamicChallenges').doc(buildUserEntryId(ownerId, linkedCid))
+            );
+            if (tombSnap.exists) {
+              tx.delete(ref);
+              return false;
+            }
+          }
         }
         const attemptsUsed = 0;
         const maxAttempts = session.maxAttempts ?? 3;
@@ -7470,6 +7803,20 @@ export async function createPersistenceStore(
         if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
           return { status: 'forbidden' };
         }
+        if (ownerType === 'user') {
+          const linkedCid = getSessionLinkedChallengeId(
+            session as unknown as Record<string, unknown>
+          );
+          if (linkedCid) {
+            const tombSnap = await tx.get(
+              db.collection('deletedDynamicChallenges').doc(buildUserEntryId(ownerId, linkedCid))
+            );
+            if (tombSnap.exists) {
+              tx.delete(ref);
+              return { status: 'deleted' };
+            }
+          }
+        }
         if (session.status === 'grading' && (session.gradingLockExpiresAt ?? 0) > nowMs) {
           return { status: 'in_progress' };
         }
@@ -7530,6 +7877,21 @@ export async function createPersistenceStore(
       if (session.ownerType !== ownerType || session.ownerId !== ownerId) {
         return null;
       }
+      if (ownerType === 'user') {
+        const linkedCid = getSessionLinkedChallengeId(
+          session as unknown as Record<string, unknown>
+        );
+        if (linkedCid) {
+          const tombSnap = await db
+            .collection('deletedDynamicChallenges')
+            .doc(buildUserEntryId(ownerId, linkedCid))
+            .get();
+          if (tombSnap.exists) {
+            await ref.delete().catch(() => undefined);
+            return null;
+          }
+        }
+      }
       if (!hasSelectionGradingTasks(session)) {
         return null;
       }
@@ -7542,14 +7904,26 @@ export async function createPersistenceStore(
       maxSavedPerUser,
       initialSessionId,
     }) {
-      const existingSnap = await db
-        .collection('userSavedChallenges')
-        .where('uid', '==', uid)
-        .get();
+      const entryId = buildUserEntryId(uid, scenario.challengeId);
+      const [existingSnap, deletedSnap, targetTombSnap] = await Promise.all([
+        db.collection('userSavedChallenges').where('uid', '==', uid).get(),
+        db.collection('deletedDynamicChallenges').where('uid', '==', uid).get(),
+        db.collection('deletedDynamicChallenges').doc(entryId).get(),
+      ]);
+      const deletedSet = new Set<string>(
+        deletedSnap.docs
+          .map((d) => (d.data() as Partial<DeletedChallengeTombstoneRecord>)?.challengeId)
+          .filter((id): id is string => typeof id === 'string')
+      );
       const rawEntries = existingSnap.docs.map((d) => d.data() as UserSavedChallengeEntry);
       const validEntries: UserSavedChallengeEntry[] = [];
       const candidateEntries = rawEntries.filter(
-        (e) => e && e.uid === uid && typeof e.challengeId === 'string' && !hasExplicitLegacyDynamicMarker(e)
+        (e) =>
+          e &&
+          e.uid === uid &&
+          typeof e.challengeId === 'string' &&
+          !deletedSet.has(e.challengeId) &&
+          !hasExplicitLegacyDynamicMarker(e)
       );
       if (candidateEntries.length > 0) {
         const scenarioSnaps = await Promise.all(
@@ -7564,6 +7938,14 @@ export async function createPersistenceStore(
           }
         }
       }
+      if (targetTombSnap.exists || deletedSet.has(scenario.challengeId)) {
+        return {
+          saved: false,
+          deleted: true,
+          count: validEntries.length,
+          limit: maxSavedPerUser,
+        };
+      }
       if (!hasSelectionGradingTasks(scenario)) {
         return {
           saved: false,
@@ -7571,7 +7953,6 @@ export async function createPersistenceStore(
           limit: maxSavedPerUser,
         };
       }
-      const entryId = buildUserEntryId(uid, scenario.challengeId);
       const alreadyExists = validEntries.some((e) => e.entryId === entryId);
       if (!alreadyExists && validEntries.length >= maxSavedPerUser) {
         return {
@@ -7625,8 +8006,29 @@ export async function createPersistenceStore(
         entry,
       };
     },
+    async isSavedChallengeDeleted(uid, challengeId) {
+      const tombSnap = await db
+        .collection('deletedDynamicChallenges')
+        .doc(buildUserEntryId(uid, challengeId))
+        .get();
+      return tombSnap.exists;
+    },
+    async getDeletedChallengeIds(uid) {
+      const snap = await db.collection('deletedDynamicChallenges').where('uid', '==', uid).get();
+      return snap.docs
+        .map((d) => (d.data() as Partial<DeletedChallengeTombstoneRecord>)?.challengeId)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    },
     async listUserSavedChallenges(uid, query, limitCap) {
-      const snap = await db.collection('userSavedChallenges').where('uid', '==', uid).get();
+      const [snap, deletedSnap] = await Promise.all([
+        db.collection('userSavedChallenges').where('uid', '==', uid).get(),
+        db.collection('deletedDynamicChallenges').where('uid', '==', uid).get(),
+      ]);
+      const deletedSet = new Set<string>(
+        deletedSnap.docs
+          .map((d) => (d.data() as Partial<DeletedChallengeTombstoneRecord>)?.challengeId)
+          .filter((id): id is string => typeof id === 'string')
+      );
       const rawEntries = snap.docs
         .map((d) => d.data() as UserSavedChallengeEntry)
         .filter(
@@ -7634,6 +8036,7 @@ export async function createPersistenceStore(
             e &&
             e.uid === uid &&
             typeof e.challengeId === 'string' &&
+            !deletedSet.has(e.challengeId) &&
             !hasExplicitLegacyDynamicMarker(e)
         );
       const entries: UserSavedChallengeEntry[] = [];
@@ -7653,10 +8056,15 @@ export async function createPersistenceStore(
       return filterAndPaginateSavedChallenges(entries, query, limitCap);
     },
     async getSavedChallengeForOwner(uid, challengeId) {
-      const [scenarioSnap, entrySnap] = await Promise.all([
+      const entryId = buildUserEntryId(uid, challengeId);
+      const [tombSnap, scenarioSnap, entrySnap] = await Promise.all([
+        db.collection('deletedDynamicChallenges').doc(entryId).get(),
         db.collection('savedScenarios').doc(challengeId).get(),
-        db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId)).get(),
+        db.collection('userSavedChallenges').doc(entryId).get(),
       ]);
+      if (tombSnap.exists) {
+        return { status: 'deleted' };
+      }
       if (!scenarioSnap.exists) {
         return { status: 'not_found' };
       }
@@ -7690,12 +8098,17 @@ export async function createPersistenceStore(
       };
     },
     async saveChallengeDraft(uid, challengeId, draft) {
-      const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
+      const entryId = buildUserEntryId(uid, challengeId);
+      const [tombSnap, scenarioSnap] = await Promise.all([
+        db.collection('deletedDynamicChallenges').doc(entryId).get(),
+        db.collection('savedScenarios').doc(challengeId).get(),
+      ]);
+      if (tombSnap.exists) return 'deleted';
       if (!scenarioSnap.exists) return 'not_found';
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
       if (!hasSelectionGradingTasks(scenario)) return 'not_found';
       if (scenario.ownerUid !== uid) return 'forbidden';
-      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      const entryRef = db.collection('userSavedChallenges').doc(entryId);
       const entrySnap = await entryRef.get();
       if (!entrySnap.exists) return 'not_found';
       const existingEntry = entrySnap.data() as UserSavedChallengeEntry;
@@ -7721,12 +8134,17 @@ export async function createPersistenceStore(
       return 'ok';
     },
     async setChallengeFavorite(uid, challengeId, favorite) {
-      const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
+      const entryId = buildUserEntryId(uid, challengeId);
+      const [tombSnap, scenarioSnap] = await Promise.all([
+        db.collection('deletedDynamicChallenges').doc(entryId).get(),
+        db.collection('savedScenarios').doc(challengeId).get(),
+      ]);
+      if (tombSnap.exists) return { status: 'deleted' };
       if (!scenarioSnap.exists) return { status: 'not_found' };
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
       if (!hasSelectionGradingTasks(scenario)) return { status: 'not_found' };
       if (scenario.ownerUid !== uid) return { status: 'forbidden' };
-      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      const entryRef = db.collection('userSavedChallenges').doc(entryId);
       const entrySnap = await entryRef.get();
       if (!entrySnap.exists) return { status: 'not_found' };
       const entry = entrySnap.data() as UserSavedChallengeEntry;
@@ -7736,9 +8154,23 @@ export async function createPersistenceStore(
       return { status: 'ok', entry: updated };
     },
     async deleteSavedChallenge(uid, challengeId) {
+      const entryId = buildUserEntryId(uid, challengeId);
+      const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
       const scenarioRef = db.collection('savedScenarios').doc(challengeId);
-      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
-      const [scenarioSnap, entrySnap] = await Promise.all([scenarioRef.get(), entryRef.get()]);
+      const entryRef = db.collection('userSavedChallenges').doc(entryId);
+
+      const [tombSnap, scenarioSnap, entrySnap, attemptsSnap, sessionsSnap] = await Promise.all([
+        tombRef.get(),
+        scenarioRef.get(),
+        entryRef.get(),
+        db
+          .collection('dynamicChallengeAttempts')
+          .where('uid', '==', uid)
+          .where('challengeId', '==', challengeId)
+          .get(),
+        db.collection('dynamicSessions').where('challengeId', '==', challengeId).get(),
+      ]);
+
       let preservedSig: EncounterScenarioSignature | null = null;
       if (scenarioSnap.exists) {
         const scenario = scenarioSnap.data() as SavedScenarioRecord;
@@ -7746,48 +8178,95 @@ export async function createPersistenceStore(
         preservedSig = buildSignatureFromServerScenario(scenario);
       } else if (entrySnap.exists) {
         const entry = entrySnap.data() as UserSavedChallengeEntry;
-        if (entry.uid === uid) {
-          const legacy = legacyScenarioKeyToSignature(
-            normalizeScenarioKey(entry.difficulty, entry.title)
-          );
-          if (legacy) {
-            preservedSig = {
-              ...legacy,
-              id: entry.challengeId,
-              domain: entry.domain || legacy.domain,
-              seenAt: entry.generatedAt || legacy.seenAt,
-            };
-          }
+        if (entry.uid !== uid) return 'forbidden';
+        const legacy = legacyScenarioKeyToSignature(
+          normalizeScenarioKey(entry.difficulty, entry.title)
+        );
+        if (legacy) {
+          preservedSig = {
+            ...legacy,
+            id: entry.challengeId,
+            domain: entry.domain || legacy.domain,
+            seenAt: entry.generatedAt || legacy.seenAt,
+          };
         }
       }
-      if (!scenarioSnap.exists && !entrySnap.exists) {
+
+      const ownedSessionRefs: FirebaseFirestore.DocumentReference[] = [];
+      for (const doc of sessionsSnap.docs) {
+        const sess = doc.data() as Partial<DynamicChallengeSession>;
+        if (sess.ownerType === 'user' && sess.ownerId === uid) {
+          ownedSessionRefs.push(doc.ref);
+        }
+      }
+
+      // Check for linked AI Assistant tutor threads & messages (safe on both real Admin SDK and test fakes)
+      const tutorDeleteRefs: FirebaseFirestore.DocumentReference[] = [];
+      const userDocRef = db.collection('users').doc(uid) as FirebaseFirestore.DocumentReference & {
+        collection?: (name: string) => FirebaseFirestore.CollectionReference;
+      };
+      if (typeof userDocRef.collection === 'function') {
+        const threadDocId = toFirestoreThreadDocId(`dynamic:${challengeId}`);
+        const threadRef = userDocRef.collection('tutorThreads').doc(threadDocId) as FirebaseFirestore.DocumentReference & {
+          collection?: (name: string) => FirebaseFirestore.CollectionReference;
+        };
+        const threadSnap = await threadRef.get();
+        if (threadSnap.exists) {
+          if (typeof threadRef.collection === 'function') {
+            const msgSnap = await threadRef.collection('messages').get();
+            for (const msgDoc of msgSnap.docs) {
+              tutorDeleteRefs.push(msgDoc.ref);
+            }
+          }
+          tutorDeleteRefs.push(threadRef);
+        }
+      }
+
+      if (
+        !tombSnap.exists &&
+        !scenarioSnap.exists &&
+        !entrySnap.exists &&
+        attemptsSnap.docs.length === 0 &&
+        ownedSessionRefs.length === 0 &&
+        tutorDeleteRefs.length === 0
+      ) {
         return 'not_found';
       }
+
+      // Phase 1: Persist durable user-scoped deletion tombstone BEFORE removing any associated records
+      const nowIso = new Date().toISOString();
+      const existingTomb = tombSnap.exists
+        ? (tombSnap.data() as Partial<DeletedChallengeTombstoneRecord>)
+        : null;
+      const tombstoneRecord: DeletedChallengeTombstoneRecord = {
+        uid,
+        challengeId,
+        deletedAt:
+          typeof existingTomb?.deletedAt === 'string' && existingTomb.deletedAt
+            ? existingTomb.deletedAt
+            : nowIso,
+        cleanupComplete: false,
+        updatedAt: nowIso,
+      };
+      await setDocSafe(tombRef, tombstoneRecord);
+
+      // Phase 2: Preserve permanent encounter signature while scenario/entry metadata still exists
       if (preservedSig) {
         await firestoreStore.recordEncounterScenarioSignatures(`user:${uid}`, [preservedSig]);
       }
-      const [attemptsSnap, sessionsSnap] = await Promise.all([
-        db
-          .collection('dynamicChallengeAttempts')
-          .where('uid', '==', uid)
-          .where('challengeId', '==', challengeId)
-          .get(),
-        db
-          .collection('dynamicSessions')
-          .where('challengeId', '==', challengeId)
-          .get(),
-      ]);
+
+      // Phase 3: Delete entry, scenario, attempts, linked sessions, and tutor threads/messages in safe <=400 batches
       const deleteRefs: FirebaseFirestore.DocumentReference[] = [];
       if (entrySnap.exists) deleteRefs.push(entryRef);
       if (scenarioSnap.exists) deleteRefs.push(scenarioRef);
       for (const doc of attemptsSnap.docs) {
         deleteRefs.push(doc.ref);
       }
-      for (const doc of sessionsSnap.docs) {
-        const sess = doc.data() as Partial<DynamicChallengeSession>;
-        if (sess.ownerType === 'user' && sess.ownerId === uid) {
-          deleteRefs.push(doc.ref);
-        }
+      for (const ref of ownedSessionRefs) {
+        deleteRefs.push(ref);
+      }
+      for (const ref of tutorDeleteRefs) {
+        deleteRefs.push(ref);
       }
       const CHUNK_SIZE = 400;
       for (let i = 0; i < deleteRefs.length; i += CHUNK_SIZE) {
@@ -7797,17 +8276,31 @@ export async function createPersistenceStore(
         }
         await batch.commit();
       }
+
+      // Phase 4: Mark tombstone cleanup complete
+      await setDocSafe(tombRef, {
+        ...tombstoneRecord,
+        cleanupComplete: true,
+        updatedAt: new Date().toISOString(),
+      });
       return 'ok';
     },
     async recordSavedChallengeHintReveal(uid, challengeId, hintsRevealed) {
-      const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
-      if (!scenarioSnap.exists) return;
+      const entryId = buildUserEntryId(uid, challengeId);
+      const [tombSnap, scenarioSnap] = await Promise.all([
+        db.collection('deletedDynamicChallenges').doc(entryId).get(),
+        db.collection('savedScenarios').doc(challengeId).get(),
+      ]);
+      if (tombSnap.exists || !scenarioSnap.exists) return;
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
       if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
-      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      const entryRef = db.collection('userSavedChallenges').doc(entryId);
       await db.runTransaction(async (tx) => {
-        const snap = await tx.get(entryRef);
-        if (!snap.exists) return;
+        const [txTomb, snap] = await Promise.all([
+          tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
+          tx.get(entryRef),
+        ]);
+        if (txTomb.exists || !snap.exists) return;
         const entry = snap.data() as UserSavedChallengeEntry;
         if (entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
         tx.update(entryRef, {
@@ -7817,19 +8310,24 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeAttempt(params) {
-      const scenarioSnap = await db.collection('savedScenarios').doc(params.challengeId).get();
-      if (!scenarioSnap.exists) return;
+      const entryId = buildUserEntryId(params.uid, params.challengeId);
+      const [tombSnap, scenarioSnap] = await Promise.all([
+        db.collection('deletedDynamicChallenges').doc(entryId).get(),
+        db.collection('savedScenarios').doc(params.challengeId).get(),
+      ]);
+      if (tombSnap.exists || !scenarioSnap.exists) return;
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
       if (scenario.ownerUid !== params.uid || !hasSelectionGradingTasks(scenario)) return;
-      const entryRef = db
-        .collection('userSavedChallenges')
-        .doc(buildUserEntryId(params.uid, params.challengeId));
+      const entryRef = db.collection('userSavedChallenges').doc(entryId);
       const attemptId = crypto.randomUUID();
       const attemptRef = db.collection('dynamicChallengeAttempts').doc(attemptId);
       const nowIso = new Date().toISOString();
       await db.runTransaction(async (tx) => {
-        const snap = await tx.get(entryRef);
-        if (!snap.exists) return;
+        const [txTomb, snap] = await Promise.all([
+          tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
+          tx.get(entryRef),
+        ]);
+        if (txTomb.exists || !snap.exists) return;
         const entry = snap.data() as UserSavedChallengeEntry;
         if (entry.uid !== params.uid || hasExplicitLegacyDynamicMarker(entry)) return;
 
@@ -7890,14 +8388,21 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeReplayStart(uid, challengeId, sessionId) {
-      const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
-      if (!scenarioSnap.exists) return;
+      const entryId = buildUserEntryId(uid, challengeId);
+      const [tombSnap, scenarioSnap] = await Promise.all([
+        db.collection('deletedDynamicChallenges').doc(entryId).get(),
+        db.collection('savedScenarios').doc(challengeId).get(),
+      ]);
+      if (tombSnap.exists || !scenarioSnap.exists) return;
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
       if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
-      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      const entryRef = db.collection('userSavedChallenges').doc(entryId);
       await db.runTransaction(async (tx) => {
-        const snap = await tx.get(entryRef);
-        if (!snap.exists) return;
+        const [txTomb, snap] = await Promise.all([
+          tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
+          tx.get(entryRef),
+        ]);
+        if (txTomb.exists || !snap.exists) return;
         const entry = snap.data() as UserSavedChallengeEntry;
         if (entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
         tx.update(entryRef, {
@@ -7908,11 +8413,15 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeSessionLink(uid, challengeId, sessionId) {
-      const scenarioSnap = await db.collection('savedScenarios').doc(challengeId).get();
-      if (!scenarioSnap.exists) return;
+      const entryId = buildUserEntryId(uid, challengeId);
+      const [tombSnap, scenarioSnap] = await Promise.all([
+        db.collection('deletedDynamicChallenges').doc(entryId).get(),
+        db.collection('savedScenarios').doc(challengeId).get(),
+      ]);
+      if (tombSnap.exists || !scenarioSnap.exists) return;
       const scenario = scenarioSnap.data() as SavedScenarioRecord;
       if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
-      const entryRef = db.collection('userSavedChallenges').doc(buildUserEntryId(uid, challengeId));
+      const entryRef = db.collection('userSavedChallenges').doc(entryId);
       const entrySnap = await entryRef.get();
       if (!entrySnap.exists) return;
       const entry = entrySnap.data() as UserSavedChallengeEntry;
@@ -7925,12 +8434,21 @@ export async function createPersistenceStore(
         .catch(() => undefined);
     },
     async upsertRehydratedSavedChallenge(params) {
+      const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
+      const tombSnap = await db.collection('deletedDynamicChallenges').doc(entryId).get();
+      if (tombSnap.exists) {
+        return {
+          status: 'deleted',
+          scenario: params.scenario,
+          entry: { ...params.entry, entryId },
+          attempts: [],
+        };
+      }
       if (
         params.scenario.ownerUid !== params.uid ||
         params.entry.uid !== params.uid ||
         !hasSelectionGradingTasks(params.scenario)
       ) {
-        const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
         return {
           status: 'forbidden',
           scenario: params.scenario,
@@ -7942,8 +8460,15 @@ export async function createPersistenceStore(
         params.uid,
         params.scenario.challengeId
       );
+      if (existing.status === 'deleted') {
+        return {
+          status: 'deleted',
+          scenario: params.scenario,
+          entry: { ...params.entry, entryId },
+          attempts: [],
+        };
+      }
       if (existing.status === 'forbidden') {
-        const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
         return {
           status: 'forbidden',
           scenario: params.scenario,
@@ -7970,7 +8495,6 @@ export async function createPersistenceStore(
           nextBestScore > (existing.entry.bestScore ?? 0) ||
           nextBestScorePercent > (existing.entry.bestScorePercent ?? 0);
         if (scoreChanged || useIncomingDraft) {
-          const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
           const patch: Record<string, unknown> = {
             ...(scoreChanged
               ? { bestScore: nextBestScore, bestScorePercent: nextBestScorePercent }
@@ -7997,7 +8521,6 @@ export async function createPersistenceStore(
           attempts: existing.attempts ?? [],
         };
       }
-      const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
       const storedEntry: UserSavedChallengeEntry = {
         ...params.entry,
         entryId,

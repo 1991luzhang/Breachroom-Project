@@ -398,13 +398,14 @@ function readRecords(): GuestSavedChallengeRecord[] {
   }
 }
 
-function writeRecords(records: GuestSavedChallengeRecord[]): void {
+function writeRecords(records: GuestSavedChallengeRecord[]): boolean {
   const storage = getLocalStorage();
-  if (!storage) return;
+  if (!storage) return false;
   try {
     storage.setItem(GUEST_LIBRARY_KEY, JSON.stringify(records));
+    return true;
   } catch {
-    // Ignore localStorage quota overflow gracefully
+    return false;
   }
 }
 
@@ -485,21 +486,21 @@ export function saveGuestChallengeToLocalLibrary(challenge: DynamicChallengePubl
 export function updateGuestChallengeDraft(
   challengeId: string,
   draft: SavedInvestigationDraft
-): void {
+): boolean {
   const records = readRecords();
   const rec = records.find((r) => r.challengeId === challengeId);
-  if (!rec) return;
+  if (!rec) return false;
   const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
   const existingTs = rec.draftState?.updatedAt ? Date.parse(rec.draftState.updatedAt) : NaN;
   if (Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
-    return;
+    return true;
   }
   const effectiveUpdatedAt = Number.isFinite(incomingTs)
     ? new Date(incomingTs).toISOString()
     : new Date().toISOString();
   rec.draftState = { ...draft, updatedAt: effectiveUpdatedAt };
   rec.lastPlayedAt = new Date().toISOString();
-  writeRecords(records);
+  return writeRecords(records);
 }
 
 export function updateGuestChallengeHints(
@@ -798,14 +799,52 @@ function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDyna
 function writeLocalDynamicDraftMap(
   uid: string | null | undefined,
   map: Record<string, LocalDynamicSavedDraftEntry>
-): void {
+): { ok: boolean; error?: string } {
   const storage = getLocalStorage();
-  if (!storage) return;
+  if (!storage) {
+    return { ok: false, error: 'Local storage is unavailable.' };
+  }
   try {
     storage.setItem(getDynamicSavedDraftsStorageKey(uid), JSON.stringify(map));
-  } catch {
-    // Ignore localStorage quota overflow gracefully
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to write draft to local storage.',
+    };
   }
+}
+
+export function saveLocalDynamicDraftWithStatus(
+  uid: string | null | undefined,
+  challengeKey: string,
+  draft: SavedInvestigationDraft,
+  options?: { isReplay?: boolean }
+): { entry: LocalDynamicSavedDraftEntry | null; ok: boolean; stale?: boolean; error?: string } {
+  const cleanKey = challengeKey.trim();
+  if (!cleanKey) return { entry: null, ok: false, error: 'Invalid challenge key.' };
+  const map = readLocalDynamicDraftMap(uid);
+  const existing = map[cleanKey];
+  const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
+  const existingTs = existing?.updatedAt ? Date.parse(existing.updatedAt) : NaN;
+  if (existing && Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
+    return { entry: existing, ok: true, stale: true };
+  }
+  const nowIso = Number.isFinite(incomingTs)
+    ? new Date(incomingTs).toISOString()
+    : new Date().toISOString();
+  const entry: LocalDynamicSavedDraftEntry = {
+    draft: { ...draft, updatedAt: nowIso },
+    isReplay: Boolean(options?.isReplay),
+    updatedAt: nowIso,
+  };
+  map[cleanKey] = entry;
+  const writeRes = writeLocalDynamicDraftMap(uid, map);
+  return {
+    entry: writeRes.ok ? entry : null,
+    ok: writeRes.ok,
+    ...(writeRes.error ? { error: writeRes.error } : {}),
+  };
 }
 
 export function saveLocalDynamicDraft(
@@ -814,18 +853,7 @@ export function saveLocalDynamicDraft(
   draft: SavedInvestigationDraft,
   options?: { isReplay?: boolean }
 ): LocalDynamicSavedDraftEntry | null {
-  const cleanKey = challengeKey.trim();
-  if (!cleanKey) return null;
-  const nowIso = draft.updatedAt || new Date().toISOString();
-  const entry: LocalDynamicSavedDraftEntry = {
-    draft: { ...draft, updatedAt: nowIso },
-    isReplay: Boolean(options?.isReplay),
-    updatedAt: nowIso,
-  };
-  const map = readLocalDynamicDraftMap(uid);
-  map[cleanKey] = entry;
-  writeLocalDynamicDraftMap(uid, map);
-  return entry;
+  return saveLocalDynamicDraftWithStatus(uid, challengeKey, draft, options).entry;
 }
 
 export function loadLocalDynamicDraft(

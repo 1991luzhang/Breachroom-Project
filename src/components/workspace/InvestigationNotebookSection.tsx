@@ -1,10 +1,13 @@
 import React from 'react';
-import { CheckCircle2, Loader2, NotebookPen } from 'lucide-react';
+import { AlertCircle, CheckCircle2, CloudOff, Loader2, NotebookPen, RefreshCw } from 'lucide-react';
+import { NOTEBOOK_SYNC_LABELS, type SaveProgressState } from '../../utils/saveStatus';
 
 export interface InvestigationNotebookSectionProps {
   value: string;
   onChange: (value: string) => void;
-  syncState?: 'idle' | 'saving' | 'saved';
+  syncState?: SaveProgressState;
+  syncError?: string | null;
+  onRetrySave?: () => void;
   inputId?: string;
   placeholder?: string;
   helperText?: string;
@@ -15,11 +18,17 @@ export const InvestigationNotebookSection: React.FC<InvestigationNotebookSection
   value,
   onChange,
   syncState = 'idle',
+  syncError,
+  onRetrySave,
   inputId = 'workspace-investigation-notes',
   placeholder = 'Record suspicious IPs, hostnames, timestamps, log correlations, and working hypotheses...',
   helperText = 'Private scratchpad — not graded. Automatically preserved as you switch between Evidence, Topology, and Tasks.',
   disabled = false,
 }) => {
+  const canRetry = Boolean(
+    onRetrySave && (syncState === 'failed' || syncState === 'saved_local_pending_cloud')
+  );
+
   return (
     <section
       data-workspace-section="notes"
@@ -36,19 +45,47 @@ export const InvestigationNotebookSection: React.FC<InvestigationNotebookSection
           <span className="sr-only"> (Investigation Notebook)</span>
         </label>
 
-        <div className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400" aria-live="polite">
+        <div
+          data-testid="notebook-sync-status"
+          data-sync-state={syncState}
+          title={syncError || undefined}
+          className="inline-flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400"
+          aria-live="polite"
+          role={syncState === 'failed' ? 'alert' : 'status'}
+        >
           {syncState === 'saving' ? (
             <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400" aria-hidden="true" />
-              <span>Saving draft...</span>
+              <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
+              <span className="text-sky-700 dark:text-sky-300">{NOTEBOOK_SYNC_LABELS.saving}</span>
             </>
           ) : syncState === 'saved' ? (
             <>
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-              <span className="text-emerald-700 dark:text-emerald-400">Auto-saved</span>
+              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              <span className="text-emerald-700 dark:text-emerald-400">{NOTEBOOK_SYNC_LABELS.saved}</span>
+            </>
+          ) : syncState === 'saved_local_pending_cloud' ? (
+            <>
+              <CloudOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+              <span className="text-amber-700 dark:text-amber-300">{NOTEBOOK_SYNC_LABELS.saved_local_pending_cloud}</span>
+            </>
+          ) : syncState === 'failed' ? (
+            <>
+              <AlertCircle className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400 shrink-0" aria-hidden="true" />
+              <span className="text-rose-700 dark:text-rose-300 font-medium">{NOTEBOOK_SYNC_LABELS.failed}</span>
             </>
           ) : (
-            <span>Auto-saved locally</span>
+            <span>{NOTEBOOK_SYNC_LABELS.idle}</span>
+          )}
+          {canRetry && (
+            <button
+              type="button"
+              onClick={onRetrySave}
+              disabled={disabled}
+              className="inline-flex items-center gap-1 ml-1 px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className="w-3 h-3" aria-hidden="true" />
+              Retry
+            </button>
           )}
         </div>
       </div>

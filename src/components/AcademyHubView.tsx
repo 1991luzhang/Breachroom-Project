@@ -37,6 +37,7 @@ import {
   loadAllAcademyProgressFromFirestore,
   saveAcademyProgressToFirestore,
 } from '../utils/academySync';
+import { type PersistenceSaveResult } from '../utils/saveStatus';
 import { soundFX } from '../utils/sound';
 import { AcademyChallengeWorkspace } from './AcademyChallengeWorkspace';
 import {
@@ -91,6 +92,8 @@ export function AcademyHubView({
   const [progressMap, setProgressMap] = useState<Record<string, AcademyChallengeProgress>>(() =>
     loadLocalAcademyProgressMap(scopeUid)
   );
+  const progressMapRef = useRef<Record<string, AcademyChallengeProgress>>(progressMap);
+  progressMapRef.current = progressMap;
   const remoteProgressRef = useRef<Record<string, AcademyChallengeProgress>>({});
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
@@ -185,10 +188,13 @@ export function AcademyHubView({
             }
           }
         }
+        progressMapRef.current = merged;
         setProgressMap(merged);
         saveLocalAcademyProgressMap(merged, targetUid);
 
         // Reconcile any locally progressed or unsynced Academy records back to Cloud Firestore
+        let pushFailed = false;
+        let lastPushError: string | null = null;
         if (unsyncedToPush.length > 0) {
           for (const rec of unsyncedToPush.slice(0, 25)) {
             if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
@@ -200,14 +206,24 @@ export function AcademyHubView({
             if (saved) {
               remoteProgressRef.current[saved.challengeId] = saved;
               merged[saved.challengeId] = mergeAcademyProgress(merged[saved.challengeId] ?? saved, saved);
+            } else {
+              pushFailed = true;
+              lastPushError = 'Unable to confirm Cloud Firestore save for one or more Academy challenges.';
             }
           }
           if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
+          progressMapRef.current = { ...merged };
           setProgressMap({ ...merged });
           saveLocalAcademyProgressMap(merged, targetUid);
         }
 
-        setCloudSyncStatus('synced');
+        if (pushFailed) {
+          setCloudSyncStatus('error');
+          setCloudSyncError(lastPushError);
+        } else {
+          setCloudSyncStatus('synced');
+          setCloudSyncError(null);
+        }
       } catch (err) {
         if (syncEpochRef.current !== epoch || scopeUidRef.current !== targetUid) return;
         setCloudSyncStatus('error');
@@ -225,47 +241,77 @@ export function AcademyHubView({
   }, [syncFromFirestore]);
 
   const handleUpdateProgress = useCallback(
-    (next: AcademyChallengeProgress) => {
+    async (next: AcademyChallengeProgress): Promise<PersistenceSaveResult> => {
       const targetUid = scopeUidRef.current;
       const epochAtCall = syncEpochRef.current;
       const stamped: AcademyChallengeProgress = targetUid
         ? { ...next, uid: targetUid }
         : next;
 
-      setProgressMap((prev) => {
-        const updatedMap = { ...prev, [stamped.challengeId]: stamped };
-        saveLocalAcademyProgressMap(updatedMap, targetUid);
-        return updatedMap;
-      });
+      const updatedMap = { ...progressMapRef.current, [stamped.challengeId]: stamped };
+      progressMapRef.current = updatedMap;
+      setProgressMap(updatedMap);
+      const localOk = saveLocalAcademyProgressMap(updatedMap, targetUid);
 
-      if (user && user.emailVerified && targetUid === user.uid) {
-        setCloudSyncStatus('syncing');
+      if (!targetUid || !user) {
+        return {
+          localOk,
+          cloudOk: false,
+          error: localOk ? null : 'Unable to save progress in browser storage.',
+        };
+      }
+
+      if (!user.emailVerified || targetUid !== user.uid) {
+        return {
+          localOk,
+          cloudOk: false,
+          error: 'Verify your email address to enable cloud sync.',
+        };
+      }
+
+      setCloudSyncStatus('syncing');
+      setCloudSyncError(null);
+      const existingRemote = remoteProgressRef.current[stamped.challengeId] ?? null;
+      try {
+        const authoritative = await saveAcademyProgressToFirestore(user, stamped, existingRemote);
+        if (syncEpochRef.current !== epochAtCall || scopeUidRef.current !== targetUid) {
+          return { localOk, cloudOk: false, stale: true };
+        }
+        if (!authoritative) {
+          const msg = 'Cloud Firestore save did not confirm.';
+          setCloudSyncStatus('error');
+          setCloudSyncError(msg);
+          return { localOk, cloudOk: false, error: msg };
+        }
+        remoteProgressRef.current[authoritative.challengeId] = authoritative;
+        const current = progressMapRef.current[authoritative.challengeId];
+        const converged = current ? mergeAcademyProgress(current, authoritative) : authoritative;
+        const nextMap = { ...progressMapRef.current, [authoritative.challengeId]: converged };
+        progressMapRef.current = nextMap;
+        setProgressMap(nextMap);
+        const finalLocalOk = saveLocalAcademyProgressMap(nextMap, targetUid);
+        setCloudSyncStatus('synced');
         setCloudSyncError(null);
-        const existingRemote = remoteProgressRef.current[stamped.challengeId] ?? null;
-        void saveAcademyProgressToFirestore(user, stamped, existingRemote)
-          .then((authoritative) => {
-            if (syncEpochRef.current !== epochAtCall || scopeUidRef.current !== targetUid) return;
-            const resolved = authoritative ?? stamped;
-            remoteProgressRef.current[resolved.challengeId] = resolved;
-            setProgressMap((prev) => {
-              const current = prev[resolved.challengeId];
-              const converged = current ? mergeAcademyProgress(current, resolved) : resolved;
-              const updatedMap = { ...prev, [resolved.challengeId]: converged };
-              saveLocalAcademyProgressMap(updatedMap, targetUid);
-              return updatedMap;
-            });
-            setCloudSyncStatus('synced');
-            setCloudSyncError(null);
-          })
-          .catch((err) => {
-            if (syncEpochRef.current !== epochAtCall || scopeUidRef.current !== targetUid) return;
-            setCloudSyncStatus('error');
-            setCloudSyncError(
-              err instanceof Error
-                ? err.message
-                : 'Unable to save Academy progress to Cloud Firestore.'
-            );
-          });
+        return {
+          localOk: finalLocalOk || localOk,
+          cloudOk: true,
+          error: null,
+        };
+      } catch (err) {
+        if (syncEpochRef.current !== epochAtCall || scopeUidRef.current !== targetUid) {
+          return { localOk, cloudOk: false, stale: true };
+        }
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to save Academy progress to Cloud Firestore.';
+        setCloudSyncStatus('error');
+        setCloudSyncError(msg);
+        return {
+          localOk,
+          cloudOk: false,
+          error: msg,
+        };
       }
     },
     [user]

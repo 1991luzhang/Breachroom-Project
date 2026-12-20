@@ -33,6 +33,7 @@ export type CampaignSubView = 'rooms' | 'leaderboard';
 
 interface Props {
   progress: PlayerProgress;
+  progressReadOnly?: boolean;
   subView: CampaignSubView;
   onChangeSubView: (view: CampaignSubView) => void;
   difficultyFilter: 'All' | Difficulty;
@@ -48,6 +49,7 @@ interface Props {
 
 export function CampaignModeView({
   progress,
+  progressReadOnly = false,
   subView,
   onChangeSubView,
   difficultyFilter,
@@ -130,11 +132,12 @@ export function CampaignModeView({
         <div className="flex items-center gap-2 shrink-0">
           <button
             type="button"
+            disabled={progressReadOnly}
             onClick={() => {
               soundFX.click();
               onLaunchRoom(allAccessibleRoomsCompleted ? 1 : clampedTargetRoomId);
             }}
-            className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold bg-sky-500 hover:bg-sky-400 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
+            className="w-full sm:w-auto min-h-[42px] inline-flex items-center justify-center gap-2 px-4 py-2 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
           >
             {accessibleRoomsCompleted === 0
               ? 'Start Campaign (Room 01)'
@@ -214,6 +217,7 @@ export function CampaignModeView({
         <Suspense fallback={<LoadingStateCard compact title="Loading Campaign Leaderboard..." />}>
           <LeaderboardView
             progress={progress}
+            progressReadOnly={progressReadOnly}
             onUpdateCallsign={onUpdateCallsign}
             onLeaderboardPrivacyChange={onLeaderboardPrivacyChange}
             onRequestSignIn={onRequestSignIn}
@@ -355,19 +359,28 @@ export function CampaignModeView({
                     ) : (
                       <button
                         type="button"
-                        disabled={roomAction.action === 'locked'}
+                        disabled={
+                          roomAction.action === 'locked' ||
+                          (progressReadOnly && roomAction.action !== 'resume')
+                        }
                         onClick={() => {
                           soundFX.click();
                           onLaunchRoom(room.id, roomAction.launchMode);
                         }}
                         className={`min-h-[38px] inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                          roomAction.action !== 'locked'
+                          roomAction.action !== 'locked' &&
+                          (!progressReadOnly || roomAction.action === 'resume')
                             ? 'bg-sky-500 hover:bg-sky-400 text-slate-950'
                             : 'bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-slate-400 dark:text-slate-500 cursor-not-allowed'
                         }`}
                       >
-                        {roomAction.label}
-                        {roomAction.action !== 'locked' && <ArrowRight className="w-3.5 h-3.5" />}
+                        {progressReadOnly && roomAction.action === 'resume'
+                          ? 'View Draft'
+                          : roomAction.label}
+                        {roomAction.action !== 'locked' &&
+                          (!progressReadOnly || roomAction.action === 'resume') && (
+                            <ArrowRight className="w-3.5 h-3.5" />
+                          )}
                       </button>
                     )}
                   </div>

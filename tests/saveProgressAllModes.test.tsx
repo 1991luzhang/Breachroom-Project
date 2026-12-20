@@ -519,7 +519,9 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     fireEvent.click(moveDownButtons[0]); // move Legacy Troubleshoot Rule to slot 2
 
     fireEvent.click(screen.getByTestId('campaign-save-progress-btn'));
-    expect(screen.getByTestId('campaign-save-progress-btn')).toHaveTextContent('Saved');
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-save-progress-btn')).toHaveTextContent('Saved');
+    });
     r3First.unmount();
 
     const r3Second = render(
@@ -562,7 +564,9 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     fireEvent.click(screen.getByText('Implementation D'));
     fireEvent.click(screen.getByRole('button', { name: 'Disabled' })); // enable strictValidation -> Enforced
     fireEvent.click(screen.getByTestId('campaign-save-progress-btn'));
-    expect(screen.getByTestId('campaign-save-progress-btn')).toHaveTextContent('Saved');
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-save-progress-btn')).toHaveTextContent('Saved');
+    });
     r5First.unmount();
 
     const r5Second = render(
@@ -626,7 +630,9 @@ describe('Save Progress Button & State Restoration Across All 3 Modes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Permitted' })); // -> Blocked
     fireEvent.click(screen.getByRole('button', { name: /IMDSv2/i }));
     fireEvent.click(screen.getByTestId('campaign-save-progress-btn'));
-    expect(screen.getByTestId('campaign-save-progress-btn')).toHaveTextContent('Saved');
+    await waitFor(() => {
+      expect(screen.getByTestId('campaign-save-progress-btn')).toHaveTextContent('Saved');
+    });
     r9Replay1.unmount();
 
     render(

@@ -63,6 +63,8 @@ interface Props {
   onReview: (challengeId: string) => void;
   onToggleFavorite: (challengeId: string, favorite: boolean) => void;
   onDelete: (challengeId: string) => void;
+  failedDeleteId?: string | null;
+  onRetryDelete?: (challengeId: string) => void;
   onGoToGenerator: () => void;
   onRequestSignIn: () => void;
   busyChallengeId: string | null;
@@ -108,6 +110,8 @@ export function DynamicChallengeLibrary({
   onReview,
   onToggleFavorite,
   onDelete,
+  failedDeleteId,
+  onRetryDelete,
   onGoToGenerator,
   onRequestSignIn,
   busyChallengeId,
@@ -397,15 +401,28 @@ export function DynamicChallengeLibrary({
         <StatusBanner
           tone="error"
           actions={
-            <button
-              type="button"
-              onClick={onRetrySync ?? onRefresh}
-              disabled={loading}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 disabled:opacity-50 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors shrink-0"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-              {cloudSyncStatus === 'error' && onRetrySync ? 'Retry Sync' : 'Retry'}
-            </button>
+            failedDeleteId && onRetryDelete ? (
+              <button
+                type="button"
+                data-testid="dynamic-retry-delete-btn"
+                onClick={() => onRetryDelete(failedDeleteId)}
+                disabled={Boolean(busyChallengeId)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 disabled:opacity-50 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${busyAction === 'delete' ? 'animate-spin' : ''}`} />
+                Retry Delete
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onRetrySync ?? onRefresh}
+                disabled={loading}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 min-h-[36px] text-xs font-semibold bg-rose-100 dark:bg-rose-500/20 hover:bg-rose-200 dark:hover:bg-rose-500/30 disabled:opacity-50 border border-rose-300 dark:border-rose-500/50 text-rose-800 dark:text-rose-100 rounded-lg transition-colors shrink-0"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+                {cloudSyncStatus === 'error' && onRetrySync ? 'Retry Sync' : 'Retry'}
+              </button>
+            )
           }
         >
           {error || cloudSyncError}

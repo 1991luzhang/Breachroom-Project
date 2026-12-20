@@ -24,6 +24,7 @@ const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
 
 interface Props {
   progress: PlayerProgress;
+  progressReadOnly?: boolean;
   onUpdateCallsign: (callsign: string) => void;
   onLeaderboardPrivacyChange?: (leaderboardHidden: boolean, callsign?: string) => void;
   onRequestSignIn: () => void;
@@ -31,6 +32,7 @@ interface Props {
 
 export function LeaderboardView({
   progress,
+  progressReadOnly = false,
   onUpdateCallsign,
   onLeaderboardPrivacyChange,
   onRequestSignIn,
@@ -143,6 +145,10 @@ export function LeaderboardView({
 
   const handleSubmitRun = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (progressReadOnly) {
+      setError('Unable to sync progress. Showing last saved progress.');
+      return;
+    }
     if (!user) {
       onRequestSignIn();
       return;
@@ -192,7 +198,7 @@ export function LeaderboardView({
   };
 
   const handleConfirmWithdraw = async () => {
-    if (!user || withdrawing) return;
+    if (!user || withdrawing || progressReadOnly) return;
     const epochAtConfirm = authEpochRef.current;
     soundFX.click();
     setWithdrawing(true);
@@ -298,13 +304,14 @@ export function LeaderboardView({
               value={callsignInput}
               onChange={(e) => setCallsignInput(e.target.value)}
               maxLength={24}
+              disabled={progressReadOnly || submitting || withdrawing}
               aria-label="Verified callsign"
               placeholder="Verified callsign..."
-              className="px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500"
+              className="px-3.5 py-2.5 bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:border-sky-500 disabled:opacity-60"
             />
             <button
               type="submit"
-              disabled={submitting || withdrawing}
+              disabled={progressReadOnly || submitting || withdrawing}
               className="inline-flex items-center justify-center gap-2 px-5 py-2.5 text-sm font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-60 text-slate-950 rounded-lg transition-colors whitespace-nowrap shrink-0"
             >
               <Upload className="w-4 h-4" />
@@ -317,7 +324,7 @@ export function LeaderboardView({
             {isOnLeaderboard && !userRowInEntries && (
               <button
                 type="button"
-                disabled={withdrawing}
+                disabled={progressReadOnly || withdrawing}
                 onClick={() => {
                   soundFX.click();
                   setConfirmRemoveOpen(true);

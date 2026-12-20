@@ -395,6 +395,63 @@ export function loadLocalDynamicStats(uid?: string | null): DynamicChallengeStat
   return summarizeDynamicLedger(readDynamicLedger(uid));
 }
 
+export function getDynamicDeletedIdsStorageKey(uid?: string | null): string {
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  return `breachroom_dynamic_deleted_ids_v1:${cleanUid ? `user:${cleanUid}` : 'guest'}`;
+}
+
+export function loadLocalDeletedChallengeIds(uid?: string | null): string[] {
+  if (typeof window === 'undefined') return [];
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  if (!cleanUid) return [];
+  try {
+    const raw = window.localStorage.getItem(getDynamicDeletedIdsStorageKey(cleanUid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(
+        parsed
+          .filter((id): id is string => typeof id === 'string')
+          .map((id) => id.trim())
+          .filter(Boolean)
+      )
+    );
+  } catch {
+    return [];
+  }
+}
+
+export function recordLocalDeletedChallengeIds(
+  uid: string | null | undefined,
+  ids: string[]
+): string[] {
+  const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  const cleanIds = ids
+    .map((id) => (typeof id === 'string' ? id.trim() : ''))
+    .filter(Boolean);
+  if (!cleanUid || cleanIds.length === 0) return [];
+  const existing = loadLocalDeletedChallengeIds(cleanUid);
+  const merged = Array.from(new Set([...existing, ...cleanIds]));
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(getDynamicDeletedIdsStorageKey(cleanUid), JSON.stringify(merged));
+    } catch {
+      // Ignore quota overflow; backend tombstone remains authoritative
+    }
+  }
+  return merged;
+}
+
+export function isChallengeDeletedError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  if (err instanceof DynamicChallengeApiError) {
+    return err.errorCode === 'challenge_deleted' || err.status === 410;
+  }
+  const obj = err as { errorCode?: unknown; code?: unknown; status?: unknown };
+  return obj.errorCode === 'challenge_deleted' || obj.code === 'challenge_deleted';
+}
+
 export function purgeLegacyLocalDynamicState(
   uid?: string | null,
   purgedChallengeIds: string[] = []
@@ -2097,16 +2154,17 @@ export async function deleteSavedChallengeFromServer(
     deleted?: boolean;
     challengeId?: string;
     error?: string;
+    errorCode?: string;
   }>(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}`, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${idToken}` },
     signal,
     timeoutMs: DYNAMIC_READ_TIMEOUT_MS,
   });
-  if (!response.ok) {
+  if (!response.ok || data?.ok === false || data?.deleted === false) {
     throw new DynamicChallengeApiError(
       data?.error || `Unable to delete saved challenge (${response.status}).`,
-      { status: response.status }
+      { status: response.status, errorCode: data?.errorCode }
     );
   }
   return { ok: true, deleted: true, challengeId };

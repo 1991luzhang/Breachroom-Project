@@ -143,7 +143,19 @@ function parseStoredProgress(raw: string | null, fallback: PlayerProgress): Play
     if (parsed.completedRooms && typeof parsed.completedRooms === 'object' && !Array.isArray(parsed.completedRooms)) {
       for (const [k, rec] of Object.entries(parsed.completedRooms as Record<string, RoomCompletionRecord>)) {
         const roomId = Number(k);
-        if (!Number.isInteger(roomId) || roomId < 1 || roomId > 10 || !rec || typeof rec !== 'object') continue;
+        if (
+          !Number.isInteger(roomId) ||
+          roomId < 1 ||
+          roomId > 10 ||
+          !rec ||
+          typeof rec !== 'object' ||
+          Array.isArray(rec)
+        ) {
+          continue;
+        }
+        if (rec.bestScore !== undefined && (typeof rec.bestScore !== 'number' || !Number.isFinite(rec.bestScore))) {
+          continue;
+        }
         sanitizedRooms[roomId] = {
           ...rec,
           roomId,
@@ -216,25 +228,69 @@ function hasProgressRecords(progress: PlayerProgress): boolean {
   return Object.keys(progress.completedRooms).length > 0 || progress.readIntelIds.length > 0;
 }
 
+export function hasMeaningfulCampaignProgress(
+  progress: PlayerProgress | null | undefined
+): boolean {
+  if (!progress) return false;
+  return (
+    Object.keys(progress.completedRooms).length > 0 ||
+    progress.readIntelIds.length > 0 ||
+    progress.unlockedAchievements.length > 0
+  );
+}
+
+/**
+ * Loads cached Campaign progress strictly for the specified authenticated UID.
+ * Returns null if no valid cache exists or storage is unavailable/corrupted.
+ * Never falls back to guest or legacy shared keys.
+ */
+export function loadCachedProgress(uid: string): PlayerProgress | null {
+  const cleanUid = typeof uid === 'string' ? uid.trim() : '';
+  if (!cleanUid || typeof window === 'undefined' || !window.localStorage) {
+    return null;
+  }
+  try {
+    const scopedKey = getProgressStorageKey(cleanUid);
+    const raw = window.localStorage.getItem(scopedKey);
+    if (!raw) return null;
+    const fallback = createEmptyProgress(cleanUid);
+    return parseStoredProgress(raw, fallback);
+  } catch {
+    return null;
+  }
+}
+
 export function loadProgress(uid?: string | null): PlayerProgress {
   const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
   const fallback = createEmptyProgress(cleanUid);
 
   if (typeof window === 'undefined') return fallback;
 
-  const scopedKey = getProgressStorageKey(cleanUid);
-  const parsedScoped = parseStoredProgress(window.localStorage.getItem(scopedKey), fallback);
+  if (cleanUid) {
+    // Authenticated accounts NEVER inherit legacy shared v1 or guest localStorage data automatically.
+    return loadCachedProgress(cleanUid) ?? fallback;
+  }
+
+  const scopedKey = getProgressStorageKey(null);
+  let rawScoped: string | null = null;
+  try {
+    rawScoped = window.localStorage.getItem(scopedKey);
+  } catch {
+    return fallback;
+  }
+  const parsedScoped = parseStoredProgress(rawScoped, fallback);
   if (parsedScoped) {
     return parsedScoped;
   }
 
-  // Authenticated accounts NEVER inherit legacy shared v1 or guest localStorage data automatically.
-  if (cleanUid) {
+  // Guest-only one-time bootstrap from legacy v1 key so guest browsers retain existing offline work.
+  let legacyRaw: string | null = null;
+  try {
+    legacyRaw = window.localStorage.getItem(LEGACY_STORAGE_KEY);
+  } catch {
     return fallback;
   }
-
-  // Guest-only one-time bootstrap from legacy v1 key so guest browsers retain existing offline work.
-  const legacyParsed = parseStoredProgress(window.localStorage.getItem(LEGACY_STORAGE_KEY), fallback);
+  const legacyParsed = parseStoredProgress(legacyRaw, fallback);
   if (legacyParsed) {
     try {
       window.localStorage.setItem(scopedKey, JSON.stringify(legacyParsed));
@@ -253,8 +309,8 @@ export function loadProgress(uid?: string | null): PlayerProgress {
   return fallback;
 }
 
-export function saveProgress(progress: PlayerProgress, uid?: string | null): void {
-  if (typeof window === 'undefined') return;
+export function saveProgress(progress: PlayerProgress, uid?: string | null): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) return false;
   const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
   const scopedKey = getProgressStorageKey(cleanUid);
   try {
@@ -272,8 +328,9 @@ export function saveProgress(progress: PlayerProgress, uid?: string | null): voi
         });
       }
     }
+    return true;
   } catch {
-    // Ignore storage quota errors cleanly
+    return false;
   }
 }
 
@@ -561,12 +618,18 @@ function loadAllCampaignRoomDraftSlots(
 function writeAllCampaignRoomDraftSlots(
   all: Record<number, CampaignRoomDraftSlots>,
   uid?: string | null
-): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+): { ok: boolean; error?: string } {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ok: false, error: 'Local storage is unavailable.' };
+  }
   try {
     window.localStorage.setItem(getCampaignRoomDraftsV2StorageKey(uid), JSON.stringify(all));
-  } catch {
-    // Ignore storage quota errors
+    return { ok: true };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Unable to write draft to local storage.',
+    };
   }
 }
 
@@ -691,7 +754,7 @@ export function loadCampaignRoomDraft(
   return pickLatestCampaignRoomDraft(slots);
 }
 
-export function saveCampaignRoomDraft(
+export function saveCampaignRoomDraftWithStatus(
   roomId: number,
   patch: {
     puzzleState: Record<string, unknown>;
@@ -703,7 +766,7 @@ export function saveCampaignRoomDraft(
     updatedAt?: string;
   },
   uid?: string | null
-): CampaignRoomSavedDraft {
+): { saved: CampaignRoomSavedDraft; ok: boolean; stale?: boolean; error?: string } {
   const all = loadAllCampaignRoomDraftSlots(uid);
   const current = all[roomId] ?? { roomId, officialDraft: null, replayDraft: null };
   const isReplay = Boolean(patch.isReplay);
@@ -713,7 +776,7 @@ export function saveCampaignRoomDraft(
 
   // Reject stale overwrites if a strictly newer draft is already stored in this slot.
   if (existingSlot && requestedMs > 0 && requestedMs < existingMs) {
-    return existingSlot;
+    return { saved: existingSlot, ok: true, stale: true };
   }
 
   const effectiveMs =
@@ -744,8 +807,28 @@ export function saveCampaignRoomDraft(
     officialDraft: isReplay ? current.officialDraft : next,
     replayDraft: isReplay ? next : current.replayDraft,
   };
-  writeAllCampaignRoomDraftSlots(all, uid);
-  return next;
+  const writeResult = writeAllCampaignRoomDraftSlots(all, uid);
+  return {
+    saved: next,
+    ok: writeResult.ok,
+    ...(writeResult.error ? { error: writeResult.error } : {}),
+  };
+}
+
+export function saveCampaignRoomDraft(
+  roomId: number,
+  patch: {
+    puzzleState: Record<string, unknown>;
+    notes?: string;
+    isReplay: boolean;
+    completed?: boolean;
+    hintsRevealed?: number;
+    attemptsUsed?: number;
+    updatedAt?: string;
+  },
+  uid?: string | null
+): CampaignRoomSavedDraft {
+  return saveCampaignRoomDraftWithStatus(roomId, patch, uid).saved;
 }
 
 export function mergeServerCampaignRoomDraftSlots(

@@ -93,6 +93,7 @@ import { computeAuthoritativeRubricEvaluation } from './scenarioQuality';
 import {
   buildSessionSolutionBreakdown,
   buildTutorQuotaKey,
+  ChallengeDeletedError,
   type DynamicChallengeSession,
   type DynamicChallengeStats,
   type DynamicEvaluationPayload,
@@ -3751,24 +3752,27 @@ export async function createApp(deps: AppDependencies = {}) {
       const pageSize = Number(req.query.pageSize ?? 12);
 
       try {
-        const result = await store.listUserSavedChallenges(
-          uid,
-          {
-            q: rawQ,
-            domain: rawDomain,
-            difficulty,
-            status,
-            favoriteOnly,
-            dateRange,
-            sortBy,
-            sortOrder,
-            page: Number.isFinite(page) ? page : 1,
-            pageSize: Number.isFinite(pageSize) ? pageSize : 12,
-          },
-          config.maxSavedChallengesPerUser
-        );
+        const [result, deletedIds] = await Promise.all([
+          store.listUserSavedChallenges(
+            uid,
+            {
+              q: rawQ,
+              domain: rawDomain,
+              difficulty,
+              status,
+              favoriteOnly,
+              dateRange,
+              sortBy,
+              sortOrder,
+              page: Number.isFinite(page) ? page : 1,
+              pageSize: Number.isFinite(pageSize) ? pageSize : 12,
+            },
+            config.maxSavedChallengesPerUser
+          ),
+          store.getDeletedChallengeIds(uid),
+        ]);
 
-        res.json(result);
+        res.json({ ...result, deletedIds });
       } catch (err) {
         logLibraryRouteError('dynamic_library_list_error', req, err, uid);
         throw err;
@@ -3836,12 +3840,26 @@ export async function createApp(deps: AppDependencies = {}) {
 
   const inFlightResumeSessions = new Map<string, Promise<DynamicChallengeSession>>();
 
+  const sendChallengeDeletedResponse = (res: Response) => {
+    res.status(410).json({
+      error: 'This challenge has been permanently deleted.',
+      errorCode: 'challenge_deleted',
+      recoverableSession: false,
+      attemptConsumed: false,
+      answerPreserved: true,
+    });
+  };
+
   const rehydrateFromRequestBody = async (params: {
     uid: string;
     challengeId: string;
     body: Record<string, unknown>;
     forceUnfinished?: boolean;
   }) => {
+    // Always check durable deletion tombstone BEFORE unsealing or attempting any rehydration
+    if (await store.isSavedChallengeDeleted(params.uid, params.challengeId)) {
+      return { status: 'deleted' as const };
+    }
     const rawSealed =
       typeof params.body.sealedScenario === 'string' ? params.body.sealedScenario.trim() : '';
     if (!rawSealed) return null;
@@ -3978,6 +3996,10 @@ export async function createApp(deps: AppDependencies = {}) {
 
       try {
         const lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+        if (lookup.status === 'deleted') {
+          sendChallengeDeletedResponse(res);
+          return;
+        }
         if (lookup.status === 'not_found') {
           res.status(404).json({ error: 'Saved challenge not found.' });
           return;
@@ -4100,6 +4122,10 @@ export async function createApp(deps: AppDependencies = {}) {
       }
 
       let lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      if (lookup.status === 'deleted') {
+        sendChallengeDeletedResponse(res);
+        return;
+      }
       if (lookup.status === 'not_found') {
         try {
           const body = (req.body ?? {}) as Record<string, unknown>;
@@ -4110,6 +4136,10 @@ export async function createApp(deps: AppDependencies = {}) {
             forceUnfinished: false,
           });
           if (rehydrated) {
+            if (rehydrated.status === 'deleted') {
+              sendChallengeDeletedResponse(res);
+              return;
+            }
             lookup = rehydrated;
           }
         } catch (err) {
@@ -4124,6 +4154,10 @@ export async function createApp(deps: AppDependencies = {}) {
         }
       }
 
+      if (lookup.status === 'deleted') {
+        sendChallengeDeletedResponse(res);
+        return;
+      }
       if (lookup.status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
@@ -4281,7 +4315,16 @@ export async function createApp(deps: AppDependencies = {}) {
         });
         inFlightResumeSessions.set(resumeLockKey, inFlight);
       }
-      const activeSession = await inFlight;
+      let activeSession: DynamicChallengeSession;
+      try {
+        activeSession = await inFlight;
+      } catch (err) {
+        if (err instanceof ChallengeDeletedError) {
+          sendChallengeDeletedResponse(res);
+          return;
+        }
+        throw err;
+      }
 
       res.json({
         challenge: buildPublicChallengePayload(activeSession, {
@@ -4324,6 +4367,10 @@ export async function createApp(deps: AppDependencies = {}) {
       }
 
       let lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+      if (lookup.status === 'deleted') {
+        sendChallengeDeletedResponse(res);
+        return;
+      }
       if (lookup.status === 'not_found') {
         try {
           const body = (req.body ?? {}) as Record<string, unknown>;
@@ -4334,6 +4381,10 @@ export async function createApp(deps: AppDependencies = {}) {
             forceUnfinished: false,
           });
           if (rehydrated) {
+            if (rehydrated.status === 'deleted') {
+              sendChallengeDeletedResponse(res);
+              return;
+            }
             lookup = rehydrated;
           }
         } catch (err) {
@@ -4348,6 +4399,10 @@ export async function createApp(deps: AppDependencies = {}) {
         }
       }
 
+      if (lookup.status === 'deleted') {
+        sendChallengeDeletedResponse(res);
+        return;
+      }
       if (lookup.status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
@@ -4455,7 +4510,15 @@ export async function createApp(deps: AppDependencies = {}) {
         cachedEvaluation: null,
       };
 
-      await store.createDynamicSession(replaySession);
+      try {
+        await store.createDynamicSession(replaySession);
+      } catch (err) {
+        if (err instanceof ChallengeDeletedError) {
+          sendChallengeDeletedResponse(res);
+          return;
+        }
+        throw err;
+      }
       await store.recordSavedChallengeReplayStart(uid, scenario.challengeId, replaySession.sessionId);
 
       res.json({
@@ -4494,6 +4557,10 @@ export async function createApp(deps: AppDependencies = {}) {
     }
 
     let lookup = await store.getSavedChallengeForOwner(uid, challengeId);
+    if (lookup.status === 'deleted') {
+      sendChallengeDeletedResponse(res);
+      return;
+    }
     const reviewBody = (req.body ?? {}) as Record<string, unknown>;
     const hasSealedInReview =
       typeof reviewBody.sealedScenario === 'string' && reviewBody.sealedScenario.trim().length > 0;
@@ -4508,6 +4575,10 @@ export async function createApp(deps: AppDependencies = {}) {
     ) {
       try {
         if (lookup.status === 'not_found' && hasSealedInReview) {
+          if (await store.isSavedChallengeDeleted(uid, challengeId)) {
+            sendChallengeDeletedResponse(res);
+            return;
+          }
           unsealScenarioRecord(
             String(reviewBody.sealedScenario).trim(),
             uid,
@@ -4530,6 +4601,10 @@ export async function createApp(deps: AppDependencies = {}) {
           forceUnfinished: false,
         });
         if (rehydrated) {
+          if (rehydrated.status === 'deleted') {
+            sendChallengeDeletedResponse(res);
+            return;
+          }
           lookup = rehydrated;
         }
       } catch (err) {
@@ -4544,6 +4619,10 @@ export async function createApp(deps: AppDependencies = {}) {
       }
     }
 
+    if (lookup.status === 'deleted') {
+      sendChallengeDeletedResponse(res);
+      return;
+    }
     if (lookup.status === 'not_found') {
       res.status(404).json({ error: 'Saved challenge not found.' });
       return;
@@ -4663,6 +4742,10 @@ export async function createApp(deps: AppDependencies = {}) {
       }
 
       const status = await store.saveChallengeDraft(uid, challengeId, draft);
+      if (status === 'deleted') {
+        sendChallengeDeletedResponse(res);
+        return;
+      }
       if (status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
@@ -4707,6 +4790,10 @@ export async function createApp(deps: AppDependencies = {}) {
       }
 
       const result = await store.setChallengeFavorite(uid, challengeId, body.favorite);
+      if (result.status === 'deleted') {
+        sendChallengeDeletedResponse(res);
+        return;
+      }
       if (result.status === 'not_found') {
         res.status(404).json({ error: 'Saved challenge not found.' });
         return;
@@ -4815,6 +4902,10 @@ export async function createApp(deps: AppDependencies = {}) {
         }
 
         const result = await store.revealDynamicHint(sessionId, actor.ownerType, actor.ownerId);
+        if (result.status === 'deleted') {
+          sendChallengeDeletedResponse(res);
+          return;
+        }
         if (result.status === 'not_found' || result.status === 'expired') {
           res.status(result.status === 'expired' ? 410 : 404).json({
             error:
@@ -4949,6 +5040,10 @@ export async function createApp(deps: AppDependencies = {}) {
       config.gradingLockTtlMs
     );
 
+    if (lockResult.status === 'deleted') {
+      sendChallengeDeletedResponse(res);
+      return;
+    }
     if (lockResult.status === 'not_found') {
       res.status(404).json({
         error: 'Challenge session does not exist. Start or resume a challenge.',
@@ -5100,6 +5195,13 @@ export async function createApp(deps: AppDependencies = {}) {
         evaluation
       );
       if (!committed) {
+        if (actor.uid && session.challengeId) {
+          const isDeleted = await store.isSavedChallengeDeleted(actor.uid, session.challengeId);
+          if (isDeleted) {
+            sendChallengeDeletedResponse(res);
+            return;
+          }
+        }
         res.status(409).json({ error: 'Submission grading lock expired before completion. Please retry.' });
         return;
       }
@@ -5227,6 +5329,10 @@ export async function createApp(deps: AppDependencies = {}) {
         }
 
         const result = await store.giveUpDynamicSession(sessionId, actor.ownerType, actor.ownerId);
+        if (result.status === 'deleted') {
+          sendChallengeDeletedResponse(res);
+          return;
+        }
         if (result.status === 'not_found') {
           res.status(404).json({
             error: 'Challenge session does not exist. Start or resume a challenge.',
@@ -5398,7 +5504,15 @@ export async function createApp(deps: AppDependencies = {}) {
         cachedEvaluation: null,
       };
 
-      await store.createDynamicSession(replaySession);
+      try {
+        await store.createDynamicSession(replaySession);
+      } catch (err) {
+        if (err instanceof ChallengeDeletedError) {
+          sendChallengeDeletedResponse(res);
+          return;
+        }
+        throw err;
+      }
       if (actor.ownerType === 'user' && existing.challengeId) {
         await store
           .recordSavedChallengeReplayStart(
@@ -5595,6 +5709,10 @@ export async function createApp(deps: AppDependencies = {}) {
         const resolvedChallengeId = session?.challengeId ?? (challengeId || undefined);
         if (actor.uid && resolvedChallengeId) {
           savedOwnerLookup = await store.getSavedChallengeForOwner(actor.uid, resolvedChallengeId);
+          if (savedOwnerLookup.status === 'deleted') {
+            sendChallengeDeletedResponse(res);
+            return;
+          }
         }
 
         if (
@@ -5613,6 +5731,10 @@ export async function createApp(deps: AppDependencies = {}) {
               forceUnfinished: false,
             });
             if (rehydrated) {
+              if (rehydrated.status === 'deleted') {
+                sendChallengeDeletedResponse(res);
+                return;
+              }
               savedOwnerLookup = rehydrated;
             }
           } catch (err) {

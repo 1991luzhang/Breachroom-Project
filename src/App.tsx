@@ -47,6 +47,7 @@ import {
   syncRoomCompletionToFirestore,
   syncUserProfileToFirestore,
 } from './utils/firestoreSync';
+import { isAbortError, isTimeoutError } from './utils/fetchWithTimeout';
 import { soundFX } from './utils/sound';
 import {
   CampaignApiError,
@@ -55,6 +56,8 @@ import {
   getPendingGuestMigrationCandidate,
   getStorageScope,
   type GuestMigrationCandidate,
+  hasMeaningfulCampaignProgress,
+  loadCachedProgress,
   loadProgress,
   markGuestSnapshotClaimed,
   markGuestSnapshotDismissed,
@@ -102,6 +105,24 @@ interface ScopedProgressState {
   scope: string;
   data: PlayerProgress;
 }
+
+type CampaignSyncStatus =
+  | 'guest'
+  | 'loading'
+  | 'verified'
+  | 'cached_readonly'
+  | 'error_no_cache';
+
+interface CampaignSyncState {
+  scope: string;
+  status: CampaignSyncStatus;
+  error: string | null;
+}
+
+const CACHED_PROGRESS_SYNC_WARNING =
+  'Unable to sync progress. Showing last saved progress.';
+const UNAVAILABLE_NO_CACHE_ERROR =
+  'Unable to load your account progress from the server right now. Check your connection and try again.';
 
 function buildAuthoritativeProgress(
   serverProgress: ServerProgressDTO,
@@ -167,6 +188,28 @@ export default function App() {
   const [pendingGuestMigration, setPendingGuestMigration] =
     useState<GuestMigrationCandidate | null>(null);
   const [migratingGuest, setMigratingGuest] = useState(false);
+  const [campaignSyncState, setCampaignSyncState] = useState<CampaignSyncState>({
+    scope: 'guest',
+    status: 'guest',
+    error: null,
+  });
+
+  const activeCampaignSync: CampaignSyncState =
+    campaignSyncState.scope === activeScope
+      ? campaignSyncState
+      : {
+          scope: activeScope,
+          status: user ? 'loading' : 'guest',
+          error: null,
+        };
+  const campaignSyncRef = useRef(activeCampaignSync);
+  campaignSyncRef.current = activeCampaignSync;
+  const isCampaignReadOnly = Boolean(
+    user && activeCampaignSync.status === 'cached_readonly'
+  );
+  const isCampaignUnavailable = Boolean(
+    user && activeCampaignSync.status === 'error_no_cache'
+  );
 
   const authEpochRef = useRef(0);
   const lastScopeRef = useRef<string>('guest');
@@ -282,11 +325,12 @@ export default function App() {
 
   useEffect(() => {
     if (!authReady) return;
-    // CRITICAL: only persist when the in-memory progressState matches the current account scope
+    // CRITICAL: only persist when the in-memory progressState matches the current account scope,
+    // and for authenticated users ONLY after authoritative server verification succeeds.
     if (progressState.scope !== activeScope) return;
-    if (user && initializingAccount) return;
+    if (user && (initializingAccount || activeCampaignSync.status !== 'verified')) return;
     saveProgress(progressState.data, user?.uid ?? null);
-  }, [authReady, activeScope, progressState, user, initializingAccount]);
+  }, [authReady, activeScope, progressState, user, initializingAccount, activeCampaignSync.status]);
 
   // Synchronize account transitions cleanly: abort pending calls, clear previous user state,
   // load strictly the newly active account's server data, and never auto-merge guest progress.
@@ -316,6 +360,7 @@ export default function App() {
 
     if (!user || !targetUid) {
       setInitializingAccount(false);
+      setCampaignSyncState({ scope: 'guest', status: 'guest', error: null });
       if (scopeChanged) {
         setProgressState({
           scope: 'guest',
@@ -328,14 +373,24 @@ export default function App() {
       };
     }
 
-    const cachedOwn = loadProgress(targetUid);
+    const cachedOwn = loadCachedProgress(targetUid);
+    const hasCachedRecords = hasMeaningfulCampaignProgress(cachedOwn);
+    const fallbackProgress: PlayerProgress = cachedOwn
+      ? cachedOwn
+      : createEmptyProgress(targetUid);
+
     setInitializingAccount(true);
+    setMigrationError(null);
+    setCampaignSyncState({
+      scope: targetScope,
+      status: 'loading',
+      error: null,
+    });
+    // Preserve this account's own cached progress in memory (never overwrite with empty data,
+    // and never display another account's progress).
     setProgressState({
       scope: targetScope,
-      data: {
-        ...createEmptyProgress(targetUid),
-        muted: cachedOwn.muted,
-      },
+      data: fallbackProgress,
     });
 
     const syncAccount = async () => {
@@ -354,13 +409,21 @@ export default function App() {
           throw new Error('Account identity mismatch.');
         }
 
-        const authoritative = buildAuthoritativeProgress(serverProgress, cachedOwn.muted);
+        const authoritative = buildAuthoritativeProgress(
+          serverProgress,
+          cachedOwn?.muted ?? false
+        );
         if (serverProgress.roomDrafts) {
           mergeServerCampaignRoomDraftsMap(serverProgress.roomDrafts, targetUid);
         }
         setProgressState({
           scope: targetScope,
           data: authoritative,
+        });
+        setCampaignSyncState({
+          scope: targetScope,
+          status: 'verified',
+          error: null,
         });
         saveProgress(authoritative, targetUid);
 
@@ -390,13 +453,25 @@ export default function App() {
         }
       } catch (err) {
         if (!controller.signal.aborted && authEpochRef.current === epoch) {
-          const isAbort =
-            (err instanceof DOMException && err.name === 'AbortError') ||
-            (err instanceof Error && err.name === 'AbortError');
-          if (!isAbort) {
-            setMigrationError(
-              'Unable to load your account progress from the server right now. Check your connection and try again.'
-            );
+          if (isAbortError(err) && !isTimeoutError(err)) {
+            return;
+          }
+          if (hasCachedRecords && cachedOwn) {
+            setProgressState({
+              scope: targetScope,
+              data: cachedOwn,
+            });
+            setCampaignSyncState({
+              scope: targetScope,
+              status: 'cached_readonly',
+              error: CACHED_PROGRESS_SYNC_WARNING,
+            });
+          } else {
+            setCampaignSyncState({
+              scope: targetScope,
+              status: 'error_no_cache',
+              error: UNAVAILABLE_NO_CACHE_ERROR,
+            });
           }
         }
       } finally {
@@ -411,6 +486,22 @@ export default function App() {
       controller.abort();
     };
   }, [authReady, user?.uid, accountSyncNonce]);
+
+  // Automatically reconcile Campaign progress when browser connectivity is restored.
+  useEffect(() => {
+    if (!authReady || !user || typeof window === 'undefined') return;
+    const handleOnline = () => {
+      const current = campaignSyncRef.current;
+      if (
+        current.scope === activeScopeRef.current &&
+        (current.status === 'cached_readonly' || current.status === 'error_no_cache')
+      ) {
+        setAccountSyncNonce((n) => n + 1);
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
+  }, [authReady, user?.uid]);
 
   const handleApproveGuestMigration = async () => {
     if (!user || !pendingGuestMigration || migratingGuest) return;
@@ -502,6 +593,7 @@ export default function App() {
     const scopeAtCall = activeScope;
     const epochAtCall = authEpochRef.current;
     const opUser = user;
+    if (opUser && campaignSyncRef.current.status !== 'verified') return;
 
     updateScopedProgress(scopeAtCall, (prev) => {
       if (prev.readIntelIds.includes(intelId)) return prev;
@@ -539,6 +631,10 @@ export default function App() {
 
     const serverProgress =
       result.serverVerified?.progress ?? result.serverProgressOverride;
+
+    if (opUser && !serverProgress && campaignSyncRef.current.status !== 'verified') {
+      return [];
+    }
 
     if (serverProgress) {
       if (opUser && serverProgress.uid !== opUser.uid) {
@@ -677,6 +773,9 @@ export default function App() {
       openSignUpModal();
       return;
     }
+    if (user && activeCampaignSync.status === 'error_no_cache') {
+      return;
+    }
     const isUnlocked =
       roomId === 1 ||
       (user
@@ -685,6 +784,14 @@ export default function App() {
         : Boolean(progress.completedRooms[roomId - 1]) ||
           Boolean(progress.completedRooms[roomId]));
     if (!isUnlocked) return;
+    if (user && activeCampaignSync.status === 'cached_readonly') {
+      const hasCachedRecord = progress.completedRooms[roomId]?.verified === true;
+      const safeMode: CampaignRoomLaunchMode = hasCachedRecord ? 'review' : mode;
+      setActiveRoomLaunchMode(safeMode);
+      setActiveRoomLaunchNonce((n) => n + 1);
+      setActiveRoomId(roomId);
+      return;
+    }
     setActiveRoomLaunchMode(mode);
     setActiveRoomLaunchNonce((n) => n + 1);
     setActiveRoomId(roomId);
@@ -1020,6 +1127,29 @@ export default function App() {
       </header>
 
       <main className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
+        {user && activeCampaignSync.error && !initializingAccount && (
+          <StatusBanner
+            tone={isCampaignUnavailable ? 'error' : 'warning'}
+            role="alert"
+            className="mb-4"
+            actions={
+              <button
+                type="button"
+                data-testid="campaign-sync-retry-btn"
+                onClick={() => {
+                  soundFX.click();
+                  setAccountSyncNonce((n) => n + 1);
+                }}
+                className="text-sky-700 dark:text-sky-300 hover:text-sky-900 dark:hover:text-sky-200 font-semibold shrink-0 cursor-pointer"
+              >
+                Retry
+              </button>
+            }
+          >
+            {activeCampaignSync.error}
+          </StatusBanner>
+        )}
+
         {migrationError && (
           <StatusBanner
             tone="warning"
@@ -1139,30 +1269,66 @@ export default function App() {
               existingCompletion={progress.completedRooms[activeRoom.id] ?? null}
               isRoomCompletedPreviously={Boolean(progress.completedRooms[activeRoom.id])}
               launchMode={activeRoomLaunchMode}
+              progressReadOnly={isCampaignReadOnly}
               onRequestSignIn={openSignUpModal}
             />
           </Suspense>
+        ) : activeView === 'campaign' && isCampaignUnavailable ? (
+          <section
+            role="alert"
+            data-testid="campaign-progress-unavailable"
+            className="max-w-xl mx-auto my-8 rounded-xl border border-rose-300 dark:border-rose-800/70 bg-white dark:bg-slate-900/80 p-6 text-center space-y-4"
+          >
+            <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              Campaign Progress Unavailable
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {activeCampaignSync.error || UNAVAILABLE_NO_CACHE_ERROR}
+            </p>
+            <div className="flex items-center justify-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  soundFX.click();
+                  setAccountSyncNonce((n) => n + 1);
+                }}
+                className="px-4 py-2 text-sm font-semibold rounded-lg bg-sky-500 hover:bg-sky-400 text-slate-950 transition-colors cursor-pointer"
+              >
+                Retry
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveView('home')}
+                className="px-4 py-2 text-sm font-medium rounded-lg border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                Back to Home
+              </button>
+            </div>
+          </section>
         ) : activeView === 'campaign' ? (
           <Suspense fallback={<LoadingStateCard title="Loading Campaign Mode..." />}>
             <CampaignModeView
               key={`campaign:${user?.uid ?? 'guest'}`}
               progress={progress}
+              progressReadOnly={isCampaignReadOnly}
               subView={campaignSubView}
               onChangeSubView={setCampaignSubView}
               difficultyFilter={difficultyFilter}
               onChangeDifficultyFilter={setDifficultyFilter}
               highestUnlockedRoom={highestUnlockedRoom}
               onLaunchRoom={handleLaunchRoom}
-              onUpdateCallsign={(callsign) =>
-                updateScopedProgress(activeScope, (prev) => ({ ...prev, callsign }))
-              }
-              onLeaderboardPrivacyChange={(leaderboardHidden, callsign) =>
+              onUpdateCallsign={(callsign) => {
+                if (user && activeCampaignSync.status !== 'verified') return;
+                updateScopedProgress(activeScope, (prev) => ({ ...prev, callsign }));
+              }}
+              onLeaderboardPrivacyChange={(leaderboardHidden, callsign) => {
+                if (user && activeCampaignSync.status !== 'verified') return;
                 updateScopedProgress(activeScope, (prev) => ({
                   ...prev,
                   leaderboardHidden,
                   ...(callsign !== undefined ? { callsign } : {}),
-                }))
-              }
+                }));
+              }}
               onBackHome={() => setActiveView('home')}
               onRequestSignIn={openSignUpModal}
             />

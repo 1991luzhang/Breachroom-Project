@@ -46,6 +46,11 @@ import {
   sanitizeSelectionAnswers,
 } from '../utils/academyOptionOrder';
 import { generateIdempotencyKey } from '../utils/fetchWithTimeout';
+import {
+  resolveSaveProgressState,
+  type PersistenceSaveResult,
+  type SaveProgressState,
+} from '../utils/saveStatus';
 import { soundFX } from '../utils/sound';
 import { buildAcademyTutorThreadKey } from '../utils/tutorStorage';
 import { useIsolatedPaneScroll } from '../utils/useIsolatedPaneScroll';
@@ -84,7 +89,9 @@ interface AcademyChallengeWorkspaceProps {
   cloudSyncStatus: CloudSyncStatus;
   cloudSyncError: string | null;
   onRetryCloudSync: () => void;
-  onUpdateProgress: (next: AcademyChallengeProgress) => void;
+  onUpdateProgress: (
+    next: AcademyChallengeProgress
+  ) => PersistenceSaveResult | Promise<PersistenceSaveResult> | void;
   onBackToHub: () => void;
   onBackHome?: () => void;
   onOpenChallenge: (challengeId: string) => void;
@@ -188,8 +195,9 @@ export function AcademyChallengeWorkspace({
 
   const [activeArtifactId, setActiveArtifactId] = useState<string | null>(null);
   const [evidenceView, setEvidenceView] = useState<EvidenceTopologyView>('evidence');
-  const [draftSyncState, setDraftSyncState] = useState<'idle' | 'saving' | 'saved'>('idle');
-  const [saveButtonState, setSaveButtonState] = useState<'idle' | 'saving' | 'saved'>('idle');
+  const [draftSyncState, setDraftSyncState] = useState<SaveProgressState>('idle');
+  const [saveButtonState, setSaveButtonState] = useState<SaveProgressState>('idle');
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [revealingHint, setRevealingHint] = useState(false);
   const [hintError, setHintError] = useState<string | null>(null);
@@ -253,6 +261,16 @@ export function AcademyChallengeWorkspace({
   const submitOpIdRef = useRef(0);
   const hintOpIdRef = useRef(0);
   const solutionOpIdRef = useRef(0);
+  const saveSeqRef = useRef(0);
+  const authEpochRef = useRef(0);
+  const prevScopeUidRef = useRef<string | null>(scopeUid);
+  if (prevScopeUidRef.current !== scopeUid) {
+    prevScopeUidRef.current = scopeUid;
+    authEpochRef.current += 1;
+    saveSeqRef.current += 1;
+  }
+  const requiresCloudRef = useRef(Boolean(user));
+  requiresCloudRef.current = Boolean(user);
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -331,8 +349,10 @@ export function AcademyChallengeWorkspace({
     setTutorSelectedEvidence(null);
     setEvidenceFocusTarget(null);
     setEvidenceView('evidence');
+    saveSeqRef.current += 1;
     setDraftSyncState('idle');
     setSaveButtonState('idle');
+    setSaveError(null);
 
     const latestProg =
       progress ??
@@ -509,9 +529,67 @@ export function AcademyChallengeWorkspace({
         updatedAt: now,
       };
       currentProgressRef.current = updated;
-      onUpdateProgressRef.current(updated);
+      const seq = ++saveSeqRef.current;
+      const expectedChallengeId = activeChallengeIdRef.current;
+      const expectedEpoch = authEpochRef.current;
+      const requiresCloud = requiresCloudRef.current;
+      const applySaveOutcome = (res: PersistenceSaveResult) => {
+        if (
+          res.stale ||
+          !isMountedRef.current ||
+          saveSeqRef.current !== seq ||
+          authEpochRef.current !== expectedEpoch ||
+          activeChallengeIdRef.current !== expectedChallengeId
+        ) {
+          return;
+        }
+        const nextState = resolveSaveProgressState({
+          requiresCloud,
+          localOk: res.localOk,
+          cloudOk: res.cloudOk,
+        });
+        if (nextState === 'saved') {
+          hasPendingDraftRef.current = false;
+          setSaveError(null);
+        } else {
+          hasPendingDraftRef.current = true;
+          setSaveError(
+            res.error ||
+              (nextState === 'saved_local_pending_cloud'
+                ? 'Saved locally — cloud sync pending.'
+                : 'Unable to save progress. Please retry.')
+          );
+        }
+        setDraftSyncState(nextState);
+        if (explicitPracticeSave) {
+          setSaveButtonState(nextState);
+        }
+      };
+
       if (isMountedRef.current) {
-        setDraftSyncState('saved');
+        setDraftSyncState('saving');
+        setSaveError(null);
+        if (explicitPracticeSave) {
+          setSaveButtonState('saving');
+        }
+      }
+
+      const rawResult = onUpdateProgressRef.current(updated);
+      if (rawResult && typeof (rawResult as Promise<PersistenceSaveResult>).then === 'function') {
+        void (rawResult as Promise<PersistenceSaveResult>)
+          .then((res) => applySaveOutcome(res))
+          .catch((err) =>
+            applySaveOutcome({
+              localOk: false,
+              cloudOk: false,
+              error: err instanceof Error ? err.message : 'Unable to save progress.',
+            })
+          );
+      } else if (rawResult && typeof rawResult === 'object') {
+        applySaveOutcome(rawResult as PersistenceSaveResult);
+      } else {
+        // Legacy callback returning void (e.g. local-only test harness)
+        applySaveOutcome({ localOk: true, cloudOk: false });
       }
     },
     []
@@ -530,7 +608,6 @@ export function AcademyChallengeWorkspace({
       true,
       optionOrderByFieldRef.current
     );
-    setSaveButtonState('saved');
   }, [challenge, cancelPendingDraftFlush, flushDraftUpdate]);
 
   // Debounced draft persistence
@@ -789,7 +866,43 @@ export function AcademyChallengeWorkspace({
         }
       );
       currentProgressRef.current = updated;
-      onUpdateProgress(updated);
+      const submitSeq = ++saveSeqRef.current;
+      const submitEpoch = authEpochRef.current;
+      const submitRequiresCloud = requiresCloudRef.current;
+      const applySubmitSave = (res: PersistenceSaveResult) => {
+        if (
+          res.stale ||
+          !isMountedRef.current ||
+          saveSeqRef.current !== submitSeq ||
+          authEpochRef.current !== submitEpoch ||
+          activeChallengeIdRef.current !== targetChallengeId
+        ) {
+          return;
+        }
+        const nextState = resolveSaveProgressState({
+          requiresCloud: submitRequiresCloud,
+          localOk: res.localOk,
+          cloudOk: res.cloudOk,
+        });
+        setDraftSyncState(nextState);
+        setSaveError(nextState === 'saved' ? null : res.error || null);
+      };
+      const rawSubmitSave = onUpdateProgress(updated);
+      if (rawSubmitSave && typeof (rawSubmitSave as Promise<PersistenceSaveResult>).then === 'function') {
+        void (rawSubmitSave as Promise<PersistenceSaveResult>)
+          .then(applySubmitSave)
+          .catch((err) =>
+            applySubmitSave({
+              localOk: false,
+              cloudOk: false,
+              error: err instanceof Error ? err.message : 'Unable to save submission progress.',
+            })
+          );
+      } else if (rawSubmitSave && typeof rawSubmitSave === 'object') {
+        applySubmitSave(rawSubmitSave as PersistenceSaveResult);
+      } else {
+        applySubmitSave({ localOk: true, cloudOk: false });
+      }
 
       window.setTimeout(() => {
         resultsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
@@ -851,7 +964,43 @@ export function AcademyChallengeWorkspace({
         challenge.topicSlug
       );
       currentProgressRef.current = updated;
-      onUpdateProgress(updated);
+      const solSeq = ++saveSeqRef.current;
+      const solEpoch = authEpochRef.current;
+      const solRequiresCloud = requiresCloudRef.current;
+      const applySolutionSave = (res: PersistenceSaveResult) => {
+        if (
+          res.stale ||
+          !isMountedRef.current ||
+          saveSeqRef.current !== solSeq ||
+          authEpochRef.current !== solEpoch ||
+          activeChallengeIdRef.current !== targetChallengeId
+        ) {
+          return;
+        }
+        const nextState = resolveSaveProgressState({
+          requiresCloud: solRequiresCloud,
+          localOk: res.localOk,
+          cloudOk: res.cloudOk,
+        });
+        setDraftSyncState(nextState);
+        setSaveError(nextState === 'saved' ? null : res.error || null);
+      };
+      const rawSolSave = onUpdateProgress(updated);
+      if (rawSolSave && typeof (rawSolSave as Promise<PersistenceSaveResult>).then === 'function') {
+        void (rawSolSave as Promise<PersistenceSaveResult>)
+          .then(applySolutionSave)
+          .catch((err) =>
+            applySolutionSave({
+              localOk: false,
+              cloudOk: false,
+              error: err instanceof Error ? err.message : 'Unable to save solution progress.',
+            })
+          );
+      } else if (rawSolSave && typeof rawSolSave === 'object') {
+        applySolutionSave(rawSolSave as PersistenceSaveResult);
+      } else {
+        applySolutionSave({ localOk: true, cloudOk: false });
+      }
       window.setTimeout(() => {
         solutionSectionRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
       }, 100);
@@ -927,7 +1076,54 @@ export function AcademyChallengeWorkspace({
       updatedAt: now,
     };
     currentProgressRef.current = updated;
-    onUpdateProgress(updated);
+    const practiceSeq = ++saveSeqRef.current;
+    const expectedChallengeId = activeChallengeIdRef.current;
+    const expectedEpoch = authEpochRef.current;
+    const requiresCloud = requiresCloudRef.current;
+    const applyActionOutcome = (res: PersistenceSaveResult) => {
+      if (
+        res.stale ||
+        !isMountedRef.current ||
+        saveSeqRef.current !== practiceSeq ||
+        authEpochRef.current !== expectedEpoch ||
+        activeChallengeIdRef.current !== expectedChallengeId
+      ) {
+        return;
+      }
+      const nextState = resolveSaveProgressState({
+        requiresCloud,
+        localOk: res.localOk,
+        cloudOk: res.cloudOk,
+      });
+      setDraftSyncState(nextState);
+      setSaveError(
+        nextState === 'saved'
+          ? null
+          : res.error ||
+              (nextState === 'saved_local_pending_cloud'
+                ? 'Saved locally — cloud sync pending.'
+                : 'Unable to save progress. Please retry.')
+      );
+    };
+    const rawPracticeResult = onUpdateProgress(updated);
+    if (
+      rawPracticeResult &&
+      typeof (rawPracticeResult as Promise<PersistenceSaveResult>).then === 'function'
+    ) {
+      setDraftSyncState('saving');
+      setSaveError(null);
+      void (rawPracticeResult as Promise<PersistenceSaveResult>)
+        .then(applyActionOutcome)
+        .catch((err) =>
+          applyActionOutcome({
+            localOk: false,
+            cloudOk: false,
+            error: err instanceof Error ? err.message : 'Unable to save progress.',
+          })
+        );
+    } else if (rawPracticeResult && typeof rawPracticeResult === 'object') {
+      applyActionOutcome(rawPracticeResult as PersistenceSaveResult);
+    }
     if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
@@ -936,11 +1132,54 @@ export function AcademyChallengeWorkspace({
   const handleToggleFavorite = () => {
     soundFX.click();
     const now = new Date().toISOString();
-    onUpdateProgress({
+    const expectedChallengeId = activeChallengeIdRef.current;
+    const expectedEpoch = authEpochRef.current;
+    const requiresCloud = requiresCloudRef.current;
+    const rawFavResult = onUpdateProgress({
       ...currentProgress,
       favorite: !currentProgress.favorite,
       updatedAt: now,
     });
+    const reportFavFailure = (res: PersistenceSaveResult) => {
+      if (
+        res.stale ||
+        !isMountedRef.current ||
+        authEpochRef.current !== expectedEpoch ||
+        activeChallengeIdRef.current !== expectedChallengeId
+      ) {
+        return;
+      }
+      const nextState = resolveSaveProgressState({
+        requiresCloud,
+        localOk: res.localOk,
+        cloudOk: res.cloudOk,
+      });
+      if (nextState !== 'saved') {
+        setDraftSyncState(nextState);
+        setSaveError(
+          res.error ||
+            (nextState === 'saved_local_pending_cloud'
+              ? 'Saved locally — cloud sync pending.'
+              : 'Unable to save favorite status. Please retry.')
+        );
+      }
+    };
+    if (
+      rawFavResult &&
+      typeof (rawFavResult as Promise<PersistenceSaveResult>).then === 'function'
+    ) {
+      void (rawFavResult as Promise<PersistenceSaveResult>)
+        .then(reportFavFailure)
+        .catch((err) =>
+          reportFavFailure({
+            localOk: false,
+            cloudOk: false,
+            error: err instanceof Error ? err.message : 'Unable to save favorite status.',
+          })
+        );
+    } else if (rawFavResult && typeof rawFavResult === 'object') {
+      reportFavFailure(rawFavResult as PersistenceSaveResult);
+    }
   };
 
   const handleJumpToArtifact = (target: TutorCitationTarget) => {
@@ -1501,6 +1740,17 @@ export function AcademyChallengeWorkspace({
         cloudSyncStatus={user && user.emailVerified ? cloudSyncStatus : 'idle'}
         cloudSyncError={cloudSyncError}
         onRetryCloudSync={onRetryCloudSync}
+        localSaveStatusLabel={
+          draftSyncState === 'saving'
+            ? 'Saving…'
+            : draftSyncState === 'failed'
+              ? 'Save failed — retry'
+              : draftSyncState === 'saved_local_pending_cloud'
+                ? 'Saved locally — cloud sync pending'
+                : draftSyncState === 'saved' && !isReviewMode
+                  ? 'Saved'
+                  : null
+        }
         favorite={currentProgress.favorite}
         onToggleFavorite={handleToggleFavorite}
         statusBanner={statusBanner}
@@ -1570,9 +1820,12 @@ export function AcademyChallengeWorkspace({
               hasLocalEditsRef.current = true;
               hasPendingDraftRef.current = true;
               setSaveButtonState('idle');
+              setSaveError(null);
               setNotes(nextNotes);
             }}
             syncState={draftSyncState}
+            syncError={saveError}
+            onRetrySave={!isSolutionUnlocked && !isReviewMode ? handleSaveProgress : undefined}
           />
 
           <SubmissionControlsSection
@@ -1598,6 +1851,7 @@ export function AcademyChallengeWorkspace({
             showSaveButton={!isSolutionUnlocked && !isReviewMode}
             canSave={!submitting && !revealingSolution}
             saveState={saveButtonState}
+            saveError={saveError}
             onSave={handleSaveProgress}
             showViewSolutionButton={!isSolutionUnlocked && !isReviewMode}
             canRevealSolution={!revealingSolution}

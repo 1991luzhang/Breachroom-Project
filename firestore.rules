@@ -465,6 +465,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'displayNameSource', 'migratedLocalAt', 'updatedAt'])) ||
             (docId == 'deletedChallenges'
               && isValidDeletedChallenges(incoming(), userId)
+              && (incoming().deletedIds.hasAll(existing().deletedIds) || incoming().deletedIds.size() == 250)
               && incoming().diff(existing()).affectedKeys().hasOnly(['deletedIds', 'updatedAt'])) ||
             (docId == 'encounterHistory'
               && isValidEncounterHistory(incoming(), userId)
@@ -564,6 +565,8 @@ service cloud.firestore {
             'briefing', 'objective'
           ])
           && isValidSavedChallengeStaticFields(incoming())
+          && (!exists(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges)
+            || !(challengeId in get(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges).data.deletedIds))
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId)
@@ -687,6 +690,10 @@ service cloud.firestore {
     }
 
     match /dynamicChallengeAttempts/{attemptId} {
+      allow read, write: if false;
+    }
+
+    match /deletedDynamicChallenges/{docId} {
       allow read, write: if false;
     }
 

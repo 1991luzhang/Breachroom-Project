@@ -2025,20 +2025,17 @@ export async function saveChallengeToFirestore(
         : null;
       txDiag.existingData = existingData;
 
-      // Prevent stale client tabs from resurrecting a deleted/purged legacy challenge
+      // Prevent stale client tabs from resurrecting a deleted/purged legacy challenge.
+      // Fail closed if the tombstone ledger cannot be read so deletions are never bypassed.
       if (!existingData) {
-        try {
-          const tombstoneSnap = await tx.get(
-            doc(db, 'users', user.uid, 'private', 'deletedChallenges')
-          );
-          if (tombstoneSnap.exists()) {
-            const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
-            if (Array.isArray(rawDeleted) && rawDeleted.includes(challengeId)) {
-              return;
-            }
+        const tombstoneSnap = await tx.get(
+          doc(db, 'users', user.uid, 'private', 'deletedChallenges')
+        );
+        if (tombstoneSnap.exists()) {
+          const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+          if (Array.isArray(rawDeleted) && rawDeleted.includes(challengeId)) {
+            return;
           }
-        } catch {
-          // If tombstones doc is transiently unreadable, proceed with normal rule-validated write
         }
       }
 
@@ -2923,7 +2920,17 @@ export async function updateSavedChallengeDraftInFirestore(
   try {
     await runWithFreshAuthTokenRetry(user, () =>
       runTransaction(db, async (tx) => {
-        const snap = await tx.get(docRef);
+        const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
+        const [snap, tombstoneSnap] = await Promise.all([
+          tx.get(docRef),
+          tx.get(tombstoneRef),
+        ]);
+        if (tombstoneSnap.exists()) {
+          const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+          if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
+            return;
+          }
+        }
         if (!snap.exists()) return;
         const existingData = snap.data() as Record<string, unknown>;
         const existingDraft = resolveEffectiveSavedDraft(existingData);

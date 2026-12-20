@@ -523,7 +523,7 @@ test.describe('Dynamic Challenge Mode — Selection-Based Deterministic Grading,
     await expect(rootCorrectRadio).toBeChecked();
 
     // 2nd submit -> partial credit (75%), no solution leak
-    await page.getByRole('button', { name: /Submit Answer|Re-submit Answer|Retry/i }).first().click();
+    await page.getByRole('button', { name: /Submit Answer|Re-submit Answer|Retry Evaluation/i }).first().click();
     await expect(page.getByText(/Partially Correct|75%/i).first()).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole('region', { name: 'Solution & Analysis' })).toHaveCount(0);
 
@@ -556,9 +556,10 @@ test.describe('Dynamic Challenge Mode — Selection-Based Deterministic Grading,
     await page.getByRole('menuitem', { name: `Delete ${scenario.title}` }).click();
     await lib.getByRole('button', { name: 'Confirm Delete' }).click();
     await expect(
-      lib.getByText(/Cloud sync permission was denied while removing Challenge Library|Your local data is preserved/i).first()
+      lib.getByText(/Challenge deleted on server, but cloud sync cleanup failed|Cloud sync permission was denied while removing Challenge Library|Your local data is preserved/i).first()
     ).toBeVisible();
-    await expect(lib.getByText(scenario.title)).toBeVisible();
+    await expect(lib.getByText(scenario.title)).toBeHidden();
+    await expect(lib.getByTestId('dynamic-retry-delete-btn')).toBeVisible();
 
     expect(pageErrors).toEqual([]);
   });

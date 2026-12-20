@@ -138,8 +138,22 @@ export function CloudSyncIndicator({
   }
 
   if (localStatusLabel) {
+    const isFailed = /fail/i.test(localStatusLabel);
+    const isPending = /pending/i.test(localStatusLabel);
+    const isSaving = /^saving/i.test(localStatusLabel);
     return (
-      <span className="font-mono text-[11px] text-emerald-700 dark:text-emerald-400">
+      <span
+        role={isFailed ? 'alert' : 'status'}
+        className={`font-mono text-[11px] ${
+          isFailed
+            ? 'text-rose-700 dark:text-rose-300 font-semibold'
+            : isPending
+              ? 'text-amber-700 dark:text-amber-300 font-medium'
+              : isSaving
+                ? 'text-sky-700 dark:text-sky-300'
+                : 'text-emerald-700 dark:text-emerald-400'
+        }`}
+      >
         {localStatusLabel}
       </span>
     );

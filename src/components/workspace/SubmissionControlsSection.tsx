@@ -1,5 +1,6 @@
 import React from 'react';
-import { AlertCircle, BookOpen, Check, Loader2, RefreshCw, Save, Send } from 'lucide-react';
+import { AlertCircle, BookOpen, Check, CloudOff, Loader2, RefreshCw, Save, Send } from 'lucide-react';
+import { SAVE_STATUS_LABELS, type SaveProgressState } from '../../utils/saveStatus';
 
 export interface SubmissionControlsSectionProps {
   isResubmit: boolean;
@@ -16,8 +17,9 @@ export interface SubmissionControlsSectionProps {
   showSaveButton?: boolean;
   canSave?: boolean;
   isSaving?: boolean;
-  saveState?: 'idle' | 'saving' | 'saved';
+  saveState?: SaveProgressState;
   saveLabel?: string;
+  saveError?: string | null;
   onSave?: () => void;
   showViewSolutionButton?: boolean;
   canRevealSolution?: boolean;
@@ -49,6 +51,7 @@ export const SubmissionControlsSection: React.FC<SubmissionControlsSectionProps>
   isSaving = false,
   saveState = 'idle',
   saveLabel = 'Save Progress',
+  saveError,
   onSave,
   showViewSolutionButton = false,
   canRevealSolution = true,
@@ -70,10 +73,10 @@ export const SubmissionControlsSection: React.FC<SubmissionControlsSectionProps>
 
   const effectiveSaving = isSaving || saveState === 'saving';
   const saveButtonText = effectiveSaving
-    ? 'Saving...'
-    : saveState === 'saved'
-      ? 'Saved'
-      : saveLabel;
+    ? SAVE_STATUS_LABELS.saving
+    : saveState === 'idle'
+      ? saveLabel
+      : SAVE_STATUS_LABELS[saveState];
 
   return (
     <section
@@ -121,19 +124,29 @@ export const SubmissionControlsSection: React.FC<SubmissionControlsSectionProps>
             <button
               type="button"
               data-testid="workspace-save-progress-btn"
+              data-save-state={saveState}
+              title={saveError || undefined}
               onClick={onSave}
               disabled={!canSave || effectiveSaving || isSubmitting || isRevealingSolution}
               aria-busy={effectiveSaving}
               className={`inline-flex items-center justify-center gap-1.5 min-h-[44px] rounded-lg border font-medium text-sm px-4 py-2.5 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
                 saveState === 'saved'
                   ? 'border-emerald-300 dark:border-emerald-500/50 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-800 dark:text-emerald-200 hover:bg-emerald-100 dark:hover:bg-emerald-900/40'
-                  : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
+                  : saveState === 'saved_local_pending_cloud'
+                    ? 'border-amber-300 dark:border-amber-500/50 bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-200 hover:bg-amber-100 dark:hover:bg-amber-900/40'
+                    : saveState === 'failed'
+                      ? 'border-rose-300 dark:border-rose-500/50 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 hover:bg-rose-100 dark:hover:bg-rose-900/40'
+                      : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200'
               }`}
             >
               {effectiveSaving ? (
                 <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
               ) : saveState === 'saved' ? (
                 <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+              ) : saveState === 'saved_local_pending_cloud' ? (
+                <CloudOff className="w-4 h-4 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              ) : saveState === 'failed' ? (
+                <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400" aria-hidden="true" />
               ) : (
                 <Save className="w-4 h-4" aria-hidden="true" />
               )}

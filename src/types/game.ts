@@ -472,6 +472,7 @@ export interface SavedChallengeLibraryResponse {
   pageSize: number;
   totalPages: number;
   summary: SavedChallengeLibrarySummary;
+  deletedIds?: string[];
 }
 
 export interface SavedChallengeAttemptRecord {
