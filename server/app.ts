@@ -5398,6 +5398,10 @@ export async function createApp(deps: AppDependencies = {}) {
         }
 
         let completionProof: string | undefined;
+        let persistedDraftRevision: number | undefined;
+        let draftPersisted = false;
+        let draftConflict = false;
+        let conflictExistingDraft: SavedInvestigationDraft | null = null;
         const incomingDraft =
           req.body && typeof req.body === 'object' && 'draftState' in req.body
             ? sanitizeDraftPayload(
@@ -5423,13 +5427,29 @@ export async function createApp(deps: AppDependencies = {}) {
                 isReplay || result.evaluation.completed || result.evaluation.gaveUp
                   ? { ...incomingDraft, completed: true }
                   : incomingDraft;
-              await store
+              const draftSave = await store
                 .saveChallengeDraft(actor.uid, session.challengeId, draftToPersist, {
                   ...(typeof incomingDraft.revision === 'number'
                     ? { expectedRevision: incomingDraft.revision }
                     : {}),
                 })
-                .catch(() => {});
+                .catch(() => null);
+              if (draftSave?.status === 'deleted') {
+                sendChallengeDeletedResponse(res);
+                return;
+              }
+              if (draftSave?.status === 'ok') {
+                draftPersisted = true;
+                if (typeof draftSave.revision === 'number') {
+                  persistedDraftRevision = draftSave.revision;
+                }
+              } else if (draftSave?.status === 'conflict') {
+                draftConflict = true;
+                if (typeof draftSave.revision === 'number') {
+                  persistedDraftRevision = draftSave.revision;
+                }
+                conflictExistingDraft = draftSave.existingDraft ?? null;
+              }
             }
             if (!result.evaluation.alreadySubmitted) {
               await store
@@ -5454,6 +5474,13 @@ export async function createApp(deps: AppDependencies = {}) {
           ...result.evaluation,
           dynamicStats,
           ...(completionProof ? { completionProof } : {}),
+          ...(typeof persistedDraftRevision === 'number'
+            ? { draftRevision: persistedDraftRevision }
+            : {}),
+          ...(draftPersisted ? { draftPersisted: true } : {}),
+          ...(draftConflict
+            ? { draftConflict: true, existingDraft: conflictExistingDraft }
+            : {}),
         };
         if (idem.compositeKey) {
           idempotency.commit(idem.compositeKey, 200, payload);
@@ -5551,6 +5578,7 @@ export async function createApp(deps: AppDependencies = {}) {
         }
         throw err;
       }
+      let replayDraftState: SavedInvestigationDraft | null = null;
       if (actor.ownerType === 'user' && existing.challengeId) {
         await store
           .recordSavedChallengeReplayStart(
@@ -5559,12 +5587,19 @@ export async function createApp(deps: AppDependencies = {}) {
             replaySession.sessionId
           )
           .catch(() => {});
+        const updatedLookup = await store
+          .getSavedChallengeForOwner(actor.ownerId, existing.challengeId)
+          .catch(() => null);
+        if (updatedLookup?.status === 'ok' && updatedLookup.entry) {
+          replayDraftState = resolveEffectiveDynamicDraft(updatedLookup.entry);
+        }
       }
 
       res.json({
         challenge: buildPublicChallengePayload(replaySession, {
           savedToLibrary: Boolean(existing.challengeId),
         }),
+        ...(replayDraftState ? { draftState: replayDraftState } : {}),
       });
     })
   );

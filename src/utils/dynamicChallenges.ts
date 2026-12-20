@@ -987,6 +987,8 @@ export class DynamicChallengeApiError extends Error {
   public readonly attemptConsumed?: boolean;
   public readonly answerPreserved?: boolean;
   public readonly recoverableSession?: boolean;
+  public readonly conflictRevision?: number;
+  public readonly existingDraft?: SavedInvestigationDraft | null;
 
   constructor(
     message: string,
@@ -997,6 +999,8 @@ export class DynamicChallengeApiError extends Error {
       attemptConsumed?: boolean;
       answerPreserved?: boolean;
       recoverableSession?: boolean;
+      conflictRevision?: number;
+      existingDraft?: SavedInvestigationDraft | null;
     }
   ) {
     super(message);
@@ -1007,6 +1011,8 @@ export class DynamicChallengeApiError extends Error {
     this.attemptConsumed = options.attemptConsumed;
     this.answerPreserved = options.answerPreserved;
     this.recoverableSession = options.recoverableSession;
+    this.conflictRevision = options.conflictRevision;
+    this.existingDraft = options.existingDraft;
   }
 }
 
@@ -1695,6 +1701,13 @@ export async function fetchChallengeLibrary(
       favorites: typeof rawSummary?.favorites === 'number' ? rawSummary.favorites : 0,
       limit: typeof rawSummary?.limit === 'number' ? rawSummary.limit : 100,
     },
+    ...(Array.isArray(data.deletedIds)
+      ? {
+          deletedIds: data.deletedIds.filter(
+            (id): id is string => typeof id === 'string' && id.trim().length > 0
+          ),
+        }
+      : {}),
   };
 }
 
@@ -1968,9 +1981,10 @@ export async function replayDynamicSession(
   sessionId: string,
   idToken: string | null,
   signal?: AbortSignal
-): Promise<{ challenge: DynamicChallengePublic }> {
+): Promise<{ challenge: DynamicChallengePublic; draftState?: SavedInvestigationDraft | null }> {
   const { response, data } = await fetchJsonWithTimeout<{
     challenge?: DynamicChallengePublic;
+    draftState?: SavedInvestigationDraft | null;
     error?: string;
     errorCode?: string;
     code?: string;
@@ -1990,6 +2004,7 @@ export async function replayDynamicSession(
   }
   return {
     challenge: normalizeChallengePublic(data.challenge),
+    ...(data.draftState !== undefined ? { draftState: data.draftState } : {}),
   };
 }
 
@@ -2100,6 +2115,7 @@ export async function saveChallengeDraftToServer(
     status?: string;
     revision?: number;
     updatedAt?: string;
+    existingDraft?: SavedInvestigationDraft | null;
     error?: string;
     errorCode?: string;
   }>(`/api/dynamic-challenges/library/${encodeURIComponent(challengeId)}/draft`, {
@@ -2118,7 +2134,14 @@ export async function saveChallengeDraftToServer(
   if (!response.ok || data?.ok !== true) {
     throw new DynamicChallengeApiError(
       data?.error || `Unable to save investigation draft (${response.status}).`,
-      { status: response.status, errorCode: data?.errorCode }
+      {
+        status: response.status,
+        errorCode: data?.errorCode,
+        ...(typeof data?.revision === 'number' && Number.isInteger(data.revision) && data.revision >= 0
+          ? { conflictRevision: data.revision }
+          : {}),
+        ...(data?.existingDraft !== undefined ? { existingDraft: data.existingDraft } : {}),
+      }
     );
   }
   return {

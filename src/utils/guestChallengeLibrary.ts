@@ -951,6 +951,17 @@ export function pickNewerSavedInvestigationDraft(
   if (hasMeaningfulDraftContent(baseDraft) && !hasMeaningfulDraftContent(candidateLocal)) {
     return baseDraft;
   }
+  const baseRev =
+    typeof baseDraft.revision === 'number' && Number.isInteger(baseDraft.revision) && baseDraft.revision >= 0
+      ? baseDraft.revision
+      : null;
+  const localRev =
+    typeof candidateLocal.revision === 'number' && Number.isInteger(candidateLocal.revision) && candidateLocal.revision >= 0
+      ? candidateLocal.revision
+      : null;
+  if (baseRev !== null && localRev !== null && baseRev !== localRev) {
+    return localRev > baseRev ? candidateLocal : baseDraft;
+  }
   const baseTs = baseDraft.updatedAt ? Date.parse(baseDraft.updatedAt) : NaN;
   const localTs = candidateLocal.updatedAt ? Date.parse(candidateLocal.updatedAt) : NaN;
   if (Number.isFinite(localTs) && (!Number.isFinite(baseTs) || localTs >= baseTs)) {

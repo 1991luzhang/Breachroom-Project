@@ -85,6 +85,7 @@ export class FirestoreSyncError extends Error {
 
 export type FirestoreWriteStatus =
   | 'written'
+  | 'metadata_only'
   | 'no_op'
   | 'stale_conflict'
   | 'not_found'
@@ -96,6 +97,9 @@ export interface FirestoreWriteResult {
   ok: boolean;
   status: FirestoreWriteStatus;
   draftRevision?: number;
+  draftPersisted?: boolean;
+  metadataPersisted?: boolean;
+  existingDraft?: SavedInvestigationDraft | null;
   updatedAt?: string;
   message?: string;
 }
@@ -2004,6 +2008,7 @@ export async function saveChallengeToFirestore(
     challenge: DynamicChallengePublic;
     summary?: SavedChallengeSummary | null;
     draftState?: SavedInvestigationDraft | null;
+    expectedDraftRevision?: number;
     latestEvaluation?: DynamicChallengeEvaluation | null;
     lastSubmittedAnswer?: string | null;
     solutionBreakdown?: DynamicSolutionBreakdown | null;
@@ -2045,7 +2050,20 @@ export async function saveChallengeToFirestore(
   const executeSaveTransaction = async (includeTopLevelProof: boolean): Promise<FirestoreWriteResult> => {
     return runTransaction(db, async (tx): Promise<FirestoreWriteResult> => {
       txDiag.stage = 'get';
-      const existingSnap = await tx.get(docRef);
+      const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
+      const [existingSnap, tombstoneSnap] = await Promise.all([
+        tx.get(docRef),
+        tx.get(tombstoneRef),
+      ]);
+      // Prevent stale clients/tabs from recreating OR mutating any deleted/tombstoned challenge.
+      // Fail closed if the tombstone ledger cannot be read so deletions are never bypassed.
+      if (tombstoneSnap.exists()) {
+        const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+        if (Array.isArray(rawDeleted) && rawDeleted.includes(challengeId)) {
+          return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const s = params.summary;
       const ch = params.challenge;
@@ -2072,19 +2090,33 @@ export async function saveChallengeToFirestore(
         : null;
       txDiag.existingData = existingData;
 
-      // Prevent stale client tabs from resurrecting a deleted/purged legacy challenge.
-      // Fail closed if the tombstone ledger cannot be read so deletions are never bypassed.
-      if (!existingData) {
-        const tombstoneSnap = await tx.get(
-          doc(db, 'users', user.uid, 'private', 'deletedChallenges')
-        );
-        if (tombstoneSnap.exists()) {
-          const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
-          if (Array.isArray(rawDeleted) && rawDeleted.includes(challengeId)) {
-            return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
-          }
-        }
-      }
+      const existingDraft = existingData ? resolveEffectiveSavedDraft(existingData) : null;
+      const existingDraftRev = getFirestoreDraftRevision(existingDraft);
+      const incomingDraftProvided = params.draftState !== undefined && params.draftState !== null;
+      const incomingDraft = incomingDraftProvided
+        ? sanitizeDraftForFirestore(params.draftState, nowIso)
+        : null;
+      const incomingDraftTs = incomingDraft?.updatedAt ? Date.parse(incomingDraft.updatedAt) : NaN;
+      const existingDraftTs = existingDraft?.updatedAt ? Date.parse(existingDraft.updatedAt) : NaN;
+      const rawExpectedRev =
+        params.expectedDraftRevision !== undefined
+          ? params.expectedDraftRevision
+          : incomingDraft?.revision;
+      const hasExpectedRev =
+        typeof rawExpectedRev === 'number' &&
+        Number.isInteger(rawExpectedRev) &&
+        rawExpectedRev >= 0;
+      const isDraftStaleConflict = Boolean(
+        existingData &&
+          incomingDraft &&
+          existingDraft &&
+          ((hasExpectedRev && rawExpectedRev < existingDraftRev) ||
+            (!hasExpectedRev &&
+              existingDraftRev > 0 &&
+              Number.isFinite(existingDraftTs) &&
+              Number.isFinite(incomingDraftTs) &&
+              existingDraftTs > incomingDraftTs))
+      );
 
       if (existingData && existingData.status === 'completed') {
         // Terminal State Locking: update only allowed metadata fields, monotonic best scores, & strictly missing one-time seal/proof
@@ -2153,42 +2185,67 @@ export async function saveChallengeToFirestore(
             : '';
         const prevLastPlayed = typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
         const hasLastPlayedAdvance = Boolean(explicitLastPlayed && explicitLastPlayed > prevLastPlayed);
-        const incomingDraft = params.draftState
-          ? sanitizeDraftForFirestore(params.draftState, nowIso)
-          : null;
-        const existingDraft = resolveEffectiveSavedDraft(existingData);
-        const incomingDraftTs = incomingDraft?.updatedAt
-          ? Date.parse(incomingDraft.updatedAt)
-          : NaN;
-        const existingDraftTs = existingDraft?.updatedAt
-          ? Date.parse(existingDraft.updatedAt)
-          : NaN;
-        const existingDraftRev = getFirestoreDraftRevision(existingDraft);
-        const incomingDraftRev = getFirestoreDraftRevision(incomingDraft);
+        const hasNonDraftUpdate =
+          hasFavoriteChange ||
+          hasReplayChange ||
+          hasBestScoreAdvance ||
+          hasBestScorePercentAdvance ||
+          needsSealedBackfill ||
+          needsProofBackfill ||
+          hasLastPlayedAdvance;
         const hasDraftAdvance = Boolean(
           incomingDraft &&
+            !isDraftStaleConflict &&
             (!existingDraft ||
-              (incomingDraftRev > 0 && incomingDraftRev > existingDraftRev) ||
-              (incomingDraftRev === existingDraftRev &&
-                Number.isFinite(incomingDraftTs) &&
-                (!Number.isFinite(existingDraftTs) || incomingDraftTs >= existingDraftTs)))
+              existingDraftRev === 0 ||
+              hasExpectedRev ||
+              !Number.isFinite(existingDraftTs) ||
+              (Number.isFinite(incomingDraftTs) && incomingDraftTs >= existingDraftTs))
         );
 
-        if (
-          !hasFavoriteChange &&
-          !hasReplayChange &&
-          !hasBestScoreAdvance &&
-          !hasBestScorePercentAdvance &&
-          !hasDraftAdvance &&
-          !needsSealedBackfill &&
-          !needsProofBackfill &&
-          !hasLastPlayedAdvance
-        ) {
-          // Skip redundant write on completed challenge to avoid unnecessary Firestore writes
-          return { ok: false, status: 'no_op', draftRevision: existingDraftRev, message: 'No newer changes to save.' };
+        if (isDraftStaleConflict) {
+          if (hasNonDraftUpdate) {
+            txDiag.stage = 'update_completed';
+            const metadataOnlyUpdate = {
+              ...(hasFavoriteChange ? { favorite: s!.favorite } : {}),
+              ...(hasReplayChange ? { replayCount: nextReplay } : {}),
+              ...(hasBestScoreAdvance ? { bestScore: nextBestScore } : {}),
+              ...(hasBestScorePercentAdvance ? { bestScorePercent: nextBestScorePercent } : {}),
+              ...(hasLastPlayedAdvance ? { lastPlayedAt: explicitLastPlayed } : {}),
+              ...(needsSealedBackfill ? { sealedScenario: incomingSealed } : {}),
+              ...(needsProofBackfill ? { completionProof: incomingProof } : {}),
+              updatedAt: serverTimestamp(),
+            };
+            txDiag.payload = metadataOnlyUpdate;
+            tx.update(docRef, metadataOnlyUpdate);
+          }
+          return {
+            ok: false,
+            status: 'stale_conflict',
+            draftPersisted: false,
+            metadataPersisted: hasNonDraftUpdate,
+            draftRevision: existingDraftRev,
+            existingDraft: existingDraft ?? null,
+            updatedAt: existingDraft?.updatedAt,
+            message: 'A newer draft version exists in cloud storage. Your local edits were preserved.',
+          };
         }
 
-        const nextDraftRevision = Math.max(existingDraftRev, incomingDraftRev) + (hasDraftAdvance ? 1 : 0);
+        if (!hasNonDraftUpdate && !hasDraftAdvance) {
+          // Skip redundant write on completed challenge to avoid unnecessary Firestore writes
+          return {
+            ok: false,
+            status: 'no_op',
+            draftPersisted: false,
+            metadataPersisted: false,
+            draftRevision: existingDraftRev,
+            message: 'No newer changes to save.',
+          };
+        }
+
+        const nextDraftRevision = hasDraftAdvance
+          ? Math.max(existingDraftRev, hasExpectedRev ? rawExpectedRev : 0) + 1
+          : existingDraftRev;
         txDiag.stage = 'update_completed';
         const completedUpdate = {
           ...(hasFavoriteChange ? { favorite: s!.favorite } : {}),
@@ -2208,10 +2265,29 @@ export async function saveChallengeToFirestore(
         };
         txDiag.payload = completedUpdate;
         tx.update(docRef, completedUpdate);
+        if (incomingDraft && !hasDraftAdvance) {
+          return {
+            ok: true,
+            status: 'metadata_only',
+            draftPersisted: false,
+            metadataPersisted: true,
+            draftRevision: existingDraftRev,
+            existingDraft: existingDraft ?? null,
+            updatedAt: existingDraft?.updatedAt,
+            message: 'Challenge metadata updated, but draft was not modified.',
+          };
+        }
         return {
           ok: true,
           status: 'written',
-          ...(hasDraftAdvance ? { draftRevision: nextDraftRevision, updatedAt: incomingDraft?.updatedAt } : {}),
+          ...(hasDraftAdvance
+            ? {
+                draftPersisted: true,
+                metadataPersisted: hasNonDraftUpdate,
+                draftRevision: nextDraftRevision,
+                updatedAt: incomingDraft?.updatedAt,
+              }
+            : { metadataPersisted: true }),
         };
       }
 
@@ -2275,13 +2351,35 @@ export async function saveChallengeToFirestore(
             ? existingData.solutionBreakdown
             : null;
 
-      const draftState =
-        params.draftState !== undefined
-          ? sanitizeDraftForFirestore(params.draftState)
-          : sanitizeDraftForFirestore(
-              (existingData?.draftState as SavedInvestigationDraft | null | undefined) ?? null
-            );
-      const hasDraft = Boolean(s?.hasDraft || hasDraftContent(draftState));
+      let draftStateToPersist: SavedInvestigationDraft | null | undefined;
+      let persistedDraftRevision: number | undefined;
+      let draftPersisted = false;
+
+      if (params.draftState === null) {
+        draftStateToPersist = null;
+        draftPersisted = true;
+      } else if (incomingDraft) {
+        if (!isDraftStaleConflict) {
+          const nextDraftRevision = Math.max(existingDraftRev, hasExpectedRev ? rawExpectedRev : 0) + 1;
+          draftStateToPersist = {
+            ...incomingDraft,
+            revision: nextDraftRevision,
+          };
+          persistedDraftRevision = nextDraftRevision;
+          draftPersisted = true;
+        } else {
+          // Preserve existing higher-revision draft instead of overwriting it
+          draftStateToPersist = undefined;
+          persistedDraftRevision = existingDraftRev;
+          draftPersisted = false;
+        }
+      } else {
+        draftStateToPersist = undefined;
+      }
+
+      const effectiveDraftForFlag =
+        draftStateToPersist !== undefined ? draftStateToPersist : existingDraft;
+      const hasDraft = Boolean(s?.hasDraft || hasDraftContent(effectiveDraftForFlag));
 
       const lastSubmittedAnswer =
         typeof params.lastSubmittedAnswer === 'string'
@@ -2386,7 +2484,7 @@ export async function saveChallengeToFirestore(
             ? { passingScorePercent: clampInt(ch.passingScorePercent, 50, 100, 80) }
             : {}),
           revealedHints: merged.revealedHints,
-          draftState,
+          draftState: draftStateToPersist ?? null,
           latestEvaluation: latestEvaluationWithProof,
           solutionBreakdown: safeSolutionBreakdown,
           attemptHistory,
@@ -2427,7 +2525,7 @@ export async function saveChallengeToFirestore(
           completedAt: merged.completedAt,
           lastSubmittedAnswer,
           revealedHints: merged.revealedHints,
-          draftState,
+          ...(draftStateToPersist !== undefined ? { draftState: draftStateToPersist } : {}),
           latestEvaluation: latestEvaluationWithProof,
           solutionBreakdown: safeSolutionBreakdown,
           attemptHistory,
@@ -2450,12 +2548,46 @@ export async function saveChallengeToFirestore(
         encounterSolution =
           (safeSolutionBreakdown as DynamicSolutionBreakdown | null) ?? rawSolution ?? null;
       }
-      const persistedDraft =
-        params.draftState !== undefined ? draftState : null;
+
+      if (isDraftStaleConflict) {
+        return {
+          ok: false,
+          status: 'stale_conflict',
+          draftPersisted: false,
+          metadataPersisted: true,
+          draftRevision: existingDraftRev,
+          existingDraft: existingDraft ?? null,
+          updatedAt: existingDraft?.updatedAt,
+          message: 'A newer draft version exists in cloud storage. Your local edits were preserved.',
+        };
+      }
+
+      if (incomingDraftProvided && !draftPersisted) {
+        return {
+          ok: false,
+          status: 'metadata_only',
+          draftPersisted: false,
+          metadataPersisted: true,
+          ...(existingDraft ? { draftRevision: existingDraftRev, existingDraft } : {}),
+          message: 'Challenge metadata was updated, but your draft changes were not persisted.',
+        };
+      }
+
       return {
         ok: true,
         status: 'written',
-        ...(persistedDraft ? { draftRevision: getFirestoreDraftRevision(persistedDraft), updatedAt: persistedDraft.updatedAt } : {}),
+        metadataPersisted: true,
+        draftPersisted: Boolean(draftPersisted),
+        ...(draftPersisted
+          ? {
+              ...(typeof persistedDraftRevision === 'number'
+                ? { draftRevision: persistedDraftRevision }
+                : {}),
+              ...(draftStateToPersist && draftStateToPersist.updatedAt
+                ? { updatedAt: draftStateToPersist.updatedAt }
+                : {}),
+            }
+          : {}),
       };
     });
   };
@@ -3026,7 +3158,9 @@ export async function updateSavedChallengeDraftInFirestore(
           return {
             ok: false,
             status: 'stale_conflict',
+            draftPersisted: false,
             draftRevision: existingRev,
+            existingDraft: existingDraft ?? null,
             updatedAt: existingDraft?.updatedAt,
             message: 'A newer draft version exists in cloud storage. Your local edits were preserved.',
           };
@@ -3040,7 +3174,9 @@ export async function updateSavedChallengeDraftInFirestore(
           return {
             ok: false,
             status: 'stale_conflict',
+            draftPersisted: false,
             draftRevision: existingRev,
+            existingDraft: existingDraft ?? null,
             updatedAt: existingDraft?.updatedAt,
             message: 'A newer draft version exists in cloud storage. Your local edits were preserved.',
           };
@@ -3063,6 +3199,7 @@ export async function updateSavedChallengeDraftInFirestore(
         return {
           ok: true,
           status: 'written',
+          draftPersisted: true,
           draftRevision: nextRevision,
           updatedAt: effectiveUpdatedAt,
         };
@@ -3130,6 +3267,7 @@ export async function updateSavedChallengeHintsInFirestore(
   }
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
+  const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
 
   const payload = {
     hintsRevealed: clampInt(hintsRevealed, 0, 3, 0),
@@ -3142,8 +3280,15 @@ export async function updateSavedChallengeHintsInFirestore(
   };
 
   try {
+    const tombstoneSnap = await runWithFreshAuthTokenRetry(user, () => getDoc(tombstoneRef));
+    if (tombstoneSnap?.exists()) {
+      const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+      if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
+        return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
+      }
+    }
     await runWithFreshAuthTokenRetry(user, () => updateDoc(docRef, payload));
-    return { ok: true, status: 'written' };
+    return { ok: true, status: 'written', metadataPersisted: true };
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) {
       return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
@@ -3153,7 +3298,16 @@ export async function updateSavedChallengeHintsInFirestore(
     }
     let detailTag: string | null = 'hints';
     if (isFirestorePermissionError(err) && isActiveAuthenticatedUser(user)) {
-      const snap = await getDoc(docRef).catch(() => null);
+      const [tombSnap, snap] = await Promise.all([
+        getDoc(tombstoneRef).catch(() => null),
+        getDoc(docRef).catch(() => null),
+      ]);
+      if (tombSnap?.exists()) {
+        const rawDeleted = (tombSnap.data() as { deletedIds?: unknown }).deletedIds;
+        if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
+          return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
+        }
+      }
       if (snap) {
         if (!snap.exists()) {
           return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
@@ -3206,6 +3360,7 @@ export async function toggleSavedChallengeFavoriteInFirestore(
   }
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
+  const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
 
   const payload = {
     favorite: Boolean(favorite),
@@ -3213,8 +3368,15 @@ export async function toggleSavedChallengeFavoriteInFirestore(
   };
 
   try {
+    const tombstoneSnap = await runWithFreshAuthTokenRetry(user, () => getDoc(tombstoneRef));
+    if (tombstoneSnap?.exists()) {
+      const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+      if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
+        return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
+      }
+    }
     await runWithFreshAuthTokenRetry(user, () => updateDoc(docRef, payload));
-    return { ok: true, status: 'written' };
+    return { ok: true, status: 'written', metadataPersisted: true };
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) {
       return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
@@ -3224,7 +3386,16 @@ export async function toggleSavedChallengeFavoriteInFirestore(
     }
     let detailTag: string | null = 'favorite';
     if (isFirestorePermissionError(err) && isActiveAuthenticatedUser(user)) {
-      const snap = await getDoc(docRef).catch(() => null);
+      const [tombSnap, snap] = await Promise.all([
+        getDoc(tombstoneRef).catch(() => null),
+        getDoc(docRef).catch(() => null),
+      ]);
+      if (tombSnap?.exists()) {
+        const rawDeleted = (tombSnap.data() as { deletedIds?: unknown }).deletedIds;
+        if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
+          return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
+        }
+      }
       if (snap?.exists()) {
         const existing = snap.data() as Record<string, unknown>;
         const diag = diagnoseSavedChallengeRuleFailure({
@@ -3270,16 +3441,44 @@ export async function recordSavedChallengeReplayInFirestore(
   }
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
   const docRef = doc(db, 'users', user.uid, 'savedChallenges', safeId);
+  const tombstoneRef = doc(db, 'users', user.uid, 'private', 'deletedChallenges');
+  const nowIso = new Date().toISOString();
 
   const payload = {
     replayCount: clampInt(replayCount, 0, 500, 1),
-    lastPlayedAt: new Date().toISOString(),
+    lastPlayedAt: nowIso,
     updatedAt: serverTimestamp(),
   };
 
   try {
-    await runWithFreshAuthTokenRetry(user, () => updateDoc(docRef, payload));
-    return { ok: true, status: 'written' };
+    return await runWithFreshAuthTokenRetry(user, () =>
+      runTransaction(db, async (tx): Promise<FirestoreWriteResult> => {
+        const [snap, tombstoneSnap] = await Promise.all([
+          tx.get(docRef),
+          tx.get(tombstoneRef),
+        ]);
+        if (tombstoneSnap.exists()) {
+          const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+          if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
+            return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
+          }
+        }
+        if (!snap.exists()) {
+          return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
+        }
+        const existingData = snap.data() as Record<string, unknown>;
+        const prevReplay = clampInt(existingData.replayCount, 0, 500, 0);
+        const nextReplay = Math.max(prevReplay, clampInt(replayCount, 0, 500, 1));
+        const prevLastPlayed =
+          typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
+        tx.update(docRef, {
+          replayCount: nextReplay,
+          lastPlayedAt: !prevLastPlayed || nowIso > prevLastPlayed ? nowIso : prevLastPlayed,
+          updatedAt: serverTimestamp(),
+        });
+        return { ok: true, status: 'written', metadataPersisted: true };
+      })
+    );
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) {
       return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
@@ -3289,7 +3488,16 @@ export async function recordSavedChallengeReplayInFirestore(
     }
     let detailTag: string | null = 'replay';
     if (isFirestorePermissionError(err) && isActiveAuthenticatedUser(user)) {
-      const snap = await getDoc(docRef).catch(() => null);
+      const [tombSnap, snap] = await Promise.all([
+        getDoc(tombstoneRef).catch(() => null),
+        getDoc(docRef).catch(() => null),
+      ]);
+      if (tombSnap?.exists()) {
+        const rawDeleted = (tombSnap.data() as { deletedIds?: unknown }).deletedIds;
+        if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
+          return { ok: false, status: 'deleted', message: 'This challenge has been permanently deleted.' };
+        }
+      }
       if (snap?.exists()) {
         const existing = snap.data() as Record<string, unknown>;
         const diag = diagnoseSavedChallengeRuleFailure({

@@ -258,9 +258,10 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     await page.getByRole('menuitem', { name: `Delete ${scenario.title}` }).click();
     await lib.getByRole('button', { name: /Confirm Delete/i }).click();
     await expect(
-      lib.getByText(/Cloud sync permission was denied while removing Challenge Library|Your local data is preserved/i).first()
+      lib.getByText(/Challenge deleted on server, but cloud sync cleanup failed|Cloud sync permission was denied while removing Challenge Library|Your local data is preserved/i).first()
     ).toBeVisible();
-    await expect(lib.getByText(scenario.title)).toBeVisible();
+    await expect(lib.getByText(scenario.title)).toBeHidden();
+    await expect(lib.getByTestId('dynamic-retry-delete-btn')).toBeVisible();
     await assertDomAndLayoutIntegrity(page, 'Challenge Library Delete Guard View');
 
     expect(pageErrors).toEqual([]);

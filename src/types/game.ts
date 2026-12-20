@@ -395,6 +395,10 @@ export interface DynamicChallengeEvaluation {
   alreadySubmitted: boolean;
   dynamicStats?: DynamicChallengeStats;
   completionProof?: string | null;
+  draftRevision?: number;
+  draftPersisted?: boolean;
+  draftConflict?: boolean;
+  existingDraft?: SavedInvestigationDraft | null;
 }
 
 export type DynamicRunMode = 'primary' | 'replay';

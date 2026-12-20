@@ -577,6 +577,8 @@ service cloud.firestore {
           && incoming().challengeId == existing().challengeId
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
+          && (!exists(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges)
+            || !(challengeId in get(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges).data.deletedIds))
           && (
             // Action: Update unfinished investigation draft, hints, evaluation, or finalize to completed
             (existing().status == 'unfinished' && incoming().diff(existing()).affectedKeys().hasOnly([
@@ -600,10 +602,15 @@ service cloud.firestore {
           && (
             !('draftState' in incoming().diff(existing()).affectedKeys())
             || incoming().draftState == null
-            || !('draftState' in existing())
-            || existing().draftState == null
-            || !('revision' in existing().draftState)
-            || ('revision' in incoming().draftState && incoming().draftState.revision is int && incoming().draftState.revision >= existing().draftState.revision)
+            || (
+              (!('revision' in incoming().draftState) || (incoming().draftState.revision is int && incoming().draftState.revision >= 0))
+              && (
+                !('draftState' in existing())
+                || existing().draftState == null
+                || !('revision' in existing().draftState)
+                || ('revision' in incoming().draftState && incoming().draftState.revision >= existing().draftState.revision)
+              )
+            )
           );
         allow delete: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
       }

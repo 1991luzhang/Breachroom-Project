@@ -4727,7 +4727,7 @@ export class LocalAtomicStore implements PersistenceStore {
         };
       }
 
-      const nextRevision = existingRev + 1;
+      const nextRevision = Math.max(existingRev, hasExpectedRev ? rawExpectedRev : 0) + 1;
       const effectiveUpdatedAt = Number.isFinite(incomingTs)
         ? new Date(incomingTs).toISOString()
         : nowIso;
@@ -5081,12 +5081,16 @@ export class LocalAtomicStore implements PersistenceStore {
           params.entry.status === 'completed' && Boolean(params.entry.solutionUnlocked);
         const incomingDraft = resolveEffectiveDynamicDraft(params.entry);
         const existingDraft = resolveEffectiveDynamicDraft(existingEntry);
+        const incomingDraftRev = getDraftRevision(incomingDraft);
+        const existingDraftRev = getDraftRevision(existingDraft);
         const incomingDraftTs = Date.parse(incomingDraft?.updatedAt ?? '');
         const existingDraftTs = Date.parse(existingDraft?.updatedAt ?? '');
         const useIncomingDraft =
           Boolean(incomingDraft) &&
           (!existingDraft ||
-            (Number.isFinite(incomingDraftTs) &&
+            incomingDraftRev > existingDraftRev ||
+            (incomingDraftRev === existingDraftRev &&
+              Number.isFinite(incomingDraftTs) &&
               (!Number.isFinite(existingDraftTs) || incomingDraftTs >= existingDraftTs)));
 
         const mergedEntry: UserSavedChallengeEntry = {
@@ -8198,7 +8202,7 @@ export async function createPersistenceStore(
           };
         }
 
-        const nextRevision = existingRev + 1;
+        const nextRevision = Math.max(existingRev, hasExpectedRev ? rawExpectedRev : 0) + 1;
         const effectiveUpdatedAt = Number.isFinite(incomingTs)
           ? new Date(incomingTs).toISOString()
           : nowIso;
@@ -8342,6 +8346,53 @@ export async function createPersistenceStore(
         updatedAt: nowIso,
       };
       await setDocSafe(tombRef, tombstoneRecord);
+
+      // Phase 1b: Also durably mirror the tombstone into the client-visible ledger
+      // (users/{uid}/private/deletedChallenges) on the server BEFORE deleting records so
+      // browser termination or network drop between backend DELETE and client cleanup can
+      // NEVER allow a stale client/device to recreate the deleted challenge in Firestore.
+      if (typeof userDocRef.collection === 'function') {
+        const clientTombstoneRef = userDocRef.collection('private').doc('deletedChallenges');
+        const nowDate = new Date();
+        await db.runTransaction(async (tx) => {
+          const clientTombSnap = await tx.get(clientTombstoneRef);
+          const existingIds: string[] = [];
+          if (clientTombSnap.exists) {
+            const raw = (clientTombSnap.data() as { deletedIds?: unknown } | undefined)?.deletedIds;
+            if (Array.isArray(raw)) {
+              for (const item of raw) {
+                if (typeof item === 'string' && item.trim().length > 0 && item.length <= 64) {
+                  existingIds.push(item.trim());
+                }
+              }
+            }
+          }
+          const updatedDeletedIds = Array.from(new Set([...existingIds, challengeId])).slice(-250);
+          if (!clientTombSnap.exists) {
+            tx.set(clientTombstoneRef, {
+              uid,
+              deletedIds: updatedDeletedIds,
+              createdAt: nowDate,
+              updatedAt: nowDate,
+            });
+          } else {
+            const existingData = clientTombSnap.data() as { uid?: unknown; createdAt?: unknown } | undefined;
+            if (existingData?.uid === uid && existingData?.createdAt !== undefined) {
+              tx.update(clientTombstoneRef, {
+                deletedIds: updatedDeletedIds,
+                updatedAt: nowDate,
+              });
+            } else {
+              tx.set(clientTombstoneRef, {
+                uid,
+                deletedIds: updatedDeletedIds,
+                createdAt: nowDate,
+                updatedAt: nowDate,
+              });
+            }
+          }
+        });
+      }
 
       // Phase 2: Preserve permanent encounter signature while scenario/entry metadata still exists
       if (preservedSig) {
@@ -8544,15 +8595,6 @@ export async function createPersistenceStore(
     },
     async upsertRehydratedSavedChallenge(params) {
       const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
-      const tombSnap = await db.collection('deletedDynamicChallenges').doc(entryId).get();
-      if (tombSnap.exists) {
-        return {
-          status: 'deleted',
-          scenario: params.scenario,
-          entry: { ...params.entry, entryId },
-          attempts: [],
-        };
-      }
       if (
         params.scenario.ownerUid !== params.uid ||
         params.entry.uid !== params.uid ||
@@ -8565,92 +8607,181 @@ export async function createPersistenceStore(
           attempts: [],
         };
       }
-      const existing = await firestoreStore.getSavedChallengeForOwner(
-        params.uid,
-        params.scenario.challengeId
-      );
-      if (existing.status === 'deleted') {
-        return {
-          status: 'deleted',
-          scenario: params.scenario,
-          entry: { ...params.entry, entryId },
-          attempts: [],
-        };
-      }
-      if (existing.status === 'forbidden') {
-        return {
-          status: 'forbidden',
-          scenario: params.scenario,
-          entry: { ...params.entry, entryId },
-          attempts: [],
-        };
-      }
-      if (existing.status === 'ok' && existing.scenario && existing.entry) {
-        const nextBestScore = Math.max(existing.entry.bestScore ?? 0, params.entry.bestScore ?? 0);
-        const nextBestScorePercent = Math.max(
-          existing.entry.bestScorePercent ?? 0,
-          params.entry.bestScorePercent ?? 0
-        );
-        const incomingDraft = resolveEffectiveDynamicDraft(params.entry);
-        const existingDraft = resolveEffectiveDynamicDraft(existing.entry);
-        const incomingDraftTs = Date.parse(incomingDraft?.updatedAt ?? '');
-        const existingDraftTs = Date.parse(existingDraft?.updatedAt ?? '');
-        const useIncomingDraft =
-          Boolean(incomingDraft) &&
-          (!existingDraft ||
-            (Number.isFinite(incomingDraftTs) &&
-              (!Number.isFinite(existingDraftTs) || incomingDraftTs > existingDraftTs)));
-        const scoreChanged =
-          nextBestScore > (existing.entry.bestScore ?? 0) ||
-          nextBestScorePercent > (existing.entry.bestScorePercent ?? 0);
-        if (scoreChanged || useIncomingDraft) {
-          const patch: Record<string, unknown> = {
-            ...(scoreChanged
-              ? { bestScore: nextBestScore, bestScorePercent: nextBestScorePercent }
-              : {}),
-            ...(useIncomingDraft ? { draftState: incomingDraft, replayDraftState: null } : {}),
+
+      const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
+      const scenarioRef = db.collection('savedScenarios').doc(params.scenario.challengeId);
+      const entryRef = db.collection('userSavedChallenges').doc(entryId);
+
+      const txOutcome = await db.runTransaction<{
+        status: 'ok' | 'forbidden' | 'deleted';
+        scenario: SavedScenarioRecord;
+        entry: UserSavedChallengeEntry;
+        createdFresh: boolean;
+      }>(async (tx) => {
+        const [tombSnap, scenarioSnap, entrySnap] = await Promise.all([
+          tx.get(tombRef),
+          tx.get(scenarioRef),
+          tx.get(entryRef),
+        ]);
+        if (tombSnap.exists) {
+          return {
+            status: 'deleted',
+            scenario: params.scenario,
+            entry: { ...params.entry, entryId },
+            createdFresh: false,
           };
-          await updateDocSafe(db.collection('userSavedChallenges').doc(entryId), patch);
+        }
+        const existingScenario = scenarioSnap.exists
+          ? (scenarioSnap.data() as SavedScenarioRecord)
+          : null;
+        if (existingScenario && existingScenario.ownerUid !== params.uid) {
+          return {
+            status: 'forbidden',
+            scenario: params.scenario,
+            entry: { ...params.entry, entryId },
+            createdFresh: false,
+          };
+        }
+        const existingEntry = entrySnap.exists
+          ? (entrySnap.data() as UserSavedChallengeEntry)
+          : null;
+        if (existingEntry && existingEntry.uid !== params.uid) {
+          return {
+            status: 'forbidden',
+            scenario: params.scenario,
+            entry: { ...params.entry, entryId },
+            createdFresh: false,
+          };
+        }
+
+        if (existingScenario && existingEntry && !hasExplicitLegacyDynamicMarker(existingEntry)) {
+          const verifiedCompleted =
+            params.entry.status === 'completed' && Boolean(params.entry.solutionUnlocked);
+          const nextBestScore = Math.max(existingEntry.bestScore ?? 0, params.entry.bestScore ?? 0);
+          const nextBestScorePercent = Math.max(
+            existingEntry.bestScorePercent ?? 0,
+            params.entry.bestScorePercent ?? 0
+          );
+          const incomingDraft = resolveEffectiveDynamicDraft(params.entry);
+          const existingDraft = resolveEffectiveDynamicDraft(existingEntry);
+          const incomingDraftRev = getDraftRevision(incomingDraft);
+          const existingDraftRev = getDraftRevision(existingDraft);
+          const incomingDraftTs = Date.parse(incomingDraft?.updatedAt ?? '');
+          const existingDraftTs = Date.parse(existingDraft?.updatedAt ?? '');
+          const useIncomingDraft =
+            Boolean(incomingDraft) &&
+            (!existingDraft ||
+              incomingDraftRev > existingDraftRev ||
+              (incomingDraftRev === existingDraftRev &&
+                Number.isFinite(incomingDraftTs) &&
+                (!Number.isFinite(existingDraftTs) || incomingDraftTs > existingDraftTs)));
+          const nextStatus = verifiedCompleted ? 'completed' : existingEntry.status;
+          const nextSolved = existingEntry.solved || (verifiedCompleted && params.entry.solved);
+          const nextGaveUp = existingEntry.gaveUp || (verifiedCompleted && params.entry.gaveUp);
+          const nextUnlocked =
+            existingEntry.solutionUnlocked || (verifiedCompleted && params.entry.solutionUnlocked);
+          const scoreChanged =
+            nextBestScore > (existingEntry.bestScore ?? 0) ||
+            nextBestScorePercent > (existingEntry.bestScorePercent ?? 0);
+          const completionChanged =
+            nextStatus !== existingEntry.status ||
+            nextSolved !== existingEntry.solved ||
+            nextGaveUp !== existingEntry.gaveUp ||
+            nextUnlocked !== existingEntry.solutionUnlocked;
+
+          if (scoreChanged || useIncomingDraft || completionChanged) {
+            const patch: Partial<UserSavedChallengeEntry> = {
+              ...(scoreChanged
+                ? { bestScore: nextBestScore, bestScorePercent: nextBestScorePercent }
+                : {}),
+              ...(completionChanged
+                ? {
+                    status: nextStatus,
+                    solved: nextSolved,
+                    gaveUp: nextGaveUp,
+                    solutionUnlocked: nextUnlocked,
+                    completedAt: existingEntry.completedAt ?? params.entry.completedAt ?? null,
+                  }
+                : {}),
+              ...(useIncomingDraft ? { draftState: incomingDraft, replayDraftState: null } : {}),
+            };
+            txUpdateSafe(tx, entryRef, patch);
+            return {
+              status: 'ok',
+              scenario: existingScenario,
+              entry: {
+                ...existingEntry,
+                ...patch,
+                ...(useIncomingDraft ? { draftState: incomingDraft } : {}),
+              },
+              createdFresh: false,
+            };
+          }
           return {
             status: 'ok',
-            scenario: existing.scenario,
-            entry: {
-              ...existing.entry,
-              bestScore: nextBestScore,
-              bestScorePercent: nextBestScorePercent,
-              ...(useIncomingDraft ? { draftState: incomingDraft } : {}),
-            },
-            attempts: existing.attempts ?? [],
+            scenario: existingScenario,
+            entry: existingEntry,
+            createdFresh: false,
           };
+        }
+
+        const storedEntry: UserSavedChallengeEntry = {
+          ...params.entry,
+          entryId,
+          uid: params.uid,
+          challengeId: params.scenario.challengeId,
+        };
+        txSetSafe(tx, scenarioRef, params.scenario);
+        txSetSafe(tx, entryRef, storedEntry);
+        return {
+          status: 'ok',
+          scenario: params.scenario,
+          entry: storedEntry,
+          createdFresh: true,
+        };
+      });
+
+      if (txOutcome.status !== 'ok') {
+        return {
+          status: txOutcome.status,
+          scenario: txOutcome.scenario,
+          entry: txOutcome.entry,
+          attempts: [],
+        };
+      }
+
+      if (txOutcome.createdFresh) {
+        const storedAttempts = (params.attempts ?? [])
+          .map((a) => ({ ...a, uid: params.uid, challengeId: params.scenario.challengeId }))
+          .slice(-50);
+        if (storedAttempts.length > 0) {
+          const batch = db.batch();
+          for (const att of storedAttempts) {
+            batchSetSafe(batch, db.collection('dynamicChallengeAttempts').doc(att.attemptId), att);
+          }
+          await batch.commit();
         }
         return {
           status: 'ok',
-          scenario: existing.scenario,
-          entry: existing.entry,
-          attempts: existing.attempts ?? [],
+          scenario: txOutcome.scenario,
+          entry: txOutcome.entry,
+          attempts: storedAttempts,
         };
       }
-      const storedEntry: UserSavedChallengeEntry = {
-        ...params.entry,
-        entryId,
-        uid: params.uid,
-        challengeId: params.scenario.challengeId,
-      };
-      const storedAttempts = (params.attempts ?? [])
-        .map((a) => ({ ...a, uid: params.uid, challengeId: params.scenario.challengeId }))
-        .slice(-50);
-      const batch = db.batch();
-      batchSetSafe(batch, db.collection('savedScenarios').doc(params.scenario.challengeId), params.scenario);
-      batchSetSafe(batch, db.collection('userSavedChallenges').doc(entryId), storedEntry);
-      for (const att of storedAttempts) {
-        batchSetSafe(batch, db.collection('dynamicChallengeAttempts').doc(att.attemptId), att);
-      }
-      await batch.commit();
+
+      const attemptsSnap = await db
+        .collection('dynamicChallengeAttempts')
+        .where('uid', '==', params.uid)
+        .where('challengeId', '==', params.scenario.challengeId)
+        .get();
+      const existingAttempts = attemptsSnap.docs
+        .map((d) => d.data() as SavedChallengeAttemptRecord)
+        .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''));
       return {
         status: 'ok',
-        scenario: params.scenario,
-        entry: storedEntry,
-        attempts: storedAttempts,
+        scenario: txOutcome.scenario,
+        entry: txOutcome.entry,
+        attempts: existingAttempts,
       };
     },
     async startCampaignSession({

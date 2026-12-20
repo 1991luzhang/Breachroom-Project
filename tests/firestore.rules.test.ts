@@ -151,4 +151,19 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
       ])
     );
   });
+
+  it('blocks savedChallenges updates when tombstoned and enforces monotonic non-negative integer draftState.revision', () => {
+    const savedMatch = rulesContent.match(/match \/savedChallenges\/\{challengeId\}[\s\S]*?allow delete:/)?.[0] ?? '';
+    expect(savedMatch).toContain('allow create:');
+    expect(savedMatch).toContain('allow update:');
+
+    // Both create and update must check private/deletedChallenges tombstone ledger
+    const tombstoneMatches = savedMatch.match(/\/private\/deletedChallenges/g) ?? [];
+    expect(tombstoneMatches.length).toBeGreaterThanOrEqual(4); // exists + get in create AND update
+
+    // Update must enforce monotonic non-negative integer draftState.revision while preserving legacy compatibility
+    expect(savedMatch).toContain("(!('revision' in incoming().draftState) || (incoming().draftState.revision is int && incoming().draftState.revision >= 0))");
+    expect(savedMatch).toContain('incoming().draftState.revision >= existing().draftState.revision');
+    expect(savedMatch).toContain("!('draftState' in incoming().diff(existing()).affectedKeys())");
+  });
 });
