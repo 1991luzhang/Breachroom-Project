@@ -693,6 +693,8 @@ export interface LocalDynamicSavedDraftEntry {
   draft: SavedInvestigationDraft;
   isReplay: boolean;
   updatedAt: string;
+  unsynced?: boolean;
+  baseRevision?: number;
 }
 
 function getDynamicSavedDraftsStorageKey(uid?: string | null): string {
@@ -769,6 +771,11 @@ function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDyna
           ...(typeof entry.draft.completed === 'boolean'
             ? { completed: entry.draft.completed }
             : {}),
+          ...(typeof entry.draft.revision === 'number' &&
+          Number.isInteger(entry.draft.revision) &&
+          entry.draft.revision >= 0
+            ? { revision: entry.draft.revision }
+            : {}),
           updatedAt:
             typeof entry.draft.updatedAt === 'string' && entry.draft.updatedAt
               ? entry.draft.updatedAt
@@ -781,6 +788,12 @@ function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDyna
           typeof entry.updatedAt === 'string' && entry.updatedAt
             ? entry.updatedAt
             : new Date().toISOString(),
+        ...(typeof entry.unsynced === 'boolean' ? { unsynced: entry.unsynced } : {}),
+        ...(typeof entry.baseRevision === 'number' &&
+        Number.isInteger(entry.baseRevision) &&
+        entry.baseRevision >= 0
+          ? { baseRevision: entry.baseRevision }
+          : {}),
       };
     }
     if (mutated) {
@@ -819,24 +832,54 @@ export function saveLocalDynamicDraftWithStatus(
   uid: string | null | undefined,
   challengeKey: string,
   draft: SavedInvestigationDraft,
-  options?: { isReplay?: boolean }
+  options?: { isReplay?: boolean; unsynced?: boolean; baseRevision?: number; force?: boolean }
 ): { entry: LocalDynamicSavedDraftEntry | null; ok: boolean; stale?: boolean; error?: string } {
   const cleanKey = challengeKey.trim();
   if (!cleanKey) return { entry: null, ok: false, error: 'Invalid challenge key.' };
   const map = readLocalDynamicDraftMap(uid);
   const existing = map[cleanKey];
+  const incomingRev =
+    typeof draft.revision === 'number' && Number.isInteger(draft.revision) && draft.revision >= 0
+      ? draft.revision
+      : null;
+  const existingRev =
+    typeof existing?.draft.revision === 'number' &&
+    Number.isInteger(existing.draft.revision) &&
+    existing.draft.revision >= 0
+      ? existing.draft.revision
+      : null;
   const incomingTs = draft.updatedAt ? Date.parse(draft.updatedAt) : NaN;
   const existingTs = existing?.updatedAt ? Date.parse(existing.updatedAt) : NaN;
-  if (existing && Number.isFinite(existingTs) && Number.isFinite(incomingTs) && existingTs > incomingTs) {
-    return { entry: existing, ok: true, stale: true };
+  if (existing && !options?.force) {
+    if (incomingRev !== null && existingRev !== null && incomingRev !== existingRev) {
+      if (incomingRev < existingRev && !options?.unsynced) {
+        return { entry: existing, ok: true, stale: true };
+      }
+    } else if (
+      Number.isFinite(existingTs) &&
+      Number.isFinite(incomingTs) &&
+      existingTs > incomingTs
+    ) {
+      return { entry: existing, ok: true, stale: true };
+    }
   }
   const nowIso = Number.isFinite(incomingTs)
     ? new Date(incomingTs).toISOString()
     : new Date().toISOString();
+  const effectiveBaseRev =
+    typeof options?.baseRevision === 'number' &&
+    Number.isInteger(options.baseRevision) &&
+    options.baseRevision >= 0
+      ? options.baseRevision
+      : incomingRev !== null
+        ? incomingRev
+        : undefined;
   const entry: LocalDynamicSavedDraftEntry = {
     draft: { ...draft, updatedAt: nowIso },
     isReplay: Boolean(options?.isReplay),
     updatedAt: nowIso,
+    ...(typeof options?.unsynced === 'boolean' ? { unsynced: options.unsynced } : {}),
+    ...(effectiveBaseRev !== undefined ? { baseRevision: effectiveBaseRev } : {}),
   };
   map[cleanKey] = entry;
   const writeRes = writeLocalDynamicDraftMap(uid, map);
@@ -851,7 +894,7 @@ export function saveLocalDynamicDraft(
   uid: string | null | undefined,
   challengeKey: string,
   draft: SavedInvestigationDraft,
-  options?: { isReplay?: boolean }
+  options?: { isReplay?: boolean; unsynced?: boolean; baseRevision?: number; force?: boolean }
 ): LocalDynamicSavedDraftEntry | null {
   return saveLocalDynamicDraftWithStatus(uid, challengeKey, draft, options).entry;
 }

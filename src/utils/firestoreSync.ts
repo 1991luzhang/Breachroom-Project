@@ -2931,10 +2931,25 @@ export async function getSavedChallengeHydrationFromFirestore(
   const docPath = `users/${user.uid}/savedChallenges/${safeId}`;
 
   try {
-    const snap = await runWithFreshAuthTokenRetry(user, () =>
-      getDoc(doc(db, 'users', user.uid, 'savedChallenges', safeId))
-    );
-    if (!snap.exists() || !isActiveAuthenticatedUser(user)) return null;
+    const [snap, deletedSnap] = await Promise.all([
+      runWithFreshAuthTokenRetry(user, () =>
+        getDoc(doc(db, 'users', user.uid, 'savedChallenges', safeId))
+      ),
+      runWithFreshAuthTokenRetry(user, () =>
+        getDoc(doc(db, 'users', user.uid, 'private', 'deletedChallenges'))
+      ).catch(() => null),
+    ]);
+    if (!isActiveAuthenticatedUser(user)) return null;
+    if (deletedSnap && deletedSnap.exists()) {
+      const deletedData = deletedSnap.data() as Record<string, unknown>;
+      const deletedList = Array.isArray(deletedData.deletedIds)
+        ? deletedData.deletedIds.filter((id): id is string => typeof id === 'string')
+        : [];
+      if (deletedList.includes(challengeId) || deletedList.includes(safeId)) {
+        return null;
+      }
+    }
+    if (!snap.exists()) return null;
     const rawData = snap.data() as Record<string, unknown>;
     if (!isSelectionBasedFirestoreChallenge(rawData)) {
       return null;
