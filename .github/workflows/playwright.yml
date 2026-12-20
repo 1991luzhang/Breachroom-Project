@@ -1,0 +1,122 @@
+name: Breachroom Playwright E2E Regression
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      project:
+        description: 'Playwright Chromium project(s) to run'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - desktop-chromium
+          - mobile-chromium
+      spec_filter:
+        description: 'Optional spec filename filter (e.g. e2e/campaign-all-10-rooms.spec.ts)'
+        required: false
+        default: ''
+        type: string
+
+concurrency:
+  group: playwright-e2e-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  playwright-e2e:
+    name: Chromium E2E Regression (Desktop & Mobile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: 'true'
+      PW_START_SERVER: '1'
+      PW_USE_BUILT_SERVER: '1'
+      PW_WORKERS: '2'
+      PLAYWRIGHT_BASE_URL: 'http://127.0.0.1:3000'
+      # Strictly isolated test environment — never touches production Firestore or paid Gemini APIs
+      FIRESTORE_ADMIN_ENABLED: 'false'
+      GEMINI_API_KEY: ''
+      POOL_AUTO_REPLENISH_ENABLED: 'false'
+      ALLOW_LOCAL_PERSISTENCE_IN_PRODUCTION: 'true'
+      DATA_DIR: '/tmp/breachroom-e2e-data'
+      SCENARIO_SEAL_SECRET: 'ci-isolated-e2e-seal-secret-not-for-production'
+      RATE_LIMIT_ACADEMY_READ_PER_MIN: '1000'
+      RATE_LIMIT_ACADEMY_ACTION_PER_MIN: '600'
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies from bun.lock
+        run: bun install --frozen-lockfile
+
+      - name: Cache Playwright Chromium browser binaries
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install Playwright Chromium (with OS dependencies)
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install-deps chromium
+          fi
+
+      - name: Build production client and server bundles
+        run: bun run build
+
+      - name: Prepare clean isolated E2E data directory
+        run: rm -rf /tmp/breachroom-e2e-data && mkdir -p /tmp/breachroom-e2e-data
+
+      - name: Run Playwright E2E regression suite
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_PROJECT: ${{ inputs.project }}
+          INPUT_SPEC_FILTER: ${{ inputs.spec_filter }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PROJECT" != "all" ] && [ -n "$INPUT_PROJECT" ]; then
+            set -- --project="$INPUT_PROJECT"
+          else
+            set -- --project=desktop-chromium --project=mobile-chromium
+          fi
+
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_SPEC_FILTER" ]; then
+            npx playwright test "$@" "$INPUT_SPEC_FILTER"
+          else
+            npx playwright test "$@"
+          fi
+
+      - name: Upload downloadable Playwright HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-html-report
+          path: test-results/playwright-html/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload failure screenshots, traces, console error logs, and JSON results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-failure-diagnostics
+          path: |
+            test-results/playwright/
+            test-results/playwright-results.json
+          retention-days: 14
+          if-no-files-found: ignore

@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './helpers/testFixtures';
 import {
   TEST_ACCOUNT_A,
   installMockFirebaseAuth,
@@ -10,6 +10,98 @@ test.describe('Save Progress Verification & Failure Recovery', () => {
     page,
   }) => {
     await installMockFirebaseAuth(page, { accounts: [TEST_ACCOUNT_A] });
+
+    const entitlement = {
+      authenticated: true,
+      tier: 'free',
+      status: 'active',
+      unlimitedQuota: false,
+      isDeveloper: false,
+      dailyUsed: 0,
+      dailyLimit: 5,
+      monthlyUsed: 0,
+      monthlyLimit: 30,
+      allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
+      currentPeriodEnd: null,
+      canGenerateDynamic: true,
+    };
+
+    await page.route('**/api/account/entitlements', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(entitlement),
+      });
+    });
+
+    await page.route('**/api/account/progress', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          progress: {
+            uid: TEST_ACCOUNT_A.uid,
+            callsign: 'SaveVerifier',
+            completedRooms: {
+              1: {
+                roomId: 1,
+                bestScore: 950,
+                bestTimeSeconds: 45,
+                hintsUsed: 0,
+                attempts: 1,
+                evaluatedAttempts: 1,
+                outcome: 'solved',
+                firstAttemptSuccess: true,
+                forfeited: false,
+                completedAt: '2026-12-18T10:00:00.000Z',
+                verified: true,
+              },
+              2: {
+                roomId: 2,
+                bestScore: 1000,
+                bestTimeSeconds: 50,
+                hintsUsed: 0,
+                attempts: 1,
+                evaluatedAttempts: 1,
+                outcome: 'solved',
+                firstAttemptSuccess: true,
+                forfeited: false,
+                completedAt: '2026-12-18T10:05:00.000Z',
+                verified: true,
+              },
+            },
+            unlockedAchievements: ['first_breach'],
+            readIntelIds: [],
+            leaderboardHidden: false,
+            roomDrafts: {},
+          },
+          entitlement,
+          leaderboardRank: null,
+          totalRankedPlayers: 0,
+        }),
+      });
+    });
+
+    await page.route('**/api/campaign/rooms/*/session', async (route) => {
+      const match = route.request().url().match(/\/rooms\/(\d+)\/session/);
+      const roomId = match ? Number(match[1]) : 3;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          sessionId: `e2e-save-session-room-${roomId}`,
+          hintsRevealed: 0,
+          revealedHints: [],
+          mistakes: 0,
+          attemptsUsed: 0,
+          attemptsRemaining: 3,
+          maxAttempts: 3,
+          isReplay: false,
+          finalizedRecord: null,
+          roomDrafts: null,
+        }),
+      });
+    });
 
     let draftStatus = 500;
     await page.route('**/api/campaign/rooms/*/draft', async (route) => {

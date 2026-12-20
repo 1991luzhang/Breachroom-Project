@@ -1,0 +1,112 @@
+name: Breachroom Production Smoke Tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: 'Target Breachroom URL to smoke-test'
+        required: true
+        default: 'https://breachroom.ai.studio'
+        type: string
+      viewport:
+        description: 'Viewport project(s) to verify'
+        required: false
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - smoke-desktop-chromium
+          - smoke-mobile-chromium
+      require_auth:
+        description: 'Require authenticated smoke check using dedicated test account secrets'
+        required: false
+        default: true
+        type: boolean
+
+concurrency:
+  group: production-smoke-${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  production-smoke:
+    name: Live Production Smoke Verification
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CI: 'true'
+      PW_START_SERVER: '0'
+      PW_WORKERS: '1'
+      PLAYWRIGHT_SMOKE_BASE_URL: ${{ inputs.target_url }}
+      REQUIRE_SMOKE_AUTH: ${{ inputs.require_auth && '1' || '0' }}
+      BREACHROOM_TEST_EMAIL: ${{ secrets.BREACHROOM_TEST_EMAIL }}
+      BREACHROOM_TEST_PASSWORD: ${{ secrets.BREACHROOM_TEST_PASSWORD }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install dependencies from bun.lock
+        run: bun install --frozen-lockfile
+
+      - name: Cache Playwright Chromium browser binaries
+        id: playwright-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+
+      - name: Install Playwright Chromium (with OS dependencies)
+        run: |
+          if [ "${{ steps.playwright-cache.outputs.cache-hit }}" != "true" ]; then
+            npx playwright install --with-deps chromium
+          else
+            npx playwright install-deps chromium
+          fi
+
+      - name: Validate target URL format
+        run: |
+          case "$PLAYWRIGHT_SMOKE_BASE_URL" in
+            https://*) ;;
+            *)
+              echo "Error: target_url must start with https://" >&2
+              exit 1
+              ;;
+          esac
+
+      - name: Run non-destructive production smoke tests
+        env:
+          INPUT_VIEWPORT: ${{ inputs.viewport }}
+        run: |
+          if [ "$INPUT_VIEWPORT" = "all" ] || [ -z "$INPUT_VIEWPORT" ]; then
+            npx playwright test --project=smoke-desktop-chromium --project=smoke-mobile-chromium
+          else
+            npx playwright test --project="$INPUT_VIEWPORT"
+          fi
+
+      - name: Upload downloadable Production Smoke HTML report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-smoke-html-report
+          path: test-results/playwright-html/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Upload smoke failure screenshots, traces, and console error logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: production-smoke-failure-diagnostics
+          path: |
+            test-results/playwright/
+            test-results/playwright-results.json
+          retention-days: 14
+          if-no-files-found: ignore

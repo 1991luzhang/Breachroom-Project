@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test } from './helpers/testFixtures';
 import {
   GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
   SIGN_UP_TO_UNLOCK_LABEL,
