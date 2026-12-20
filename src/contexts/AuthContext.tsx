@@ -15,6 +15,7 @@ import {
   onAuthStateChanged,
   reload,
   sendEmailVerification,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
@@ -46,6 +47,7 @@ export interface AuthContextValue {
   signInWithGoogle: () => Promise<void>;
   signInWithEmail: (email: string, password: string) => Promise<void>;
   registerWithEmail: (email: string, password: string) => Promise<void>;
+  requestPasswordReset?: (email: string) => Promise<void>;
   signOutUser: () => Promise<void>;
   getFreshToken: (forceRefresh?: boolean) => Promise<string | null>;
   updateAccountDisplayName?: (nextDisplayName: string) => Promise<string>;
@@ -78,6 +80,39 @@ function mapFirebaseAuthError(err: unknown): Error {
       return new Error('Too many authentication attempts. Please wait a moment and try again.');
     default:
       return err instanceof Error ? err : new Error('Authentication failed.');
+  }
+}
+
+const PASSWORD_RESET_EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/**
+ * Maps Firebase password reset errors without ever exposing whether an email is registered.
+ * Returns null for `auth/user-not-found` so callers treat unregistered emails identically to success.
+ */
+function mapPasswordResetError(err: unknown): Error | null {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/user-not-found':
+      return null;
+    case 'auth/invalid-email':
+    case 'auth/missing-email':
+      return new Error('Enter a valid email address.');
+    case 'auth/too-many-requests':
+      return new Error('Too many password reset requests. Please wait a moment and try again.');
+    case 'auth/network-request-failed':
+      return new Error('Network error while sending the reset link. Check your connection and try again.');
+    case 'auth/operation-not-allowed':
+      return new Error('Password reset is not currently enabled for this authentication configuration.');
+    default: {
+      const msg = err instanceof Error ? err.message : '';
+      if (/network|failed to fetch|offline/i.test(msg)) {
+        return new Error('Network error while sending the reset link. Check your connection and try again.');
+      }
+      return new Error('Unable to send a password reset link right now. Please try again.');
+    }
   }
 }
 
@@ -328,6 +363,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [syncAuthenticatedUserSession]
   );
 
+  const requestPasswordReset = useCallback(async (email: string) => {
+    const trimmedEmail = email.trim();
+    if (!PASSWORD_RESET_EMAIL_PATTERN.test(trimmedEmail)) {
+      throw new Error('Enter a valid email address.');
+    }
+    try {
+      await sendPasswordResetEmail(auth, trimmedEmail);
+    } catch (err) {
+      const mapped = mapPasswordResetError(err);
+      if (mapped) {
+        throw mapped;
+      }
+      // Anti-enumeration: treat unregistered email addresses identically to success.
+    }
+  }, []);
+
   const signOutUser = useCallback(async () => {
     authEpochRef.current += 1;
     profileOpRef.current += 1;
@@ -501,6 +552,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithGoogle,
       signInWithEmail,
       registerWithEmail,
+      requestPasswordReset,
       signOutUser,
       getFreshToken,
       updateAccountDisplayName,
@@ -516,6 +568,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       signInWithGoogle,
       signInWithEmail,
       registerWithEmail,
+      requestPasswordReset,
       signOutUser,
       getFreshToken,
       updateAccountDisplayName,
