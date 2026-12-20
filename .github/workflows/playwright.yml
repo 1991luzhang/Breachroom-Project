@@ -96,9 +96,9 @@ jobs:
           fi
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_SPEC_FILTER" ]; then
-            npx playwright test "$@" "$INPUT_SPEC_FILTER"
+            npx playwright test --fail-on-flaky-tests "$@" "$INPUT_SPEC_FILTER"
           else
-            npx playwright test "$@"
+            npx playwright test --fail-on-flaky-tests "$@"
           fi
 
       - name: Upload downloadable Playwright HTML report

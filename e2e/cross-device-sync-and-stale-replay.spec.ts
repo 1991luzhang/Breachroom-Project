@@ -408,7 +408,10 @@ test.describe('Cross-Device Draft Sync, Stale Replay Recovery & Network Interrup
       { key: DYNAMIC_DRAFT_KEY, cid: challengeId, draft: unsyncedLocalDraft }
     );
 
-    await installMockFirebaseAuth(page, { accounts: [TEST_ACCOUNT_A] });
+    await installMockFirebaseAuth(page, {
+      accounts: [TEST_ACCOUNT_A],
+      firestoreStatus: 503, // Simulate unavailable cloud storage during backend network-drop & 409 conflict test
+    });
     await installBaseSignedInMocks(page);
 
     const cloudSummary = buildCompletedSummary(challengeId, scenario.title, {

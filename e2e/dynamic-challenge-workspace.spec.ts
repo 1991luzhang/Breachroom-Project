@@ -76,7 +76,10 @@ test.describe('Dynamic Challenge Mode — Selection-Based Deterministic Grading,
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await installMockFirebaseAuth(page, { accounts: [TEST_ACCOUNT_A] });
+    await installMockFirebaseAuth(page, {
+      accounts: [TEST_ACCOUNT_A],
+      firestoreStatus: 403, // Intentional permission-denied simulation to verify delete-guard fallback
+    });
     await installAiAssistantMock(page, { mode: 'stream' });
 
     const scenario = createSelectionDynamicScenario({

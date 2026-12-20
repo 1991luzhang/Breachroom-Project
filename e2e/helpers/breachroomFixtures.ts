@@ -1,4 +1,5 @@
 import { expect, type Page, type Route } from '@playwright/test';
+import { installMockFirestore, type MockFirestoreController } from './mockFirestore';
 
 export interface MockAuthAccount {
   uid: string;
@@ -59,6 +60,7 @@ export async function installMockFirebaseAuth(
   options?: {
     accounts?: MockAuthAccount[];
     firestoreStatus?: number;
+    initialFirestoreDocs?: Record<string, Record<string, unknown>>;
   }
 ) {
   const accounts = new Map<string, MockAuthAccount>();
@@ -227,28 +229,11 @@ export async function installMockFirebaseAuth(
     });
   });
 
-  // Block real Firestore traffic cleanly during mocked browser regression runs
-  const firestoreStatus = options?.firestoreStatus ?? 403;
-  await page.route('**/*firestore.googleapis.com/**', async (route: Route) => {
-    if (firestoreStatus >= 400) {
-      await route.fulfill({
-        status: firestoreStatus,
-        contentType: 'application/json',
-        body: JSON.stringify({
-          error: {
-            code: firestoreStatus,
-            message: 'Missing or insufficient permissions (isolated E2E mock).',
-            status: 'PERMISSION_DENIED',
-          },
-        }),
-      });
-      return;
-    }
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({}),
-    });
+  // Intercept all Firestore traffic deterministically via in-memory mock (or explicit HTTP error status)
+  const firestoreStatus = options?.firestoreStatus ?? 200;
+  const firestore: MockFirestoreController = await installMockFirestore(page, {
+    status: firestoreStatus,
+    initialDocs: options?.initialFirestoreDocs,
   });
 
   return {
@@ -261,6 +246,7 @@ export async function installMockFirebaseAuth(
     setActiveAccount(acc: MockAuthAccount | null) {
       activeAccount = acc;
     },
+    firestore,
   };
 }
 

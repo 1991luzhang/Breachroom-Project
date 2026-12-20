@@ -94,7 +94,10 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     const pageErrors: string[] = [];
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
-    await installMockFirebaseAuth(page, { accounts: [TEST_ACCOUNT_A] });
+    await installMockFirebaseAuth(page, {
+      accounts: [TEST_ACCOUNT_A],
+      firestoreStatus: 403, // Intentional permission-denied simulation to verify delete-guard UI
+    });
 
     const scenario = createSelectionDynamicScenario({
       challengeId: 'resp-lib-001',
