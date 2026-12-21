@@ -182,24 +182,44 @@ export function AcademyHubView({
     }
   }, [resetHubNonce, onActiveChallengeChange]);
 
+  const catalogEpochRef = useRef(0);
+  const catalogAbortRef = useRef<AbortController | null>(null);
+  const getFreshTokenRef = useRef(getFreshToken);
+  getFreshTokenRef.current = getFreshToken;
+
   // Fetch static curriculum catalog from server (works offline without Gemini)
   const loadCatalog = useCallback(async () => {
+    if (!authReady) return;
+    catalogAbortRef.current?.abort();
+    const controller = new AbortController();
+    catalogAbortRef.current = controller;
+    const epoch = ++catalogEpochRef.current;
+
     setCatalogLoading(true);
     setCatalogError(null);
     try {
-      const data = await fetchAcademyCatalog();
+      const token = user ? await getFreshTokenRef.current().catch(() => null) : null;
+      if (controller.signal.aborted || catalogEpochRef.current !== epoch) return;
+      const data = await fetchAcademyCatalog(controller.signal, token);
+      if (controller.signal.aborted || catalogEpochRef.current !== epoch) return;
       setCatalog(data);
     } catch (err) {
+      if (controller.signal.aborted || catalogEpochRef.current !== epoch) return;
       setCatalogError(
         err instanceof Error ? err.message : 'Unable to load Training Academy catalog.'
       );
     } finally {
-      setCatalogLoading(false);
+      if (!controller.signal.aborted && catalogEpochRef.current === epoch) {
+        setCatalogLoading(false);
+      }
     }
-  }, []);
+  }, [authReady, user]);
 
   useEffect(() => {
     void loadCatalog();
+    return () => {
+      catalogAbortRef.current?.abort();
+    };
   }, [loadCatalog]);
 
   // Synchronize UID-scoped progress cleanly (guest localStorage vs authenticated Firestore)

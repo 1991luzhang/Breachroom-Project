@@ -24,27 +24,14 @@ export const test = base.extend<{
     async ({ page, request, autoConfirmEligibility }, use, testInfo) => {
       if (autoConfirmEligibility) {
         // Confirm guest 18+ eligibility through the real backend endpoint on both the
-        // browser page context and the standalone API request fixture.
+        // standalone API request fixture and the browser page context (setting HttpOnly cookies).
         try {
           await request.post('/api/eligibility/confirm', {
             data: { confirmed: true, policyVersion: ELIGIBILITY_POLICY_VERSION },
           });
-          const confirmRes = await page.request.post('/api/eligibility/confirm', {
+          await page.request.post('/api/eligibility/confirm', {
             data: { confirmed: true, policyVersion: ELIGIBILITY_POLICY_VERSION },
           });
-          if (confirmRes.ok()) {
-            const body = (await confirmRes.json()) as { token?: string };
-            if (body?.token) {
-              const token = body.token;
-              await page.addInitScript((tok: string) => {
-                try {
-                  window.localStorage.setItem('breachroom_eligibility_token_v1:guest', tok);
-                } catch {
-                  // ignore storage errors
-                }
-              }, token);
-            }
-          }
         } catch {
           // If server is not started or smoke test targets remote URL, continue gracefully
         }

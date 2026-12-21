@@ -3,6 +3,7 @@ import { CheckCircle2, KeyRound, Search } from 'lucide-react';
 import { normalizeCampaignPassword } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { withEligibilityHeader } from '../../utils/eligibility';
+import { auth } from '../../utils/firebase';
 import { soundFX } from '../../utils/sound';
 import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
 import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
@@ -142,11 +143,20 @@ export function Room02Hashing({
       return;
     }
     try {
+      const idToken =
+        auth?.currentUser && typeof auth.currentUser.getIdToken === 'function'
+          ? await auth.currentUser.getIdToken().catch(() => null)
+          : null;
+      const baseHeaders: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (idToken) {
+        baseHeaders.Authorization = `Bearer ${idToken}`;
+      }
       const res = await fetch('/api/campaign/rooms/2/lookup', {
         method: 'POST',
-        headers: withEligibilityHeader('/api/campaign/rooms/2/lookup', {
-          'Content-Type': 'application/json',
-        }),
+        credentials: 'same-origin',
+        headers: withEligibilityHeader('/api/campaign/rooms/2/lookup', baseHeaders),
         body: JSON.stringify({ digest: record.digest }),
       });
       if (!res.ok) {

@@ -564,6 +564,7 @@ describe('BUG-10 & BUG-11: Server-Side Idempotency, In-Flight Deduplication & Ca
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer dave',
+        'X-Eligibility-Transport': 'memory-fallback',
       },
       body: JSON.stringify({ confirmed: true, policyVersion: '2026-12-20-v1' }),
     });

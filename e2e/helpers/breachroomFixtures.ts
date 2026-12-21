@@ -239,12 +239,18 @@ export async function installMockFirebaseAuth(
   // For mocked Firebase Auth accounts (whose fake JWTs cannot be verified by real server JWKS),
   // handle /api/eligibility/* cleanly while passing guest requests through to the real backend.
   await page.route('**/api/eligibility/**', async (route: Route) => {
+    const url = route.request().url();
+    if (url.includes('/api/eligibility/logout')) {
+      await route.continue();
+      return;
+    }
     const authHeader = route.request().headers()['authorization'] || '';
     if (!authHeader.toLowerCase().startsWith('bearer ')) {
       await route.continue();
       return;
     }
-    const url = route.request().url();
+    const wantsMemoryFallback =
+      route.request().headers()['x-eligibility-transport'] === 'memory-fallback';
     if (url.includes('/api/eligibility/status') || url.includes('/api/eligibility/confirm')) {
       await route.fulfill({
         status: 200,
@@ -255,7 +261,7 @@ export async function installMockFirebaseAuth(
           policyVersion: '2026-12-20-v1',
           requiredPolicyVersion: '2026-12-20-v1',
           scope: 'user',
-          token: 'bre1.e2e-mock-user-eligibility-token',
+          ...(wantsMemoryFallback ? { token: 'bre2.e2e-mock-user-eligibility-token' } : {}),
         }),
       });
       return;

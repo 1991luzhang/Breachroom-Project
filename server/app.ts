@@ -23,14 +23,30 @@ import {
 } from './campaignSolutions';
 import { loadServerConfig, type ServerConfig } from './config';
 import {
+  ELIGIBILITY_COOKIE_NAME,
+  ELIGIBILITY_GUEST_SESSION_HEADER,
   ELIGIBILITY_POLICY_VERSION,
   ELIGIBILITY_TOKEN_HEADER,
+  ELIGIBILITY_TRANSPORT_HEADER,
+  GUEST_SESSION_COOKIE_NAME,
 } from '../shared/eligibility';
 import {
+  assertEligibilitySigningConfigured,
+  buildClearCookieHeader,
   buildEligibilityCookieHeader,
+  buildGuestSessionCookieHeader,
   createRequireEligibilityMiddleware,
+  EligibilityConfigurationError,
+  extractGuestSessionIdFromRequest,
+  generateGuestSessionId,
+  GUEST_TOKEN_TTL_MS,
+  hashGuestSessionId,
+  isValidGuestSessionId,
+  MEMORY_FALLBACK_TOKEN_TTL_MS,
   resolveRequestEligibility,
   signEligibilityToken,
+  USER_TOKEN_TTL_MS,
+  usesMemoryFallbackTransport,
 } from './eligibility';
 import { redactSensitiveUserContent } from './sensitiveRedaction';
 import { reconcileEvaluationFeedback } from './challengeConsistencyValidator';
@@ -634,10 +650,11 @@ export async function createApp(deps: AppDependencies = {}) {
 
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     res.setHeader(
       'Access-Control-Allow-Headers',
-      `Content-Type, Authorization, X-Request-Id, ${ELIGIBILITY_TOKEN_HEADER}, X-Guest-Session, X-Idempotency-Key`
+      `Content-Type, Authorization, X-Request-Id, ${ELIGIBILITY_TOKEN_HEADER}, ${ELIGIBILITY_GUEST_SESSION_HEADER}, ${ELIGIBILITY_TRANSPORT_HEADER}, X-Guest-Session, X-Idempotency-Key`
     );
     res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id');
 
@@ -689,21 +706,63 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
-  // Public 18+ age eligibility status & confirmation endpoints (always accessible prior to entering gameplay)
+  // Public 18+ age eligibility status, confirmation & logout endpoints (always accessible prior to entering gameplay)
   app.get(
     '/api/eligibility/status',
     optionalAuthPublic,
     asyncHandler(async (req, res) => {
-      const status = await resolveRequestEligibility(req, config, store);
-      res.setHeader('Cache-Control', 'no-store');
-      res.json({
-        eligible: status.eligible,
-        confirmedAt: status.confirmedAt,
-        policyVersion: status.policyVersion,
-        requiredPolicyVersion: ELIGIBILITY_POLICY_VERSION,
-        scope: status.scope,
-        ...(status.token ? { token: status.token } : {}),
-      });
+      try {
+        const status = await resolveRequestEligibility(req, config, store);
+        res.setHeader('Cache-Control', 'no-store');
+        const wantsMemoryFallback = usesMemoryFallbackTransport(req);
+        let fallbackToken: string | undefined;
+        let fallbackGuestSid: string | undefined;
+
+        if (status.eligible && wantsMemoryFallback) {
+          if (req.authUser?.uid && status.scope === 'user') {
+            const stored = await store.getUserEligibility(req.authUser.uid);
+            fallbackToken = signEligibilityToken(config, {
+              subType: 'user',
+              uid: req.authUser.uid,
+              tokenVersion: stored?.tokenVersion ?? 1,
+              confirmedAt: status.confirmedAt!,
+              policyVersion: status.policyVersion!,
+              ttlMs: MEMORY_FALLBACK_TOKEN_TTL_MS,
+            });
+          } else if (status.scope === 'guest') {
+            const existingGuestSid = extractGuestSessionIdFromRequest(req);
+            if (isValidGuestSessionId(existingGuestSid)) {
+              fallbackGuestSid = existingGuestSid;
+              fallbackToken = signEligibilityToken(config, {
+                subType: 'guest',
+                guestSessionId: existingGuestSid,
+                confirmedAt: status.confirmedAt!,
+                policyVersion: status.policyVersion!,
+                ttlMs: MEMORY_FALLBACK_TOKEN_TTL_MS,
+              });
+            }
+          }
+        }
+
+        res.json({
+          eligible: status.eligible,
+          confirmedAt: status.confirmedAt,
+          policyVersion: status.policyVersion,
+          requiredPolicyVersion: ELIGIBILITY_POLICY_VERSION,
+          scope: status.scope,
+          ...(fallbackToken ? { token: fallbackToken } : {}),
+          ...(fallbackGuestSid ? { guestSessionId: fallbackGuestSid } : {}),
+        });
+      } catch (err) {
+        if (err instanceof EligibilityConfigurationError) {
+          res.status(503).json({
+            error: 'Age eligibility verification service is temporarily unavailable.',
+            errorCode: err.errorCode,
+          });
+          return;
+        }
+        throw err;
+      }
     })
   );
 
@@ -711,6 +770,19 @@ export async function createApp(deps: AppDependencies = {}) {
     '/api/eligibility/confirm',
     optionalAuthPublic,
     asyncHandler(async (req, res) => {
+      try {
+        assertEligibilitySigningConfigured(config);
+      } catch (err) {
+        if (err instanceof EligibilityConfigurationError) {
+          res.status(503).json({
+            error: 'Age eligibility verification service is temporarily unavailable.',
+            errorCode: err.errorCode,
+          });
+          return;
+        }
+        throw err;
+      }
+
       const body = (req.body ?? {}) as Record<string, unknown>;
       if (body.confirmed !== true) {
         res.status(400).json({
@@ -720,44 +792,105 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
+      const wantsMemoryFallback = usesMemoryFallbackTransport(req);
       const confirmedAt = new Date().toISOString();
+
       if (req.authUser?.uid) {
         const stored = await store.setUserEligibility(req.authUser.uid, {
           confirmed: true,
           confirmedAt,
           policyVersion: ELIGIBILITY_POLICY_VERSION,
         });
-        const token = signEligibilityToken(config, {
+        const cookieToken = signEligibilityToken(config, {
           subType: 'user',
           uid: req.authUser.uid,
+          tokenVersion: stored.tokenVersion ?? 1,
           confirmedAt: stored.confirmedAt,
           policyVersion: stored.policyVersion,
+          ttlMs: USER_TOKEN_TTL_MS,
         });
+        res.setHeader(
+          'Set-Cookie',
+          buildEligibilityCookieHeader(cookieToken, req, Math.floor(USER_TOKEN_TTL_MS / 1000))
+        );
         res.setHeader('Cache-Control', 'no-store');
+        const fallbackToken = wantsMemoryFallback
+          ? signEligibilityToken(config, {
+              subType: 'user',
+              uid: req.authUser.uid,
+              tokenVersion: stored.tokenVersion ?? 1,
+              confirmedAt: stored.confirmedAt,
+              policyVersion: stored.policyVersion,
+              ttlMs: MEMORY_FALLBACK_TOKEN_TTL_MS,
+            })
+          : undefined;
         res.json({
           eligible: true,
           confirmedAt: stored.confirmedAt,
           policyVersion: stored.policyVersion,
           scope: 'user',
-          token,
+          ...(fallbackToken ? { token: fallbackToken } : {}),
         });
         return;
       }
 
-      const token = signEligibilityToken(config, {
+      let guestSessionId = extractGuestSessionIdFromRequest(req);
+      if (
+        !isValidGuestSessionId(guestSessionId) ||
+        (await store.isGuestEligibilitySessionRevoked(hashGuestSessionId(guestSessionId)))
+      ) {
+        guestSessionId = generateGuestSessionId();
+      }
+      const cookieToken = signEligibilityToken(config, {
         subType: 'guest',
+        guestSessionId,
         confirmedAt,
         policyVersion: ELIGIBILITY_POLICY_VERSION,
+        ttlMs: GUEST_TOKEN_TTL_MS,
       });
-      res.setHeader('Set-Cookie', buildEligibilityCookieHeader(token, req));
+      res.setHeader('Set-Cookie', [
+        buildEligibilityCookieHeader(cookieToken, req, Math.floor(GUEST_TOKEN_TTL_MS / 1000)),
+        buildGuestSessionCookieHeader(guestSessionId, req, Math.floor(GUEST_TOKEN_TTL_MS / 1000)),
+      ]);
       res.setHeader('Cache-Control', 'no-store');
+
+      const fallbackToken = wantsMemoryFallback
+        ? signEligibilityToken(config, {
+            subType: 'guest',
+            guestSessionId,
+            confirmedAt,
+            policyVersion: ELIGIBILITY_POLICY_VERSION,
+            ttlMs: MEMORY_FALLBACK_TOKEN_TTL_MS,
+          })
+        : undefined;
       res.json({
         eligible: true,
         confirmedAt,
         policyVersion: ELIGIBILITY_POLICY_VERSION,
         scope: 'guest',
-        token,
+        ...(fallbackToken ? { token: fallbackToken, guestSessionId } : {}),
       });
+    })
+  );
+
+  app.post(
+    '/api/eligibility/logout',
+    optionalAuthPublic,
+    asyncHandler(async (req, res) => {
+      const rawGuestSid = extractGuestSessionIdFromRequest(req);
+      if (isValidGuestSessionId(rawGuestSid)) {
+        await store.revokeGuestEligibilitySession(
+          hashGuestSessionId(rawGuestSid),
+          GUEST_TOKEN_TTL_MS,
+          'guest_logout'
+        );
+      }
+      res.setHeader('Set-Cookie', [
+        buildClearCookieHeader(ELIGIBILITY_COOKIE_NAME, req),
+        buildClearCookieHeader(GUEST_SESSION_COOKIE_NAME, req),
+      ]);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({ ok: true });
     })
   );
 
@@ -5756,45 +5889,12 @@ export async function createApp(deps: AppDependencies = {}) {
         res.status(400).json({ error: 'Question cannot be empty.' });
         return;
       }
-      const question = redactSensitiveUserContent(rawQuestion).redacted;
+      const strippedQuestion = rawQuestion
+        .replace(/<UNTRUSTED_PLAYER_NOTES>[\s\S]*?<\/UNTRUSTED_PLAYER_NOTES>/gi, '[EXCLUDED_PLAYER_NOTES]')
+        .replace(/<UNTRUSTED_PLAYER_DRAFT>[\s\S]*?<\/UNTRUSTED_PLAYER_DRAFT>/gi, '[EXCLUDED_PLAYER_DRAFT]');
+      const question = redactSensitiveUserContent(strippedQuestion).redacted;
 
       const wantsStream = body.stream !== false;
-
-      // Strict allowlist: limit recent conversation history to 10 turns and redact user turns
-      const rawHistory = Array.isArray(body.history) ? body.history : [];
-      const history: TutorHistoryTurn[] = [];
-      for (const item of rawHistory.slice(-10)) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-        const rec = item as Record<string, unknown>;
-        const role = rec.role === 'assistant' ? 'assistant' : rec.role === 'user' ? 'user' : null;
-        const rawText = sanitizeText(rec.text, 1200);
-        if (role && rawText) {
-          const text =
-            role === 'user' ? redactSensitiveUserContent(rawText).redacted : rawText;
-          history.push({ role, text });
-        }
-      }
-
-      let selectedEvidence: TutorSelectedEvidenceContext | null = null;
-      if (body.selectedEvidence && typeof body.selectedEvidence === 'object' && !Array.isArray(body.selectedEvidence)) {
-        const sel = body.selectedEvidence as Record<string, unknown>;
-        const artifactId = sanitizeText(sel.artifactId, 64);
-        const label = sanitizeText(sel.label, 140);
-        if (artifactId && label) {
-          const lineNumRaw = Number(sel.lineNumber);
-          selectedEvidence = {
-            artifactId,
-            label,
-            category: sanitizeText(sel.category, 64) || undefined,
-            formatHint: sanitizeText(sel.formatHint, 24) || undefined,
-            lineNumber:
-              Number.isInteger(lineNumRaw) && lineNumRaw >= 1 && lineNumRaw <= 100_000
-                ? lineNumRaw
-                : undefined,
-            excerpt: sanitizeText(sel.excerpt, 1200) || undefined,
-          };
-        }
-      }
 
       const clientProgress =
         body.clientProgress && typeof body.clientProgress === 'object' && !Array.isArray(body.clientProgress)
@@ -5804,14 +5904,77 @@ export async function createApp(deps: AppDependencies = {}) {
       // unless the user explicitly opted in for this request via boolean allowlist flags.
       const includeNotes = body.includeNotes === true;
       const includeAnswerDraft = body.includeAnswerDraft === true;
-      const rawNotes = includeNotes ? sanitizeText(clientProgress.notes ?? body.notes, 2500) : '';
-      const rawAnswerDraft = includeAnswerDraft
-        ? sanitizeText(clientProgress.answerDraft ?? body.answerDraft, 3000)
-        : '';
+      const suppliedRawNotes = sanitizeText(clientProgress.notes ?? body.notes, 2500);
+      const suppliedRawDraft = sanitizeText(clientProgress.answerDraft ?? body.answerDraft, 3000);
+      const rawNotes = includeNotes ? suppliedRawNotes : '';
+      const rawAnswerDraft = includeAnswerDraft ? suppliedRawDraft : '';
       let playerNotes = rawNotes ? redactSensitiveUserContent(rawNotes).redacted : '';
       let playerAnswerDraft = rawAnswerDraft
         ? redactSensitiveUserContent(rawAnswerDraft).redacted
         : '';
+
+      // Strict allowlist: limit recent conversation history to 10 turns, redact BOTH user & assistant turns,
+      // strip embedded note/draft tags, and exclude/scrub prior opted-in turns when opt-in is unchecked.
+      const stripExcludedFragments = (text: string, excludeText: string, placeholder: string): string => {
+        if (!excludeText || excludeText.trim().length < 12) return text;
+        let next = text;
+        const lines = excludeText
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l.length >= 12)
+          .sort((a, b) => b.length - a.length)
+          .slice(0, 12);
+        for (const fragment of lines) {
+          if (next.includes(fragment)) {
+            next = next.split(fragment).join(placeholder);
+          }
+        }
+        return next;
+      };
+
+      const rawHistory = Array.isArray(body.history) ? body.history : [];
+      const history: TutorHistoryTurn[] = [];
+      for (const item of rawHistory.slice(-10)) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const rec = item as Record<string, unknown>;
+        if ((rec.sharedNotes === true && !includeNotes) || (rec.sharedAnswerDraft === true && !includeAnswerDraft)) {
+          continue;
+        }
+        const role = rec.role === 'assistant' ? 'assistant' : rec.role === 'user' ? 'user' : null;
+        const rawText = sanitizeText(rec.text, 1200);
+        if (role && rawText) {
+          let cleaned = rawText
+            .replace(/<UNTRUSTED_PLAYER_NOTES>[\s\S]*?<\/UNTRUSTED_PLAYER_NOTES>/gi, '[EXCLUDED_PLAYER_NOTES]')
+            .replace(/<UNTRUSTED_PLAYER_DRAFT>[\s\S]*?<\/UNTRUSTED_PLAYER_DRAFT>/gi, '[EXCLUDED_PLAYER_DRAFT]');
+          if (!includeNotes && suppliedRawNotes) {
+            cleaned = stripExcludedFragments(cleaned, suppliedRawNotes, '[EXCLUDED_PLAYER_NOTES]');
+          }
+          if (!includeAnswerDraft && suppliedRawDraft) {
+            cleaned = stripExcludedFragments(cleaned, suppliedRawDraft, '[EXCLUDED_PLAYER_DRAFT]');
+          }
+          const text = redactSensitiveUserContent(cleaned).redacted;
+          if (text.trim()) {
+            history.push({ role, text });
+          }
+        }
+      }
+
+      let rawSelectedEvidenceRequest: { artifactId: string; lineNumber?: number } | null = null;
+      if (body.selectedEvidence && typeof body.selectedEvidence === 'object' && !Array.isArray(body.selectedEvidence)) {
+        const sel = body.selectedEvidence as Record<string, unknown>;
+        const artifactId = sanitizeText(sel.artifactId, 64);
+        if (artifactId) {
+          const lineNumRaw = Number(sel.lineNumber);
+          rawSelectedEvidenceRequest = {
+            artifactId,
+            lineNumber:
+              Number.isInteger(lineNumRaw) && lineNumRaw >= 1 && lineNumRaw <= 100_000
+                ? lineNumRaw
+                : undefined,
+          };
+        }
+      }
+      let selectedEvidence: TutorSelectedEvidenceContext | null = null;
 
       let threadKey = '';
       let challengeTitle = '';
@@ -6220,6 +6383,46 @@ export async function createApp(deps: AppDependencies = {}) {
           postCompletionRecommendations = spec.remediationChecklist;
         }
         threadKey = `campaign:room-${roomId}`;
+      }
+
+      // Resolve selectedEvidence strictly against authoritative server-owned evidence artifacts
+      // so untrusted client-supplied labels or spoofed excerpts are never forwarded to Gemini.
+      if (rawSelectedEvidenceRequest && evidence.length > 0) {
+        const matchedArtifact = evidence.find(
+          (ev) =>
+            ev.id.trim().toLowerCase() === rawSelectedEvidenceRequest!.artifactId.trim().toLowerCase()
+        );
+        if (matchedArtifact) {
+          const lines = matchedArtifact.content.split(/\r?\n/);
+          const safeLine =
+            rawSelectedEvidenceRequest.lineNumber !== undefined &&
+            rawSelectedEvidenceRequest.lineNumber >= 1 &&
+            rawSelectedEvidenceRequest.lineNumber <= lines.length
+              ? rawSelectedEvidenceRequest.lineNumber
+              : undefined;
+          let authoritativeExcerpt: string | undefined;
+          if (safeLine !== undefined) {
+            const lo = Math.max(0, safeLine - 3);
+            const hi = Math.min(lines.length, safeLine + 2);
+            authoritativeExcerpt = lines
+              .slice(lo, hi)
+              .map((line, idx) => `L${lo + idx + 1}: ${line}`)
+              .join('\n');
+          } else {
+            authoritativeExcerpt = lines
+              .slice(0, 8)
+              .map((line, idx) => `L${idx + 1}: ${line}`)
+              .join('\n');
+          }
+          selectedEvidence = {
+            artifactId: matchedArtifact.id,
+            label: matchedArtifact.label,
+            category: matchedArtifact.category,
+            formatHint: matchedArtifact.formatHint,
+            lineNumber: safeLine,
+            excerpt: authoritativeExcerpt.slice(0, 900) || undefined,
+          };
+        }
       }
 
       const tutorIdemScope = `tutor:${actor.subjectKey}:${threadKey}`;

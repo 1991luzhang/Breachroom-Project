@@ -665,6 +665,8 @@ export interface TutorMessageRecord {
   mode: TutorConversationMode;
   selectedEvidence?: TutorSelectedEvidence | null;
   model?: string;
+  sharedNotes?: boolean;
+  sharedAnswerDraft?: boolean;
 }
 
 export interface TutorThreadSummary {
@@ -691,7 +693,12 @@ export interface TutorChatStreamRequest {
   challengeId?: string;
   roomId?: number;
   question: string;
-  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  history: Array<{
+    role: 'user' | 'assistant';
+    text: string;
+    sharedNotes?: boolean;
+    sharedAnswerDraft?: boolean;
+  }>;
   selectedEvidence?: TutorSelectedEvidence | null;
   clientProgress?: TutorChatProgressContext;
   sealedScenario?: string | null;

@@ -2104,10 +2104,16 @@ export function compactTutorHistory(
         typeof turn.text === 'string' &&
         turn.text.trim().length > 0
     )
-    .map((turn) => ({
-      role: turn.role,
-      text: sanitizeText(turn.text, 700),
-    }))
+    .map((turn) => {
+      const tagStripped = sanitizeText(turn.text, 700)
+        .replace(/<UNTRUSTED_PLAYER_NOTES>[\s\S]*?<\/UNTRUSTED_PLAYER_NOTES>/gi, '[EXCLUDED_PLAYER_NOTES]')
+        .replace(/<UNTRUSTED_PLAYER_DRAFT>[\s\S]*?<\/UNTRUSTED_PLAYER_DRAFT>/gi, '[EXCLUDED_PLAYER_DRAFT]');
+      return {
+        role: turn.role,
+        text: redactSensitiveUserContent(tagStripped).redacted,
+      };
+    })
+    .filter((turn) => turn.text.trim().length > 0)
     .slice(-maxTurns);
 
   const selected: TutorHistoryTurn[] = [];
@@ -2190,11 +2196,19 @@ export function buildTutorUserParts(params: TutorQuestionParams): Array<{
           .join('\n')
       : null;
 
-    const focusedEvidenceBlock = params.selectedEvidence
+    const matchedAuthoritativeEvidence = params.selectedEvidence
+      ? params.evidence.find(
+          (ev) =>
+            ev.id.trim().toLowerCase() ===
+            params.selectedEvidence!.artifactId.trim().toLowerCase()
+        ) ?? null
+      : null;
+
+    const focusedEvidenceBlock = matchedAuthoritativeEvidence
       ? [
-          `FOCUSED SELECTION: [${params.selectedEvidence.artifactId}] ${sanitizeText(params.selectedEvidence.label, 80)}${params.selectedEvidence.lineNumber ? `:L${params.selectedEvidence.lineNumber}` : ''}`,
-          !evidenceSelection.focusedArtifactIncluded && params.selectedEvidence.excerpt
-            ? `Excerpt:\n${sanitizeText(params.selectedEvidence.excerpt, 450)}`
+          `FOCUSED SELECTION: [${matchedAuthoritativeEvidence.id}] ${sanitizeText(matchedAuthoritativeEvidence.label, 80)}${params.selectedEvidence?.lineNumber ? `:L${params.selectedEvidence.lineNumber}` : ''}`,
+          !evidenceSelection.focusedArtifactIncluded
+            ? `Excerpt:\n${sanitizeText(matchedAuthoritativeEvidence.content, 450)}`
             : null,
         ]
           .filter(Boolean)
@@ -2257,8 +2271,7 @@ export function buildTutorUserParts(params: TutorQuestionParams): Array<{
   }
 
   for (const turn of turns) {
-    const safeTurnText =
-      turn.role === 'user' ? redactSensitiveUserContent(turn.text).redacted : turn.text;
+    const safeTurnText = redactSensitiveUserContent(turn.text).redacted;
     contents.push({
       role: turn.role === 'assistant' ? 'model' : 'user',
       parts: [
@@ -2272,7 +2285,10 @@ export function buildTutorUserParts(params: TutorQuestionParams): Array<{
     });
   }
 
-  const safeQuestion = redactSensitiveUserContent(sanitizeText(params.question, 1200)).redacted;
+  const strippedQuestion = sanitizeText(params.question, 1200)
+    .replace(/<UNTRUSTED_PLAYER_NOTES>[\s\S]*?<\/UNTRUSTED_PLAYER_NOTES>/gi, '[EXCLUDED_PLAYER_NOTES]')
+    .replace(/<UNTRUSTED_PLAYER_DRAFT>[\s\S]*?<\/UNTRUSTED_PLAYER_DRAFT>/gi, '[EXCLUDED_PLAYER_DRAFT]');
+  const safeQuestion = redactSensitiveUserContent(strippedQuestion).redacted;
   contents.push({
     role: 'user',
     parts: [

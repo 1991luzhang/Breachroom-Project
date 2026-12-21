@@ -25,7 +25,12 @@ export interface TutorChatRequestPayload {
   challengeType: TutorChallengeType;
   mode?: TutorConversationMode;
   question: string;
-  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  history: Array<{
+    role: 'user' | 'assistant';
+    text: string;
+    sharedNotes?: boolean;
+    sharedAnswerDraft?: boolean;
+  }>;
   roomId?: number;
   sessionId?: string;
   challengeId?: string;

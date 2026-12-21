@@ -713,4 +713,53 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     expect(screen.getByRole('button', { name: 'Submit Answer' })).toBeDisabled();
     expect(screen.getByRole('button', { name: 'View Solution' })).toBeInTheDocument();
   });
+
+  it('sends Authorization Bearer token to /api/academy/catalog when signed in so user eligibility is verified server-side', async () => {
+    authMockState.user = {
+      uid: 'uid-verified-18plus',
+      email: 'verified@example.com',
+      emailVerified: true,
+      displayName: 'Verified Operator',
+    };
+    authMockState.token = 'signed-in-firebase-id-token';
+
+    const seenAuthHeaders: Array<string | undefined> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (url.includes('/api/academy/catalog')) {
+          const headers = new Headers(init?.headers);
+          const authHeader = headers.get('Authorization') ?? undefined;
+          seenAuthHeaders.push(authHeader);
+          if (authHeader !== 'Bearer signed-in-firebase-id-token') {
+            return {
+              ok: false,
+              status: 403,
+              json: async () => ({
+                error:
+                  'You must confirm that you are at least 18 years old before accessing Breachroom gameplay and AI services.',
+              }),
+            };
+          }
+          return { ok: true, status: 200, json: async () => FULL_CATALOG };
+        }
+        return { ok: false, status: 404, json: async () => ({ error: 'Not found' }) };
+      })
+    );
+
+    render(
+      <AcademyHubView
+        muted={true}
+        onToggleMute={vi.fn()}
+        onBackHome={vi.fn()}
+        onSwitchToDynamic={vi.fn()}
+        onRequestSignIn={vi.fn()}
+      />
+    );
+
+    expect(await screen.findByText('Curriculum Topics (10)')).toBeInTheDocument();
+    expect(seenAuthHeaders).toEqual(['Bearer signed-in-firebase-id-token']);
+    expect(screen.queryByText(/Unable to load Academy catalog/i)).not.toBeInTheDocument();
+  });
 });

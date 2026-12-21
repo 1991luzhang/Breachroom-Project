@@ -16,7 +16,6 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { ELIGIBILITY_POLICY_VERSION } from '../../shared/eligibility';
 import {
   hasExplicitLegacyDynamicMarker,
   isValidSelectionBasedChallengeRecord,
@@ -125,7 +124,6 @@ function describeFirestoreResourcePath(path: string | null): string {
   if (path.includes('/savedChallenges')) return 'Challenge Library';
   if (path.includes('/private/encounterHistory')) return 'encounter history';
   if (path.includes('/private/deletedChallenges')) return 'deletion ledger';
-  if (path.includes('/private/eligibility')) return 'age eligibility status';
   if (path.includes('/private/info')) return 'account profile';
   if (path.includes('/activitySummaries')) return 'activity summary';
   if (path.includes('/academyProgress')) return 'Training Academy progress';
@@ -463,89 +461,6 @@ export async function syncUserProfileToFirestore(
 export interface FirestoreAccountDisplayNameRecord {
   displayName: string | null;
   displayNameSource: 'provider' | 'custom';
-}
-
-export interface FirestoreEligibilityRecord {
-  eligible18Plus: boolean;
-  policyVersion: string;
-  confirmedAt: string;
-}
-
-export async function loadEligibilityFromFirestore(
-  user: User
-): Promise<FirestoreEligibilityRecord | null> {
-  if (!isActiveAuthenticatedUser(user)) return null;
-  const eligibilityRef = doc(db, 'users', user.uid, 'private', 'eligibility');
-  try {
-    const snap = await runWithFreshAuthTokenRetry(user, () => getDoc(eligibilityRef));
-    if (!snap.exists()) return null;
-    const data = snap.data() as {
-      eligible18Plus?: unknown;
-      policyVersion?: unknown;
-      confirmedAt?: unknown;
-    };
-    if (data.eligible18Plus !== true || typeof data.policyVersion !== 'string' || !data.policyVersion.trim()) {
-      return null;
-    }
-    return {
-      eligible18Plus: true,
-      policyVersion: data.policyVersion.trim().slice(0, 64),
-      confirmedAt: toIsoString(data.confirmedAt),
-    };
-  } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
-    return null;
-  }
-}
-
-export async function saveEligibilityToFirestore(
-  user: User,
-  policyVersion: string = ELIGIBILITY_POLICY_VERSION
-): Promise<{ persisted: boolean; offline?: boolean }> {
-  if (!isActiveAuthenticatedUser(user)) {
-    return { persisted: false };
-  }
-  const cleanPolicyVersion = policyVersion.trim().slice(0, 64) || ELIGIBILITY_POLICY_VERSION;
-  const eligibilityRef = doc(db, 'users', user.uid, 'private', 'eligibility');
-  const eligibilityPath = `users/${user.uid}/private/eligibility`;
-  try {
-    const persisted = await runWithFreshAuthTokenRetry(user, async () => {
-      const snap = await getDoc(eligibilityRef);
-      if (!isActiveAuthenticatedUser(user)) return false;
-      if (!snap.exists()) {
-        await setDoc(eligibilityRef, {
-          uid: user.uid,
-          eligible18Plus: true,
-          policyVersion: cleanPolicyVersion,
-          confirmedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        return true;
-      }
-      const existing = snap.data() as {
-        eligible18Plus?: unknown;
-        policyVersion?: unknown;
-      };
-      if (existing.eligible18Plus === true && existing.policyVersion === cleanPolicyVersion) {
-        return true;
-      }
-      await updateDoc(eligibilityRef, {
-        eligible18Plus: true,
-        policyVersion: cleanPolicyVersion,
-        updatedAt: serverTimestamp(),
-      });
-      return true;
-    });
-    return { persisted };
-  } catch (err) {
-    if (isFirestoreOfflineError(err)) {
-      return { persisted: false, offline: true };
-    }
-    if (isSignedOutPermissionError(err, user)) {
-      return { persisted: false };
-    }
-    handleFirestoreError(err, OperationType.WRITE, eligibilityPath);
-  }
 }
 
 export interface SanitizedActivitySummaryInput {

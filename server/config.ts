@@ -180,6 +180,8 @@ export interface ServerConfig {
   firestoreAdminEnabled: boolean;
   scenarioSealSecret: string;
   scenarioSealPreviousSecrets: string[];
+  eligibilitySigningSecret: string;
+  eligibilitySigningPreviousSecrets: string[];
   dataDir: string;
   distDir: string;
   allowedOrigins: string[];
@@ -284,6 +286,21 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
           .filter(Boolean)
           .slice(0, 10)
       : (process.env.SCENARIO_SEAL_PREVIOUS_SECRETS || '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 10);
+  const eligibilitySigningSecret =
+    overrides?.eligibilitySigningSecret !== undefined
+      ? overrides.eligibilitySigningSecret.trim()
+      : process.env.ELIGIBILITY_SIGNING_SECRET?.trim() || '';
+  const eligibilitySigningPreviousSecrets =
+    overrides?.eligibilitySigningPreviousSecrets !== undefined
+      ? overrides.eligibilitySigningPreviousSecrets
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .slice(0, 10)
+      : (process.env.ELIGIBILITY_SIGNING_PREVIOUS_SECRETS || '')
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean)
@@ -513,6 +530,8 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     firestoreAdminEnabled: process.env.FIRESTORE_ADMIN_ENABLED === 'true',
     scenarioSealSecret,
     scenarioSealPreviousSecrets,
+    eligibilitySigningSecret,
+    eligibilitySigningPreviousSecrets,
     dataDir: process.env.DATA_DIR?.trim() || path.join(ROOT_DIR, 'data'),
     distDir: path.join(ROOT_DIR, 'dist'),
     allowedOrigins: Array.from(new Set(allowedOrigins)),
@@ -572,6 +591,52 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
   };
 }
 
+export interface EligibilitySigningDiagnostics {
+  configured: boolean;
+  mode: 'configured' | 'ephemeral_nonprod' | 'unconfigured_fail_closed';
+  previousSecretsCount: number;
+  message: string;
+}
+
+export function getEligibilitySigningDiagnostics(
+  config: Pick<
+    ServerConfig,
+    'isProduction' | 'eligibilitySigningSecret' | 'eligibilitySigningPreviousSecrets'
+  >
+): EligibilitySigningDiagnostics {
+  const configured = Boolean(config.eligibilitySigningSecret.trim());
+  const previousSecretsCount = (config.eligibilitySigningPreviousSecrets ?? []).filter((s) =>
+    Boolean(s.trim())
+  ).length;
+  if (configured) {
+    return {
+      configured: true,
+      mode: 'configured',
+      previousSecretsCount,
+      message:
+        previousSecretsCount > 0
+          ? `Dedicated ELIGIBILITY_SIGNING_SECRET configured with ${previousSecretsCount} previous rotation key(s).`
+          : 'Dedicated ELIGIBILITY_SIGNING_SECRET configured.',
+    };
+  }
+  if (config.isProduction) {
+    return {
+      configured: false,
+      mode: 'unconfigured_fail_closed',
+      previousSecretsCount,
+      message:
+        'ELIGIBILITY_SIGNING_SECRET is missing in production; eligibility-dependent routes will fail closed (HTTP 503).',
+    };
+  }
+  return {
+    configured: false,
+    mode: 'ephemeral_nonprod',
+    previousSecretsCount,
+    message:
+      'ELIGIBILITY_SIGNING_SECRET is not set in non-production mode; using an isolated process-scoped ephemeral key.',
+  };
+}
+
 export function validateStartupConfig(
   config: ServerConfig,
   env: NodeJS.ProcessEnv = process.env
@@ -579,6 +644,11 @@ export function validateStartupConfig(
   const warnings: string[] = [];
   const missingSharedSealSecret = !config.scenarioSealSecret;
   const usingManagedGeminiKey = config.geminiApiKey.startsWith('__AI');
+  const eligibilityDiag = getEligibilitySigningDiagnostics(config);
+
+  if (!eligibilityDiag.configured && config.isProduction) {
+    warnings.push(eligibilityDiag.message);
+  }
 
   if (!config.isProduction) {
     if (missingSharedSealSecret && usingManagedGeminiKey) {

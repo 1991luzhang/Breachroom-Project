@@ -141,6 +141,9 @@ export default defineConfig({
             SCENARIO_SEAL_SECRET:
               process.env.SCENARIO_SEAL_SECRET ||
               'e2e-isolated-test-seal-secret-not-for-production',
+            ELIGIBILITY_SIGNING_SECRET:
+              process.env.ELIGIBILITY_SIGNING_SECRET ||
+              'e2e-isolated-test-eligibility-secret-not-for-production',
             PORT: new URL(BASE_URL).port || '3000',
             HOST: '127.0.0.1',
           },

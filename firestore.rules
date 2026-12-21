@@ -44,8 +44,11 @@ service cloud.firestore {
     }
 
     function hasConfirmedEligibility(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId)/private/eligibility)
-        && get(/databases/$(database)/documents/users/$(userId)/private/eligibility).data.eligible18Plus == true;
+      return exists(/databases/$(database)/documents/userEligibility/$(userId))
+        && get(/databases/$(database)/documents/userEligibility/$(userId)).data.confirmed == true
+        && get(/databases/$(database)/documents/userEligibility/$(userId)).data.policyVersion == '2026-12-20-v1'
+        && (!('revokedAt' in get(/databases/$(database)/documents/userEligibility/$(userId)).data)
+          || get(/databases/$(database)/documents/userEligibility/$(userId)).data.revokedAt == null);
     }
 
     function isValidId(id) {
@@ -89,20 +92,6 @@ service cloud.firestore {
         && (!('displayNameSource' in data) || data.displayNameSource in ['provider', 'custom'])
         && (!('migratedLocalAt' in data) || data.migratedLocalAt is timestamp)
         && data.createdAt is timestamp
-        && data.updatedAt is timestamp;
-    }
-
-    function isValidEligibilityRecord(data, userId) {
-      return data.keys().hasAll(['uid', 'eligible18Plus', 'policyVersion', 'confirmedAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'eligible18Plus', 'policyVersion', 'confirmedAt', 'updatedAt'])
-        && data.uid is string
-        && data.uid == userId
-        && data.uid == request.auth.uid
-        && data.eligible18Plus == true
-        && data.policyVersion is string
-        && data.policyVersion.size() >= 1
-        && data.policyVersion.size() <= 64
-        && data.confirmedAt is timestamp
         && data.updatedAt is timestamp;
     }
 
@@ -507,7 +496,6 @@ service cloud.firestore {
           && (
             (isOwner(userId) && (
               docId == 'info' ||
-              docId == 'eligibility' ||
               ((docId == 'deletedChallenges' || docId == 'encounterHistory') && isVerifiedUser() && hasConfirmedEligibility(userId))
             )) ||
             (isAdmin() && docId == 'info')
@@ -519,7 +507,6 @@ service cloud.firestore {
           && isVerifiedUser()
           && incoming().updatedAt == request.time
           && (
-            (docId == 'eligibility' && isValidEligibilityRecord(incoming(), userId) && incoming().confirmedAt == request.time) ||
             (docId == 'info' && isValidPrivateUser(incoming(), userId) && incoming().createdAt == request.time) ||
             (docId == 'deletedChallenges' && hasConfirmedEligibility(userId) && isValidDeletedChallenges(incoming(), userId) && incoming().createdAt == request.time) ||
             (docId == 'encounterHistory' && hasConfirmedEligibility(userId) && isValidEncounterHistory(incoming(), userId) && incoming().createdAt == request.time)
@@ -531,10 +518,6 @@ service cloud.firestore {
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
           && (
-            (docId == 'eligibility'
-              && isValidEligibilityRecord(incoming(), userId)
-              && incoming().confirmedAt == existing().confirmedAt
-              && incoming().diff(existing()).affectedKeys().hasOnly(['eligible18Plus', 'policyVersion', 'updatedAt'])) ||
             (docId == 'info'
               && incoming().createdAt == existing().createdAt
               && isValidPrivateUser(incoming(), userId)
@@ -857,6 +840,10 @@ service cloud.firestore {
     }
 
     match /userEligibility/{uid} {
+      allow read, write: if false;
+    }
+
+    match /revokedGuestSessions/{sessionHash} {
       allow read, write: if false;
     }
 

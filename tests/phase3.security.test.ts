@@ -731,7 +731,7 @@ describe('Phase 3 Production Hardening: Campaign Integrity, AI Budgets, Persiste
       K_SERVICE: 'breachroom',
     });
     expect(cloudRunValidation.warnings.length).toBeGreaterThan(0);
-    expect(cloudRunValidation.warnings[0]).toContain('Cloud Run');
+    expect(cloudRunValidation.warnings.some((w) => w.includes('Cloud Run'))).toBe(true);
   });
 
   it('Priority 3.3: handles database failure cleanly on campaign session endpoints without leaking stack traces', async () => {

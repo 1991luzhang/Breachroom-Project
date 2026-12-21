@@ -11,7 +11,6 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { AcademyChallengeSummary } from '../shared/academy';
-import { ELIGIBILITY_POLICY_VERSION } from '../shared/eligibility';
 import type { FeedbackKind } from '../shared/feedback';
 import {
   canAccessCampaignRoom,
@@ -55,11 +54,10 @@ import { isAdminUser } from './utils/admin';
 import {
   confirmEligibilityWithServer,
   fetchEligibilityStatusFromServer,
+  logoutEligibilitySession,
   setActiveEligibilityScope,
 } from './utils/eligibility';
 import {
-  loadEligibilityFromFirestore,
-  saveEligibilityToFirestore,
   syncCampaignSummaryToFirestore,
   syncRoomCompletionToFirestore,
   syncUserProfileToFirestore,
@@ -431,9 +429,8 @@ export default function App() {
     setActiveEligibilityScope(user?.uid ?? null);
   }, [user?.uid]);
 
-  // Verify 18+ eligibility against the server (never trusting an unsigned frontend boolean).
-  // For returning verified accounts whose server memory cache reset (e.g. Starter Tier restart),
-  // reconcile with the user's persisted Firestore /users/{uid}/private/eligibility record.
+  // Verify 18+ eligibility strictly against the server-authoritative endpoint.
+  // Never trust or promote client-writable Firestore records or unsigned frontend state.
   useEffect(() => {
     if (!authReady) return;
     const controller = new AbortController();
@@ -462,13 +459,6 @@ export default function App() {
         if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
 
         if (serverStatus.eligible) {
-          if (user && user.emailVerified) {
-            await saveEligibilityToFirestore(
-              user,
-              serverStatus.policyVersion || ELIGIBILITY_POLICY_VERSION
-            ).catch(() => {});
-            if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-          }
           setEligibilityState({
             scope: targetScope,
             status: 'eligible',
@@ -476,33 +466,6 @@ export default function App() {
             submitting: false,
           });
           return;
-        }
-
-        // Check persisted Firestore eligibility record for returning verified users
-        if (user && user.emailVerified && idToken) {
-          const firestoreRecord = await loadEligibilityFromFirestore(user).catch(() => null);
-          if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-          if (
-            firestoreRecord &&
-            firestoreRecord.eligible18Plus === true &&
-            firestoreRecord.policyVersion === ELIGIBILITY_POLICY_VERSION
-          ) {
-            const restored = await confirmEligibilityWithServer({
-              idToken,
-              uid: targetUid,
-              signal: controller.signal,
-            });
-            if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-            if (restored.eligible) {
-              setEligibilityState({
-                scope: targetScope,
-                status: 'eligible',
-                error: null,
-                submitting: false,
-              });
-              return;
-            }
-          }
         }
 
         setEligibilityState({
@@ -558,15 +521,6 @@ export default function App() {
         throw new Error('Server did not confirm 18+ eligibility.');
       }
 
-      if (user && user.emailVerified) {
-        // Persist in Firestore so returning users are not re-prompted and protected Firestore rules pass
-        await saveEligibilityToFirestore(
-          user,
-          confirmed.policyVersion || ELIGIBILITY_POLICY_VERSION
-        ).catch(() => {});
-      }
-
-      if (eligibilityEpochRef.current !== epoch) return;
       setEligibilityState({
         scope: targetScope,
         status: 'eligible',
@@ -585,6 +539,11 @@ export default function App() {
         submitting: false,
       });
     }
+  };
+
+  const handleSignOut = async () => {
+    await logoutEligibilitySession();
+    await signOutUser();
   };
 
   // Synchronize account transitions cleanly: abort pending calls, clear previous user state,
@@ -1163,7 +1122,7 @@ export default function App() {
           onRetryCheck={() => setEligibilityCheckNonce((n) => n + 1)}
           onOpenSignIn={() => openAuthModal('signin')}
           onSignOut={() => {
-            void signOutUser();
+            void handleSignOut();
           }}
           onOpenSupport={() => openFeedbackModal('general')}
         />
@@ -1362,7 +1321,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     soundFX.click();
-                    void signOutUser();
+                    void handleSignOut();
                   }}
                   aria-label="Sign out"
                   title="Sign out"
@@ -1683,7 +1642,7 @@ export default function App() {
                 ? () => navigateToMode({ view: 'admin' }, { playSound: false })
                 : undefined
             }
-            onSignOut={signOutUser}
+            onSignOut={handleSignOut}
           />
         </Suspense>
       )}

@@ -160,9 +160,8 @@ test.describe('Dynamic Challenge Deletion Consistency (E2E)', () => {
     // Refresh preserves deletion (mock auth session persists across reload)
     await page.reload();
     const exploreBtn = page.getByRole('button', { name: 'Explore Dynamic Mode' });
-    if (await exploreBtn.isVisible({ timeout: 5_000 }).catch(() => false)) {
-      await exploreBtn.click();
-    }
+    await expect(exploreBtn).toBeVisible({ timeout: 15_000 });
+    await exploreBtn.click();
     const sectionsAfter = page.locator('[aria-label="Dynamic Challenge Mode sections"]');
     await sectionsAfter.getByRole('button', { name: /Library/i }).click();
     await expect(page.getByText('Deletion E2E Perimeter Incident')).toBeHidden();
@@ -394,9 +393,8 @@ test.describe('Dynamic Challenge Deletion Consistency (E2E)', () => {
     // Reload page -> deleted challenge stays gone, unrelated challenge remains
     await page.reload();
     const exploreAfterReload = page.getByRole('button', { name: 'Explore Dynamic Mode' });
-    if (await exploreAfterReload.isVisible({ timeout: 5_000 }).catch(() => false)) {
-      await exploreAfterReload.click();
-    }
+    await expect(exploreAfterReload).toBeVisible({ timeout: 15_000 });
+    await exploreAfterReload.click();
     const libAfterReload = page.getByRole('region', { name: 'Saved Challenges Library' });
     await expect(libAfterReload.getByText('Unrelated Saved Incident Must Stay')).toBeVisible();
     await expect(libAfterReload.getByText('Target Incident For 403 Cleanup')).toBeHidden();
@@ -405,7 +403,7 @@ test.describe('Dynamic Challenge Deletion Consistency (E2E)', () => {
     await signOutFromHeader(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     const exploreAfterSignIn = page.getByRole('button', { name: 'Explore Dynamic Mode' });
-    if (await exploreAfterSignIn.isVisible({ timeout: 5_000 }).catch(() => false)) {
+    if (await exploreAfterSignIn.isVisible().catch(() => false)) {
       await exploreAfterSignIn.click();
     }
     const libAfterSignIn = page.getByRole('region', { name: 'Saved Challenges Library' });

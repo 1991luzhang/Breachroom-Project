@@ -1,6 +1,10 @@
 import 'dotenv/config';
 import { createApp } from './server/app';
-import { loadServerConfig, validateStartupConfig } from './server/config';
+import {
+  getEligibilitySigningDiagnostics,
+  loadServerConfig,
+  validateStartupConfig,
+} from './server/config';
 import { MetricsRegistry, StructuredLogger } from './server/logger';
 import { createPersistenceStore } from './server/store';
 
@@ -8,6 +12,21 @@ async function main() {
   const config = loadServerConfig();
   const logger = new StructuredLogger(false);
   const metrics = new MetricsRegistry();
+
+  const eligibilityDiag = getEligibilitySigningDiagnostics(config);
+  const eligibilityLogMeta = {
+    configured: eligibilityDiag.configured,
+    mode: eligibilityDiag.mode,
+    previousSecretsCount: eligibilityDiag.previousSecretsCount,
+    message: eligibilityDiag.message,
+  };
+  if (eligibilityDiag.mode === 'unconfigured_fail_closed') {
+    logger.error('eligibility_signing_diagnostics', eligibilityLogMeta);
+  } else if (eligibilityDiag.mode === 'ephemeral_nonprod') {
+    logger.warn('eligibility_signing_diagnostics', eligibilityLogMeta);
+  } else {
+    logger.info('eligibility_signing_diagnostics', eligibilityLogMeta);
+  }
 
   const { warnings } = validateStartupConfig(config);
   for (const warning of warnings) {

@@ -461,10 +461,19 @@ export function AskGeminiPanel({
     if (includeNotesForRequest) setIncludeNotes(false);
     if (includeAnswerDraftForRequest) setIncludeAnswerDraft(false);
 
-    const historySnapshot = messagesRef.current.slice(-10).map((m) => ({
-      role: m.role,
-      text: m.text,
-    }));
+    const historySnapshot = messagesRef.current
+      .filter(
+        (m) =>
+          !(m.sharedNotes && !includeNotesForRequest) &&
+          !(m.sharedAnswerDraft && !includeAnswerDraftForRequest)
+      )
+      .slice(-10)
+      .map((m) => ({
+        role: m.role,
+        text: m.text,
+        ...(m.sharedNotes ? { sharedNotes: true } : {}),
+        ...(m.sharedAnswerDraft ? { sharedAnswerDraft: true } : {}),
+      }));
 
     let accumulated = '';
     let receivedAnyDelta = false;
@@ -554,6 +563,8 @@ export function AskGeminiPanel({
         createdAt: nowIso,
         mode: result.mode,
         ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
+        ...(includeNotesForRequest ? { sharedNotes: true } : {}),
+        ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
       };
       const assistantMsg: TutorMessageRecord = {
         id: `a_${uidSuffix}`,
@@ -562,6 +573,8 @@ export function AskGeminiPanel({
         createdAt: new Date().toISOString(),
         mode: result.mode,
         ...(result.model ? { model: result.model } : {}),
+        ...(includeNotesForRequest ? { sharedNotes: true } : {}),
+        ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
       };
 
       const nextMessages = [...messagesRef.current, userMsg, assistantMsg];
@@ -622,6 +635,8 @@ export function AskGeminiPanel({
             createdAt: nowIso,
             mode: activeMode,
             ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
+            ...(includeNotesForRequest ? { sharedNotes: true } : {}),
+            ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
           };
           const partialAssistant: TutorMessageRecord = {
             id: `a_${uidSuffix}`,
@@ -629,6 +644,8 @@ export function AskGeminiPanel({
             text: accumulated,
             createdAt: new Date().toISOString(),
             mode: activeMode,
+            ...(includeNotesForRequest ? { sharedNotes: true } : {}),
+            ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
           };
           const nextMessages = [...messagesRef.current, userMsg, partialAssistant];
           setMessages(nextMessages);
@@ -649,6 +666,8 @@ export function AskGeminiPanel({
             createdAt: nowIso,
             mode: activeMode,
             ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
+            ...(includeNotesForRequest ? { sharedNotes: true } : {}),
+            ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
           };
           const partialAssistant: TutorMessageRecord = {
             id: `a_${uidSuffix}`,
@@ -656,6 +675,8 @@ export function AskGeminiPanel({
             text: accumulated,
             createdAt: new Date().toISOString(),
             mode: activeMode,
+            ...(includeNotesForRequest ? { sharedNotes: true } : {}),
+            ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
           };
           const nextMessages = [...messagesRef.current, userMsg, partialAssistant];
           setMessages(nextMessages);

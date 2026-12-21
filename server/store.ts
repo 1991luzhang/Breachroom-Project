@@ -15,7 +15,7 @@ import {
   isSolvedRoomRecord,
 } from './campaignSpecs';
 import type { ChallengeDifficulty, SubscriptionEntitlementRecord } from './entitlements';
-import type { UserEligibilityRecord } from './eligibility';
+import type { RevokedGuestSessionRecord, UserEligibilityRecord } from './eligibility';
 import type {
   NetworkTopologyData,
   RubricCategoryAssessment,
@@ -1054,6 +1054,13 @@ export interface PersistenceStore {
     uid: string,
     record: Omit<UserEligibilityRecord, 'uid' | 'updatedAt'> & { updatedAt?: string }
   ): Promise<UserEligibilityRecord>;
+  revokeUserEligibility(uid: string, reason?: string): Promise<UserEligibilityRecord | null>;
+  revokeGuestEligibilitySession(
+    sidHash: string,
+    ttlMs?: number,
+    reason?: string
+  ): Promise<void>;
+  isGuestEligibilitySessionRevoked(sidHash: string): Promise<boolean>;
   saveCampaignRoomDraft(params: {
     uid: string;
     roomId: number;
@@ -2347,6 +2354,7 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly entitlements = new Map<string, SubscriptionEntitlementRecord>();
   private readonly users = new Map<string, UserServerProgress>();
   private readonly userEligibility = new Map<string, UserEligibilityRecord>();
+  private readonly revokedGuestSessions = new Map<string, RevokedGuestSessionRecord>();
   private readonly leaderboard = new Map<string, VerifiedLeaderboardEntry>();
   private readonly claimedGuestSnapshots = new Map<string, ClaimedGuestSnapshotRecord>();
   private readonly recentTitles: string[] = [];
@@ -2368,6 +2376,7 @@ export class LocalAtomicStore implements PersistenceStore {
     entitlements: string;
     users: string;
     userEligibility: string;
+    revokedGuestSessions: string;
     leaderboard: string;
     claimedGuestSnapshots: string;
     validatedPool: string;
@@ -2389,6 +2398,7 @@ export class LocalAtomicStore implements PersistenceStore {
       entitlements: path.join(config.dataDir, 'entitlements.json'),
       users: path.join(config.dataDir, 'users-progress.json'),
       userEligibility: path.join(config.dataDir, 'user-eligibility.json'),
+      revokedGuestSessions: path.join(config.dataDir, 'revoked-guest-sessions.json'),
       leaderboard: path.join(config.dataDir, 'verified-leaderboard.json'),
       claimedGuestSnapshots: path.join(config.dataDir, 'claimed-guest-snapshots.json'),
       validatedPool: path.join(config.dataDir, 'validated-fallback-pool.json'),
@@ -2487,6 +2497,33 @@ export class LocalAtomicStore implements PersistenceStore {
             confirmedAt: rec.confirmedAt,
             policyVersion: rec.policyVersion,
             updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : rec.confirmedAt,
+            tokenVersion:
+              typeof rec.tokenVersion === 'number' && rec.tokenVersion >= 1 ? rec.tokenVersion : 1,
+            revokedAt: typeof rec.revokedAt === 'string' ? rec.revokedAt : null,
+            revocationReason:
+              typeof rec.revocationReason === 'string' ? rec.revocationReason : null,
+          });
+        }
+      }
+    }
+
+    const rawRevokedGuestSessions = this.readJsonFile<RevokedGuestSessionRecord[]>(
+      this.files.revokedGuestSessions,
+      []
+    );
+    if (Array.isArray(rawRevokedGuestSessions)) {
+      for (const rec of rawRevokedGuestSessions) {
+        if (
+          rec &&
+          typeof rec.sidHash === 'string' &&
+          typeof rec.expiresAt === 'number' &&
+          rec.expiresAt > now
+        ) {
+          this.revokedGuestSessions.set(rec.sidHash, {
+            sidHash: rec.sidHash,
+            revokedAt: typeof rec.revokedAt === 'string' ? rec.revokedAt : new Date(now).toISOString(),
+            expiresAt: rec.expiresAt,
+            reason: typeof rec.reason === 'string' ? rec.reason : null,
           });
         }
       }
@@ -5871,17 +5908,69 @@ export class LocalAtomicStore implements PersistenceStore {
     return this.runWithLock(`eligibility:${uid}`, () => {
       const existing = this.userEligibility.get(uid);
       const nowIso = new Date().toISOString();
+      const prevVersion = existing?.tokenVersion ?? 1;
+      const nextTokenVersion = existing?.revokedAt ? prevVersion + 1 : prevVersion;
       const next: UserEligibilityRecord = {
         uid,
         confirmed: true,
         confirmedAt: existing?.confirmedAt || record.confirmedAt || nowIso,
         policyVersion: record.policyVersion,
         updatedAt: record.updatedAt || nowIso,
+        tokenVersion: nextTokenVersion,
+        revokedAt: null,
+        revocationReason: null,
       };
       this.userEligibility.set(uid, next);
       this.writeJsonAtomic(this.files.userEligibility, Array.from(this.userEligibility.values()));
       return { ...next };
     });
+  }
+
+  async revokeUserEligibility(uid: string, reason = 'revoked'): Promise<UserEligibilityRecord | null> {
+    return this.runWithLock(`eligibility:${uid}`, () => {
+      const existing = this.userEligibility.get(uid);
+      if (!existing) return null;
+      const nowIso = new Date().toISOString();
+      const next: UserEligibilityRecord = {
+        ...existing,
+        tokenVersion: (existing.tokenVersion ?? 1) + 1,
+        revokedAt: nowIso,
+        revocationReason: reason,
+        updatedAt: nowIso,
+      };
+      this.userEligibility.set(uid, next);
+      this.writeJsonAtomic(this.files.userEligibility, Array.from(this.userEligibility.values()));
+      return { ...next };
+    });
+  }
+
+  async revokeGuestEligibilitySession(
+    sidHash: string,
+    ttlMs = 7 * 24 * 60 * 60 * 1000,
+    reason = 'logout'
+  ): Promise<void> {
+    return this.runWithLock(`revokedGuest:${sidHash}`, () => {
+      const nowMs = Date.now();
+      this.revokedGuestSessions.set(sidHash, {
+        sidHash,
+        revokedAt: new Date(nowMs).toISOString(),
+        expiresAt: nowMs + Math.max(60_000, ttlMs),
+        reason,
+      });
+      this.writeJsonAtomic(
+        this.files.revokedGuestSessions,
+        Array.from(this.revokedGuestSessions.values())
+      );
+    });
+  }
+
+  async isGuestEligibilitySessionRevoked(sidHash: string): Promise<boolean> {
+    const rec = this.revokedGuestSessions.get(sidHash);
+    if (!rec) return false;
+    if (rec.expiresAt <= Date.now()) {
+      return false;
+    }
+    return true;
   }
 
   async saveCampaignRoomDraft(params: {
@@ -6370,6 +6459,20 @@ export class LocalAtomicStore implements PersistenceStore {
       if (deletedUsageQuotas > 0) this.persistQuotas();
     });
 
+    let revokedDirty = false;
+    for (const [sidHash, rec] of this.revokedGuestSessions.entries()) {
+      if (rec.expiresAt <= now) {
+        this.revokedGuestSessions.delete(sidHash);
+        revokedDirty = true;
+      }
+    }
+    if (revokedDirty) {
+      this.writeJsonAtomic(
+        this.files.revokedGuestSessions,
+        Array.from(this.revokedGuestSessions.values())
+      );
+    }
+
     return {
       deletedDynamicSessions,
       deletedCampaignSessions,
@@ -6384,6 +6487,11 @@ export class LocalAtomicStore implements PersistenceStore {
     this.persistQuotas();
     this.persistDynamicStats();
     this.persistUsers();
+    this.writeJsonAtomic(this.files.userEligibility, Array.from(this.userEligibility.values()));
+    this.writeJsonAtomic(
+      this.files.revokedGuestSessions,
+      Array.from(this.revokedGuestSessions.values())
+    );
     this.persistLeaderboard();
     this.persistClaimedGuestSnapshots();
     this.persistValidatedPool();
@@ -9555,6 +9663,10 @@ export async function createPersistenceStore(
         confirmedAt: data.confirmedAt,
         policyVersion: data.policyVersion,
         updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : data.confirmedAt,
+        tokenVersion:
+          typeof data.tokenVersion === 'number' && data.tokenVersion >= 1 ? data.tokenVersion : 1,
+        revokedAt: typeof data.revokedAt === 'string' ? data.revokedAt : null,
+        revocationReason: typeof data.revocationReason === 'string' ? data.revocationReason : null,
       };
     },
     async setUserEligibility(uid, record) {
@@ -9563,6 +9675,11 @@ export async function createPersistenceStore(
         const snap = await tx.get(ref);
         const existing = snap.exists ? (snap.data() as Partial<UserEligibilityRecord>) : null;
         const nowIso = new Date().toISOString();
+        const prevVersion =
+          existing && typeof existing.tokenVersion === 'number' && existing.tokenVersion >= 1
+            ? existing.tokenVersion
+            : 1;
+        const nextTokenVersion = existing?.revokedAt ? prevVersion + 1 : prevVersion;
         const next: UserEligibilityRecord = {
           uid,
           confirmed: true,
@@ -9572,10 +9689,55 @@ export async function createPersistenceStore(
               : record.confirmedAt || nowIso,
           policyVersion: record.policyVersion,
           updatedAt: record.updatedAt || nowIso,
+          tokenVersion: nextTokenVersion,
+          revokedAt: null,
+          revocationReason: null,
         };
-        tx.set(ref, next);
+        txSetSafe(tx, ref, next);
         return next;
       });
+    },
+    async revokeUserEligibility(uid, reason = 'revoked') {
+      const ref = db.collection('userEligibility').doc(uid);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return null;
+        const existing = snap.data() as Partial<UserEligibilityRecord>;
+        const nowIso = new Date().toISOString();
+        const next: UserEligibilityRecord = {
+          uid,
+          confirmed: true,
+          confirmedAt: typeof existing.confirmedAt === 'string' ? existing.confirmedAt : nowIso,
+          policyVersion: typeof existing.policyVersion === 'string' ? existing.policyVersion : '',
+          updatedAt: nowIso,
+          tokenVersion:
+            (typeof existing.tokenVersion === 'number' && existing.tokenVersion >= 1
+              ? existing.tokenVersion
+              : 1) + 1,
+          revokedAt: nowIso,
+          revocationReason: reason,
+        };
+        txSetSafe(tx, ref, next);
+        return next;
+      });
+    },
+    async revokeGuestEligibilitySession(sidHash, ttlMs = 7 * 24 * 60 * 60 * 1000, reason = 'logout') {
+      const nowMs = Date.now();
+      const expiresAt = nowMs + Math.max(60_000, ttlMs);
+      await setDocSafe(db.collection('revokedGuestSessions').doc(sidHash), {
+        sidHash,
+        revokedAt: new Date(nowMs).toISOString(),
+        expiresAt,
+        expiresAtTimestamp: new Date(expiresAt),
+        reason,
+      });
+    },
+    async isGuestEligibilitySessionRevoked(sidHash) {
+      const snap = await db.collection('revokedGuestSessions').doc(sidHash).get();
+      if (!snap.exists) return false;
+      const data = snap.data() as Partial<RevokedGuestSessionRecord> | undefined;
+      if (!data || typeof data.expiresAt !== 'number') return false;
+      return data.expiresAt > Date.now();
     },
     async saveCampaignRoomDraft(params) {
       if (!CAMPAIGN_ROOM_SPECS[params.roomId]) {
@@ -10056,6 +10218,7 @@ export async function createPersistenceStore(
             maxBatch,
             new Set([globalDocId, globalFeedbackDocId])
           ),
+          deleteByQuery(db.collection('revokedGuestSessions').where('expiresAt', '<=', now), maxBatch),
         ]);
       return {
         deletedDynamicSessions,

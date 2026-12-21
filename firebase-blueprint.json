@@ -619,24 +619,6 @@
         "updatedAt"
       ]
     },
-    "UserEligibilityRecord": {
-      "title": "UserEligibilityRecord",
-      "description": "Owner-only 18+ age eligibility confirmation record under users/{userId}/private/eligibility storing only confirmation flag, policy version, and timestamp (never DOB or ID documents).",
-      "type": "object",
-      "properties": {
-        "uid": {
-          "type": "string",
-          "minLength": 4,
-          "maxLength": 128,
-          "pattern": "^[a-zA-Z0-9_\\-]+$"
-        },
-        "eligible18Plus": { "type": "boolean" },
-        "policyVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
-        "confirmedAt": { "type": "string", "format": "date-time" },
-        "updatedAt": { "type": "string", "format": "date-time" }
-      },
-      "required": ["uid", "eligible18Plus", "policyVersion", "confirmedAt", "updatedAt"]
-    },
     "SanitizedActivitySummary": {
       "title": "SanitizedActivitySummary",
       "description": "Metadata-only Academy and Dynamic usage summary under users/{userId}/activitySummaries/{summaryId}; strictly excludes private notes, drafts, submitted answers, and AI chat content.",
@@ -694,9 +676,24 @@
         "confirmed": { "type": "boolean" },
         "confirmedAt": { "type": "string", "format": "date-time" },
         "policyVersion": { "type": "string", "maxLength": 64 },
-        "updatedAt": { "type": "string", "format": "date-time" }
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "tokenVersion": { "type": "integer" },
+        "revokedAt": { "type": ["string", "null"], "format": "date-time" },
+        "revocationReason": { "type": ["string", "null"], "maxLength": 128 }
       },
       "required": ["uid", "confirmed", "confirmedAt", "policyVersion", "updatedAt"]
+    },
+    "RevokedGuestSession": {
+      "title": "RevokedGuestSession",
+      "description": "Server-only tombstone list of SHA-256 hashed revoked guest eligibility session IDs (no client access).",
+      "type": "object",
+      "properties": {
+        "sidHash": { "type": "string", "maxLength": 128 },
+        "revokedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "integer" },
+        "reason": { "type": ["string", "null"], "maxLength": 128 }
+      },
+      "required": ["sidHash", "revokedAt", "expiresAt"]
     }
   },
   "firestore": {
@@ -706,7 +703,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Isolated owner-only private documents ('info' for PII metadata, 'eligibility' for 18+ confirmation metadata, 'deletedChallenges' for deletion tombstones, and 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints)."
+      "description": "Isolated owner-only private documents ('info' for PII metadata, 'deletedChallenges' for deletion tombstones, and 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints)."
     },
     "/users/{userId}/progress/{progressId}": {
       "schema": { "$ref": "#/entities/CampaignProgressSummary" },
@@ -783,6 +780,10 @@
     "/userEligibility/{uid}": {
       "schema": { "$ref": "#/entities/ServerUserEligibility" },
       "description": "Server-only authoritative 18+ eligibility confirmation records (no client access)."
+    },
+    "/revokedGuestSessions/{sessionHash}": {
+      "schema": { "$ref": "#/entities/RevokedGuestSession" },
+      "description": "Server-only revoked guest eligibility session hashes (no client access)."
     }
   }
 }

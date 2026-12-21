@@ -13,5 +13,6 @@ export default defineConfig({
     environment: 'node',
     setupFiles: ['./tests/setup.ts'],
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
+    exclude: ['tests/firestore.emulator.test.ts', 'tests/qa/live-dynamic-audit.test.ts'],
   },
 });
