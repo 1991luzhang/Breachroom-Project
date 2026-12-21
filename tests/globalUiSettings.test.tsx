@@ -101,6 +101,21 @@ function createMockFetch() {
   });
 }
 
+
+vi.mock('../src/utils/eligibility', async () => {
+  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>('../src/utils/eligibility');
+  return {
+    ...actual,
+    fetchEligibilityStatusFromServer: vi.fn(async () => ({
+      eligible: true,
+      confirmedAt: '2026-12-20T00:00:00.000Z',
+      policyVersion: '2026-12-20-v1',
+      requiredPolicyVersion: '2026-12-20-v1',
+      scope: 'guest' as const,
+    })),
+  };
+});
+
 describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -120,14 +135,14 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     setGlobalMuted(false);
   });
 
-  it('orders primary navigation tabs as Home, Campaign, Academy, Dynamic Challenge, Leaderboard to match homepage mode cards', () => {
+  it('orders primary navigation tabs as Home, Campaign, Academy, Dynamic Challenge, Leaderboard to match homepage mode cards', async () => {
     render(
       <UiSettingsProvider>
         <App />
       </UiSettingsProvider>
     );
 
-    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const nav = await screen.findByRole('navigation', { name: 'Primary navigation' });
     const tabLabels = Array.from(nav.querySelectorAll('button')).map((btn) =>
       btn.textContent?.trim()
     );
@@ -147,7 +162,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
       </UiSettingsProvider>
     );
 
-    const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
+    const nav = await screen.findByRole('navigation', { name: 'Primary navigation' });
     const dynamicTab = Array.from(nav.querySelectorAll('button')).find(
       (btn) => btn.textContent?.trim() === 'Dynamic Challenge'
     )!;
@@ -181,7 +196,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     ).toBeTruthy();
   });
 
-  it('defaults to dark mode and unmuted audio, and toggles theme immediately without reload or network calls', () => {
+  it('defaults to dark mode and unmuted audio, and toggles theme immediately without reload or network calls', async () => {
     const fetchMock = createMockFetch();
     vi.stubGlobal('fetch', fetchMock);
 
@@ -196,7 +211,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
     expect(soundFX.isMuted()).toBe(false);
 
-    const themeToggle = screen.getByTestId('global-theme-toggle');
+    const themeToggle = await screen.findByTestId('global-theme-toggle');
     const soundToggle = screen.getByTestId('global-sound-toggle');
 
     expect(themeToggle).toHaveAttribute('aria-label', 'Switch to light mode');
@@ -236,7 +251,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     );
 
     // Enable light mode and mute audio globally
-    fireEvent.click(screen.getByTestId('global-theme-toggle'));
+    fireEvent.click(await screen.findByTestId('global-theme-toggle'));
     fireEvent.click(screen.getByTestId('global-sound-toggle'));
 
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
@@ -285,7 +300,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
       expect(soundFX.isMuted()).toBe(true);
     });
 
-    expect(screen.getByTestId('global-theme-toggle')).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByTestId('global-theme-toggle')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByTestId('global-sound-toggle')).toHaveAttribute('aria-pressed', 'true');
   });
 

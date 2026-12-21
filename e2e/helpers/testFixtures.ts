@@ -1,5 +1,7 @@
 import { test as base, expect } from '@playwright/test';
 
+import { ELIGIBILITY_POLICY_VERSION } from '../../shared/eligibility';
+
 export interface CapturedBrowserDiagnostic {
   timestamp: string;
   kind: 'console.error' | 'pageerror' | 'http_5xx';
@@ -14,10 +16,39 @@ export interface CapturedBrowserDiagnostic {
  * them to the Playwright HTML report & artifact directory whenever a test fails.
  */
 export const test = base.extend<{
+  autoConfirmEligibility: boolean;
   browserDiagnostics: CapturedBrowserDiagnostic[];
 }>({
+  autoConfirmEligibility: [true, { option: true }],
   browserDiagnostics: [
-    async ({ page }, use, testInfo) => {
+    async ({ page, request, autoConfirmEligibility }, use, testInfo) => {
+      if (autoConfirmEligibility) {
+        // Confirm guest 18+ eligibility through the real backend endpoint on both the
+        // browser page context and the standalone API request fixture.
+        try {
+          await request.post('/api/eligibility/confirm', {
+            data: { confirmed: true, policyVersion: ELIGIBILITY_POLICY_VERSION },
+          });
+          const confirmRes = await page.request.post('/api/eligibility/confirm', {
+            data: { confirmed: true, policyVersion: ELIGIBILITY_POLICY_VERSION },
+          });
+          if (confirmRes.ok()) {
+            const body = (await confirmRes.json()) as { token?: string };
+            if (body?.token) {
+              const token = body.token;
+              await page.addInitScript((tok: string) => {
+                try {
+                  window.localStorage.setItem('breachroom_eligibility_token_v1:guest', tok);
+                } catch {
+                  // ignore storage errors
+                }
+              }, token);
+            }
+          }
+        } catch {
+          // If server is not started or smoke test targets remote URL, continue gracefully
+        }
+      }
       const diagnostics: CapturedBrowserDiagnostic[] = [];
 
       const onConsole = (msg: import('@playwright/test').ConsoleMessage) => {

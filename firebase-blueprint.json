@@ -618,6 +618,85 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserEligibilityRecord": {
+      "title": "UserEligibilityRecord",
+      "description": "Owner-only 18+ age eligibility confirmation record under users/{userId}/private/eligibility storing only confirmation flag, policy version, and timestamp (never DOB or ID documents).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "eligible18Plus": { "type": "boolean" },
+        "policyVersion": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "confirmedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "eligible18Plus", "policyVersion", "confirmedAt", "updatedAt"]
+    },
+    "SanitizedActivitySummary": {
+      "title": "SanitizedActivitySummary",
+      "description": "Metadata-only Academy and Dynamic usage summary under users/{userId}/activitySummaries/{summaryId}; strictly excludes private notes, drafts, submitted answers, and AI chat content.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "mode": { "type": "string", "enum": ["academy", "dynamic"] },
+        "itemId": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "topicOrDomain": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "difficulty": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "status": { "type": "string", "enum": ["not_started", "in_progress", "unfinished", "completed"] },
+        "completed": { "type": "boolean" },
+        "solved": { "type": "boolean" },
+        "gaveUp": { "type": "boolean" },
+        "solutionViewed": { "type": "boolean" },
+        "bestScore": { "type": "integer" },
+        "bestScorePercent": { "type": "integer" },
+        "attemptsCount": { "type": "integer" },
+        "replayCount": { "type": "integer" },
+        "lastPlayedAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "mode",
+        "itemId",
+        "title",
+        "topicOrDomain",
+        "difficulty",
+        "status",
+        "completed",
+        "solved",
+        "gaveUp",
+        "solutionViewed",
+        "bestScore",
+        "bestScorePercent",
+        "attemptsCount",
+        "replayCount",
+        "lastPlayedAt",
+        "updatedAt"
+      ]
+    },
+    "ServerUserEligibility": {
+      "title": "ServerUserEligibility",
+      "description": "Server-only authoritative 18+ eligibility confirmation ledger keyed by Firebase Auth UID (no client access).",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "confirmed": { "type": "boolean" },
+        "confirmedAt": { "type": "string", "format": "date-time" },
+        "policyVersion": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "confirmed", "confirmedAt", "policyVersion", "updatedAt"]
     }
   },
   "firestore": {
@@ -627,7 +706,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Isolated owner-only private documents ('info' for PII metadata, 'deletedChallenges' for deletion tombstones, and 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints)."
+      "description": "Isolated owner-only private documents ('info' for PII metadata, 'eligibility' for 18+ confirmation metadata, 'deletedChallenges' for deletion tombstones, and 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints)."
     },
     "/users/{userId}/progress/{progressId}": {
       "schema": { "$ref": "#/entities/CampaignProgressSummary" },
@@ -639,19 +718,23 @@
     },
     "/users/{userId}/tutorThreads/{threadId}": {
       "schema": { "$ref": "#/entities/TutorThread" },
-      "description": "Owner-only Ask Gemini tutor thread metadata per challenge."
+      "description": "Owner-only Ask Gemini tutor thread metadata per challenge (aggregate counts readable by admin; messages strictly private)."
     },
     "/users/{userId}/tutorThreads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/TutorMessage" },
-      "description": "Owner-only immutable Ask Gemini conversation messages."
+      "description": "Strictly owner-only immutable Ask Gemini conversation messages (no administrator access)."
     },
     "/users/{userId}/savedChallenges/{challengeId}": {
       "schema": { "$ref": "#/entities/ClientSavedChallenge" },
-      "description": "Owner-only Challenge Library entries, investigation drafts, and unlocked review snapshots."
+      "description": "Strictly owner-only Challenge Library entries, investigation drafts, and notes (no administrator access)."
     },
     "/users/{userId}/academyProgress/{challengeId}": {
       "schema": { "$ref": "#/entities/AcademyChallengeProgress" },
-      "description": "Owner-only Training Academy per-challenge progress, drafts, notes, favorites, first/best attempts, and completion status."
+      "description": "Strictly owner-only Training Academy per-challenge progress, drafts, and notes (no administrator access)."
+    },
+    "/users/{userId}/activitySummaries/{summaryId}": {
+      "schema": { "$ref": "#/entities/SanitizedActivitySummary" },
+      "description": "Sanitized metadata-only Academy and Dynamic usage summaries readable by owner and administrator dashboard (zero private notes, drafts, answers, or AI messages)."
     },
     "/dynamicSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/DynamicChallengeSession" },
@@ -696,6 +779,10 @@
     "/claimedGuestSnapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/ClaimedGuestSnapshot" },
       "description": "Server-only guest progress snapshot claim ledger preventing duplicate imports across multiple accounts."
+    },
+    "/userEligibility/{uid}": {
+      "schema": { "$ref": "#/entities/ServerUserEligibility" },
+      "description": "Server-only authoritative 18+ eligibility confirmation records (no client access)."
     }
   }
 }

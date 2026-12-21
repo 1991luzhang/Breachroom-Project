@@ -83,6 +83,21 @@ const SAMPLE_PUBLIC: AcademyChallengePublic = {
 
 const SAMPLE_SOLUTION: AcademySolutionBreakdown = SAMPLE_DEF.solution;
 
+
+vi.mock('../src/utils/eligibility', async () => {
+  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>('../src/utils/eligibility');
+  return {
+    ...actual,
+    fetchEligibilityStatusFromServer: vi.fn(async () => ({
+      eligible: true,
+      confirmedAt: '2026-12-20T00:00:00.000Z',
+      policyVersion: '2026-12-20-v1',
+      requiredPolicyVersion: '2026-12-20-v1',
+      scope: 'guest' as const,
+    })),
+  };
+});
+
 describe('Training Academy & Three-Mode UI Flows', () => {
   beforeEach(() => {
     window.localStorage.clear();
@@ -126,7 +141,7 @@ describe('Training Academy & Three-Mode UI Flows', () => {
 
     render(<App />);
 
-    expect(screen.getByText('Training Academy')).toBeInTheDocument();
+    expect(await screen.findByText('Training Academy')).toBeInTheDocument();
     expect(screen.getByText('Dynamic Challenge Mode')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Explore Academy' })).toBeInTheDocument();

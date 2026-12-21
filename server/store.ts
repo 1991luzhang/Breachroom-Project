@@ -15,6 +15,7 @@ import {
   isSolvedRoomRecord,
 } from './campaignSpecs';
 import type { ChallengeDifficulty, SubscriptionEntitlementRecord } from './entitlements';
+import type { UserEligibilityRecord } from './eligibility';
 import type {
   NetworkTopologyData,
   RubricCategoryAssessment,
@@ -1048,6 +1049,11 @@ export interface PersistenceStore {
     nowMs?: number;
   }): Promise<CompleteVerifiedCampaignResult>;
   getUserProgress(uid: string): Promise<UserServerProgress | null>;
+  getUserEligibility(uid: string): Promise<UserEligibilityRecord | null>;
+  setUserEligibility(
+    uid: string,
+    record: Omit<UserEligibilityRecord, 'uid' | 'updatedAt'> & { updatedAt?: string }
+  ): Promise<UserEligibilityRecord>;
   saveCampaignRoomDraft(params: {
     uid: string;
     roomId: number;
@@ -2340,6 +2346,7 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly dynamicStats = new Map<string, DynamicChallengeStats>();
   private readonly entitlements = new Map<string, SubscriptionEntitlementRecord>();
   private readonly users = new Map<string, UserServerProgress>();
+  private readonly userEligibility = new Map<string, UserEligibilityRecord>();
   private readonly leaderboard = new Map<string, VerifiedLeaderboardEntry>();
   private readonly claimedGuestSnapshots = new Map<string, ClaimedGuestSnapshotRecord>();
   private readonly recentTitles: string[] = [];
@@ -2360,6 +2367,7 @@ export class LocalAtomicStore implements PersistenceStore {
     dynamicStats: string;
     entitlements: string;
     users: string;
+    userEligibility: string;
     leaderboard: string;
     claimedGuestSnapshots: string;
     validatedPool: string;
@@ -2380,6 +2388,7 @@ export class LocalAtomicStore implements PersistenceStore {
       dynamicStats: path.join(config.dataDir, 'dynamic-stats.json'),
       entitlements: path.join(config.dataDir, 'entitlements.json'),
       users: path.join(config.dataDir, 'users-progress.json'),
+      userEligibility: path.join(config.dataDir, 'user-eligibility.json'),
       leaderboard: path.join(config.dataDir, 'verified-leaderboard.json'),
       claimedGuestSnapshots: path.join(config.dataDir, 'claimed-guest-snapshots.json'),
       validatedPool: path.join(config.dataDir, 'validated-fallback-pool.json'),
@@ -2456,6 +2465,30 @@ export class LocalAtomicStore implements PersistenceStore {
       } catch (err) {
         this.tombstoneReadError =
           err instanceof Error ? err : new Error('Failed to load deletion tombstones.');
+      }
+    }
+
+    const rawEligibility = this.readJsonFile<UserEligibilityRecord[]>(
+      this.files.userEligibility,
+      []
+    );
+    if (Array.isArray(rawEligibility)) {
+      for (const rec of rawEligibility) {
+        if (
+          rec &&
+          typeof rec.uid === 'string' &&
+          rec.confirmed === true &&
+          typeof rec.confirmedAt === 'string' &&
+          typeof rec.policyVersion === 'string'
+        ) {
+          this.userEligibility.set(rec.uid, {
+            uid: rec.uid,
+            confirmed: true,
+            confirmedAt: rec.confirmedAt,
+            policyVersion: rec.policyVersion,
+            updatedAt: typeof rec.updatedAt === 'string' ? rec.updatedAt : rec.confirmedAt,
+          });
+        }
       }
     }
 
@@ -5824,6 +5857,31 @@ export class LocalAtomicStore implements PersistenceStore {
   async getUserProgress(uid: string): Promise<UserServerProgress | null> {
     const existing = this.users.get(uid);
     return existing ? normalizeHistoricalServerProgress({ ...existing }) : null;
+  }
+
+  async getUserEligibility(uid: string): Promise<UserEligibilityRecord | null> {
+    const existing = this.userEligibility.get(uid);
+    return existing ? { ...existing } : null;
+  }
+
+  async setUserEligibility(
+    uid: string,
+    record: Omit<UserEligibilityRecord, 'uid' | 'updatedAt'> & { updatedAt?: string }
+  ): Promise<UserEligibilityRecord> {
+    return this.runWithLock(`eligibility:${uid}`, () => {
+      const existing = this.userEligibility.get(uid);
+      const nowIso = new Date().toISOString();
+      const next: UserEligibilityRecord = {
+        uid,
+        confirmed: true,
+        confirmedAt: existing?.confirmedAt || record.confirmedAt || nowIso,
+        policyVersion: record.policyVersion,
+        updatedAt: record.updatedAt || nowIso,
+      };
+      this.userEligibility.set(uid, next);
+      this.writeJsonAtomic(this.files.userEligibility, Array.from(this.userEligibility.values()));
+      return { ...next };
+    });
   }
 
   async saveCampaignRoomDraft(params: {
@@ -9478,6 +9536,46 @@ export async function createPersistenceStore(
     async getUserProgress(uid) {
       const snap = await db.collection('userCampaignProgress').doc(uid).get();
       return snap.exists ? normalizeHistoricalServerProgress(snap.data() as UserServerProgress) : null;
+    },
+    async getUserEligibility(uid) {
+      const snap = await db.collection('userEligibility').doc(uid).get();
+      if (!snap.exists) return null;
+      const data = snap.data() as Partial<UserEligibilityRecord> | undefined;
+      if (
+        !data ||
+        data.confirmed !== true ||
+        typeof data.confirmedAt !== 'string' ||
+        typeof data.policyVersion !== 'string'
+      ) {
+        return null;
+      }
+      return {
+        uid,
+        confirmed: true,
+        confirmedAt: data.confirmedAt,
+        policyVersion: data.policyVersion,
+        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : data.confirmedAt,
+      };
+    },
+    async setUserEligibility(uid, record) {
+      const ref = db.collection('userEligibility').doc(uid);
+      return db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        const existing = snap.exists ? (snap.data() as Partial<UserEligibilityRecord>) : null;
+        const nowIso = new Date().toISOString();
+        const next: UserEligibilityRecord = {
+          uid,
+          confirmed: true,
+          confirmedAt:
+            existing && typeof existing.confirmedAt === 'string' && existing.confirmedAt
+              ? existing.confirmedAt
+              : record.confirmedAt || nowIso,
+          policyVersion: record.policyVersion,
+          updatedAt: record.updatedAt || nowIso,
+        };
+        tx.set(ref, next);
+        return next;
+      });
     },
     async saveCampaignRoomDraft(params) {
       if (!CAMPAIGN_ROOM_SPECS[params.roomId]) {

@@ -8,6 +8,7 @@ import {
   query,
   type Timestamp,
 } from 'firebase/firestore';
+import { fetchJsonWithTimeout } from './fetchWithTimeout';
 import { db, isFirestorePermissionError } from './firebase';
 
 export type ActivityMode = 'campaign' | 'academy' | 'dynamic' | 'tutor';
@@ -91,12 +92,21 @@ export interface AdminTutorThreadRecord {
   updatedAtMs: number | null;
 }
 
-export interface AdminTutorMessageRecord {
-  messageId: string;
-  role: 'user' | 'assistant';
-  text: string;
-  mode: string;
-  createdAtMs: number | null;
+export interface AdminOperationalMetrics {
+  ok: boolean;
+  databaseMode: string;
+  uptimeSeconds: number;
+  dailyAiRequests: number;
+  dailyAiRequestsLimit: number;
+  monthlyAiRequests: number;
+  monthlyAiRequestsLimit: number;
+  dailyAiTokens: number;
+  dailyAiTokensLimit: number;
+  monthlyAiTokens: number;
+  monthlyAiTokensLimit: number;
+  httpErrors: number;
+  geminiErrors: number;
+  unhealthyModels: number;
 }
 
 export interface AdminUserDetail {
@@ -509,38 +519,54 @@ function parseRoomDoc(docId: string, path: string, data: Record<string, unknown>
   };
 }
 
-function parseAcademyDoc(docId: string, path: string, data: Record<string, unknown>) {
-  return {
-    uid: extractUidFromDocPath(path, data.uid),
-    challengeId: asString(data.challengeId, docId),
-    topicSlug: asString(data.topicSlug, ''),
-    status: asString(data.status, 'not_started'),
-    completed: Boolean(data.completed),
-    solutionViewed: Boolean(data.solutionViewed),
-    attemptsCount: asNumber(data.attemptsCount, 0),
-    bestScorePercent: asNumber(data.bestScorePercent, 0),
-    lastPlayedAtMs: toMillis(data.lastPlayedAt) ?? toMillis(data.updatedAt),
-  };
-}
+function parseActivitySummaryDoc(docId: string, path: string, data: Record<string, unknown>): {
+  mode: 'academy' | 'dynamic';
+  academy?: AdminAcademyRecord & { uid: string };
+  dynamic?: AdminDynamicRecord & { uid: string };
+} | null {
+  const uid = extractUidFromDocPath(path, data.uid);
+  const mode = data.mode === 'academy' ? 'academy' : data.mode === 'dynamic' ? 'dynamic' : null;
+  if (!uid || !mode) return null;
+  const itemId = asString(data.itemId, docId.replace(/^(academy|dynamic)_/, ''));
+  const lastPlayedAtMs = toMillis(data.lastPlayedAt) ?? toMillis(data.updatedAt);
 
-function parseDynamicDoc(docId: string, path: string, data: Record<string, unknown>) {
+  if (mode === 'academy') {
+    return {
+      mode: 'academy',
+      academy: {
+        uid,
+        challengeId: itemId,
+        topicSlug: asString(data.topicOrDomain, ''),
+        status: asString(data.status, 'not_started'),
+        completed: Boolean(data.completed),
+        solutionViewed: Boolean(data.solutionViewed),
+        attemptsCount: asNumber(data.attemptsCount, 0),
+        bestScorePercent: asNumber(data.bestScorePercent, 0),
+        lastPlayedAtMs,
+      },
+    };
+  }
+
   return {
-    uid: extractUidFromDocPath(path, data.uid),
-    challengeId: asString(data.challengeId, docId),
-    title: asString(data.title, docId),
-    domain: asString(data.domain, 'General'),
-    difficulty: asString(data.difficulty, 'Medium'),
-    status: asString(data.status, 'unfinished'),
-    solved: Boolean(data.solved),
-    gaveUp: Boolean(data.gaveUp),
-    bestScore: asNumber(data.bestScore, 0),
-    bestScorePercent:
-      typeof data.bestScorePercent === 'number' && Number.isFinite(data.bestScorePercent)
-        ? data.bestScorePercent
-        : null,
-    attemptsCount: asNumber(data.attemptsCount, 0),
-    replayCount: asNumber(data.replayCount, 0),
-    lastPlayedAtMs: toMillis(data.lastPlayedAt) ?? toMillis(data.updatedAt),
+    mode: 'dynamic',
+    dynamic: {
+      uid,
+      challengeId: itemId,
+      title: asString(data.title, itemId),
+      domain: asString(data.topicOrDomain, 'General'),
+      difficulty: asString(data.difficulty, 'Medium'),
+      status: asString(data.status, 'unfinished'),
+      solved: Boolean(data.solved),
+      gaveUp: Boolean(data.gaveUp),
+      bestScore: asNumber(data.bestScore, 0),
+      bestScorePercent:
+        typeof data.bestScorePercent === 'number' && Number.isFinite(data.bestScorePercent)
+          ? data.bestScorePercent
+          : null,
+      attemptsCount: asNumber(data.attemptsCount, 0),
+      replayCount: asNumber(data.replayCount, 0),
+      lastPlayedAtMs,
+    },
   };
 }
 
@@ -641,7 +667,8 @@ export async function fetchAdminActivitySnapshot(): Promise<AdminActivitySnapsho
     });
   }
 
-  // 3. Try fast bounded collectionGroup queries first; fall back to per-user reads if index is missing
+  // 3. Query only sanitized metadata collections (rooms, activitySummaries, tutorThreads metadata).
+  // Private notes, answer drafts, and AI Assistant message transcripts are never queried by admins.
   let sourceMode: 'collection_group' | 'per_user_fallback' = 'collection_group';
   let rawRooms: Array<AdminCampaignRoomRecord & { uid: string }> = [];
   let rawAcademy: Array<AdminAcademyRecord & { uid: string }> = [];
@@ -649,22 +676,20 @@ export async function fetchAdminActivitySnapshot(): Promise<AdminActivitySnapsho
   let rawTutor: Array<AdminTutorThreadRecord & { uid: string }> = [];
 
   try {
-    const [roomsSnap, academySnap, dynamicSnap, tutorSnap] = await Promise.all([
+    const [roomsSnap, summariesSnap, tutorSnap] = await Promise.all([
       getDocs(query(collectionGroup(db, 'rooms'), limit(MAX_ACTIVITY_DOCS))),
-      getDocs(query(collectionGroup(db, 'academyProgress'), limit(MAX_ACTIVITY_DOCS))),
-      getDocs(query(collectionGroup(db, 'savedChallenges'), limit(MAX_ACTIVITY_DOCS))),
+      getDocs(query(collectionGroup(db, 'activitySummaries'), limit(MAX_ACTIVITY_DOCS * 2))),
       getDocs(query(collectionGroup(db, 'tutorThreads'), limit(MAX_ACTIVITY_DOCS))),
     ]);
 
     rawRooms = roomsSnap.docs.map((d) =>
       parseRoomDoc(d.id, d.ref.path, d.data() as Record<string, unknown>)
     );
-    rawAcademy = academySnap.docs.map((d) =>
-      parseAcademyDoc(d.id, d.ref.path, d.data() as Record<string, unknown>)
-    );
-    rawDynamic = dynamicSnap.docs.map((d) =>
-      parseDynamicDoc(d.id, d.ref.path, d.data() as Record<string, unknown>)
-    );
+    for (const d of summariesSnap.docs) {
+      const parsed = parseActivitySummaryDoc(d.id, d.ref.path, d.data() as Record<string, unknown>);
+      if (parsed?.academy) rawAcademy.push(parsed.academy);
+      if (parsed?.dynamic) rawDynamic.push(parsed.dynamic);
+    }
     rawTutor = tutorSnap.docs.map((d) =>
       parseTutorThreadDoc(d.id, d.ref.path, d.data() as Record<string, unknown>)
     );
@@ -681,22 +706,28 @@ export async function fetchAdminActivitySnapshot(): Promise<AdminActivitySnapsho
     const targetUids = rawUsers.slice(0, MAX_FALLBACK_USERS).map((u) => u.uid);
     const perUserSettled = await Promise.allSettled(
       targetUids.map(async (uid) => {
-        const [rSnap, aSnap, dSnap, tSnap] = await Promise.all([
+        const [rSnap, sSnap, tSnap] = await Promise.all([
           getDocs(query(collection(db, 'users', uid, 'rooms'), limit(25))),
-          getDocs(query(collection(db, 'users', uid, 'academyProgress'), limit(25))),
-          getDocs(query(collection(db, 'users', uid, 'savedChallenges'), limit(25))),
+          getDocs(query(collection(db, 'users', uid, 'activitySummaries'), limit(50))),
           getDocs(query(collection(db, 'users', uid, 'tutorThreads'), limit(25))),
         ]);
+        const academy: Array<AdminAcademyRecord & { uid: string }> = [];
+        const dynamic: Array<AdminDynamicRecord & { uid: string }> = [];
+        for (const d of sSnap.docs) {
+          const parsed = parseActivitySummaryDoc(
+            d.id,
+            d.ref.path,
+            d.data() as Record<string, unknown>
+          );
+          if (parsed?.academy) academy.push(parsed.academy);
+          if (parsed?.dynamic) dynamic.push(parsed.dynamic);
+        }
         return {
           rooms: rSnap.docs.map((d) =>
             parseRoomDoc(d.id, d.ref.path, d.data() as Record<string, unknown>)
           ),
-          academy: aSnap.docs.map((d) =>
-            parseAcademyDoc(d.id, d.ref.path, d.data() as Record<string, unknown>)
-          ),
-          dynamic: dSnap.docs.map((d) =>
-            parseDynamicDoc(d.id, d.ref.path, d.data() as Record<string, unknown>)
-          ),
+          academy,
+          dynamic,
           tutor: tSnap.docs.map((d) =>
             parseTutorThreadDoc(d.id, d.ref.path, d.data() as Record<string, unknown>)
           ),
@@ -726,16 +757,14 @@ export async function fetchAdminActivitySnapshot(): Promise<AdminActivitySnapsho
 }
 
 export async function fetchAdminUserDetail(uid: string): Promise<AdminUserDetail> {
-  const [userDoc, infoDoc, progressDoc, roomsSnap, academySnap, dynamicSnap, tutorSnap] =
-    await Promise.all([
-      getDoc(doc(db, 'users', uid)).catch(() => null),
-      getDoc(doc(db, 'users', uid, 'private', 'info')).catch(() => null),
-      getDoc(doc(db, 'users', uid, 'progress', 'campaign')).catch(() => null),
-      getDocs(query(collection(db, 'users', uid, 'rooms'), limit(MAX_USER_DETAIL_DOCS))),
-      getDocs(query(collection(db, 'users', uid, 'academyProgress'), limit(MAX_USER_DETAIL_DOCS))),
-      getDocs(query(collection(db, 'users', uid, 'savedChallenges'), limit(MAX_USER_DETAIL_DOCS))),
-      getDocs(query(collection(db, 'users', uid, 'tutorThreads'), limit(MAX_USER_DETAIL_DOCS))),
-    ]);
+  const [userDoc, infoDoc, progressDoc, roomsSnap, summariesSnap, tutorSnap] = await Promise.all([
+    getDoc(doc(db, 'users', uid)).catch(() => null),
+    getDoc(doc(db, 'users', uid, 'private', 'info')).catch(() => null),
+    getDoc(doc(db, 'users', uid, 'progress', 'campaign')).catch(() => null),
+    getDocs(query(collection(db, 'users', uid, 'rooms'), limit(MAX_USER_DETAIL_DOCS))),
+    getDocs(query(collection(db, 'users', uid, 'activitySummaries'), limit(MAX_USER_DETAIL_DOCS * 2))),
+    getDocs(query(collection(db, 'users', uid, 'tutorThreads'), limit(MAX_USER_DETAIL_DOCS))),
+  ]);
 
   const userData = (userDoc?.exists() ? userDoc.data() : {}) as Record<string, unknown>;
   const infoData = (infoDoc?.exists() ? infoDoc.data() : {}) as Record<string, unknown>;
@@ -745,6 +774,14 @@ export async function fetchAdminUserDetail(uid: string): Promise<AdminUserDetail
   const achievements = Array.isArray(progressData.unlockedAchievements)
     ? progressData.unlockedAchievements.filter((v): v is string => typeof v === 'string')
     : [];
+
+  const academy: AdminAcademyRecord[] = [];
+  const dynamic: AdminDynamicRecord[] = [];
+  for (const d of summariesSnap.docs) {
+    const parsed = parseActivitySummaryDoc(d.id, d.ref.path, d.data() as Record<string, unknown>);
+    if (parsed?.academy) academy.push(parsed.academy);
+    if (parsed?.dynamic) dynamic.push(parsed.dynamic);
+  }
 
   return {
     uid,
@@ -756,35 +793,77 @@ export async function fetchAdminUserDetail(uid: string): Promise<AdminUserDetail
     rooms: roomsSnap.docs
       .map((d) => parseRoomDoc(d.id, d.ref.path, d.data() as Record<string, unknown>))
       .sort((a, b) => a.roomId - b.roomId),
-    academy: academySnap.docs
-      .map((d) => parseAcademyDoc(d.id, d.ref.path, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.lastPlayedAtMs ?? 0) - (a.lastPlayedAtMs ?? 0)),
-    dynamic: dynamicSnap.docs
-      .map((d) => parseDynamicDoc(d.id, d.ref.path, d.data() as Record<string, unknown>))
-      .sort((a, b) => (b.lastPlayedAtMs ?? 0) - (a.lastPlayedAtMs ?? 0)),
+    academy: academy.sort((a, b) => (b.lastPlayedAtMs ?? 0) - (a.lastPlayedAtMs ?? 0)),
+    dynamic: dynamic.sort((a, b) => (b.lastPlayedAtMs ?? 0) - (a.lastPlayedAtMs ?? 0)),
     tutorThreads: tutorSnap.docs
       .map((d) => parseTutorThreadDoc(d.id, d.ref.path, d.data() as Record<string, unknown>))
       .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)),
   };
 }
 
-export async function fetchAdminTutorMessages(
-  uid: string,
-  threadId: string
-): Promise<AdminTutorMessageRecord[]> {
-  const snap = await getDocs(
-    query(collection(db, 'users', uid, 'tutorThreads', threadId, 'messages'), limit(50))
-  );
-  return snap.docs
-    .map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      return {
-        messageId: d.id,
-        role: (data.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
-        text: asString(data.text, ''),
-        mode: asString(data.mode, 'active_learning'),
-        createdAtMs: toMillis(data.createdAt),
-      };
-    })
-    .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
+export async function fetchAdminOperationalMetrics(
+  idToken: string
+): Promise<AdminOperationalMetrics | null> {
+  if (!idToken) return null;
+  try {
+    const { response, data } = await fetchJsonWithTimeout<Record<string, unknown>>('/api/metrics', {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+      },
+      timeoutMs: 10_000,
+    });
+    if (!response.ok || !data) return null;
+
+    const aiCost =
+      data.aiCostSummary && typeof data.aiCostSummary === 'object'
+        ? (data.aiCostSummary as Record<string, unknown>)
+        : {};
+    const metricsSnap =
+      data.metrics && typeof data.metrics === 'object'
+        ? (data.metrics as Record<string, unknown>)
+        : {};
+    const counters =
+      metricsSnap.counters && typeof metricsSnap.counters === 'object'
+        ? (metricsSnap.counters as Record<string, unknown>)
+        : {};
+    const modelHealth =
+      data.modelHealth && typeof data.modelHealth === 'object'
+        ? (data.modelHealth as Record<string, unknown>)
+        : {};
+
+    let httpErrors = 0;
+    let geminiErrors = 0;
+    for (const [key, val] of Object.entries(counters)) {
+      const n = asNumber(val, 0);
+      if (/5xx|error/i.test(key) && /http/i.test(key)) httpErrors += n;
+      if (/gemini/i.test(key) && /error|fail/i.test(key)) geminiErrors += n;
+    }
+
+    let unhealthyModels = 0;
+    for (const entry of Object.values(modelHealth)) {
+      if (entry && typeof entry === 'object' && (entry as { healthy?: unknown }).healthy === false) {
+        unhealthyModels += 1;
+      }
+    }
+
+    return {
+      ok: Boolean(data.ok),
+      databaseMode: asString(data.databaseMode, 'unknown'),
+      uptimeSeconds: asNumber(data.uptimeSeconds, 0),
+      dailyAiRequests: asNumber(aiCost.dailyRequestsUsed, 0),
+      dailyAiRequestsLimit: asNumber(aiCost.dailyRequestsLimit, 0),
+      monthlyAiRequests: asNumber(aiCost.monthlyRequestsUsed, 0),
+      monthlyAiRequestsLimit: asNumber(aiCost.monthlyRequestsLimit, 0),
+      dailyAiTokens: asNumber(aiCost.dailyTokensUsed, 0),
+      dailyAiTokensLimit: asNumber(aiCost.dailyTokensLimit, 0),
+      monthlyAiTokens: asNumber(aiCost.monthlyTokensUsed, 0),
+      monthlyAiTokensLimit: asNumber(aiCost.monthlyTokensLimit, 0),
+      httpErrors,
+      geminiErrors,
+      unhealthyModels,
+    };
+  } catch {
+    return null;
+  }
 }

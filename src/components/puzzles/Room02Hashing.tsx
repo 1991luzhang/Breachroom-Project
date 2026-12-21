@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, KeyRound, Search } from 'lucide-react';
 import { normalizeCampaignPassword } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
+import { withEligibilityHeader } from '../../utils/eligibility';
 import { soundFX } from '../../utils/sound';
 import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
 import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
@@ -143,7 +144,9 @@ export function Room02Hashing({
     try {
       const res = await fetch('/api/campaign/rooms/2/lookup', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: withEligibilityHeader('/api/campaign/rooms/2/lookup', {
+          'Content-Type': 'application/json',
+        }),
         body: JSON.stringify({ digest: record.digest }),
       });
       if (!res.ok) {

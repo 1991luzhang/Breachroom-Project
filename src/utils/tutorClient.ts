@@ -35,6 +35,8 @@ export interface TutorChatRequestPayload {
   clientSnapshot?: unknown;
   selectedEvidence?: TutorSelectedEvidence;
   currentAnswerDraft?: string;
+  includeNotes?: boolean;
+  includeAnswerDraft?: boolean;
   clientProgress?: TutorClientProgressPayload;
   lastEvaluationSummary?: {
     scorePercent: number;

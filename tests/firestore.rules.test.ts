@@ -166,4 +166,79 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(savedMatch).toContain('incoming().draftState.revision >= existing().draftState.revision');
     expect(savedMatch).toContain("!('draftState' in incoming().diff(existing()).affectedKeys())");
   });
+
+  it('enforces 18+ eligibility gating on protected collections and restricts admin access to private AI transcripts, notes, and drafts', () => {
+    // 1. 18+ Eligibility enforcement
+    expect(rulesContent).toContain('function hasConfirmedEligibility(userId)');
+    expect(rulesContent).toContain('function isValidEligibilityRecord(data, userId)');
+    expect(rulesContent).toContain("docId == 'eligibility'");
+    expect(rulesContent).toContain("match /userEligibility/{uid}");
+    expect(rulesContent).toMatch(/match \/userEligibility\/\{uid\}\s*\{\s*allow read, write: if false;\s*\}/);
+    expect(rulesContent).toContain(
+      "data.keys().hasOnly(['uid', 'eligible18Plus', 'policyVersion', 'confirmedAt', 'updatedAt'])"
+    );
+    // Must never allow DOB or ID document fields in eligibility record
+    expect(rulesContent).not.toContain('dateOfBirth');
+    expect(rulesContent).not.toContain('birthDate');
+
+    // Protected gameplay, AI, and leaderboard collections require hasConfirmedEligibility
+    const leaderboardBlock =
+      rulesContent.match(/match \/leaderboard\/\{userId\}[\s\S]*?\n    \}/)?.[0] ?? '';
+    expect(leaderboardBlock).toContain('hasConfirmedEligibility(request.auth.uid)');
+
+    const progressBlock =
+      rulesContent.match(/match \/progress\/\{progressId\}[\s\S]*?\n      \}/)?.[0] ?? '';
+    expect(progressBlock).toContain('hasConfirmedEligibility(userId)');
+
+    const roomsBlock =
+      rulesContent.match(/match \/rooms\/\{roomId\}[\s\S]*?\n      \}/)?.[0] ?? '';
+    expect(roomsBlock).toContain('hasConfirmedEligibility(userId)');
+
+    const messagesBlock =
+      rulesContent.match(/match \/messages\/\{messageId\}[\s\S]*?\n        \}/)?.[0] ?? '';
+    expect(messagesBlock).toContain('hasConfirmedEligibility(userId)');
+    // Pillar 4: Admin MUST NOT have read access to private AI tutor messages
+    expect(messagesBlock).not.toContain('isAdmin()');
+
+    const savedBlock =
+      rulesContent.match(/match \/savedChallenges\/\{challengeId\}[\s\S]*?\n      \}/)?.[0] ?? '';
+    expect(savedBlock).toContain('hasConfirmedEligibility(userId)');
+    // Pillar 4: Admin MUST NOT have read access to private savedChallenges (contains notes/draftState)
+    expect(savedBlock).not.toContain('isAdmin()');
+
+    const academyBlock =
+      rulesContent.match(/match \/academyProgress\/\{challengeId\}[\s\S]*?\n      \}/)?.[0] ?? '';
+    expect(academyBlock).toContain('hasConfirmedEligibility(userId)');
+    // Pillar 4: Admin MUST NOT have read access to private academyProgress (contains notes/draftState)
+    expect(academyBlock).not.toContain('isAdmin()');
+
+    // Pillar 4: Sanitized activitySummaries exists for admin reporting without private notes/drafts/messages
+    expect(rulesContent).toContain('function isValidActivitySummary(data, userId, summaryId)');
+    expect(rulesContent).toContain('match /activitySummaries/{summaryId}');
+    expect(rulesContent).toMatch(/match \/\{path=\*\*\}\/activitySummaries\/\{summaryId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/);
+    expect(rulesContent).not.toMatch(/match \/\{path=\*\*\}\/savedChallenges\/\{challengeId\}/);
+    expect(rulesContent).not.toMatch(/match \/\{path=\*\*\}\/academyProgress\/\{challengeId\}/);
+
+    const summaryFn =
+      rulesContent.match(/function isValidActivitySummary\([\s\S]*?\n    \}/)?.[0] ?? '';
+    expect(summaryFn).toContain('data.keys().hasOnly(');
+    expect(summaryFn).not.toContain("'notes'");
+    expect(summaryFn).not.toContain("'draftState'");
+    expect(summaryFn).not.toContain("'answerDraft'");
+    expect(summaryFn).not.toContain("'messages'");
+
+    // Blueprint includes new Phase 1 collections & entities
+    const collectionPaths = Object.keys(blueprint.firestore);
+    expect(collectionPaths).toEqual(
+      expect.arrayContaining([
+        '/users/{userId}/private/{docId}',
+        '/users/{userId}/activitySummaries/{summaryId}',
+        '/userEligibility/{uid}',
+      ])
+    );
+    const entities = (blueprint as { entities?: Record<string, unknown> }).entities ?? {};
+    expect(entities.UserEligibilityRecord).toBeDefined();
+    expect(entities.ServerUserEligibility).toBeDefined();
+    expect(entities.SanitizedActivitySummary).toBeDefined();
+  });
 });

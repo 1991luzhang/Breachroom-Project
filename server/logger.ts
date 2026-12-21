@@ -7,10 +7,21 @@ const SENSITIVE_KEYS = new Set([
   'authorization',
   'token',
   'idtoken',
+  'eligibilitytoken',
+  'x-eligibility-token',
   'expectedanswer',
   'evaluationcriteria',
   'explanation',
   'answer',
+  'answerdraft',
+  'playeranswerdraft',
+  'notes',
+  'playernotes',
+  'question',
+  'prompt',
+  'history',
+  'clientprogress',
+  'completionproof',
   'password',
   'secret',
   'stripesignature',
@@ -39,12 +50,19 @@ const EMAIL_PATTERN = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g;
 const JWT_PATTERN = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*)?\b/g;
 const EMBEDDED_GOOGLE_KEY_PATTERN = /\bAIza[A-Za-z0-9_-]{12,}\b/g;
 const EMBEDDED_SK_PATTERN = /\bsk-[A-Za-z0-9_-]{12,}\b/g;
-const EMBEDDED_BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-const EMBEDDED_KEY_PARAM_PATTERN = /\b(api[_-]?key|secret|token|password)=([^\s&"',;)]+)/gi;
-const EMBEDDED_SEALED_TOKEN_PATTERN = /\bbrs1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g;
+const EMBEDDED_GH_AWS_PATTERN = /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[0-9A-Za-z-]{10,})\b/g;
+const EMBEDDED_BEARER_PATTERN = /\b(?:Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const EMBEDDED_KEY_PARAM_PATTERN = /\b(api[_-]?key|secret|token|password|passwd|passphrase)\s*([:=])\s*([^\s&"',;)]+)/gi;
+const EMBEDDED_SEALED_TOKEN_PATTERN = /\b(?:brs1|bre1)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g;
 
 function redactString(value: string): string {
-  if (value.startsWith('Bearer ') || value.startsWith('AIza') || value.startsWith('sk-')) {
+  if (
+    value.startsWith('Bearer ') ||
+    value.startsWith('AIza') ||
+    value.startsWith('sk-') ||
+    value.startsWith('bre1.') ||
+    value.startsWith('brs1.')
+  ) {
     return '[REDACTED]';
   }
   const scrubbed = value
@@ -52,9 +70,10 @@ function redactString(value: string): string {
     .replace(JWT_PATTERN, '[REDACTED_TOKEN]')
     .replace(EMBEDDED_GOOGLE_KEY_PATTERN, '[REDACTED_KEY]')
     .replace(EMBEDDED_SK_PATTERN, '[REDACTED_KEY]')
+    .replace(EMBEDDED_GH_AWS_PATTERN, '[REDACTED_KEY]')
     .replace(EMBEDDED_BEARER_PATTERN, 'Bearer [REDACTED_TOKEN]')
-    .replace(EMBEDDED_KEY_PARAM_PATTERN, '$1=[REDACTED]')
-    .replace(EMBEDDED_SEALED_TOKEN_PATTERN, '[REDACTED_SEALED_SCENARIO]');
+    .replace(EMBEDDED_KEY_PARAM_PATTERN, '$1$2[REDACTED]')
+    .replace(EMBEDDED_SEALED_TOKEN_PATTERN, '[REDACTED_TOKEN]');
   return scrubbed.length > 500 ? `${scrubbed.slice(0, 500)}...` : scrubbed;
 }
 

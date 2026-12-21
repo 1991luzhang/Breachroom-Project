@@ -2,7 +2,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import request from 'supertest';
+import { eligibleRequest as request } from '../helpers/eligibilityTestHelper';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createApp } from '../../server/app';
 import { loadServerConfig } from '../../server/config';

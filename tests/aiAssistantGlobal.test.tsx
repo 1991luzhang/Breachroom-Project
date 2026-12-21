@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import request from 'supertest';
+import { eligibleRequest as request } from './helpers/eligibilityTestHelper';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
@@ -46,6 +46,22 @@ vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => stableAuthState,
   AuthProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
+
+vi.mock('../src/utils/eligibility', async () => {
+  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>(
+    '../src/utils/eligibility'
+  );
+  return {
+    ...actual,
+    fetchEligibilityStatusFromServer: vi.fn(async () => ({
+      eligible: true,
+      confirmedAt: '2026-12-20T00:00:00.000Z',
+      policyVersion: '2026-12-20-v1',
+      requiredPolicyVersion: '2026-12-20-v1',
+      scope: 'guest' as const,
+    })),
+  };
+});
 
 function makeBackendScenario() {
   return {
@@ -290,8 +306,10 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
       expect(call.revealedHints).toEqual([spec.hints[0]]);
       expect(call.revealedHints).not.toContain(spec.hints[1]);
       expect(call.revealedHints).not.toContain(spec.hints[2]);
-      expect(call.privateExpectedAnswer).toBe('');
-      expect(call.privateEvaluationCriteria).toEqual([]);
+      expect(call.privateExpectedAnswer).toBeUndefined();
+      expect(call.privateEvaluationCriteria).toBeUndefined();
+      expect(call.playerNotes).toBeUndefined();
+      expect(call.playerAnswerDraft).toBeUndefined();
       expect(call.postCompletionSolution).toBeUndefined();
       expect(call.postCompletionRecommendations).toBeUndefined();
     }
@@ -541,8 +559,11 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
     );
 
     // 1. Home page has AI Assistant trigger (no active challenge context)
-    const homeTrigger = document.body.querySelector('button[data-ask-gemini-trigger="primary"]') as HTMLButtonElement;
-    expect(homeTrigger).toBeTruthy();
+    const homeTrigger = (await waitFor(() => {
+      const btn = document.body.querySelector('button[data-ask-gemini-trigger="primary"]');
+      expect(btn).toBeTruthy();
+      return btn;
+    })) as HTMLButtonElement;
     expect(homeTrigger.textContent?.trim()).toBe('AI Assistant');
 
     fireEvent.click(homeTrigger);

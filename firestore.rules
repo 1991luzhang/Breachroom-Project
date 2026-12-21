@@ -43,6 +43,11 @@ service cloud.firestore {
         ];
     }
 
+    function hasConfirmedEligibility(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId)/private/eligibility)
+        && get(/databases/$(database)/documents/users/$(userId)/private/eligibility).data.eligible18Plus == true;
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -84,6 +89,72 @@ service cloud.firestore {
         && (!('displayNameSource' in data) || data.displayNameSource in ['provider', 'custom'])
         && (!('migratedLocalAt' in data) || data.migratedLocalAt is timestamp)
         && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEligibilityRecord(data, userId) {
+      return data.keys().hasAll(['uid', 'eligible18Plus', 'policyVersion', 'confirmedAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'eligible18Plus', 'policyVersion', 'confirmedAt', 'updatedAt'])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.eligible18Plus == true
+        && data.policyVersion is string
+        && data.policyVersion.size() >= 1
+        && data.policyVersion.size() <= 64
+        && data.confirmedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidActivitySummary(data, userId, summaryId) {
+      return isValidId(summaryId)
+        && summaryId.size() <= 80
+        && data.keys().hasAll([
+          'uid', 'mode', 'itemId', 'title', 'topicOrDomain', 'difficulty', 'status',
+          'completed', 'solved', 'gaveUp', 'solutionViewed', 'bestScore',
+          'bestScorePercent', 'attemptsCount', 'replayCount', 'lastPlayedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'mode', 'itemId', 'title', 'topicOrDomain', 'difficulty', 'status',
+          'completed', 'solved', 'gaveUp', 'solutionViewed', 'bestScore',
+          'bestScorePercent', 'attemptsCount', 'replayCount', 'lastPlayedAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.mode in ['academy', 'dynamic']
+        && data.itemId is string
+        && data.itemId.size() >= 1
+        && data.itemId.size() <= 64
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 160
+        && data.topicOrDomain is string
+        && data.topicOrDomain.size() >= 1
+        && data.topicOrDomain.size() <= 120
+        && data.difficulty is string
+        && data.difficulty.size() >= 1
+        && data.difficulty.size() <= 32
+        && data.status in ['not_started', 'in_progress', 'unfinished', 'completed']
+        && data.completed is bool
+        && data.solved is bool
+        && data.gaveUp is bool
+        && data.solutionViewed is bool
+        && data.bestScore is int
+        && data.bestScore >= 0
+        && data.bestScore <= 5000
+        && data.bestScorePercent is int
+        && data.bestScorePercent >= 0
+        && data.bestScorePercent <= 100
+        && data.attemptsCount is int
+        && data.attemptsCount >= 0
+        && data.attemptsCount <= 5000
+        && data.replayCount is int
+        && data.replayCount >= 0
+        && data.replayCount <= 500
+        && data.lastPlayedAt is string
+        && data.lastPlayedAt.size() >= 1
+        && data.lastPlayedAt.size() <= 64
         && data.updatedAt is timestamp;
     }
 
@@ -436,7 +507,8 @@ service cloud.firestore {
           && (
             (isOwner(userId) && (
               docId == 'info' ||
-              ((docId == 'deletedChallenges' || docId == 'encounterHistory') && isVerifiedUser())
+              docId == 'eligibility' ||
+              ((docId == 'deletedChallenges' || docId == 'encounterHistory') && isVerifiedUser() && hasConfirmedEligibility(userId))
             )) ||
             (isAdmin() && docId == 'info')
           );
@@ -445,29 +517,37 @@ service cloud.firestore {
           && isValidId(docId)
           && isOwner(userId)
           && isVerifiedUser()
-          && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && (
-            (docId == 'info' && isValidPrivateUser(incoming(), userId)) ||
-            (docId == 'deletedChallenges' && isValidDeletedChallenges(incoming(), userId)) ||
-            (docId == 'encounterHistory' && isValidEncounterHistory(incoming(), userId))
+            (docId == 'eligibility' && isValidEligibilityRecord(incoming(), userId) && incoming().confirmedAt == request.time) ||
+            (docId == 'info' && isValidPrivateUser(incoming(), userId) && incoming().createdAt == request.time) ||
+            (docId == 'deletedChallenges' && hasConfirmedEligibility(userId) && isValidDeletedChallenges(incoming(), userId) && incoming().createdAt == request.time) ||
+            (docId == 'encounterHistory' && hasConfirmedEligibility(userId) && isValidEncounterHistory(incoming(), userId) && incoming().createdAt == request.time)
           );
         allow update: if isValidId(userId)
           && isValidId(docId)
           && isOwner(userId)
           && isVerifiedUser()
           && incoming().uid == existing().uid
-          && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
+            (docId == 'eligibility'
+              && isValidEligibilityRecord(incoming(), userId)
+              && incoming().confirmedAt == existing().confirmedAt
+              && incoming().diff(existing()).affectedKeys().hasOnly(['eligible18Plus', 'policyVersion', 'updatedAt'])) ||
             (docId == 'info'
+              && incoming().createdAt == existing().createdAt
               && isValidPrivateUser(incoming(), userId)
               && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'displayNameSource', 'migratedLocalAt', 'updatedAt'])) ||
             (docId == 'deletedChallenges'
+              && hasConfirmedEligibility(userId)
+              && incoming().createdAt == existing().createdAt
               && isValidDeletedChallenges(incoming(), userId)
               && (incoming().deletedIds.hasAll(existing().deletedIds) || incoming().deletedIds.size() == 250)
               && incoming().diff(existing()).affectedKeys().hasOnly(['deletedIds', 'updatedAt'])) ||
             (docId == 'encounterHistory'
+              && hasConfirmedEligibility(userId)
+              && incoming().createdAt == existing().createdAt
               && isValidEncounterHistory(incoming(), userId)
               && (incoming().entries.size() >= existing().entries.size() || incoming().entries.size() == 300)
               && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']))
@@ -476,13 +556,14 @@ service cloud.firestore {
       }
 
       match /progress/{progressId} {
-        allow get: if isValidId(userId) && isValidId(progressId) && progressId == 'campaign' && (isOwner(userId) || isAdmin());
+        allow get: if isValidId(userId) && isValidId(progressId) && progressId == 'campaign' && ((isOwner(userId) && hasConfirmedEligibility(userId)) || isAdmin());
         allow list: if false;
         allow create: if isValidId(userId)
           && isValidId(progressId)
           && progressId == 'campaign'
           && isOwner(userId)
           && isVerifiedUser()
+          && hasConfirmedEligibility(userId)
           && isValidCampaignProgress(incoming(), userId)
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId)
@@ -490,6 +571,7 @@ service cloud.firestore {
           && progressId == 'campaign'
           && isOwner(userId)
           && isVerifiedUser()
+          && hasConfirmedEligibility(userId)
           && isValidCampaignProgress(incoming(), userId)
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
@@ -498,12 +580,13 @@ service cloud.firestore {
       }
 
       match /rooms/{roomId} {
-        allow get: if isValidId(userId) && isValidId(roomId) && (isOwner(userId) || isAdmin());
-        allow list: if (isOwner(userId) && resource.data.uid == request.auth.uid) || isAdmin();
+        allow get: if isValidId(userId) && isValidId(roomId) && ((isOwner(userId) && hasConfirmedEligibility(userId)) || isAdmin());
+        allow list: if (isOwner(userId) && hasConfirmedEligibility(userId) && resource.data.uid == request.auth.uid) || isAdmin();
         allow create: if isValidId(userId)
           && isValidId(roomId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasConfirmedEligibility(userId)
           && isValidRoomCompletion(incoming(), userId, roomId)
           && incoming().completedAt == request.time;
         // Terminal State Locking: finalized competitive room outcomes are immutable once created
@@ -512,12 +595,14 @@ service cloud.firestore {
       }
 
       match /tutorThreads/{threadId} {
-        allow get: if isValidId(userId) && isValidId(threadId) && ((isOwner(userId) && isVerifiedUser()) || isAdmin());
-        allow list: if (isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin();
+        // Metadata counts only (thread title, domain, messageCount); message content is strictly owner-only
+        allow get: if isValidId(userId) && isValidId(threadId) && ((isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId)) || isAdmin());
+        allow list: if (isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId) && resource.data.uid == request.auth.uid) || isAdmin();
         allow create: if isValidId(userId)
           && isValidId(threadId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasConfirmedEligibility(userId)
           && isValidTutorThread(incoming(), userId, threadId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -525,6 +610,7 @@ service cloud.firestore {
           && isValidId(threadId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasConfirmedEligibility(userId)
           && isValidTutorThread(incoming(), userId, threadId)
           && incoming().uid == existing().uid
           && incoming().threadKey == existing().threadKey
@@ -532,31 +618,35 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly(['challengeTitle', 'domain', 'messageCount', 'lastMode', 'updatedAt']);
-        allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser();
+        allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId);
 
         match /messages/{messageId} {
-          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && ((isOwner(userId) && isVerifiedUser()) || isAdmin());
-          allow list: if isValidId(threadId) && ((isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin());
+          // Private AI conversation transcripts: strictly owner-only (no administrator client read access)
+          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId);
+          allow list: if isValidId(threadId) && isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId) && resource.data.uid == request.auth.uid;
           allow create: if isValidId(userId)
             && isValidId(threadId)
             && isValidId(messageId)
             && isOwner(userId)
             && isVerifiedUser()
+            && hasConfirmedEligibility(userId)
             && isValidTutorMessage(incoming(), userId, threadId)
             && incoming().createdAt == request.time
             && existsAfter(/databases/$(database)/documents/users/$(userId)/tutorThreads/$(threadId))
             && getAfter(/databases/$(database)/documents/users/$(userId)/tutorThreads/$(threadId)).data.uid == request.auth.uid;
           allow update: if false;
-          allow delete: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId) && isVerifiedUser();
+          allow delete: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId);
         }
       }
 
       match /savedChallenges/{challengeId} {
-        allow get: if isValidId(userId) && isValidId(challengeId) && (isVerifiedOwner(userId) || isAdmin());
-        allow list: if isValidId(userId) && ((isVerifiedOwner(userId) && resource.data.uid == request.auth.uid) || isAdmin());
+        // Contains private investigation notes and answer drafts: strictly owner-only (no administrator client read access)
+        allow get: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId) && hasConfirmedEligibility(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && hasConfirmedEligibility(userId) && resource.data.uid == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
+          && hasConfirmedEligibility(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().keys().hasAll([
             'incidentId', 'severity', 'environment', 'maxScore', 'source', 'gaveUp',
@@ -572,6 +662,7 @@ service cloud.firestore {
         allow update: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
+          && hasConfirmedEligibility(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
           && incoming().challengeId == existing().challengeId
@@ -612,16 +703,18 @@ service cloud.firestore {
               )
             )
           );
-        allow delete: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
+        allow delete: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId) && hasConfirmedEligibility(userId);
       }
 
       match /academyProgress/{challengeId} {
-        allow get: if isValidId(userId) && isValidId(challengeId) && ((isOwner(userId) && isVerifiedUser()) || isAdmin());
-        allow list: if isValidId(userId) && ((isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin());
+        // Contains private investigation notes and answer drafts: strictly owner-only (no administrator client read access)
+        allow get: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId);
+        allow list: if isValidId(userId) && isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId) && resource.data.uid == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasConfirmedEligibility(userId)
           && isValidAcademyProgress(incoming(), userId, challengeId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -629,6 +722,7 @@ service cloud.firestore {
           && isValidId(challengeId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasConfirmedEligibility(userId)
           && isValidAcademyProgress(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
           && incoming().challengeId == existing().challengeId
@@ -663,16 +757,38 @@ service cloud.firestore {
             'latestAttempt', 'revealedHintIndexes', 'revealedHints', 'draft',
             'lastPlayedAt', 'firstCompletedAt', 'updatedAt'
           ]);
-        allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
+        allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser() && hasConfirmedEligibility(userId);
+      }
+
+      match /activitySummaries/{summaryId} {
+        // Sanitized metadata-only usage summaries (strictly no notes, drafts, answers, or AI transcripts)
+        allow get: if isValidId(userId) && isValidId(summaryId) && ((isVerifiedOwner(userId) && hasConfirmedEligibility(userId)) || isAdmin());
+        allow list: if isValidId(userId) && ((isVerifiedOwner(userId) && hasConfirmedEligibility(userId) && resource.data.uid == request.auth.uid) || isAdmin());
+        allow create: if isValidId(userId)
+          && isValidId(summaryId)
+          && isVerifiedOwner(userId)
+          && hasConfirmedEligibility(userId)
+          && isValidActivitySummary(incoming(), userId, summaryId)
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(summaryId)
+          && isVerifiedOwner(userId)
+          && hasConfirmedEligibility(userId)
+          && isValidActivitySummary(incoming(), userId, summaryId)
+          && incoming().uid == existing().uid
+          && incoming().mode == existing().mode
+          && incoming().itemId == existing().itemId
+          && incoming().updatedAt == request.time;
+        allow delete: if isValidId(userId) && isValidId(summaryId) && isVerifiedOwner(userId) && hasConfirmedEligibility(userId);
       }
     }
 
     // -------------------------------------------------------------------------
-    // Public Verified Leaderboard (Server-Only Writes)
+    // Public Verified Leaderboard (Server-Only Writes; 18+ Eligibility Required)
     // -------------------------------------------------------------------------
     match /leaderboard/{userId} {
-      allow get: if isValidId(userId);
-      allow list: if true;
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedIn() && hasConfirmedEligibility(request.auth.uid)));
+      allow list: if isAdmin() || (isSignedIn() && hasConfirmedEligibility(request.auth.uid));
       allow create, update, delete: if false;
     }
 
@@ -740,18 +856,20 @@ service cloud.firestore {
       allow read, write: if false;
     }
 
+    match /userEligibility/{uid} {
+      allow read, write: if false;
+    }
+
     // -------------------------------------------------------------------------
-    // Admin-Only Read-Only Collection Group Queries (Activity Dashboard)
+    // Admin-Only Read-Only Collection Group Queries (Sanitized Metadata Only)
     // -------------------------------------------------------------------------
+    // Private collections (tutorThreads/*/messages, savedChallenges, academyProgress)
+    // are intentionally excluded from admin collection-group queries.
     match /{path=**}/rooms/{roomId} {
       allow list: if isAdmin();
     }
 
-    match /{path=**}/academyProgress/{challengeId} {
-      allow list: if isAdmin();
-    }
-
-    match /{path=**}/savedChallenges/{challengeId} {
+    match /{path=**}/activitySummaries/{summaryId} {
       allow list: if isAdmin();
     }
 

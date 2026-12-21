@@ -22,6 +22,17 @@ import {
   verifyGuestCampaignProof,
 } from './campaignSolutions';
 import { loadServerConfig, type ServerConfig } from './config';
+import {
+  ELIGIBILITY_POLICY_VERSION,
+  ELIGIBILITY_TOKEN_HEADER,
+} from '../shared/eligibility';
+import {
+  buildEligibilityCookieHeader,
+  createRequireEligibilityMiddleware,
+  resolveRequestEligibility,
+  signEligibilityToken,
+} from './eligibility';
+import { redactSensitiveUserContent } from './sensitiveRedaction';
 import { reconcileEvaluationFeedback } from './challengeConsistencyValidator';
 import {
   type ChallengeDifficulty,
@@ -484,8 +495,11 @@ export async function createApp(deps: AppDependencies = {}) {
   const gemini = deps.gemini ?? createGeminiGateway(config, logger, metrics, undefined, budgetGuard);
   const tokenVerifier = deps.tokenVerifier ?? createFirebaseTokenVerifier(config);
   const authMw = createAuthMiddleware(tokenVerifier, logger);
-  const optionalAuth = asyncHandler(authMw.optionalAuth);
-  const requireAuth = asyncHandler(authMw.requireAuth);
+  const optionalAuthPublic = asyncHandler(authMw.optionalAuth);
+  const requireAuthOnly = asyncHandler(authMw.requireAuth);
+  const requireEligibility = asyncHandler(createRequireEligibilityMiddleware(config, store));
+  const optionalAuth = [optionalAuthPublic, requireEligibility];
+  const requireAuth = [requireAuthOnly, requireEligibility];
   const inFlightGenerations = new Map<string, { requestId: string; aborted: boolean }>();
   const inFlightPoolClaimsByActor = new Map<string, Set<string>>();
   const idempotency = new IdempotencyStore({ ttlMs: 15 * 60_000, maxEntries: 2000 });
@@ -621,7 +635,10 @@ export async function createApp(deps: AppDependencies = {}) {
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Request-Id');
+    res.setHeader(
+      'Access-Control-Allow-Headers',
+      `Content-Type, Authorization, X-Request-Id, ${ELIGIBILITY_TOKEN_HEADER}, X-Guest-Session, X-Idempotency-Key`
+    );
     res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id');
 
     if (req.method === 'OPTIONS') {
@@ -640,9 +657,11 @@ export async function createApp(deps: AppDependencies = {}) {
   app.use(express.json({ limit: config.maxJsonBodySize }));
   app.use(
     '/api/academy',
+    optionalAuthPublic,
+    requireEligibility,
     createAcademyRouter({
       asyncHandler,
-      optionalAuth,
+      optionalAuth: (_req, _res, next) => next(),
       resolveActor,
       store,
       config,
@@ -670,6 +689,78 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
+  // Public 18+ age eligibility status & confirmation endpoints (always accessible prior to entering gameplay)
+  app.get(
+    '/api/eligibility/status',
+    optionalAuthPublic,
+    asyncHandler(async (req, res) => {
+      const status = await resolveRequestEligibility(req, config, store);
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        eligible: status.eligible,
+        confirmedAt: status.confirmedAt,
+        policyVersion: status.policyVersion,
+        requiredPolicyVersion: ELIGIBILITY_POLICY_VERSION,
+        scope: status.scope,
+        ...(status.token ? { token: status.token } : {}),
+      });
+    })
+  );
+
+  app.post(
+    '/api/eligibility/confirm',
+    optionalAuthPublic,
+    asyncHandler(async (req, res) => {
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      if (body.confirmed !== true) {
+        res.status(400).json({
+          error: 'Explicit age confirmation (18+) is required.',
+          errorCode: 'eligibility_confirmation_invalid',
+        });
+        return;
+      }
+
+      const confirmedAt = new Date().toISOString();
+      if (req.authUser?.uid) {
+        const stored = await store.setUserEligibility(req.authUser.uid, {
+          confirmed: true,
+          confirmedAt,
+          policyVersion: ELIGIBILITY_POLICY_VERSION,
+        });
+        const token = signEligibilityToken(config, {
+          subType: 'user',
+          uid: req.authUser.uid,
+          confirmedAt: stored.confirmedAt,
+          policyVersion: stored.policyVersion,
+        });
+        res.setHeader('Cache-Control', 'no-store');
+        res.json({
+          eligible: true,
+          confirmedAt: stored.confirmedAt,
+          policyVersion: stored.policyVersion,
+          scope: 'user',
+          token,
+        });
+        return;
+      }
+
+      const token = signEligibilityToken(config, {
+        subType: 'guest',
+        confirmedAt,
+        policyVersion: ELIGIBILITY_POLICY_VERSION,
+      });
+      res.setHeader('Set-Cookie', buildEligibilityCookieHeader(token, req));
+      res.setHeader('Cache-Control', 'no-store');
+      res.json({
+        eligible: true,
+        confirmedAt,
+        policyVersion: ELIGIBILITY_POLICY_VERSION,
+        scope: 'guest',
+        token,
+      });
+    })
+  );
+
   // Public feedback capability status (exposes zero credentials or provider internals)
   app.get(
     '/api/feedback/status',
@@ -683,10 +774,10 @@ export async function createApp(deps: AppDependencies = {}) {
     })
   );
 
-  // Global Bug Report & Feature Request delivery endpoint (available to guests & signed-in users, never uses Gemini quotas)
+  // Global Bug Report & Feature Request delivery endpoint (available to guests & signed-in users without eligibility confirmation so users can contact support)
   app.post(
     '/api/feedback',
-    optionalAuth,
+    optionalAuthPublic,
     asyncHandler(async (req, res) => {
       const actor = resolveActor(req);
       const idem = await beginJsonIdempotency(`feedback:${actor.subjectKey}`, req, res);
@@ -5660,22 +5751,26 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
-      const question = sanitizeText(body.question, 1200);
-      if (question.length < 1) {
+      const rawQuestion = sanitizeText(body.question, 1200);
+      if (rawQuestion.length < 1) {
         res.status(400).json({ error: 'Question cannot be empty.' });
         return;
       }
+      const question = redactSensitiveUserContent(rawQuestion).redacted;
 
       const wantsStream = body.stream !== false;
 
+      // Strict allowlist: limit recent conversation history to 10 turns and redact user turns
       const rawHistory = Array.isArray(body.history) ? body.history : [];
       const history: TutorHistoryTurn[] = [];
-      for (const item of rawHistory.slice(-20)) {
+      for (const item of rawHistory.slice(-10)) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
         const rec = item as Record<string, unknown>;
         const role = rec.role === 'assistant' ? 'assistant' : rec.role === 'user' ? 'user' : null;
-        const text = sanitizeText(rec.text, 2500);
-        if (role && text) {
+        const rawText = sanitizeText(rec.text, 1200);
+        if (role && rawText) {
+          const text =
+            role === 'user' ? redactSensitiveUserContent(rawText).redacted : rawText;
           history.push({ role, text });
         }
       }
@@ -5705,8 +5800,18 @@ export async function createApp(deps: AppDependencies = {}) {
         body.clientProgress && typeof body.clientProgress === 'object' && !Array.isArray(body.clientProgress)
           ? (body.clientProgress as Record<string, unknown>)
           : {};
-      let playerNotes = sanitizeText(clientProgress.notes ?? body.notes, 2500);
-      let playerAnswerDraft = sanitizeText(clientProgress.answerDraft ?? body.answerDraft, 3000);
+      // Data minimization: NEVER transmit player investigation notes or answer drafts
+      // unless the user explicitly opted in for this request via boolean allowlist flags.
+      const includeNotes = body.includeNotes === true;
+      const includeAnswerDraft = body.includeAnswerDraft === true;
+      const rawNotes = includeNotes ? sanitizeText(clientProgress.notes ?? body.notes, 2500) : '';
+      const rawAnswerDraft = includeAnswerDraft
+        ? sanitizeText(clientProgress.answerDraft ?? body.answerDraft, 3000)
+        : '';
+      let playerNotes = rawNotes ? redactSensitiveUserContent(rawNotes).redacted : '';
+      let playerAnswerDraft = rawAnswerDraft
+        ? redactSensitiveUserContent(rawAnswerDraft).redacted
+        : '';
 
       let threadKey = '';
       let challengeTitle = '';
@@ -5730,8 +5835,6 @@ export async function createApp(deps: AppDependencies = {}) {
         recommendedNextSteps?: string[];
       } | null = null;
       let isCompleted = false;
-      let privateExpectedAnswer = '';
-      let privateEvaluationCriteria: string[] = [];
       let postCompletionSolution: string | undefined;
       let postCompletionSteps: string[] | undefined;
       let postCompletionRecommendations: string[] | undefined;
@@ -5899,8 +6002,6 @@ export async function createApp(deps: AppDependencies = {}) {
               recommendedNextSteps: evalSource.recommendedNextSteps,
             };
           }
-          privateExpectedAnswer = session.expectedAnswer;
-          privateEvaluationCriteria = session.evaluationCriteria ?? [];
           if (isCompleted) {
             postCompletionSolution = session.expectedAnswer;
             postCompletionSteps =
@@ -5961,8 +6062,6 @@ export async function createApp(deps: AppDependencies = {}) {
               recommendedNextSteps: savedEntry.latestEvaluation.recommendedNextSteps,
             };
           }
-          privateExpectedAnswer = savedScenario.expectedAnswer;
-          privateEvaluationCriteria = savedScenario.evaluationCriteria ?? [];
           if (isCompleted) {
             postCompletionSolution = savedScenario.expectedAnswer;
             postCompletionSteps =
@@ -6043,8 +6142,6 @@ export async function createApp(deps: AppDependencies = {}) {
             ? Math.min(3, Math.max(0, hintsCountRaw))
             : 0;
           revealedHints = academyChallenge.hints.slice(0, hintsCount);
-          privateExpectedAnswer = '';
-          privateEvaluationCriteria = [];
           if (isCompleted) {
             const canonicalSummary = academyChallenge.investigationFields
               .map((field) => {
@@ -6117,8 +6214,6 @@ export async function createApp(deps: AppDependencies = {}) {
           ? Math.min(3, Math.max(0, hintsCountRaw))
           : 0;
         revealedHints = spec.hints.slice(0, hintsCount);
-        privateExpectedAnswer = '';
-        privateEvaluationCriteria = [];
 
         if (isCompleted) {
           postCompletionSolution = spec.expectedSolution;
@@ -6371,17 +6466,23 @@ export async function createApp(deps: AppDependencies = {}) {
             revealedHints,
             attemptsUsed,
             maxAttempts,
-            playerNotes: playerNotes || undefined,
-            playerAnswerDraft: playerAnswerDraft || undefined,
+            playerNotes: includeNotes && playerNotes ? playerNotes : undefined,
+            playerAnswerDraft:
+              includeAnswerDraft && playerAnswerDraft ? playerAnswerDraft : undefined,
             latestFeedback,
             selectedEvidence,
             history,
             question,
-            privateExpectedAnswer,
-            privateEvaluationCriteria,
-            postCompletionSolution,
-            postCompletionSteps,
-            postCompletionRecommendations,
+            // Never pass hidden grading keys / privateExpectedAnswer / privateEvaluationCriteria
+            // into Gemini calls during active learning. Post-completion debrief fields are only
+            // populated once server-verified completion is confirmed.
+            ...(mode === 'post_completion'
+              ? {
+                  postCompletionSolution,
+                  postCompletionSteps,
+                  postCompletionRecommendations,
+                }
+              : {}),
             abortSignal: abortController.signal,
           },
           wantsStream

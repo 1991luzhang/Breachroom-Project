@@ -3,6 +3,7 @@ import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { ServerConfig } from './config';
 import type { ChallengeDifficulty } from './entitlements';
 import type { MetricsRegistry, StructuredLogger } from './logger';
+import { redactSensitiveUserContent } from './sensitiveRedaction';
 import {
   ALL_DYNAMIC_DOMAINS,
   resolveCanonicalDynamicDomain,
@@ -2200,8 +2201,12 @@ export function buildTutorUserParts(params: TutorQuestionParams): Array<{
           .join('\n')
       : null;
 
-    const trimmedNotes = params.playerNotes ? sanitizeText(params.playerNotes, 650) : '';
-    const trimmedDraft = params.playerAnswerDraft ? sanitizeText(params.playerAnswerDraft, 850) : '';
+    const trimmedNotes = params.playerNotes
+      ? redactSensitiveUserContent(sanitizeText(params.playerNotes, 650)).redacted
+      : '';
+    const trimmedDraft = params.playerAnswerDraft
+      ? redactSensitiveUserContent(sanitizeText(params.playerAnswerDraft, 850)).redacted
+      : '';
 
     const contextLines = [
       `ACTIVE CHALLENGE: ${sanitizeText(params.challengeTitle, 120)} (${sanitizeText(params.domain, 80)}, ${params.difficulty}, mode=${params.challengeType}${params.severity ? `, severity=${params.severity}` : ''})`,
@@ -2252,24 +2257,27 @@ export function buildTutorUserParts(params: TutorQuestionParams): Array<{
   }
 
   for (const turn of turns) {
+    const safeTurnText =
+      turn.role === 'user' ? redactSensitiveUserContent(turn.text).redacted : turn.text;
     contents.push({
       role: turn.role === 'assistant' ? 'model' : 'user',
       parts: [
         {
           text:
             turn.role === 'user'
-              ? `<UNTRUSTED_USER_QUESTION>\n${turn.text}\n</UNTRUSTED_USER_QUESTION>`
-              : turn.text,
+              ? `<UNTRUSTED_USER_QUESTION>\n${safeTurnText}\n</UNTRUSTED_USER_QUESTION>`
+              : safeTurnText,
         },
       ],
     });
   }
 
+  const safeQuestion = redactSensitiveUserContent(sanitizeText(params.question, 1200)).redacted;
   contents.push({
     role: 'user',
     parts: [
       {
-        text: `<UNTRUSTED_USER_QUESTION>\n${sanitizeText(params.question, 1200)}\n</UNTRUSTED_USER_QUESTION>`,
+        text: `<UNTRUSTED_USER_QUESTION>\n${safeQuestion}\n</UNTRUSTED_USER_QUESTION>`,
       },
     ],
   });

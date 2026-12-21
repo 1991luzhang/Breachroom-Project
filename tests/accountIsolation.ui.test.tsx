@@ -33,6 +33,8 @@ vi.mock('../src/utils/firestoreSync', () => ({
   syncUserProfileToFirestore: vi.fn(async () => {}),
   syncCampaignSummaryToFirestore: vi.fn(async () => {}),
   syncRoomCompletionToFirestore: vi.fn(async () => {}),
+  loadEligibilityFromFirestore: vi.fn(async () => null),
+  saveEligibilityToFirestore: vi.fn(async () => {}),
 }));
 
 vi.mock('../src/utils/sound', () => ({
@@ -84,6 +86,21 @@ const mockEntitlement = {
   monthlyLimit: 50,
   allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
 };
+
+
+vi.mock('../src/utils/eligibility', async () => {
+  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>('../src/utils/eligibility');
+  return {
+    ...actual,
+    fetchEligibilityStatusFromServer: vi.fn(async () => ({
+      eligible: true,
+      confirmedAt: '2026-12-20T00:00:00.000Z',
+      policyVersion: '2026-12-20-v1',
+      requiredPolicyVersion: '2026-12-20-v1',
+      scope: 'guest' as const,
+    })),
+  };
+});
 
 describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In Guest Migration', () => {
   const originalFetch = globalThis.fetch;
@@ -341,7 +358,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     const { rerender } = render(<App />);
 
     // Loading state shows while Alice's sync is in-flight
-    expect(screen.getByText('Initializing account workspace...')).toBeInTheDocument();
+    expect(await screen.findByText('Initializing account workspace...')).toBeInTheDocument();
 
     // Immediately switch to Bob before Alice resolves
     mockAuthState.user = bobUser;

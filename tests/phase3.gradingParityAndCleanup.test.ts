@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import request from 'supertest';
+import { eligibleRequest as request } from './helpers/eligibilityTestHelper';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getAllAcademyChallenges } from '../server/academy';
 import { gradeAcademySubmission } from '../server/academy/grader';

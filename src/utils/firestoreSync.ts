@@ -1,6 +1,7 @@
 import { reload, type User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -15,6 +16,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
+import { ELIGIBILITY_POLICY_VERSION } from '../../shared/eligibility';
 import {
   hasExplicitLegacyDynamicMarker,
   isValidSelectionBasedChallengeRecord,
@@ -123,7 +125,9 @@ function describeFirestoreResourcePath(path: string | null): string {
   if (path.includes('/savedChallenges')) return 'Challenge Library';
   if (path.includes('/private/encounterHistory')) return 'encounter history';
   if (path.includes('/private/deletedChallenges')) return 'deletion ledger';
+  if (path.includes('/private/eligibility')) return 'age eligibility status';
   if (path.includes('/private/info')) return 'account profile';
+  if (path.includes('/activitySummaries')) return 'activity summary';
   if (path.includes('/academyProgress')) return 'Training Academy progress';
   if (path.includes('/tutorThreads')) return 'AI Assistant history';
   if (path.includes('/progress/campaign') || path.includes('/rooms')) return 'Campaign progress';
@@ -459,6 +463,160 @@ export async function syncUserProfileToFirestore(
 export interface FirestoreAccountDisplayNameRecord {
   displayName: string | null;
   displayNameSource: 'provider' | 'custom';
+}
+
+export interface FirestoreEligibilityRecord {
+  eligible18Plus: boolean;
+  policyVersion: string;
+  confirmedAt: string;
+}
+
+export async function loadEligibilityFromFirestore(
+  user: User
+): Promise<FirestoreEligibilityRecord | null> {
+  if (!isActiveAuthenticatedUser(user)) return null;
+  const eligibilityRef = doc(db, 'users', user.uid, 'private', 'eligibility');
+  try {
+    const snap = await runWithFreshAuthTokenRetry(user, () => getDoc(eligibilityRef));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      eligible18Plus?: unknown;
+      policyVersion?: unknown;
+      confirmedAt?: unknown;
+    };
+    if (data.eligible18Plus !== true || typeof data.policyVersion !== 'string' || !data.policyVersion.trim()) {
+      return null;
+    }
+    return {
+      eligible18Plus: true,
+      policyVersion: data.policyVersion.trim().slice(0, 64),
+      confirmedAt: toIsoString(data.confirmedAt),
+    };
+  } catch (err) {
+    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) return null;
+    return null;
+  }
+}
+
+export async function saveEligibilityToFirestore(
+  user: User,
+  policyVersion: string = ELIGIBILITY_POLICY_VERSION
+): Promise<{ persisted: boolean; offline?: boolean }> {
+  if (!isActiveAuthenticatedUser(user)) {
+    return { persisted: false };
+  }
+  const cleanPolicyVersion = policyVersion.trim().slice(0, 64) || ELIGIBILITY_POLICY_VERSION;
+  const eligibilityRef = doc(db, 'users', user.uid, 'private', 'eligibility');
+  const eligibilityPath = `users/${user.uid}/private/eligibility`;
+  try {
+    const persisted = await runWithFreshAuthTokenRetry(user, async () => {
+      const snap = await getDoc(eligibilityRef);
+      if (!isActiveAuthenticatedUser(user)) return false;
+      if (!snap.exists()) {
+        await setDoc(eligibilityRef, {
+          uid: user.uid,
+          eligible18Plus: true,
+          policyVersion: cleanPolicyVersion,
+          confirmedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return true;
+      }
+      const existing = snap.data() as {
+        eligible18Plus?: unknown;
+        policyVersion?: unknown;
+      };
+      if (existing.eligible18Plus === true && existing.policyVersion === cleanPolicyVersion) {
+        return true;
+      }
+      await updateDoc(eligibilityRef, {
+        eligible18Plus: true,
+        policyVersion: cleanPolicyVersion,
+        updatedAt: serverTimestamp(),
+      });
+      return true;
+    });
+    return { persisted };
+  } catch (err) {
+    if (isFirestoreOfflineError(err)) {
+      return { persisted: false, offline: true };
+    }
+    if (isSignedOutPermissionError(err, user)) {
+      return { persisted: false };
+    }
+    handleFirestoreError(err, OperationType.WRITE, eligibilityPath);
+  }
+}
+
+export interface SanitizedActivitySummaryInput {
+  mode: 'academy' | 'dynamic';
+  itemId: string;
+  title: string;
+  topicOrDomain: string;
+  difficulty: string;
+  status: 'not_started' | 'in_progress' | 'unfinished' | 'completed';
+  completed: boolean;
+  solved: boolean;
+  gaveUp: boolean;
+  solutionViewed: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  replayCount: number;
+  lastPlayedAt: string;
+}
+
+export async function syncActivitySummaryToFirestore(
+  user: User,
+  input: SanitizedActivitySummaryInput
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const cleanItemId = input.itemId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (!cleanItemId) return;
+  const summaryId = `${input.mode}_${cleanItemId}`.slice(0, 80);
+  const ref = doc(db, 'users', user.uid, 'activitySummaries', summaryId);
+  try {
+    await runWithFreshAuthTokenRetry(user, async () => {
+      await setDoc(ref, {
+        uid: user.uid,
+        mode: input.mode,
+        itemId: cleanItemId,
+        title: (input.title || cleanItemId).trim().slice(0, 160),
+        topicOrDomain: (input.topicOrDomain || 'General').trim().slice(0, 120),
+        difficulty: (input.difficulty || 'Medium').trim().slice(0, 32),
+        status: input.status,
+        completed: Boolean(input.completed),
+        solved: Boolean(input.solved),
+        gaveUp: Boolean(input.gaveUp),
+        solutionViewed: Boolean(input.solutionViewed),
+        bestScore: Math.max(0, Math.min(5000, Math.round(input.bestScore || 0))),
+        bestScorePercent: Math.max(0, Math.min(100, Math.round(input.bestScorePercent || 0))),
+        attemptsCount: Math.max(0, Math.min(5000, Math.round(input.attemptsCount || 0))),
+        replayCount: Math.max(0, Math.min(500, Math.round(input.replayCount || 0))),
+        lastPlayedAt: (input.lastPlayedAt || new Date().toISOString()).slice(0, 64),
+        updatedAt: serverTimestamp(),
+      });
+    });
+  } catch {
+    // Non-blocking best-effort metadata summary sync; never disrupts primary player saves.
+  }
+}
+
+export async function deleteActivitySummaryFromFirestore(
+  user: User,
+  mode: 'academy' | 'dynamic',
+  itemId: string
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const cleanItemId = itemId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  if (!cleanItemId) return;
+  const summaryId = `${mode}_${cleanItemId}`.slice(0, 80);
+  const ref = doc(db, 'users', user.uid, 'activitySummaries', summaryId);
+  try {
+    await runWithFreshAuthTokenRetry(user, () => deleteDoc(ref));
+  } catch {
+    // Non-blocking cleanup
+  }
 }
 
 export async function loadAccountDisplayNameFromFirestore(
@@ -2726,6 +2884,47 @@ export async function saveChallengeToFirestore(
       });
     }
   }
+
+  // Mirror sanitized metadata-only usage summary for aggregate operational dashboards
+  // (explicitly excludes private notes, drafts, answers, and AI chat content).
+  if (txResult.ok && isActiveAuthenticatedUser(user)) {
+    const mergedPreview = {
+      ...(txDiag.existingData ?? {}),
+      ...(txDiag.payload ?? {}),
+    };
+    const isCompleted =
+      mergedPreview.status === 'completed' ||
+      params.summary?.status === 'completed' ||
+      Boolean(params.latestEvaluation && (params.latestEvaluation.completed || params.latestEvaluation.gaveUp));
+    const maxScore = clampInt(mergedPreview.maxScore ?? params.challenge.maxScore, 250, 5000, 1000);
+    const bestScore = clampInt(mergedPreview.bestScore ?? params.summary?.bestScore, 0, 5000, 0);
+    const bestScorePercent = clampInt(
+      mergedPreview.bestScorePercent ?? params.summary?.bestScorePercent,
+      0,
+      100,
+      bestScore > 0 && maxScore > 0 ? Math.round((bestScore / maxScore) * 100) : 0
+    );
+    void syncActivitySummaryToFirestore(user, {
+      mode: 'dynamic',
+      itemId: challengeId,
+      title: String(mergedPreview.title || params.challenge.title || 'Dynamic Challenge'),
+      topicOrDomain: String(mergedPreview.domain || params.challenge.domain || 'Security Operations'),
+      difficulty: String(mergedPreview.difficulty || params.challenge.difficulty || 'Medium'),
+      status: isCompleted ? 'completed' : 'unfinished',
+      completed: isCompleted,
+      solved: Boolean(mergedPreview.solved ?? params.summary?.solved),
+      gaveUp: Boolean(mergedPreview.gaveUp ?? params.summary?.gaveUp),
+      solutionViewed: Boolean(mergedPreview.solutionUnlocked ?? params.summary?.solutionUnlocked),
+      bestScore,
+      bestScorePercent,
+      attemptsCount: clampInt(mergedPreview.attemptsCount ?? params.summary?.attemptsCount, 0, 5000, 0),
+      replayCount: clampInt(mergedPreview.replayCount ?? params.summary?.replayCount, 0, 500, 0),
+      lastPlayedAt:
+        typeof mergedPreview.lastPlayedAt === 'string' && mergedPreview.lastPlayedAt
+          ? mergedPreview.lastPlayedAt
+          : params.summary?.lastPlayedAt || new Date().toISOString(),
+    });
+  }
   return txResult;
 }
 
@@ -3642,6 +3841,10 @@ export async function deleteSavedChallengeFromFirestore(
       await recordEncounterSignaturesInFirestore(user, [preservedSig]).catch((encErr) => {
         console.error('Encounter history preserve-on-delete warning:', encErr);
       });
+    }
+
+    if (isActiveAuthenticatedUser(user)) {
+      void deleteActivitySummaryFromFirestore(user, 'dynamic', safeId);
     }
 
     return nextDeletedIds;
