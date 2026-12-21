@@ -48,9 +48,18 @@ export function GlobalFooter({
               |
             </span>
             <a
-              href="#privacy-policy"
+              href="/privacy-policy"
               data-testid="privacy-policy-link"
               onClick={(event) => {
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.button !== 0
+                ) {
+                  return;
+                }
                 event.preventDefault();
                 onOpenPrivacyPolicy?.();
               }}

@@ -200,4 +200,223 @@ test.describe('Phase 1.1 — Standalone Privacy Policy & Footer Integration', ()
 
     expect(pageErrors).toEqual([]);
   });
+
+  test('does not create redundant history entries on open/close and handles Browser Back and Forward cleanly', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const w = window as unknown as { __breachroomPushStateCount?: number };
+      w.__breachroomPushStateCount = 0;
+      const origPushState = window.history.pushState.bind(window.history);
+      window.history.pushState = function (...args: Parameters<History['pushState']>) {
+        w.__breachroomPushStateCount = (w.__breachroomPushStateCount ?? 0) + 1;
+        return origPushState(...args);
+      };
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
+      timeout: 20_000,
+    });
+
+    // Navigate Home -> Campaign -> Room 01
+    await page.getByRole('button', { name: 'Enter Campaign' }).click();
+    await expect(
+      page.getByRole('heading', { name: /Campaign Mode · Prove Your Skills/i })
+    ).toBeVisible();
+    await page.getByRole('button', { name: /^Enter Room$/i }).first().click();
+    await expect(page.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeVisible();
+
+    const pushesBeforePolicy = await page.evaluate(
+      () => (window as unknown as { __breachroomPushStateCount?: number }).__breachroomPushStateCount ?? 0
+    );
+
+    // Open Privacy Policy from footer
+    await page.getByTestId('privacy-policy-link').click();
+    const policyPage = page.getByTestId('privacy-policy-page');
+    await expect(policyPage).toBeVisible();
+    await expect(page).toHaveURL(/\/privacy-policy$/);
+    const pushesOnPolicy = await page.evaluate(
+      () => (window as unknown as { __breachroomPushStateCount?: number }).__breachroomPushStateCount ?? 0
+    );
+    expect(pushesOnPolicy).toBe(pushesBeforePolicy + 1);
+
+    // Close Privacy Policy using the in-app Back button -> must NOT push a redundant entry
+    await page.getByTestId('privacy-policy-back-btn').click();
+    await expect(policyPage).toBeHidden();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeVisible();
+    const pushesAfterClose = await page.evaluate(
+      () => (window as unknown as { __breachroomPushStateCount?: number }).__breachroomPushStateCount ?? 0
+    );
+    expect(pushesAfterClose).toBe(pushesOnPolicy);
+
+    // Pressing Browser Back from Room 01 must return to Campaign hub, NOT reopen Privacy Policy
+    await page.goBack();
+    await expect(policyPage).toBeHidden();
+    await expect(
+      page.getByRole('heading', { name: /Campaign Mode · Prove Your Skills/i })
+    ).toBeVisible();
+
+    // Pressing Browser Back again returns to Home (still must NOT reopen Privacy Policy)
+    await page.goBack();
+    await expect(policyPage).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+
+    // Pressing Browser Forward steps cleanly: Home -> Campaign -> Room 01 -> Privacy Policy
+    await page.goForward();
+    await expect(
+      page.getByRole('heading', { name: /Campaign Mode · Prove Your Skills/i })
+    ).toBeVisible();
+    await expect(policyPage).toBeHidden();
+
+    await page.goForward();
+    await expect(page.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeVisible();
+    await expect(policyPage).toBeHidden();
+
+    await page.goForward();
+    await expect(policyPage).toBeVisible();
+    await expect(page).toHaveURL(/\/privacy-policy$/);
+
+    // Browser Back from Privacy Policy returns to Room 01
+    await page.goBack();
+    await expect(policyPage).toBeHidden();
+    await expect(page.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('Table of Contents links scroll to sections without closing policy or resetting Dynamic Challenge workspace', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.addInitScript(() => {
+      const w = window as unknown as { __breachroomPushStateCount?: number };
+      w.__breachroomPushStateCount = 0;
+      const origPushState = window.history.pushState.bind(window.history);
+      window.history.pushState = function (...args: Parameters<History['pushState']>) {
+        w.__breachroomPushStateCount = (w.__breachroomPushStateCount ?? 0) + 1;
+        return origPushState(...args);
+      };
+    });
+
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
+      timeout: 20_000,
+    });
+
+    // Enter Dynamic Challenge mode and launch the built-in guest sample challenge
+    await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
+    const sectionsNav = page.locator('[aria-label="Dynamic Challenge Mode sections"]');
+    await expect(sectionsNav).toBeVisible({ timeout: 15_000 });
+    await sectionsNav.getByRole('button', { name: /Library/i }).click();
+
+    const library = page.getByRole('region', { name: 'Saved Challenges Library' });
+    await expect(library).toBeVisible({ timeout: 15_000 });
+    await library.getByRole('button', { name: /^Investigate$|^Resume$|^Review$/i }).first().click();
+
+    const taskField = page.locator('[data-investigation-task-field="exfil_mechanism"]');
+    await expect(taskField).toBeVisible({ timeout: 15_000 });
+
+    // Create unsaved selection + unsaved notes in the active Dynamic Challenge workspace
+    const firstOptionRadio = taskField.getByRole('radio').first();
+    await firstOptionRadio.check();
+    await expect(firstOptionRadio).toBeChecked();
+
+    const notesTextarea = page.locator('textarea').first();
+    await expect(notesTextarea).toBeVisible();
+    const dynamicDraftNote = 'Unsaved Dynamic Challenge note — must survive Privacy Policy TOC clicks.';
+    await notesTextarea.fill(dynamicDraftNote);
+    await expect(notesTextarea).toHaveValue(dynamicDraftNote);
+
+    // Open Privacy Policy from footer
+    await page.getByTestId('privacy-policy-link').click();
+    const policyPage = page.getByTestId('privacy-policy-page');
+    await expect(policyPage).toBeVisible();
+    await expect(page).toHaveURL(/\/privacy-policy$/);
+
+    const pushesBeforeToc = await page.evaluate(
+      () => (window as unknown as { __breachroomPushStateCount?: number }).__breachroomPushStateCount ?? 0
+    );
+
+    // Click multiple Table of Contents links
+    const tocNav = policyPage.locator('nav[aria-label="Privacy Policy sections"]');
+    await tocNav.getByRole('link', { name: '7. Data Sent to Google Gemini' }).click();
+    await expect(policyPage).toBeVisible();
+    await expect(page).toHaveURL(/\/privacy-policy#privacy-policy-gemini$/);
+    await expect(page.locator('#privacy-policy-gemini')).toBeInViewport();
+
+    await tocNav.getByRole('link', { name: '13. Privacy Inquiries & Contact' }).click();
+    await expect(policyPage).toBeVisible();
+    await expect(page).toHaveURL(/\/privacy-policy#privacy-policy-contact$/);
+    await expect(page.locator('#privacy-policy-contact')).toBeInViewport();
+
+    // Clicking TOC links must NOT push extra history entries
+    const pushesAfterToc = await page.evaluate(
+      () => (window as unknown as { __breachroomPushStateCount?: number }).__breachroomPushStateCount ?? 0
+    );
+    expect(pushesAfterToc).toBe(pushesBeforeToc);
+
+    // Closing Privacy Policy returns in a single step with Dynamic Challenge state intact
+    await page.getByTestId('privacy-policy-back-btn-bottom').click();
+    await expect(policyPage).toBeHidden();
+    await expect(taskField).toBeVisible();
+    await expect(notesTextarea).toHaveValue(dynamicDraftNote);
+    await expect(firstOptionRadio).toBeChecked();
+
+    // Pressing Browser Back from Dynamic Challenge goes to Home, NOT back to Privacy Policy
+    await page.goBack();
+    await expect(policyPage).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('supports direct navigation to /privacy-policy, preserves view across page refresh, and safely returns direct visitors to Home', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    // Direct visit to stable shareable URL with a section anchor
+    await page.goto('/privacy-policy#privacy-policy-gemini', { waitUntil: 'domcontentloaded' });
+    const policyPage = page.getByTestId('privacy-policy-page');
+    await expect(policyPage).toBeVisible({ timeout: 20_000 });
+    await expect(policyPage.getByRole('heading', { level: 1, name: 'Privacy Policy' })).toBeVisible();
+    await expect(page.locator('#privacy-policy-gemini')).toBeInViewport();
+    await expect(page.getByTestId('privacy-policy-back-btn')).toContainText('Back to Home');
+    await assertDomAndLayoutIntegrity(page, 'Direct Privacy Policy Page');
+
+    // Refreshing the page keeps the Privacy Policy open and functional
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(policyPage).toBeVisible({ timeout: 20_000 });
+    await expect(page).toHaveURL(/\/privacy-policy#privacy-policy-gemini$/);
+    await expect(page.getByTestId('privacy-policy-back-btn')).toContainText('Back to Home');
+
+    // Clicking a TOC link still works after refresh
+    await policyPage
+      .locator('nav[aria-label="Privacy Policy sections"]')
+      .getByRole('link', { name: '13. Privacy Inquiries & Contact' })
+      .click();
+    await expect(policyPage).toBeVisible();
+    await expect(page).toHaveURL(/\/privacy-policy#privacy-policy-contact$/);
+    await expect(page.locator('#privacy-policy-contact')).toBeInViewport();
+
+    // Direct visitor clicks Back to Home -> stays safely inside Breachroom on /
+    await page.getByTestId('privacy-policy-back-btn').click();
+    await expect(policyPage).toBeHidden();
+    await expect(page).toHaveURL(/\/$/);
+    await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+
+    // Footer link exposes the stable /privacy-policy href
+    const footerLink = page.getByTestId('privacy-policy-link');
+    await expect(footerLink).toHaveAttribute('href', '/privacy-policy');
+
+    expect(pageErrors).toEqual([]);
+  });
 });

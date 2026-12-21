@@ -43,6 +43,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
     mockUser = null;
     window.localStorage.clear();
     window.sessionStorage.clear();
+    window.history.replaceState(null, '', '/');
     document.documentElement.classList.add('dark');
     document.documentElement.classList.remove('light');
     document.documentElement.setAttribute('data-theme', 'dark');
@@ -101,7 +102,12 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
 
     const privacyLink = screen.getByRole('link', { name: 'Privacy Policy' });
     expect(privacyLink).toBeTruthy();
+    expect(privacyLink.getAttribute('href')).toBe('/privacy-policy');
     fireEvent.click(privacyLink);
+    expect(onOpenPrivacyPolicy).toHaveBeenCalledTimes(1);
+
+    // Modifier click (e.g., Ctrl/Cmd+click to open in new tab) must not hijack browser navigation
+    fireEvent.click(privacyLink, { ctrlKey: true });
     expect(onOpenPrivacyPolicy).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: /Share Feedback/i }));
@@ -252,5 +258,142 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
     expect(screen.getByText('1 / 4 reviewed')).toBeTruthy();
     expect(document.body.textContent).toContain('Active SSO Spoof Domain:');
     expect(document.body.textContent).toContain('rnicrosoft-sso.com');
+  });
+
+  it('does not create redundant history entries when opening and closing Privacy Policy and supports Back/Forward cleanly', async () => {
+    render(
+      <UiSettingsProvider>
+        <App />
+      </UiSettingsProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Enter Room$/i })).toBeTruthy();
+    });
+
+    const historyLenBeforePolicy = window.history.length;
+
+    fireEvent.click(screen.getByTestId('privacy-policy-link'));
+    await waitFor(() => {
+      expect(screen.getByTestId('privacy-policy-page')).toBeTruthy();
+    });
+    expect(window.location.pathname).toBe('/privacy-policy');
+    expect(window.history.length).toBe(historyLenBeforePolicy + 1);
+
+    // Closing via the in-app Back button pops history instead of pushing a redundant entry
+    fireEvent.click(screen.getByTestId('privacy-policy-back-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('privacy-policy-page')).toBeNull();
+    });
+    expect(window.location.pathname).toBe('/');
+    expect(window.history.length).toBe(historyLenBeforePolicy + 1);
+    expect(screen.getByRole('button', { name: /^Enter Room$/i })).toBeTruthy();
+
+    // Pressing Browser Back moves to Home and must NOT reopen Privacy Policy
+    window.history.back();
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
+    });
+    expect(screen.queryByTestId('privacy-policy-page')).toBeNull();
+
+    // Pressing Browser Forward moves to Campaign, and Forward again reopens Privacy Policy
+    window.history.forward();
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Enter Room$/i })).toBeTruthy();
+    });
+    expect(screen.queryByTestId('privacy-policy-page')).toBeNull();
+
+    window.history.forward();
+    await waitFor(() => {
+      expect(screen.getByTestId('privacy-policy-page')).toBeTruthy();
+    });
+    expect(window.location.pathname).toBe('/privacy-policy');
+  });
+
+  it('scrolls to Table of Contents sections without closing Privacy Policy, changing history length, or resetting Room 01', async () => {
+    const scrollIntoViewMock = vi
+      .spyOn(window.HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(() => {});
+
+    render(
+      <UiSettingsProvider>
+        <App />
+      </UiSettingsProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /^Enter Room$/i })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /^Enter Room$/i }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Flag Phishing/i }));
+    expect(screen.getByText('1 / 4 reviewed')).toBeTruthy();
+
+    fireEvent.click(screen.getByTestId('privacy-policy-link'));
+    await waitFor(() => {
+      expect(screen.getByTestId('privacy-policy-page')).toBeTruthy();
+    });
+
+    const historyLenOnPolicy = window.history.length;
+    const tocLink = screen.getByRole('link', { name: '7. Data Sent to Google Gemini' });
+    fireEvent.click(tocLink);
+
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/privacy-policy');
+    expect(window.location.hash).toBe('#privacy-policy-gemini');
+    expect(window.history.length).toBe(historyLenOnPolicy);
+    expect(screen.getByTestId('privacy-policy-page')).toBeTruthy();
+
+    // Defensive check: a null-state popstate on a policy section hash must not close the policy or reset Room 01
+    window.dispatchEvent(new PopStateEvent('popstate', { state: null }));
+    await waitFor(() => {
+      expect(screen.getByTestId('privacy-policy-page')).toBeTruthy();
+    });
+
+    // Returning still restores Room 01 with unsaved progress in a single step
+    fireEvent.click(screen.getByTestId('privacy-policy-back-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('privacy-policy-page')).toBeNull();
+    });
+    expect(screen.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeTruthy();
+    expect(screen.getByText('1 / 4 reviewed')).toBeTruthy();
+    scrollIntoViewMock.mockRestore();
+  });
+
+  it('opens Privacy Policy directly on /privacy-policy and provides a safe return to Home without exiting the app', async () => {
+    const scrollIntoViewMock = vi
+      .spyOn(window.HTMLElement.prototype, 'scrollIntoView')
+      .mockImplementation(() => {});
+    const backSpy = vi.spyOn(window.history, 'back');
+
+    window.history.replaceState(null, '', '/privacy-policy#privacy-policy-contact');
+
+    render(
+      <UiSettingsProvider>
+        <App />
+      </UiSettingsProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('privacy-policy-page')).toBeTruthy();
+    });
+    expect(screen.getByTestId('privacy-policy-back-btn').textContent).toContain('Back to Home');
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+
+    // Direct visitors returning to Home must navigate safely to / without calling history.back() out of the site
+    fireEvent.click(screen.getByTestId('privacy-policy-back-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('privacy-policy-page')).toBeNull();
+    });
+    expect(backSpy).not.toHaveBeenCalled();
+    expect(window.location.pathname).toBe('/');
+    expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
+
+    backSpy.mockRestore();
+    scrollIntoViewMock.mockRestore();
   });
 });

@@ -79,6 +79,33 @@ import {
 
 type AppView = 'home' | 'academy' | 'campaign' | 'dynamic' | 'admin';
 
+type PrivacyPolicyEntryOrigin = 'in_app' | 'direct';
+
+interface AppHistoryState {
+  view: AppView;
+  campaignSubView: CampaignSubView;
+  roomId: number | null;
+  privacyPolicyOpen: boolean;
+  privacyEntryOrigin?: PrivacyPolicyEntryOrigin;
+}
+
+const PRIVACY_POLICY_PATH = '/privacy-policy';
+
+function isPrivacyPolicyPathname(pathname: string): boolean {
+  return pathname.replace(/\/+$/, '') === PRIVACY_POLICY_PATH;
+}
+
+function isPrivacyPolicyLocation(loc: { pathname: string; hash: string }): boolean {
+  return isPrivacyPolicyPathname(loc.pathname) || loc.hash === '#privacy-policy';
+}
+
+function getAppReturnUrl(loc: { pathname: string; search: string }): string {
+  if (isPrivacyPolicyPathname(loc.pathname)) {
+    return '/';
+  }
+  return `${loc.pathname || '/'}${loc.search || ''}`;
+}
+
 const AcademyHubView = lazy(() =>
   import('./components/AcademyHubView').then((m) => ({ default: m.AcademyHubView }))
 );
@@ -195,8 +222,17 @@ export default function App() {
   const [accountModalUid, setAccountModalUid] = useState<string | null>(null);
   const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
-  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
+  const initialDirectPrivacyPolicy =
+    typeof window !== 'undefined' && isPrivacyPolicyLocation(window.location);
+  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(initialDirectPrivacyPolicy);
   const prePrivacyScrollYRef = useRef<number>(0);
+  const restoreScrollOnPrivacyCloseRef = useRef<boolean>(false);
+  const privacyReturnUrlRef = useRef<string>(
+    typeof window !== 'undefined' ? getAppReturnUrl(window.location) : '/'
+  );
+  const privacyEntryOriginRef = useRef<PrivacyPolicyEntryOrigin>(
+    initialDirectPrivacyPolicy ? 'direct' : 'in_app'
+  );
   const [academyResetNonce, setAcademyResetNonce] = useState(0);
   const [dynamicOpenLibraryNonce, setDynamicOpenLibraryNonce] = useState(0);
   const [dynamicInitialView, setDynamicInitialView] = useState<'library'>('library');
@@ -269,6 +305,8 @@ export default function App() {
     setFeedbackModalKind(null);
     if (!privacyPolicyOpen && typeof window !== 'undefined') {
       prePrivacyScrollYRef.current = window.scrollY;
+      privacyReturnUrlRef.current = getAppReturnUrl(window.location);
+      privacyEntryOriginRef.current = 'in_app';
     }
     setPrivacyPolicyOpen(true);
     setNavigationScrollNonce((n) => n + 1);
@@ -276,7 +314,27 @@ export default function App() {
 
   const closePrivacyPolicy = () => {
     soundFX.click();
+    if (typeof window !== 'undefined' && window.history) {
+      const cur = window.history.state as AppHistoryState | null;
+      if (
+        cur?.privacyPolicyOpen === true &&
+        cur.privacyEntryOrigin === 'in_app' &&
+        window.history.length > 1
+      ) {
+        restoreScrollOnPrivacyCloseRef.current = true;
+        window.history.back();
+        return;
+      }
+    }
     setPrivacyPolicyOpen(false);
+    if (privacyEntryOriginRef.current === 'direct') {
+      setActiveView('home');
+      setCampaignSubView('rooms');
+      setActiveRoomId(null);
+      setActiveAcademyChallenge(null);
+      setNavigationScrollNonce((n) => n + 1);
+      return;
+    }
     if (typeof window !== 'undefined') {
       const targetY = prePrivacyScrollYRef.current;
       window.requestAnimationFrame(() => {
@@ -296,6 +354,26 @@ export default function App() {
   ) => {
     if (options?.playSound !== false) {
       soundFX.click();
+    }
+    if (
+      privacyPolicyOpen &&
+      target.view === 'home' &&
+      activeView === 'home' &&
+      activeRoomId === null &&
+      activeAcademyChallenge === null &&
+      typeof window !== 'undefined' &&
+      window.history
+    ) {
+      const cur = window.history.state as AppHistoryState | null;
+      if (
+        cur?.privacyPolicyOpen === true &&
+        cur.privacyEntryOrigin === 'in_app' &&
+        window.history.length > 1
+      ) {
+        restoreScrollOnPrivacyCloseRef.current = false;
+        window.history.back();
+        return;
+      }
     }
     setPrivacyPolicyOpen(false);
     setActiveRoomId(null);
@@ -336,17 +414,14 @@ export default function App() {
   useEffect(() => {
     if (typeof window === 'undefined' || !window.history) return;
     const handlePopState = (event: PopStateEvent) => {
-      const state = event.state as
-        | {
-            view?: AppView;
-            campaignSubView?: CampaignSubView;
-            roomId?: number | null;
-            privacyPolicyOpen?: boolean;
-          }
-        | null;
+      const state = event.state as Partial<AppHistoryState> | null;
       applyingPopStateRef.current = true;
       if (state && typeof state.view === 'string') {
-        setPrivacyPolicyOpen(Boolean(state.privacyPolicyOpen));
+        const nextPrivacyOpen = Boolean(state.privacyPolicyOpen);
+        if (nextPrivacyOpen) {
+          privacyEntryOriginRef.current = state.privacyEntryOrigin ?? 'in_app';
+        }
+        setPrivacyPolicyOpen(nextPrivacyOpen);
         setActiveView(state.view);
         setCampaignSubView(state.campaignSubView === 'leaderboard' ? 'leaderboard' : 'rooms');
         const nextRoomId =
@@ -361,6 +436,19 @@ export default function App() {
         if (state.view !== 'academy') {
           setActiveAcademyChallenge(null);
         }
+        if (!nextPrivacyOpen && restoreScrollOnPrivacyCloseRef.current) {
+          restoreScrollOnPrivacyCloseRef.current = false;
+          const targetY = prePrivacyScrollYRef.current;
+          window.requestAnimationFrame(() => {
+            window.scrollTo({ top: targetY, behavior: 'auto' });
+          });
+        }
+      } else if (
+        isPrivacyPolicyLocation(window.location) ||
+        window.location.hash.startsWith('#privacy-policy-')
+      ) {
+        // Keep the Privacy Policy open and preserve active workspace state on hash-only or direct policy popstate
+        setPrivacyPolicyOpen(true);
       } else {
         setPrivacyPolicyOpen(false);
         setActiveView('home');
@@ -378,19 +466,32 @@ export default function App() {
 
   useEffect(() => {
     if (typeof window === 'undefined' || !window.history) return;
-    const nextState = {
+    const nextState: AppHistoryState = {
       view: activeView,
       campaignSubView,
       roomId: activeRoomId,
       privacyPolicyOpen,
+      ...(privacyPolicyOpen ? { privacyEntryOrigin: privacyEntryOriginRef.current } : {}),
     };
+    const targetUrl = privacyPolicyOpen
+      ? PRIVACY_POLICY_PATH
+      : privacyReturnUrlRef.current || '/';
     if (!historyInitializedRef.current) {
       historyInitializedRef.current = true;
-      window.history.replaceState(nextState, '');
+      const initialUrl = privacyPolicyOpen
+        ? `${PRIVACY_POLICY_PATH}${
+            window.location.hash.startsWith('#privacy-policy-')
+              ? window.location.hash
+              : ''
+          }`
+        : `${window.location.pathname || '/'}${window.location.search || ''}${
+            window.location.hash || ''
+          }`;
+      window.history.replaceState(nextState, '', initialUrl);
       return;
     }
     if (applyingPopStateRef.current) return;
-    const cur = window.history.state as typeof nextState | null;
+    const cur = window.history.state as AppHistoryState | null;
     if (
       cur &&
       cur.view === nextState.view &&
@@ -400,7 +501,7 @@ export default function App() {
     ) {
       return;
     }
-    window.history.pushState(nextState, '');
+    window.history.pushState(nextState, '', targetUrl);
   }, [activeView, campaignSubView, activeRoomId, privacyPolicyOpen]);
 
   const updateScopedProgress = (

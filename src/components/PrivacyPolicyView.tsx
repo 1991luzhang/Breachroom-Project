@@ -1,3 +1,4 @@
+import { useEffect, type MouseEvent } from 'react';
 import { ArrowLeft, Mail, Shield } from 'lucide-react';
 import { FEEDBACK_CONTACT_EMAIL } from '../../shared/feedback';
 
@@ -26,6 +27,47 @@ export function PrivacyPolicyView({
   onBack,
   returnLabel = 'Previous View',
 }: PrivacyPolicyViewProps) {
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const rawHash = window.location.hash.replace(/^#/, '');
+    if (!rawHash || !SECTIONS.some((section) => section.id === rawHash)) return;
+    const target = document.getElementById(rawHash);
+    if (target && typeof target.scrollIntoView === 'function') {
+      target.scrollIntoView({ behavior: 'auto', block: 'start' });
+    }
+  }, []);
+
+  const handleSectionLinkClick = (
+    event: MouseEvent<HTMLAnchorElement>,
+    sectionId: string
+  ) => {
+    if (
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const target = document.getElementById(sectionId);
+    if (target && typeof target.scrollIntoView === 'function') {
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      target.scrollIntoView({
+        behavior: prefersReducedMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    }
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      const baseUrl = `${window.location.pathname}${window.location.search}`;
+      window.history.replaceState(window.history.state, '', `${baseUrl}#${sectionId}`);
+    }
+  };
+
   return (
     <article
       data-testid="privacy-policy-page"
@@ -92,6 +134,7 @@ export function PrivacyPolicyView({
               <li key={section.id}>
                 <a
                   href={`#${section.id}`}
+                  onClick={(event) => handleSectionLinkClick(event, section.id)}
                   className="text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 hover:underline underline-offset-2 transition-colors"
                 >
                   {section.label}
