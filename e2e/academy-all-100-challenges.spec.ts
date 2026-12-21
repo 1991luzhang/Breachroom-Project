@@ -7,6 +7,7 @@ import {
 import { gradeAcademySubmission } from '../server/academy/grader';
 import {
   assertDomAndLayoutIntegrity,
+  completeEligibilityGate,
   installMockFirebaseAuth,
   signInViaAuthModal,
   TEST_ACCOUNT_A,
@@ -233,6 +234,7 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Academy' }).click();
 
@@ -339,6 +341,7 @@ test.describe('Training Academy — All 100 Challenges Verification, Grading & M
     await expect(
       page.getByRole('banner').getByRole('button', { name: new RegExp(TEST_ACCOUNT_A.displayName, 'i') })
     ).toBeVisible({ timeout: 15_000 });
+    await completeEligibilityGate(page);
     await page.getByRole('button', { name: 'Explore Academy' }).click();
     await expect(page.getByText(/Completed: 1\b/i)).toBeVisible();
 

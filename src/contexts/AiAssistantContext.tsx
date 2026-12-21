@@ -183,11 +183,13 @@ function areHintConfigsEqual(
 export interface AiAssistantProviderProps {
   children: React.ReactNode;
   onRequestSignIn?: () => void;
+  enabled?: boolean;
 }
 
 export function AiAssistantProvider({
   children,
   onRequestSignIn,
+  enabled = true,
 }: AiAssistantProviderProps) {
   const { user, getFreshToken } = useAuth();
   const scopeUid = user?.uid ?? null;
@@ -230,9 +232,16 @@ export function AiAssistantProvider({
     }
   }, [contextIdentity]);
 
+  // Ensure drawer closes and stays inaccessible when disabled (e.g. prior to Terms/Age acceptance)
+  useEffect(() => {
+    if (!enabled) {
+      setOpenState(false);
+    }
+  }, [enabled]);
+
   // Lazily fetch AI Assistant quota only when drawer opens
   useEffect(() => {
-    if (!open) return;
+    if (!enabled || !open) return;
     setHasOpened(true);
     let cancelled = false;
     const controller = new AbortController();
@@ -256,20 +265,25 @@ export function AiAssistantProvider({
       cancelled = true;
       controller.abort();
     };
-  }, [open, scopeUid]);
+  }, [enabled, open, scopeUid]);
 
-  const setOpen = useCallback((next: boolean) => {
-    setOpenState(next);
-    if (next) setHasOpened(true);
-  }, []);
+  const setOpen = useCallback(
+    (next: boolean) => {
+      if (!enabled && next) return;
+      setOpenState(next);
+      if (next) setHasOpened(true);
+    },
+    [enabled]
+  );
 
   const toggleOpen = useCallback(() => {
+    if (!enabled) return;
     setOpenState((prev) => {
       const next = !prev;
       if (next) setHasOpened(true);
       return next;
     });
-  }, []);
+  }, [enabled]);
 
   const setChallengeContext = useCallback(
     (owner: AssistantOwnerId, ctx: ActiveAssistantChallengeContext | null) => {
@@ -315,11 +329,15 @@ export function AiAssistantProvider({
     []
   );
 
-  const openAssistantWithEvidence = useCallback((evidence: TutorSelectedEvidence) => {
-    setSelectedEvidence(evidence);
-    setHasOpened(true);
-    setOpenState(true);
-  }, []);
+  const openAssistantWithEvidence = useCallback(
+    (evidence: TutorSelectedEvidence) => {
+      if (!enabled) return;
+      setSelectedEvidence(evidence);
+      setHasOpened(true);
+      setOpenState(true);
+    },
+    [enabled]
+  );
 
   const clearSelectedEvidence = useCallback(() => {
     setSelectedEvidence(null);
@@ -332,7 +350,7 @@ export function AiAssistantProvider({
   // Actions context value NEVER changes identity so registering workspaces never re-render
   const actionsValue = useMemo<AiAssistantActions>(
     () => ({
-      isGlobalHostActive: true,
+      isGlobalHostActive: enabled,
       setChallengeContext,
       setHintConfig,
       openAssistantWithEvidence,
@@ -342,6 +360,7 @@ export function AiAssistantProvider({
       toggleOpen,
     }),
     [
+      enabled,
       setChallengeContext,
       setHintConfig,
       openAssistantWithEvidence,
@@ -377,11 +396,13 @@ export function AiAssistantProvider({
   return (
     <AiAssistantActionsContext.Provider value={actionsValue}>
       {children}
-      <AiAssistantCallbacksContext.Provider value={callbacksValue}>
-        <AiAssistantHostStateContext.Provider value={hostState}>
-          <AiAssistantHostUI />
-        </AiAssistantHostStateContext.Provider>
-      </AiAssistantCallbacksContext.Provider>
+      {enabled && (
+        <AiAssistantCallbacksContext.Provider value={callbacksValue}>
+          <AiAssistantHostStateContext.Provider value={hostState}>
+            <AiAssistantHostUI />
+          </AiAssistantHostStateContext.Provider>
+        </AiAssistantCallbacksContext.Provider>
+      )}
     </AiAssistantActionsContext.Provider>
   );
 }

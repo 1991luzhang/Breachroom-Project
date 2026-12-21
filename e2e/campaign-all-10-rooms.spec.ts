@@ -2,6 +2,7 @@ import { expect, test } from './helpers/testFixtures';
 import {
   buildCampaignServerSolutionMock,
   closeFloatingHints,
+  completeEligibilityGate,
   installAiAssistantMock,
   installMockFirebaseAuth,
   openFloatingHints,
@@ -360,6 +361,7 @@ test.describe('Signed-In Campaign Mode: All 10 Rooms, 3-Attempt Cap, View Soluti
     await installAiAssistantMock(page, { mode: 'stream' });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
 
@@ -482,6 +484,7 @@ test.describe('Signed-In Campaign Mode: All 10 Rooms, 3-Attempt Cap, View Soluti
     await installCampaignApiMocks(page, state);
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
 

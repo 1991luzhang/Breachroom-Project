@@ -1,6 +1,7 @@
 import { expect, test } from './helpers/testFixtures';
 import {
   assertDomAndLayoutIntegrity,
+  completeEligibilityGate,
   installMockFirebaseAuth,
   signInViaAuthModal,
   TEST_ACCOUNT_A,
@@ -71,6 +72,7 @@ test.describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });
@@ -525,6 +527,7 @@ test.describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });
@@ -799,6 +802,7 @@ test.describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
 
     // Enter Campaign Room 01 so BOTH Hint and AI Assistant floating buttons are active
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });

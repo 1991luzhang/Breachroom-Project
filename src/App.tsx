@@ -27,6 +27,7 @@ import {
 } from './components/dynamic/dynamicWorkspaceHelpers';
 import { GlobalFooter } from './components/GlobalFooter';
 import { LandingPage } from './components/LandingPage';
+import { TermsEligibilityView } from './components/TermsEligibilityView';
 import type {
   CampaignRoomLaunchMode,
   RoomCompletionCallbackPayload,
@@ -262,6 +263,9 @@ export default function App() {
   const [accountModalUid, setAccountModalUid] = useState<string | null>(null);
   const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
+  const [eligibilityAcknowledged, setEligibilityAcknowledged] = useState(false);
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
+  const [termsAccepted, setTermsAccepted] = useState(false);
   const initialDirectLegalPage =
     typeof window !== 'undefined' ? getLegalPageFromLocation(window.location) : null;
   const [activeLegalPage, setActiveLegalPage] = useState<LegalPage | null>(
@@ -402,6 +406,13 @@ export default function App() {
     }
   };
 
+  const handleContinueEligibility = () => {
+    if (!ageConfirmed || !termsAccepted) return;
+    soundFX.click();
+    setEligibilityAcknowledged(true);
+    setNavigationScrollNonce((n) => n + 1);
+  };
+
   const navigateToMode = (
     target:
       | { view: 'home' }
@@ -413,6 +424,9 @@ export default function App() {
   ) => {
     if (options?.playSound !== false) {
       soundFX.click();
+    }
+    if (!eligibilityAcknowledged && target.view !== 'home') {
+      return;
     }
     if (
       activeLegalPage !== null &&
@@ -1148,6 +1162,13 @@ export default function App() {
         roomOrChallengeId: 'None',
       };
     }
+    if (!eligibilityAcknowledged) {
+      return {
+        currentPage: 'Terms & Age Eligibility',
+        mode: 'Home',
+        roomOrChallengeId: 'None',
+      };
+    }
     return {
       currentPage: 'Home',
       mode: 'Home',
@@ -1163,6 +1184,7 @@ export default function App() {
     dynamicDraft.challenge?.difficulty,
     dynamicDraft.challenge?.domain,
     dynamicDraft.challenge?.incidentId,
+    eligibilityAcknowledged,
   ]);
 
   const legalReturnLabel = activeRoom
@@ -1199,7 +1221,7 @@ export default function App() {
   }, [activeView]);
 
   return (
-    <AiAssistantProvider onRequestSignIn={openAuthModal}>
+    <AiAssistantProvider onRequestSignIn={openAuthModal} enabled={eligibilityAcknowledged}>
     <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
       <header className="sticky top-0 z-30 bg-white/95 dark:bg-[#0B1120]/95 backdrop-blur border-b border-slate-200 dark:border-slate-800/80 transition-colors">
         <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 h-14 sm:h-15 flex items-center justify-between gap-4 sm:gap-8">
@@ -1212,6 +1234,7 @@ export default function App() {
             <span>Breachroom</span>
           </button>
 
+          {eligibilityAcknowledged && (
           <nav
             aria-label="Primary navigation"
             className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600 dark:text-slate-300"
@@ -1286,9 +1309,10 @@ export default function App() {
               </button>
             )}
           </nav>
+          )}
 
           <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {activeView !== 'home' && (
+            {eligibilityAcknowledged && activeView !== 'home' && (
               <button
                 type="button"
                 onClick={() => navigateToMode({ view: 'home' })}
@@ -1411,6 +1435,19 @@ export default function App() {
           className={activeLegalPage !== null ? 'hidden' : undefined}
           aria-hidden={activeLegalPage !== null || undefined}
         >
+        {!eligibilityAcknowledged ? (
+          <TermsEligibilityView
+            ageConfirmed={ageConfirmed}
+            onAgeConfirmedChange={setAgeConfirmed}
+            termsAccepted={termsAccepted}
+            onTermsAcceptedChange={setTermsAccepted}
+            onContinue={handleContinueEligibility}
+            onOpenTermsOfService={openTermsOfService}
+            onOpenPrivacyPolicy={openPrivacyPolicy}
+            accountEmail={user?.email ?? null}
+          />
+        ) : (
+        <>
         {user && activeCampaignSync.error && !initializingAccount && (
           <StatusBanner
             tone={isCampaignUnavailable ? 'error' : 'warning'}
@@ -1660,6 +1697,8 @@ export default function App() {
             onExploreDynamic={() => navigateToMode({ view: 'dynamic' })}
           />
         )}
+        </>
+        )}
         </div>
       </main>
 
@@ -1678,7 +1717,7 @@ export default function App() {
         }}
         onOpenPrivacyPolicy={openPrivacyPolicy}
         onOpenTermsOfService={openTermsOfService}
-        hasMobileBottomBar={true}
+        hasMobileBottomBar={eligibilityAcknowledged}
       />
 
       {authModalOpen && (

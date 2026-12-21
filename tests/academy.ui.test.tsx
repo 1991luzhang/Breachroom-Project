@@ -12,6 +12,7 @@ import App from '../src/App';
 import { AcademyChallengeWorkspace } from '../src/components/AcademyChallengeWorkspace';
 import { AcademyHubView } from '../src/components/AcademyHubView';
 import { buildAcademyCatalogResponse, getAcademyChallengeById } from '../server/academy';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 const authMockState = vi.hoisted(() => ({
   user: null as {
@@ -125,6 +126,7 @@ describe('Training Academy & Three-Mode UI Flows', () => {
     );
 
     render(<App />);
+    completeEligibilityInTest();
 
     expect(screen.getByText('Training Academy')).toBeInTheDocument();
     expect(screen.getByText('Dynamic Challenge Mode')).toBeInTheDocument();

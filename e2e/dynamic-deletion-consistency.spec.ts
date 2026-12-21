@@ -1,6 +1,7 @@
 import { expect, test } from './helpers/testFixtures';
 import {
   TEST_ACCOUNT_A,
+  completeEligibilityGate,
   installMockFirebaseAuth,
   signInViaAuthModal,
   signOutFromHeader,
@@ -138,6 +139,7 @@ test.describe('Dynamic Challenge Deletion Consistency (E2E)', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     const sections = page.locator('[aria-label="Dynamic Challenge Mode sections"]');
@@ -159,6 +161,7 @@ test.describe('Dynamic Challenge Deletion Consistency (E2E)', () => {
 
     // Refresh preserves deletion (mock auth session persists across reload)
     await page.reload();
+    await completeEligibilityGate(page);
     const exploreBtn = page.getByRole('button', { name: 'Explore Dynamic Mode' });
     if (await exploreBtn.isVisible({ timeout: 5_000 }).catch(() => false)) {
       await exploreBtn.click();
@@ -230,6 +233,7 @@ test.describe('Dynamic Challenge Deletion Consistency (E2E)', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     await page
@@ -359,6 +363,7 @@ test.describe('Dynamic Challenge Deletion Consistency (E2E)', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
 
@@ -393,6 +398,7 @@ test.describe('Dynamic Challenge Deletion Consistency (E2E)', () => {
 
     // Reload page -> deleted challenge stays gone, unrelated challenge remains
     await page.reload();
+    await completeEligibilityGate(page);
     const exploreAfterReload = page.getByRole('button', { name: 'Explore Dynamic Mode' });
     if (await exploreAfterReload.isVisible({ timeout: 5_000 }).catch(() => false)) {
       await exploreAfterReload.click();

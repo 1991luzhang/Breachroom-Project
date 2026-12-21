@@ -4,7 +4,7 @@ import {
   SIGN_UP_TO_UNLOCK_LABEL,
 } from '../shared/guestEntitlements';
 import { GUEST_SAMPLE_CHALLENGE_METADATA } from '../shared/guestSamplePublic';
-import { assertDomAndLayoutIntegrity } from './helpers/breachroomFixtures';
+import { assertDomAndLayoutIntegrity, completeEligibilityGate } from './helpers/breachroomFixtures';
 
 const SMOKE_EMAIL = process.env.BREACHROOM_TEST_EMAIL?.trim() || '';
 const SMOKE_PASSWORD = process.env.BREACHROOM_TEST_PASSWORD || '';
@@ -33,6 +33,7 @@ test.describe('Production Smoke Suite (Non-Destructive — https://breachroom.ai
     expect(healthJson.ok).toBe(true);
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });
@@ -53,6 +54,7 @@ test.describe('Production Smoke Suite (Non-Destructive — https://breachroom.ai
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
 
     // 1. Campaign Mode: 8 locked rooms for guests, Room 01 accessible
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
@@ -133,6 +135,7 @@ test.describe('Production Smoke Suite (Non-Destructive — https://breachroom.ai
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     const signInBtn = page.getByRole('banner').getByRole('button', { name: 'Sign In' });
     await expect(signInBtn).toBeVisible({ timeout: 20_000 });
     await signInBtn.click();

@@ -7,6 +7,7 @@ import { GUEST_SAMPLE_CHALLENGE_METADATA } from '../shared/guestSamplePublic';
 import {
   assertDomAndLayoutIntegrity,
   assertFloatingControlsDoNotObstruct,
+  completeEligibilityGate,
   openFloatingHints,
 } from './helpers/breachroomFixtures';
 
@@ -28,6 +29,7 @@ test.describe('Homepage Navigation, Theme/Audio Controls & Guest Access Enforcem
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(
       page.getByRole('heading', { name: 'Think Like a Defender.' })
     ).toBeVisible({ timeout: 20_000 });
@@ -46,6 +48,7 @@ test.describe('Homepage Navigation, Theme/Audio Controls & Guest Access Enforcem
     await expect(themeToggle).not.toHaveAttribute('aria-label', initialThemeLabel || '');
     const toggledThemeLabel = await themeToggle.getAttribute('aria-label');
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
     await expect(themeToggle).toHaveAttribute('aria-label', toggledThemeLabel || '');
     // Restore initial theme
@@ -105,6 +108,7 @@ test.describe('Homepage Navigation, Theme/Audio Controls & Guest Access Enforcem
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
 
     // 1. Campaign Mode: all 10 rooms visible, Rooms 1-2 accessible, Rooms 3-10 locked with "Sign up to unlock"
     await page.getByRole('button', { name: 'Enter Campaign' }).click();

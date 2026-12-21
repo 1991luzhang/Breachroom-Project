@@ -2,6 +2,7 @@ import { expect, test } from './helpers/testFixtures';
 import {
   assertDomAndLayoutIntegrity,
   closeFloatingHints,
+  completeEligibilityGate,
   createSelectionDynamicScenario,
   installMockFirebaseAuth,
   revealNextFloatingHint,
@@ -69,6 +70,7 @@ test.describe('Training Academy Selection Workflow, Navigation Combos & Multi-Vi
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
 
     await page.getByRole('button', { name: 'Explore Academy' }).click();
@@ -180,6 +182,7 @@ test.describe('Training Academy Selection Workflow, Navigation Combos & Multi-Vi
     await expect(
       page.getByRole('banner').getByRole('button', { name: new RegExp(TEST_ACCOUNT_A.displayName, 'i') })
     ).toBeVisible({ timeout: 15_000 });
+    await completeEligibilityGate(page);
     await page.getByRole('button', { name: 'Explore Academy' }).click();
     await expect(page.getByText(/Completed: 1\b/i)).toBeVisible();
 
@@ -283,6 +286,7 @@ test.describe('Training Academy Selection Workflow, Navigation Combos & Multi-Vi
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     await page
@@ -318,6 +322,7 @@ test.describe('Training Academy Selection Workflow, Navigation Combos & Multi-Vi
     for (const vp of viewports) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
       await page.goto('/', { waitUntil: 'domcontentloaded' });
+      await completeEligibilityGate(page);
       await expect(page.getByRole('button', { name: 'Explore Academy' })).toBeVisible({
         timeout: 20_000,
       });
@@ -340,6 +345,7 @@ test.describe('Training Academy Selection Workflow, Navigation Combos & Multi-Vi
 
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('button', { name: 'Explore Academy' })).toBeVisible({
       timeout: 20_000,
     });

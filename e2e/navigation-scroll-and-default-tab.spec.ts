@@ -1,6 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './helpers/testFixtures';
 import {
+  completeEligibilityGate,
   createSelectionDynamicScenario,
   installMockFirebaseAuth,
   signInViaAuthModal,
@@ -78,6 +79,7 @@ test.describe('Navigation Scroll Positioning, Dynamic Default Tab & State Preser
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });
@@ -381,6 +383,7 @@ test.describe('Navigation Scroll Positioning, Dynamic Default Tab & State Preser
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
 
     // Campaign: apply difficulty filter

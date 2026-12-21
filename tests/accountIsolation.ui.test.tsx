@@ -46,6 +46,7 @@ vi.mock('../src/utils/sound', () => ({
 
 import App from '../src/App';
 import { saveProgress } from '../src/utils/storage';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 function makeUser(uid: string, email: string, displayName: string): User {
   return {
@@ -218,6 +219,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
+    completeEligibilityInTest();
 
     // Account navigation shows Firebase display name ("Alice"), not Campaign callsign ("AliceSec")
     await waitFor(() => {
@@ -339,6 +341,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
+    completeEligibilityInTest();
 
     // Loading state shows while Alice's sync is in-flight
     expect(screen.getByText('Initializing account workspace...')).toBeInTheDocument();
@@ -490,6 +493,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(screen.getByRole('region', { name: 'Guest Progress Import Option' })).toBeInTheDocument();

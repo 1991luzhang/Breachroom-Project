@@ -1,6 +1,7 @@
 import { expect, test } from './helpers/testFixtures';
 import {
   assertDomAndLayoutIntegrity,
+  completeEligibilityGate,
   installMockFirebaseAuth,
   signInViaAuthModal,
   TEST_ACCOUNT_A,
@@ -23,6 +24,7 @@ test.describe('Phase 1.2 — Standalone Terms of Service & Legal Navigation', ()
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });
@@ -155,6 +157,7 @@ test.describe('Phase 1.2 — Standalone Terms of Service & Legal Navigation', ()
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });
@@ -210,6 +213,7 @@ test.describe('Phase 1.2 — Standalone Terms of Service & Legal Navigation', ()
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });
@@ -317,6 +321,7 @@ test.describe('Phase 1.2 — Standalone Terms of Service & Legal Navigation', ()
     });
 
     await page.goto('/', { waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible({
       timeout: 20_000,
     });
@@ -418,6 +423,7 @@ test.describe('Phase 1.2 — Standalone Terms of Service & Legal Navigation', ()
     await page.getByTestId('terms-of-service-back-btn').click();
     await expect(termsPage).toBeHidden();
     await expect(page).toHaveURL(/\/$/);
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
 
     expect(pageErrors).toEqual([]);

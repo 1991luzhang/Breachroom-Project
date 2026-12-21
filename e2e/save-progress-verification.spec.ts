@@ -1,6 +1,7 @@
 import { expect, test } from './helpers/testFixtures';
 import {
   TEST_ACCOUNT_A,
+  completeEligibilityGate,
   installMockFirebaseAuth,
   signInViaAuthModal,
 } from './helpers/breachroomFixtures';
@@ -138,6 +139,7 @@ test.describe('Save Progress Verification & Failure Recovery', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: /Campaign Mode|Enter Campaign/i }).first().click();
     await page.getByRole('button', { name: /Room 03|03.*Firewall|Enter Room/i }).first().click();
@@ -184,6 +186,7 @@ test.describe('Save Progress Verification & Failure Recovery', () => {
   }) => {
     await installMockFirebaseAuth(page, { accounts: [] });
     await page.goto('/');
+    await completeEligibilityGate(page);
 
     await page.getByRole('button', { name: /Campaign Mode|Enter Campaign/i }).first().click();
     await page.getByRole('button', { name: /Enter Room|Start|Resume/i }).first().click();
@@ -220,6 +223,7 @@ test.describe('Save Progress Verification & Failure Recovery', () => {
     await expect(saveBtn).toHaveText(/^Saved$/);
 
     await page.reload();
+    await completeEligibilityGate(page);
     await page.getByRole('button', { name: /Campaign Mode|Enter Campaign/i }).first().click();
     await page.getByRole('button', { name: /Resume|Enter Room|Continue/i }).first().click();
     await expect(page.getByLabel(/^Notes\b/i)).toHaveValue('Guest unsaved note');

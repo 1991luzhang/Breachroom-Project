@@ -279,6 +279,23 @@ export async function signOutFromHeader(page: Page) {
   ).toBeVisible({ timeout: 15_000 });
 }
 
+export async function completeEligibilityGate(page: Page) {
+  const gate = page.getByTestId('eligibility-gate-screen');
+  await expect(gate).toBeVisible({ timeout: 15_000 });
+  const ageCheckbox = page.getByTestId('eligibility-age-checkbox');
+  const termsCheckbox = page.getByTestId('eligibility-terms-checkbox');
+  const continueBtn = page.getByTestId('eligibility-continue-btn');
+  if (!(await ageCheckbox.isChecked())) {
+    await ageCheckbox.click();
+  }
+  if (!(await termsCheckbox.isChecked())) {
+    await termsCheckbox.click();
+  }
+  await expect(continueBtn).toBeEnabled();
+  await continueBtn.click();
+  await expect(gate).toBeHidden({ timeout: 10_000 });
+}
+
 export function createSelectionDynamicScenario(overrides?: {
   challengeId?: string;
   sessionId?: string;

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { LeaderboardView } from '../src/components/LeaderboardView';
 import type { LeaderboardEntry, PlayerProgress } from '../src/types/game';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 const authMockState = vi.hoisted(() => ({
   user: {
@@ -370,6 +371,7 @@ describe('Leaderboard Privacy Controls UI', () => {
     );
 
     render(<App />);
+    completeEligibilityInTest();
 
     expect(await screen.findByText(/Think Like a Defender\./i)).toBeInTheDocument();
     expect(screen.queryByText(/Performance Profile/i)).not.toBeInTheDocument();

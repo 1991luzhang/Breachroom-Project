@@ -3,6 +3,7 @@ import { GUEST_SAMPLE_CHALLENGE_METADATA } from '../shared/guestSamplePublic';
 import {
   assertDomAndLayoutIntegrity,
   assertFloatingControlsDoNotObstruct,
+  completeEligibilityGate,
   createSelectionDynamicScenario,
   installMockFirebaseAuth,
   signInViaAuthModal,
@@ -24,6 +25,7 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     page.on('pageerror', (err) => pageErrors.push(err.message));
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
     await assertDomAndLayoutIntegrity(page, 'Landing Page');
 
@@ -276,6 +278,7 @@ test.describe('Responsive Desktop & Mobile Layout Audit', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
 

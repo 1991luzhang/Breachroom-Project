@@ -19,6 +19,7 @@ import {
   setGlobalTheme,
   syncUiSettingsFromStorage,
 } from '../src/utils/uiSettings';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 // Hoisted stable auth mock to prevent effect loops in workspace components
 const getFreshTokenStable = vi.fn(async () => null as string | null);
@@ -126,6 +127,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
     const tabLabels = Array.from(nav.querySelectorAll('button')).map((btn) =>
@@ -146,6 +148,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
     const dynamicTab = Array.from(nav.querySelectorAll('button')).find(
@@ -190,6 +193,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     // Default state: dark mode, unmuted
     expect(document.documentElement.classList.contains('dark')).toBe(true);
@@ -234,6 +238,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     // Enable light mode and mute audio globally
     fireEvent.click(screen.getByTestId('global-theme-toggle'));
@@ -278,6 +283,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('light');

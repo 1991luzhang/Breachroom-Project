@@ -2,6 +2,7 @@ import { expect, test } from './helpers/testFixtures';
 import {
   assertDomAndLayoutIntegrity,
   buildCampaignServerSolutionMock,
+  completeEligibilityGate,
   createSelectionDynamicScenario,
   installMockFirebaseAuth,
   signInViaAuthModal,
@@ -122,6 +123,7 @@ test.describe('QA DOM & Accessibility Integrity Audit', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
     await expect(page.getByRole('heading', { name: /Campaign Mode · Prove Your Skills/i })).toBeVisible();
@@ -242,6 +244,7 @@ test.describe('QA DOM & Accessibility Integrity Audit', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     await page

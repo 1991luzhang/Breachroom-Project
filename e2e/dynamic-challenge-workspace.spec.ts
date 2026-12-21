@@ -3,6 +3,7 @@ import { expect, test } from './helpers/testFixtures';
 import {
   assertDomAndLayoutIntegrity,
   closeFloatingHints,
+  completeEligibilityGate,
   createSelectionDynamicScenario,
   installAiAssistantMock,
   installMockFirebaseAuth,
@@ -452,6 +453,7 @@ test.describe('Dynamic Challenge Mode — Selection-Based Deterministic Grading,
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
 
@@ -635,6 +637,7 @@ test.describe('Dynamic Challenge Mode — Selection-Based Deterministic Grading,
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     await page

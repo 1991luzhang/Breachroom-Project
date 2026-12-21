@@ -7,6 +7,7 @@ import App from '../src/App';
 import { GlobalFooter } from '../src/components/GlobalFooter';
 import { PrivacyPolicyView } from '../src/components/PrivacyPolicyView';
 import { UiSettingsProvider } from '../src/contexts/UiSettingsContext';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 let mockUser: User | null = null;
 
@@ -163,6 +164,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
 
@@ -200,6 +202,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
@@ -226,6 +229,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     await waitFor(() => {
@@ -268,6 +272,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     await waitFor(() => {
@@ -323,6 +328,7 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     await waitFor(() => {
@@ -393,6 +399,8 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
     });
     expect(backSpy).not.toHaveBeenCalled();
     expect(window.location.pathname).toBe('/');
+    expect(screen.getByTestId('eligibility-gate-screen')).toBeTruthy();
+    completeEligibilityInTest();
     expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeTruthy();
 
     backSpy.mockRestore();

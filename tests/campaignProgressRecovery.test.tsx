@@ -47,6 +47,7 @@ import {
   saveCampaignRoomDraft,
   saveProgress,
 } from '../src/utils/storage';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 const MOCK_ENTITLEMENT = {
   authenticated: true,
@@ -180,6 +181,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'alpha@breachroom.test', 'AlphaVet');
     mockAuthState.idToken = `token-${uid}`;
     render(<App />);
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(
@@ -221,6 +223,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'timeout@breachroom.test', 'TimeoutOp');
     mockAuthState.idToken = `token-${uid}`;
     render(<App />);
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(
@@ -251,6 +254,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'nocache@breachroom.test', 'FreshServerOp');
     mockAuthState.idToken = `token-${uid}`;
     render(<App />);
+    completeEligibilityInTest();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Enter Campaign' }));
 
@@ -292,6 +296,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'reconnect@breachroom.test', 'ReconnectOp');
     mockAuthState.idToken = `token-${uid}`;
     render(<App />);
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(
@@ -337,6 +342,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'refresh@breachroom.test', 'RefreshOp');
     mockAuthState.idToken = `token-${uid}`;
     const first = render(<App />);
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(
@@ -347,6 +353,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
 
     // Simulate page reload during continued server outage
     render(<App />);
+    completeEligibilityInTest();
     await waitFor(() => {
       expect(
         screen.getByText('Unable to sync progress. Showing last saved progress.')
@@ -395,6 +402,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(aliceUid, 'alice@breachroom.test', 'AliceOp');
     mockAuthState.idToken = `token-${aliceUid}`;
     const { rerender } = render(<App />);
+    completeEligibilityInTest();
 
     // Wait until Alice's fetch is actually in-flight, then switch to Bob
     await waitFor(() => {

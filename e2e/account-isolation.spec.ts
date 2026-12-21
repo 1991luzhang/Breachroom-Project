@@ -1,5 +1,6 @@
 import { expect, test } from './helpers/testFixtures';
 import {
+  completeEligibilityGate,
   createSelectionDynamicScenario,
   installMockFirebaseAuth,
   signInViaAuthModal,
@@ -274,6 +275,7 @@ test.describe('Authentication, Account Isolation, Persistence, Error Handling & 
 
     // 1. Guest mode must start clean (0 / 10) and scope writes to :guest without reading other-account-uid
     await page.goto('/');
+    await completeEligibilityGate(page);
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
     const scorecard = page.getByRole('region', { name: 'Campaign Mode Scorecard' });
     await expect(scorecard.getByText('0 / 10')).toBeVisible();
@@ -309,6 +311,7 @@ test.describe('Authentication, Account Isolation, Persistence, Error Handling & 
 
     // 4. Reload restores Account A session & progress cleanly
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(
       page.getByRole('banner').getByRole('button', { name: new RegExp(TEST_ACCOUNT_A.displayName, 'i') })
     ).toBeVisible({ timeout: 15_000 });
@@ -340,6 +343,7 @@ test.describe('Authentication, Account Isolation, Persistence, Error Handling & 
     // 6. Expired token / 401 surfaces recoverable error banner instead of crashing
     expireProgressApi = true;
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
     await expect(
       page.getByText(/Unable to load your account progress/i)
     ).toBeVisible({ timeout: 15_000 });

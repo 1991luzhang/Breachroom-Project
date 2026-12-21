@@ -1,5 +1,6 @@
 import { expect, test } from './helpers/testFixtures';
 import {
+  completeEligibilityGate,
   createSelectionDynamicScenario,
   installMockFirebaseAuth,
   openFloatingHints,
@@ -224,6 +225,7 @@ test.describe('Post-QA Reliability E2E (Operation Ownership, Floating Hint Debou
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     const sections = page.locator('[aria-label="Dynamic Challenge Mode sections"]');
@@ -309,6 +311,7 @@ test.describe('Post-QA Reliability E2E (Operation Ownership, Floating Hint Debou
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
     await expect(
       page.getByRole('heading', { name: /Campaign Mode · Prove Your Skills/i })
@@ -353,6 +356,7 @@ test.describe('Post-QA Reliability E2E (Operation Ownership, Floating Hint Debou
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await page.getByRole('button', { name: 'Explore Academy' }).click();
     await expect(page.getByRole('heading', { name: /Training Academy/i })).toBeVisible({
       timeout: 15_000,

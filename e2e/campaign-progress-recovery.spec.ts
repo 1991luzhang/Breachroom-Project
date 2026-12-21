@@ -1,6 +1,7 @@
 import { expect, test } from './helpers/testFixtures';
 import {
   TEST_ACCOUNT_A,
+  completeEligibilityGate,
   installMockFirebaseAuth,
   signInViaAuthModal,
 } from './helpers/breachroomFixtures';
@@ -78,6 +79,7 @@ test.describe('Campaign Progress Recovery During Outage', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
 
@@ -88,6 +90,7 @@ test.describe('Campaign Progress Recovery During Outage', () => {
     // Simulate temporary HTTP 500 server outage and reload browser
     serverDown = true;
     await page.reload({ waitUntil: 'domcontentloaded' });
+    await completeEligibilityGate(page);
 
     await expect(
       page.getByText('Unable to sync progress. Showing last saved progress.')

@@ -1,5 +1,6 @@
 import { expect, test } from './helpers/testFixtures';
 import {
+  completeEligibilityGate,
   createSelectionDynamicScenario,
   installMockFirebaseAuth,
   signInViaAuthModal,
@@ -276,6 +277,7 @@ test.describe('Cross-Device Draft Sync, Stale Replay Recovery & Network Interrup
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     await page
@@ -307,6 +309,7 @@ test.describe('Cross-Device Draft Sync, Stale Replay Recovery & Network Interrup
     await expect(
       page.getByRole('banner').getByRole('button', { name: new RegExp(TEST_ACCOUNT_A.displayName, 'i') })
     ).toBeVisible({ timeout: 15_000 });
+    await completeEligibilityGate(page);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     await page
       .locator('[aria-label="Dynamic Challenge Mode sections"]')
@@ -498,6 +501,7 @@ test.describe('Cross-Device Draft Sync, Stale Replay Recovery & Network Interrup
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     await page

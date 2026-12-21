@@ -28,6 +28,7 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 const getFreshTokenStable = vi.fn(async () => null as string | null);
 const stableAuthState = {
@@ -543,6 +544,7 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
         <App />
       </UiSettingsProvider>
     );
+    completeEligibilityInTest();
 
     // 1. Home page has AI Assistant trigger (no active challenge context)
     const homeTrigger = document.body.querySelector('button[data-ask-gemini-trigger="primary"]') as HTMLButtonElement;

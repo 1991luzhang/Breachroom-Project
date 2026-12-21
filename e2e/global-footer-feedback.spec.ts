@@ -1,5 +1,5 @@
 import { expect, test } from './helpers/testFixtures';
-import { assertDomAndLayoutIntegrity } from './helpers/breachroomFixtures';
+import { assertDomAndLayoutIntegrity, completeEligibilityGate } from './helpers/breachroomFixtures';
 
 test.describe('Global Contact Footer & Feedback Workflows', () => {
   test.beforeEach(async ({ page }) => {
@@ -12,6 +12,7 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     page,
   }) => {
     await page.goto('/');
+    await completeEligibilityGate(page);
     await expect(page.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
 
     const footer = page.locator('footer[aria-label="Global contact and feedback"]');
@@ -111,6 +112,7 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     const footer = page.locator('footer[aria-label="Global contact and feedback"]');
 
     // Submit Bug Report
@@ -194,6 +196,7 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     const footer = page.locator('footer[aria-label="Global contact and feedback"]');
     await footer.getByRole('button', { name: /Request a Feature/i }).click();
 
@@ -252,6 +255,7 @@ test.describe('Global Contact Footer & Feedback Workflows', () => {
     });
 
     await page.goto('/');
+    await completeEligibilityGate(page);
     const footer = page.locator('footer[aria-label="Global contact and feedback"]');
     await footer.getByRole('button', { name: /Report a Bug/i }).click();
 
