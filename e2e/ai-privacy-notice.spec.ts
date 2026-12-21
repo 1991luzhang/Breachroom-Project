@@ -7,7 +7,7 @@ import {
 } from './helpers/breachroomFixtures';
 
 const EXPECTED_PRIVACY_TEXT =
-  'Your messages and recent conversation history are sent to Google Gemini. When a challenge is open, relevant evidence, investigation notes, and answer drafts may also be included automatically. Do not enter personal information, passwords, or confidential company data.';
+  'Your messages and recent conversation history are sent to Google Gemini. When a challenge is open, relevant evidence may also be included. Your investigation notes and answer drafts are not automatically shared. Do not enter personal information, passwords, or confidential company data.';
 
 function buildSseBody(events: Array<{ event: string; data: unknown }>): string {
   return events.map((e) => `event: ${e.event}\ndata: ${JSON.stringify(e.data)}\n\n`).join('');
@@ -274,34 +274,59 @@ test.describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
     await themeToggle.click();
     await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
 
-    // 2. Campaign Room 01 — verify Hint still works and AI Assistant shows notice & preserves payload
+    // 2. Campaign Room 01 — enter private notes & answer draft, verify Hint stays independent, and verify Ask Gemini excludes notes/drafts
     await page.getByRole('button', { name: 'Enter Campaign' }).click();
     await page.getByRole('button', { name: /^Enter Room$/i }).first().click();
     await expect(page.getByRole('heading', { name: /The Poisoned Inbox/i })).toBeVisible();
 
-    // Predefined Hint button works unobstructed
+    const campaignNotes = page.locator('#campaign-room-notes-1');
+    await expect(campaignNotes).toBeVisible();
+    await campaignNotes.fill('Campaign private note DO NOT SEND');
+
+    const campaignDraftInput = page.locator('input[type="text"], input:not([type])').first();
+    let campaignDraftMarker = '';
+    if ((await campaignDraftInput.count()) > 0 && (await campaignDraftInput.isVisible())) {
+      campaignDraftMarker = 'CAMPAIGN_DRAFT_IOC_DO_NOT_SEND';
+      await campaignDraftInput.fill(campaignDraftMarker);
+    }
+
+    // Predefined Hint button works unobstructed without invoking AI Assistant
     await page.locator('button[data-hint-floating="true"]').click();
     const revealHintBtn = page.locator('button[data-hint-reveal-next="true"]');
     await expect(revealHintBtn).toBeVisible();
     await revealHintBtn.click();
     await expect(page.getByTestId('hint-usage-counter')).toContainText('(1/3)');
+    expect(capturedTutorRequests).toHaveLength(0);
     await page.locator('button[data-hint-floating="true"]').click();
 
-    // Open AI Assistant inside Room 01 and send a question
+    // Open AI Assistant inside Room 01 and send a manual question
     await page.getByRole('button', { name: 'Open AI Assistant drawer' }).click();
     await expect(notice).toBeVisible();
-    await composer.fill('Explain the email header spoof.');
+    await expect(notice).toContainText(EXPECTED_PRIVACY_TEXT);
+    await composer.fill('Explain the email header spoof — manual note: check SPF.');
     await sendBtn.click();
     await expect(drawer.getByText('Verified AI mock response for Phase 1.3.')).toBeVisible();
-    expect(capturedTutorRequests[0]).toMatchObject({
+
+    const campReq = capturedTutorRequests[0];
+    expect(campReq).toMatchObject({
       challengeType: 'campaign',
       roomId: 1,
-      question: 'Explain the email header spoof.',
+      question: 'Explain the email header spoof — manual note: check SPF.',
       stream: true,
     });
+    const campReqJson = JSON.stringify(campReq);
+    expect(campReqJson).not.toContain('Campaign private note DO NOT SEND');
+    if (campaignDraftMarker) {
+      expect(campReqJson).not.toContain(campaignDraftMarker);
+    }
+    const campCp = (campReq.clientProgress ?? {}) as Record<string, unknown>;
+    expect('notes' in campCp).toBe(false);
+    expect('answerDraft' in campCp).toBe(false);
+    expect('currentAnswerDraft' in campReq).toBe(false);
     await drawer.getByRole('button', { name: 'Close AI Assistant' }).click();
+    await expect(campaignNotes).toHaveValue('Campaign private note DO NOT SEND');
 
-    // 3. Training Academy — open first guest challenge, add note, verify notice & notes payload
+    // 3. Training Academy — open first guest challenge, add note & select answer, verify notice & exclusion of notes/drafts
     await page.getByRole('button', { name: 'Home' }).first().click();
     await page.getByRole('button', { name: 'Explore Academy' }).click();
     await expect(page.getByRole('heading', { name: /Training Academy/i })).toBeVisible({
@@ -316,21 +341,31 @@ test.describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
     await expect(academyNotes).toBeVisible({ timeout: 15_000 });
     await academyNotes.fill('Academy note for payload check');
 
+    const academyFirstChoice = page.locator('[data-investigation-field-id] button').first();
+    if ((await academyFirstChoice.count()) > 0) {
+      await academyFirstChoice.click();
+    }
+
     await page.getByRole('button', { name: 'Open AI Assistant drawer' }).click();
     await expect(notice).toBeVisible();
     await composer.fill('Summarize this Academy artifact.');
     await sendBtn.click();
     await expect(drawer.getByText('Verified AI mock response for Phase 1.3.').nth(1)).toBeVisible();
-    expect(capturedTutorRequests[1]).toMatchObject({
+
+    const acadReq = capturedTutorRequests[1];
+    expect(acadReq).toMatchObject({
       challengeType: 'academy',
       question: 'Summarize this Academy artifact.',
-      clientProgress: expect.objectContaining({
-        notes: 'Academy note for payload check',
-      }),
     });
+    expect(JSON.stringify(acadReq)).not.toContain('Academy note for payload check');
+    const acadCp = (acadReq.clientProgress ?? {}) as Record<string, unknown>;
+    expect('notes' in acadCp).toBe(false);
+    expect('answerDraft' in acadCp).toBe(false);
+    expect('currentAnswerDraft' in acadReq).toBe(false);
     await drawer.getByRole('button', { name: 'Close AI Assistant' }).click();
+    await expect(academyNotes).toHaveValue('Academy note for payload check');
 
-    // 4. Dynamic Challenge Mode (guest sample) — verify notice & Dynamic payload unchanged
+    // 4. Dynamic Challenge Mode (guest sample) — verify notice, preserved manual message & history, and exclusion of notes/drafts
     await page.getByRole('button', { name: 'Home' }).first().click();
     await page.getByRole('button', { name: 'Explore Dynamic Mode' }).click();
     const sectionsNav = page.locator('[aria-label="Dynamic Challenge Mode sections"]');
@@ -345,18 +380,29 @@ test.describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
     await expect(dynamicNotes).toBeVisible({ timeout: 15_000 });
     await dynamicNotes.fill('Dynamic note for payload check');
 
+    const dynamicFirstChoice = page.locator('[data-investigation-field-id] button').first();
+    if ((await dynamicFirstChoice.count()) > 0) {
+      await dynamicFirstChoice.click();
+    }
+
     await page.getByRole('button', { name: 'Open AI Assistant drawer' }).click();
     await expect(notice).toBeVisible();
-    await composer.fill('What DNS pattern stands out?');
+    await composer.fill('What DNS pattern stands out? Manual check: UDP/53 TXT');
     await sendBtn.click();
     await expect(drawer.getByText('Verified AI mock response for Phase 1.3.').nth(2)).toBeVisible();
-    expect(capturedTutorRequests[2]).toMatchObject({
+
+    const dynReq = capturedTutorRequests[2];
+    expect(dynReq).toMatchObject({
       challengeType: 'dynamic',
-      question: 'What DNS pattern stands out?',
-      clientProgress: expect.objectContaining({
-        notes: 'Dynamic note for payload check',
-      }),
+      question: 'What DNS pattern stands out? Manual check: UDP/53 TXT',
     });
+    expect(Array.isArray(dynReq.history) && dynReq.history.length).toBeGreaterThan(0);
+    expect(JSON.stringify(dynReq)).not.toContain('Dynamic note for payload check');
+    const dynCp = (dynReq.clientProgress ?? {}) as Record<string, unknown>;
+    expect('notes' in dynCp).toBe(false);
+    expect('answerDraft' in dynCp).toBe(false);
+    expect('currentAnswerDraft' in dynReq).toBe(false);
+    await expect(dynamicNotes).toHaveValue('Dynamic note for payload check');
 
     expect(pageErrors).toEqual([]);
   });

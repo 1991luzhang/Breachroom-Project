@@ -678,8 +678,6 @@ export interface TutorThreadSummary {
 }
 
 export interface TutorChatProgressContext {
-  notes?: string;
-  answerDraft?: string;
   revealedHintsCount?: number;
   attemptsUsed?: number;
   solvedProof?: Record<string, unknown>;

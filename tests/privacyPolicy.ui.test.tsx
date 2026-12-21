@@ -138,7 +138,9 @@ describe('Phase 1.1 — Privacy Policy Page & Global Footer Integration', () => 
     expect(text).toContain('Google Gemini API');
     expect(text).toContain('automatically include');
     expect(text).toContain('investigation notes');
-    expect(text).toContain('answer draft');
+    expect(text).toContain('answer drafts');
+    expect(text).toContain('not automatically shared');
+    expect(text).toContain('manually enter into AI Assistant messages');
     expect(text).toContain('selected evidence excerpt');
     expect(text).toContain('Public Leaderboard Information & Withdrawal Controls');
     expect(text).toContain('Existing Administrative Access');

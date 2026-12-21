@@ -14,8 +14,6 @@ import { getGuestCampaignClientId } from './storage';
 export type TutorQuotaInfo = TutorQuotaSummary;
 
 export interface TutorClientProgressPayload {
-  notes?: string;
-  answerDraft?: string;
   revealedHintsCount?: number;
   attemptsUsed?: number;
   solvedProof?: Record<string, unknown> | string;
@@ -34,7 +32,6 @@ export interface TutorChatRequestPayload {
   completionProof?: string;
   clientSnapshot?: unknown;
   selectedEvidence?: TutorSelectedEvidence;
-  currentAnswerDraft?: string;
   clientProgress?: TutorClientProgressPayload;
   lastEvaluationSummary?: {
     scorePercent: number;
@@ -139,6 +136,34 @@ export async function streamTutorQuestion(
     headers['X-Idempotency-Key'] = idempotencyKey;
   }
 
+  const sanitizedPayload: TutorChatRequestPayload = (() => {
+    const raw = payload as TutorChatRequestPayload & {
+      notes?: unknown;
+      answerDraft?: unknown;
+      currentAnswerDraft?: unknown;
+      clientProgress?: TutorClientProgressPayload & { notes?: unknown; answerDraft?: unknown };
+    };
+    const {
+      notes: _topNotes,
+      answerDraft: _topAnswerDraft,
+      currentAnswerDraft: _legacyAnswerDraft,
+      clientProgress,
+      ...restPayload
+    } = raw;
+    if (!clientProgress) {
+      return restPayload;
+    }
+    const {
+      notes: _cpNotes,
+      answerDraft: _cpAnswerDraft,
+      ...restClientProgress
+    } = clientProgress;
+    return {
+      ...restPayload,
+      clientProgress: restClientProgress,
+    };
+  })();
+
   let session: Awaited<ReturnType<typeof openManagedStream>>;
   try {
     session = await openManagedStream(
@@ -146,7 +171,7 @@ export async function streamTutorQuestion(
       {
         method: 'POST',
         headers,
-        body: JSON.stringify(payload),
+        body: JSON.stringify(sanitizedPayload),
       },
       {
         headerTimeoutMs: timeoutOptions?.headerTimeoutMs ?? 20_000,

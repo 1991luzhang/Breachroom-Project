@@ -2,8 +2,11 @@
 import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildAcademyCatalogResponse, getAcademyChallengeById } from '../server/academy';
+import { AcademyChallengeWorkspace } from '../src/components/AcademyChallengeWorkspace';
 import { AskGeminiPanel } from '../src/components/AskGeminiPanel';
 import { AiAssistantProvider, useAiAssistant } from '../src/contexts/AiAssistantContext';
+import { streamTutorQuestion } from '../src/utils/tutorClient';
 import { saveLocalTutorThread } from '../src/utils/tutorStorage';
 
 interface MockUser {
@@ -61,7 +64,7 @@ vi.mock('../src/utils/sound', () => ({
 }));
 
 const EXPECTED_PRIVACY_TEXT =
-  'Your messages and recent conversation history are sent to Google Gemini. When a challenge is open, relevant evidence, investigation notes, and answer drafts may also be included automatically. Do not enter personal information, passwords, or confidential company data.';
+  'Your messages and recent conversation history are sent to Google Gemini. When a challenge is open, relevant evidence may also be included. Your investigation notes and answer drafts are not automatically shared. Do not enter personal information, passwords, or confidential company data.';
 
 function makeSseResponse(events: Array<{ event: string; data: unknown }>): Response {
   const encoder = new TextEncoder();
@@ -257,8 +260,6 @@ describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
         isCompleted={false}
         revealedHintsCount={1}
         attemptsUsed={1}
-        notes="My local investigation note"
-        answerDraft="Candidate ACL rule line 1"
         selectedEvidence={{
           artifactId: 'ev-1',
           label: 'Firewall Policy',
@@ -299,7 +300,7 @@ describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
     );
     expect(screen.getByTestId('tutor-quota-indicator').textContent).toContain('24/25 left today');
 
-    // Verify exact transmitted request payload structure is unchanged
+    // Verify transmitted request payload preserves challenge context & selectedEvidence while excluding notes/answerDraft
     expect(capturedBodies).toHaveLength(2);
     expect(capturedBodies[0]).toMatchObject({
       challengeType: 'dynamic',
@@ -314,13 +315,166 @@ describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
         excerpt: 'deny tcp any host 10.20.30.40 eq 443',
       },
       clientProgress: {
-        notes: 'My local investigation note',
-        answerDraft: 'Candidate ACL rule line 1',
         revealedHintsCount: 1,
         attemptsUsed: 1,
       },
       stream: true,
     });
+    expect('notes' in (capturedBodies[0].clientProgress as Record<string, unknown>)).toBe(false);
+    expect('answerDraft' in (capturedBodies[0].clientProgress as Record<string, unknown>)).toBe(false);
+
+    // Also verify streamTutorQuestion defensively strips legacy notes/answerDraft fields at runtime
+    await streamTutorQuestion({
+      challengeType: 'dynamic',
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      question: 'Manual follow-up text entered by user',
+      history: [{ role: 'user', text: 'Earlier turn' }],
+      // Simulate a stale/legacy caller injecting private fields dynamically
+      ...({
+        notes: 'SECRET_TOP_LEVEL_NOTE',
+        answerDraft: 'SECRET_TOP_LEVEL_DRAFT',
+        currentAnswerDraft: 'SECRET_CURRENT_DRAFT',
+        clientProgress: {
+          revealedHintsCount: 1,
+          attemptsUsed: 1,
+          notes: 'SECRET_PROGRESS_NOTE',
+          answerDraft: 'SECRET_PROGRESS_DRAFT',
+        },
+      } as Record<string, unknown>),
+    });
+    expect(capturedBodies).toHaveLength(3);
+    const sanitized = JSON.stringify(capturedBodies[2]);
+    expect(sanitized).toContain('Manual follow-up text entered by user');
+    expect(sanitized).not.toContain('SECRET_TOP_LEVEL_NOTE');
+    expect(sanitized).not.toContain('SECRET_TOP_LEVEL_DRAFT');
+    expect(sanitized).not.toContain('SECRET_CURRENT_DRAFT');
+    expect(sanitized).not.toContain('SECRET_PROGRESS_NOTE');
+    expect(sanitized).not.toContain('SECRET_PROGRESS_DRAFT');
+  });
+
+  it('keeps Academy investigation notes and answer drafts saving normally while excluding them from AI Assistant requests', async () => {
+    const firstSummary = buildAcademyCatalogResponse().challenges[0];
+    const firstPublic = getAcademyChallengeById(firstSummary.challengeId)!;
+    const capturedTutorPayloads: Array<Record<string, unknown>> = [];
+    const savedProgressSnapshots: Array<{ notes: string; answers: Record<string, unknown> }> = [];
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes(`/api/academy/challenges/${firstSummary.challengeId}`)) {
+        return new Response(JSON.stringify(firstPublic), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.includes('/api/account/entitlements')) {
+        return new Response(
+          JSON.stringify({
+            authenticated: false,
+            tier: 'guest',
+            tutorQuota: { unlimited: false, dailyUsed: 0, dailyLimit: 10, monthlyUsed: 0, monthlyLimit: 50 },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.includes('/api/tutor/chat')) {
+        capturedTutorPayloads.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        return makeSseResponse([
+          {
+            event: 'meta',
+            data: {
+              mode: 'active_learning',
+              quota: { unlimited: false, dailyUsed: 1, dailyLimit: 10, monthlyUsed: 1, monthlyLimit: 50 },
+            },
+          },
+          { event: 'delta', data: { text: 'Focused response without private notes.' } },
+          {
+            event: 'done',
+            data: {
+              reply: 'Focused response without private notes.',
+              mode: 'active_learning',
+              quota: { unlimited: false, dailyUsed: 1, dailyLimit: 10, monthlyUsed: 1, monthlyLimit: 50 },
+            },
+          },
+        ]);
+      }
+      return new Response('{}', { status: 200 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    render(
+      <AiAssistantProvider>
+        <AcademyChallengeWorkspace
+          challengeSummary={firstSummary}
+          progress={undefined}
+          nextChallengeSummary={null}
+          cloudSyncStatus="idle"
+          cloudSyncError={null}
+          onRetryCloudSync={vi.fn()}
+          onUpdateProgress={(next) => {
+            savedProgressSnapshots.push({
+              notes: next.draft.notes,
+              answers: next.draft.answers ?? {},
+            });
+          }}
+          onBackToHub={vi.fn()}
+          onOpenChallenge={vi.fn()}
+          onRequestSignIn={vi.fn()}
+        />
+      </AiAssistantProvider>
+    );
+
+    const notesBox = (await screen.findByPlaceholderText(
+      /Record suspicious IPs, hostnames, timestamps/i
+    )) as HTMLTextAreaElement;
+    fireEvent.change(notesBox, {
+      target: { value: 'PRIVATE_ACADEMY_NOTE_DO_NOT_SEND_TO_GEMINI' },
+    });
+
+    // Select an investigation answer option so draftAnswers is populated too
+    const firstOptionBtn = document.body.querySelector(
+      '[data-investigation-field-id] button'
+    ) as HTMLButtonElement | null;
+    if (firstOptionBtn) {
+      fireEvent.click(firstOptionBtn);
+    }
+
+    await waitFor(
+      () => {
+        expect(
+          savedProgressSnapshots.some((s) => s.notes === 'PRIVATE_ACADEMY_NOTE_DO_NOT_SEND_TO_GEMINI')
+        ).toBe(true);
+      },
+      { timeout: 3000 }
+    );
+
+    // Open AI Assistant drawer and send a manual message (including explicit text)
+    fireEvent.click(screen.getByRole('button', { name: 'Open AI Assistant drawer' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-privacy-notice')).toBeVisible();
+    });
+    expect(screen.getByTestId('ai-privacy-notice').textContent).toContain(EXPECTED_PRIVACY_TEXT);
+
+    const composer = screen.getByLabelText('Message AI Assistant');
+    fireEvent.change(composer, {
+      target: { value: 'Manual question: explain rule order in this ACL' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Send message to AI Assistant' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('Focused response without private notes.')).toBeVisible();
+    });
+
+    expect(capturedTutorPayloads).toHaveLength(1);
+    const payloadStr = JSON.stringify(capturedTutorPayloads[0]);
+    expect(capturedTutorPayloads[0].challengeType).toBe('academy');
+    expect(payloadStr).toContain('Manual question: explain rule order in this ACL');
+    expect(payloadStr).not.toContain('PRIVATE_ACADEMY_NOTE_DO_NOT_SEND_TO_GEMINI');
+    const cp = (capturedTutorPayloads[0].clientProgress ?? {}) as Record<string, unknown>;
+    expect('notes' in cp).toBe(false);
+    expect('answerDraft' in cp).toBe(false);
+    expect('currentAnswerDraft' in capturedTutorPayloads[0]).toBe(false);
+    // Notes textarea remains completely intact in the workspace
+    expect(notesBox.value).toBe('PRIVATE_ACADEMY_NOTE_DO_NOT_SEND_TO_GEMINI');
   });
 
   it('shows the privacy notice when opening the global AI Assistant drawer directly or via evidence attachment entry point', async () => {
@@ -339,7 +493,6 @@ describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
                 difficulty: 'Medium',
                 challengeId: 'dns-01',
                 isCompleted: false,
-                notes: 'Checking NS records',
               });
             }}
           >

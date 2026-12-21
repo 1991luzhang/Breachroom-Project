@@ -6996,14 +6996,6 @@ export function DynamicChallengeWorkspace({
     void handleRevealHint();
   };
 
-  const dynamicAnswerDraft = useMemo(
-    () =>
-      hasSelectionTasks
-        ? formatDynamicSelectionAnswerSummary(challenge?.investigationFields ?? [], selectedAnswers)
-        : '',
-    [hasSelectionTasks, challenge?.investigationFields, selectedAnswers]
-  );
-
   useEffect(() => {
     if (!isGlobalHostActive) return;
     if (!isShowingActiveChallenge || !challenge) {
@@ -7024,8 +7016,6 @@ export function DynamicChallengeWorkspace({
       completionProof: dynamicCompletionProof,
       clientSnapshot: dynamicClientSnapshot,
       revealedHintsCount: challenge.hintsRevealed ?? 0,
-      notes,
-      answerDraft: dynamicAnswerDraft,
       knownArtifactIds: dynamicKnownArtifactIds,
       onCiteEvidence: stableDynamicCiteHandler,
     });
@@ -7051,8 +7041,6 @@ export function DynamicChallengeWorkspace({
     dynamicSealedScenario,
     dynamicCompletionProof,
     dynamicClientSnapshot,
-    notes,
-    dynamicAnswerDraft,
     dynamicKnownArtifactIds,
     stableDynamicCiteHandler,
     revealingHint,
@@ -8032,8 +8020,6 @@ export function DynamicChallengeWorkspace({
                       completionProof={dynamicCompletionProof}
                       clientSnapshot={dynamicClientSnapshot}
                       revealedHintsCount={challenge.hintsRevealed ?? 0}
-                      notes={notes}
-                      answerDraft={dynamicAnswerDraft}
                       knownArtifactIds={dynamicKnownArtifactIds}
                       selectedEvidence={tutorSelectedEvidence}
                       onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}

@@ -82,8 +82,6 @@ export interface AskGeminiPanelProps {
   clientSnapshot?: ClientRehydrationSnapshot;
   revealedHintsCount?: number;
   attemptsUsed?: number;
-  notes?: string;
-  answerDraft?: string;
   knownArtifactIds?: string[];
   selectedEvidence?: TutorSelectedEvidence | null;
   onClearSelectedEvidence?: () => void;
@@ -113,8 +111,6 @@ export function AskGeminiPanel({
   clientSnapshot,
   revealedHintsCount,
   attemptsUsed,
-  notes,
-  answerDraft,
   knownArtifactIds,
   selectedEvidence,
   onClearSelectedEvidence,
@@ -488,8 +484,6 @@ export function AskGeminiPanel({
               history: historySnapshot,
               ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
               clientProgress: {
-                ...(notes?.trim() ? { notes: notes.slice(0, 2000) } : {}),
-                ...(answerDraft?.trim() ? { answerDraft: answerDraft.slice(0, 2000) } : {}),
                 ...(typeof revealedHintsCount === 'number' ? { revealedHintsCount } : {}),
                 ...(typeof attemptsUsed === 'number' ? { attemptsUsed } : {}),
                 ...(isCompleted && solvedProof ? { solvedProof } : {}),
@@ -1201,8 +1195,9 @@ export function AskGeminiPanel({
           className="text-[11px] leading-snug text-slate-600 dark:text-slate-400"
         >
           Your messages and recent conversation history are sent to Google Gemini. When a challenge
-          is open, relevant evidence, investigation notes, and answer drafts may also be included
-          automatically. Do not enter personal information, passwords, or confidential company data.{' '}
+          is open, relevant evidence may also be included. Your investigation notes and answer
+          drafts are not automatically shared. Do not enter personal information, passwords, or
+          confidential company data.{' '}
           <a
             href="/privacy-policy"
             target="_blank"

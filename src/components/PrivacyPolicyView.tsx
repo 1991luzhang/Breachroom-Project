@@ -345,15 +345,15 @@ export function PrivacyPolicyView({
                 compacted by the server) to Google Gemini.
               </li>
               <li>
-                <strong>Automatic Challenge Context, Notes &amp; Drafts:</strong> When an active
-                Campaign, Training Academy, or Dynamic Challenge is open, requests to the AI
-                Assistant <strong>automatically include</strong> fictional challenge context
+                <strong>Automatic Challenge Context &amp; Evidence (Excluding Notes &amp; Drafts):</strong>{' '}
+                When an active Campaign, Training Academy, or Dynamic Challenge is open, requests to
+                the AI Assistant <strong>automatically include</strong> fictional challenge context
                 (title, domain, difficulty, briefing, objective, visible tasks, network topology
-                summary, relevant evidence artifacts, revealed hints, and recent grading feedback),
-                any <strong>selected evidence excerpt</strong>, and your current{' '}
-                <strong>investigation notes</strong> and <strong>answer draft</strong> (truncated
-                to server prompt limits). There is currently no user setting or opt-in toggle to
-                exclude notes or answer drafts from AI Assistant requests.
+                summary, relevant evidence artifacts, revealed hints, and recent grading feedback)
+                and any <strong>selected evidence excerpt</strong>. Your{' '}
+                <strong>investigation notes</strong> and <strong>answer drafts</strong> are{' '}
+                <strong>not automatically shared</strong> with Google Gemini unless you choose to
+                include information directly in an AI Assistant message.
               </li>
               <li>
                 <strong>Dynamic Challenge Generation:</strong> When generating a Dynamic Challenge,
@@ -365,13 +365,13 @@ export function PrivacyPolicyView({
             </ul>
             <p>
               Breachroom does not intentionally place your email address, Firebase UID, or account
-              display name into Gemini prompts; however, any text you type into AI messages,
-              investigation notes, or answer drafts is transmitted to Google Gemini. Please avoid
-              entering personal information, passwords, confidential company data, or real network
-              configurations. Breachroom does not make representations about whether or how long
-              Google retains or reviews Gemini API inputs or outputs; Google’s processing is
-              governed by the configured Google Gemini API billing tier and Google’s applicable
-              terms and privacy policies.
+              display name into Gemini prompts; however, any text you manually enter into AI
+              Assistant messages is transmitted to Google Gemini. Please avoid entering personal
+              information, passwords, confidential company data, or real network configurations.
+              Breachroom does not make representations about whether or how long Google retains or
+              reviews Gemini API inputs or outputs; Google’s processing is governed by the
+              configured Google Gemini API billing tier and Google’s applicable terms and privacy
+              policies.
             </p>
           </section>
 
@@ -457,8 +457,9 @@ export function PrivacyPolicyView({
             <p>
               <strong>Current Limitations:</strong> No web application can guarantee absolute
               security. In the current implementation, Breachroom does not automatically strip
-              personal data or secrets from free-text AI Assistant messages, investigation notes,
-              or answer drafts before transmitting them to Google Gemini; administrators have
+              personal data or secrets from free-text AI Assistant messages before transmitting them
+              to Google Gemini (though investigation notes and answer drafts are not automatically
+              shared); administrators have
               broad read access to user records and AI conversations; browser{' '}
               <code className="font-mono text-xs bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded">localStorage</code>{' '}
               data remains on your device until cleared; and backend token verification validates

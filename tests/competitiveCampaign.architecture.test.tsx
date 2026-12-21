@@ -400,7 +400,7 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
   it('provides player-visible Campaign context without hidden answers or unrevealed hints during active rooms, and unlocks solution debrief once finalized', async () => {
     const { app, capturedTutorParams } = await createTestServer();
 
-    // 1. Active unfinalized Room 1: AI Assistant receives player-visible artifacts, questions, notes, and drafts while withholding hidden answers/unrevealed hints
+    // 1. Active unfinalized Room 1: AI Assistant receives player-visible artifacts & questions while withholding hidden answers, unrevealed hints, and private notes/answer drafts (Phase 1.4)
     const activeRes = await request(app)
       .post('/api/tutor/chat')
       .set('Authorization', 'Bearer valid-token')
@@ -424,8 +424,8 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
     expect(activeCall.evidence.length).toBeGreaterThan(0);
     expect(activeCall.visibleQuestions?.length).toBeGreaterThan(0);
     expect(activeCall.selectedEvidence?.artifactId).toBe('mail-1');
-    expect(activeCall.playerNotes).toBe('My draft IOC list: rnicrosoft-sso.com');
-    expect(activeCall.playerAnswerDraft).toBe('mail-1 phishing');
+    expect(JSON.stringify(activeCall)).not.toContain('My draft IOC list: rnicrosoft-sso.com');
+    expect(JSON.stringify(activeCall)).not.toContain('mail-1 phishing');
     expect(activeCall.revealedHints).toEqual([]);
     expect(activeCall.privateExpectedAnswer).toBe('');
     expect(activeCall.privateEvaluationCriteria).toEqual([]);

@@ -5705,8 +5705,6 @@ export async function createApp(deps: AppDependencies = {}) {
         body.clientProgress && typeof body.clientProgress === 'object' && !Array.isArray(body.clientProgress)
           ? (body.clientProgress as Record<string, unknown>)
           : {};
-      let playerNotes = sanitizeText(clientProgress.notes ?? body.notes, 2500);
-      let playerAnswerDraft = sanitizeText(clientProgress.answerDraft ?? body.answerDraft, 3000);
 
       let threadKey = '';
       let challengeTitle = '';
@@ -5748,8 +5746,6 @@ export async function createApp(deps: AppDependencies = {}) {
         topologySummary = null;
         revealedHints = [];
         selectedEvidence = null;
-        playerNotes = '';
-        playerAnswerDraft = '';
         isCompleted = false;
       } else if (challengeType === 'dynamic') {
         const rawSessionId = sanitizeText(body.sessionId, 80);
@@ -6371,8 +6367,6 @@ export async function createApp(deps: AppDependencies = {}) {
             revealedHints,
             attemptsUsed,
             maxAttempts,
-            playerNotes: playerNotes || undefined,
-            playerAnswerDraft: playerAnswerDraft || undefined,
             latestFeedback,
             selectedEvidence,
             history,

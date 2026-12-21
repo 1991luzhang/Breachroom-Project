@@ -234,8 +234,6 @@ export interface TutorQuestionParams {
   revealedHints: string[];
   attemptsUsed?: number;
   maxAttempts?: number;
-  playerNotes?: string;
-  playerAnswerDraft?: string;
   latestFeedback?: {
     resultStatus?: GeminiResultStatus;
     scorePercent?: number;
@@ -1889,7 +1887,6 @@ export function selectRelevantTutorEvidence(params: TutorQuestionParams): {
     hasImplicitFollowUp ? lastAssistantTurn.slice(0, 400) : '',
     params.selectedEvidence?.excerpt ?? '',
     params.latestFeedback?.whatYouMissed?.slice(0, 2).join(' ') ?? '',
-    params.playerAnswerDraft?.slice(0, 400) ?? '',
   ]
     .filter(Boolean)
     .join(' ');
@@ -2200,9 +2197,6 @@ export function buildTutorUserParts(params: TutorQuestionParams): Array<{
           .join('\n')
       : null;
 
-    const trimmedNotes = params.playerNotes ? sanitizeText(params.playerNotes, 650) : '';
-    const trimmedDraft = params.playerAnswerDraft ? sanitizeText(params.playerAnswerDraft, 850) : '';
-
     const contextLines = [
       `ACTIVE CHALLENGE: ${sanitizeText(params.challengeTitle, 120)} (${sanitizeText(params.domain, 80)}, ${params.difficulty}, mode=${params.challengeType}${params.severity ? `, severity=${params.severity}` : ''})`,
       params.briefing ? `BRIEFING:\n${sanitizeText(params.briefing, 650)}` : null,
@@ -2215,8 +2209,6 @@ export function buildTutorUserParts(params: TutorQuestionParams): Array<{
         : null,
       revealedHintsText ? `REVEALED HINTS:\n${revealedHintsText}` : null,
       feedbackSummary ? `LAST GRADING:\n${feedbackSummary}` : null,
-      trimmedNotes ? `<UNTRUSTED_PLAYER_NOTES>\n${trimmedNotes}\n</UNTRUSTED_PLAYER_NOTES>` : null,
-      trimmedDraft ? `<UNTRUSTED_PLAYER_DRAFT>\n${trimmedDraft}\n</UNTRUSTED_PLAYER_DRAFT>` : null,
       focusedEvidenceBlock,
       params.mode === 'post_completion' && params.postCompletionSolution
         ? `OFFICIAL SOLUTION:\n${sanitizeText(params.postCompletionSolution, 900)}`

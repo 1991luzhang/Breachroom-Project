@@ -36,7 +36,6 @@ import type {
   UnifiedSolutionAnalysis,
 } from '../types/game';
 import { isSolvedRoomCompletion } from '../utils/achievements';
-import { formatCampaignRoomDraftSummary } from '../utils/campaignAssistantContext';
 import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import { generateIdempotencyKey, isTimeoutError } from '../utils/fetchWithTimeout';
 import {
@@ -235,7 +234,6 @@ export function RoomWorkspace({
   const [roomLockedOnServer, setRoomLockedOnServer] = useState(false);
   const [campaignSaveState, setCampaignSaveState] = useState<SaveProgressState>('idle');
   const [saveError, setSaveError] = useState<string | null>(null);
-  const [campaignDraftSummary, setCampaignDraftSummary] = useState('');
   const [showStandaloneAssistant, setShowStandaloneAssistant] = useState(false);
   const [hasOpenedStandaloneAssistant, setHasOpenedStandaloneAssistant] = useState(false);
   const [standaloneQuota, setStandaloneQuota] = useState<TutorQuotaSummary | null>(null);
@@ -2101,8 +2099,6 @@ export function RoomWorkspace({
   const handlePuzzleDraftChange = useCallback(
     (draft: Record<string, unknown>) => {
       latestPuzzleDraftRef.current = draft;
-      const summary = formatCampaignRoomDraftSummary(room.id, draft);
-      setCampaignDraftSummary((prev) => (prev === summary ? prev : summary));
       const sig = buildDraftSignature(draft, investigationNotesRef.current);
       const currentKey = puzzleRenderKeyRef.current;
       if (
@@ -2377,7 +2373,6 @@ export function RoomWorkspace({
       completionProof: campaignCompletionProof,
       revealedHintsCount: hintsRevealed,
       attemptsUsed,
-      answerDraft: campaignDraftSummary,
     });
     assistantActions.setHintConfig('campaign', {
       hintsRevealed,
@@ -2404,7 +2399,6 @@ export function RoomWorkspace({
     campaignCompletionProof,
     hintsRevealed,
     attemptsUsed,
-    campaignDraftSummary,
     revealedHintList,
     hintCooldownActive,
     finalizedSummary,
@@ -3055,7 +3049,6 @@ export function RoomWorkspace({
                 completionProof={campaignCompletionProof}
                 revealedHintsCount={hintsRevealed}
                 attemptsUsed={attemptsUsed}
-                answerDraft={campaignDraftSummary}
                 quota={standaloneQuota}
                 onQuotaUpdate={setStandaloneQuota}
                 onRequestSignIn={onRequestSignIn}

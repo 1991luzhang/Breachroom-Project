@@ -1209,18 +1209,6 @@ export function AcademyChallengeWorkspace({
     evidenceSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
-  const effectiveAnswerDraftSummary = useMemo(() => {
-    if (!challenge) return '';
-    return challenge.investigationFields
-      .map((f) => {
-        const formatted = formatSelectionLabels(f, answers[f.id]);
-        return formatted.trim() ? `${f.label}: ${formatted}` : null;
-      })
-      .filter(Boolean)
-      .join('\n')
-      .slice(0, 2000);
-  }, [answers, challenge]);
-
   const hasAnyAnswerInput = useMemo(
     () =>
       Object.values(answers).some((val) =>
@@ -1273,8 +1261,6 @@ export function AcademyChallengeWorkspace({
       isCompleted: isSolutionUnlocked,
       solvedProof: academySolvedProof,
       revealedHintsCount: academyHintsRevealedCount,
-      notes,
-      answerDraft: effectiveAnswerDraftSummary,
       knownArtifactIds: academyKnownArtifactIds,
       onCiteEvidence: stableCiteHandler,
     });
@@ -1296,8 +1282,6 @@ export function AcademyChallengeWorkspace({
     isSolutionUnlocked,
     academySolvedProof,
     academyHintsRevealedCount,
-    notes,
-    effectiveAnswerDraftSummary,
     academyKnownArtifactIds,
     stableCiteHandler,
     academyActiveHints,
@@ -2003,8 +1987,6 @@ export function AcademyChallengeWorkspace({
                 isCompleted={isSolutionUnlocked}
                 solvedProof={academySolvedProof}
                 revealedHintsCount={hintsRevealedCount}
-                notes={notes}
-                answerDraft={effectiveAnswerDraftSummary}
                 knownArtifactIds={academyKnownArtifactIds}
                 selectedEvidence={tutorSelectedEvidence}
                 onClearSelectedEvidence={() => setTutorSelectedEvidence(null)}

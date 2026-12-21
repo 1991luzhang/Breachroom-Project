@@ -294,6 +294,10 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
       expect(call.privateEvaluationCriteria).toEqual([]);
       expect(call.postCompletionSolution).toBeUndefined();
       expect(call.postCompletionRecommendations).toBeUndefined();
+      expect(JSON.stringify(call)).not.toContain(`Room ${room.id} note`);
+      expect(JSON.stringify(call)).not.toContain(`Room ${room.id} draft`);
+      expect('playerNotes' in call).toBe(false);
+      expect('playerAnswerDraft' in call).toBe(false);
     }
 
     // 3. Training Academy: active_learning hides canonical answers; post_completion unlocks after completion proof

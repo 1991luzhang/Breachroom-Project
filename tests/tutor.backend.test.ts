@@ -17,6 +17,8 @@ import {
 } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
+import crypto from 'crypto';
+import { createGuestSampleDynamicSession } from '../server/guestSampleChallenge';
 import { ROOMS } from '../src/data/levels';
 import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
 
@@ -294,10 +296,11 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
     expect(doneEvent?.data.mode).toBe('active_learning');
     expect(doneEvent?.data.reply).toContain('[ev-1:L1]');
 
-    // Confirm active_learning omitted private solutions & unrevealed hints
+    // Confirm active_learning omitted private solutions, unrevealed hints, and client-supplied notes (Phase 1.4)
     expect(capturedParams[0].mode).toBe('active_learning');
     expect(capturedParams[0].postCompletionSolution).toBeUndefined();
     expect(capturedParams[0].revealedHints).toEqual([]);
+    expect(JSON.stringify(capturedParams[0])).not.toContain('Checking Gi1/0/14');
 
     // 2. Complete challenge via give-up, then verify post_completion unlocks
     const giveUpRes = await request(app)
@@ -647,5 +650,201 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       });
     expect(recoveredRes.status).toBe(200);
     expect(recoveredRes.body.reply).toContain('RADIUS attribute');
+  });
+
+  it('Phase 1.4 AI Data Minimization: ignores client-supplied notes and answer drafts across all modes, excludes them from outgoing Gemini prompts, and confirms Hints never transmit them', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-tutor-p14-'));
+    dirs.push(dataDir);
+
+    const capturedOutgoingGeminiRequests: string[] = [];
+    const config = loadServerConfig({
+      dataDir,
+      geminiApiKey: 'test-key-p14',
+      geminiModelTutor: 'gemini-3.1-flash-lite-preview',
+      geminiFallbackModelsTutor: [],
+      quotaTutorFreeDaily: 25,
+      quotaTutorFreeMonthly: 100,
+      quotaTutorGuestDaily: 25,
+    });
+    const logger = new StructuredLogger(true);
+    const metrics = new MetricsRegistry();
+    const gateway = createGeminiGateway(config, logger, metrics, undefined, undefined, {
+      generateContentStreamOverride: (async (req: unknown) => {
+        capturedOutgoingGeminiRequests.push(JSON.stringify(req));
+        return (async function* () {
+          yield {
+            text: 'Analysis grounded only in challenge evidence and user question.',
+            usageMetadata: { totalTokenCount: 20 },
+          };
+        })();
+      }) as NonNullable<Parameters<typeof createGeminiGateway>[5]>['generateContentStreamOverride'],
+    });
+    const store = new LocalAtomicStore(config);
+    const { app } = await createApp({
+      config,
+      store,
+      gemini: gateway,
+      tokenVerifier: makeAuth(),
+      logger,
+      metrics,
+      enableFrontendMiddleware: false,
+    });
+
+    const PRIVATE_NOTE = 'PRIVATE_PLAYER_NOTE_DO_NOT_SHARE_12345';
+    const PRIVATE_DRAFT = 'PRIVATE_ANSWER_DRAFT_DO_NOT_SHARE_67890';
+    const LEGACY_DRAFT = 'LEGACY_CURRENT_ANSWER_DRAFT_99999';
+
+    // 1. Direct prompt-builder verification even if legacy runtime fields are injected
+    const directParts = buildTutorUserParts({
+      challengeType: 'campaign',
+      challengeTitle: 'Room 01',
+      domain: 'Email Security',
+      difficulty: 'Easy',
+      mode: 'active_learning',
+      briefing: 'Suspicious inbound email.',
+      objective: 'Classify email.',
+      evidence: [{ id: 'mail-1', label: 'Inbox', category: 'Email', content: 'From: spoof@rnicrosoft-sso.com' }],
+      revealedHints: [],
+      question: 'What is SPF?',
+      history: [],
+      playerNotes: PRIVATE_NOTE,
+      playerAnswerDraft: PRIVATE_DRAFT,
+    } as TutorQuestionParams);
+    const directPromptJson = JSON.stringify(directParts);
+    expect(directPromptJson).not.toContain(PRIVATE_NOTE);
+    expect(directPromptJson).not.toContain(PRIVATE_DRAFT);
+    expect(directPromptJson).not.toContain('UNTRUSTED_PLAYER_NOTES');
+    expect(directPromptJson).not.toContain('UNTRUSTED_PLAYER_DRAFT');
+
+    // 2. Seed a Campaign draft with saved notes and puzzle state in the store
+    const campSessionRes = await request(app)
+      .post('/api/campaign/rooms/1/session')
+      .set('Authorization', 'Bearer signed-in-token');
+    expect(campSessionRes.status).toBe(200);
+    const campSaveDraftRes = await request(app)
+      .put('/api/campaign/rooms/1/draft')
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({
+        puzzleState: { verdicts: { 'mail-1': 'phishing' } },
+        notes: 'STORED_SERVER_CAMPAIGN_NOTE_SECRET',
+      });
+    expect(campSaveDraftRes.status).toBe(200);
+
+    // 3. Seed a user-owned Dynamic Challenge session in the store
+    const dynSessionId = crypto.randomUUID();
+    const seededDynSession = {
+      ...createGuestSampleDynamicSession({
+        sessionId: dynSessionId,
+        actorSubjectKey: 'tutor-user-1',
+        sessionTtlMs: 60_000,
+      }),
+      ownerType: 'user' as const,
+      ownerId: 'tutor-user-1',
+    };
+    await store.createDynamicSession(seededDynSession);
+
+    // 4. Outdated/modified client explicitly sends notes, answerDraft, and currentAnswerDraft across all 4 modes
+    const requests = [
+      {
+        label: 'general',
+        body: {
+          challengeType: 'general',
+          question: 'User manual question in general mode.',
+          history: [{ role: 'user', text: 'Prior general turn' }],
+          notes: PRIVATE_NOTE,
+          answerDraft: PRIVATE_DRAFT,
+          currentAnswerDraft: LEGACY_DRAFT,
+          clientProgress: { notes: PRIVATE_NOTE, answerDraft: PRIVATE_DRAFT },
+          stream: false,
+        },
+      },
+      {
+        label: 'campaign',
+        body: {
+          challengeType: 'campaign',
+          roomId: 1,
+          question: 'User manual question in campaign mode.',
+          history: [],
+          selectedEvidence: { artifactId: 'mail-1', label: 'Mail 1', excerpt: 'rnicrosoft-sso.com' },
+          notes: PRIVATE_NOTE,
+          answerDraft: PRIVATE_DRAFT,
+          currentAnswerDraft: LEGACY_DRAFT,
+          clientProgress: { notes: PRIVATE_NOTE, answerDraft: PRIVATE_DRAFT },
+          stream: false,
+        },
+      },
+      {
+        label: 'academy',
+        body: {
+          challengeType: 'academy',
+          challengeId: 'aaa-04',
+          question: 'User manual question in academy mode.',
+          history: [],
+          notes: PRIVATE_NOTE,
+          answerDraft: PRIVATE_DRAFT,
+          currentAnswerDraft: LEGACY_DRAFT,
+          clientProgress: { notes: PRIVATE_NOTE, answerDraft: PRIVATE_DRAFT },
+          stream: false,
+        },
+      },
+      {
+        label: 'dynamic',
+        body: {
+          challengeType: 'dynamic',
+          sessionId: dynSessionId,
+          question: 'User manual question in dynamic mode.',
+          history: [],
+          notes: PRIVATE_NOTE,
+          answerDraft: PRIVATE_DRAFT,
+          currentAnswerDraft: LEGACY_DRAFT,
+          clientProgress: { notes: PRIVATE_NOTE, answerDraft: PRIVATE_DRAFT },
+          stream: false,
+        },
+      },
+    ];
+
+    for (const tc of requests) {
+      const res = await request(app)
+        .post('/api/tutor/chat')
+        .set('Authorization', 'Bearer signed-in-token')
+        .send(tc.body);
+      expect(res.status, `Mode ${tc.label} failed`).toBe(200);
+    }
+
+    expect(capturedOutgoingGeminiRequests).toHaveLength(4);
+    capturedOutgoingGeminiRequests.forEach((reqJson, idx) => {
+      expect(reqJson).not.toContain(PRIVATE_NOTE);
+      expect(reqJson).not.toContain(PRIVATE_DRAFT);
+      expect(reqJson).not.toContain(LEGACY_DRAFT);
+      expect(reqJson).not.toContain('STORED_SERVER_CAMPAIGN_NOTE_SECRET');
+      expect(reqJson).not.toContain('STORED_SERVER_DYNAMIC_NOTE_SECRET');
+      expect(reqJson).not.toContain('UNTRUSTED_PLAYER_NOTES');
+      expect(reqJson).not.toContain('UNTRUSTED_PLAYER_DRAFT');
+      expect(reqJson).toContain(requests[idx].body.question);
+    });
+    expect(capturedOutgoingGeminiRequests[0]).toContain('Prior general turn');
+    expect(capturedOutgoingGeminiRequests[1]).toContain('rnicrosoft-sso.com');
+
+    // 5. Hints across Campaign, Academy, and Dynamic never call Gemini or transmit notes/drafts
+    const beforeHintsGeminiCount = capturedOutgoingGeminiRequests.length;
+    const campHintRes = await request(app)
+      .post(`/api/campaign/sessions/${campSessionRes.body.sessionId}/hints`)
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({});
+    expect(campHintRes.status).toBe(200);
+
+    const acadHintRes = await request(app)
+      .post('/api/academy/challenges/aaa-04/hints')
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({ hintIndex: 0 });
+    expect(acadHintRes.status).toBe(200);
+
+    const dynHintRes = await request(app)
+      .post(`/api/dynamic-challenges/${dynSessionId}/hints`)
+      .set('Authorization', 'Bearer signed-in-token')
+      .send({});
+    expect(dynHintRes.status).toBe(200);
+
+    expect(capturedOutgoingGeminiRequests).toHaveLength(beforeHintsGeminiCount);
   });
 });

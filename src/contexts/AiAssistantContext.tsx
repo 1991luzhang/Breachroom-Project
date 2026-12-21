@@ -47,8 +47,6 @@ export interface ActiveAssistantChallengeContext {
   clientSnapshot?: ClientRehydrationSnapshot;
   revealedHintsCount?: number;
   attemptsUsed?: number;
-  notes?: string;
-  answerDraft?: string;
   knownArtifactIds?: string[];
   onCiteEvidence?: (target: TutorCitationTarget) => void;
 }
@@ -154,8 +152,6 @@ function areChallengeContextsEqual(
     a.clientSnapshot === next.clientSnapshot &&
     a.revealedHintsCount === next.revealedHintsCount &&
     a.attemptsUsed === next.attemptsUsed &&
-    a.notes === next.notes &&
-    a.answerDraft === next.answerDraft &&
     shallowProofEqual(a.solvedProof, next.solvedProof) &&
     arraysEqual(a.knownArtifactIds, next.knownArtifactIds)
   );
@@ -462,8 +458,6 @@ function AiAssistantHostUI() {
             clientSnapshot={activeChallenge?.clientSnapshot}
             revealedHintsCount={activeChallenge?.revealedHintsCount}
             attemptsUsed={activeChallenge?.attemptsUsed}
-            notes={activeChallenge?.notes}
-            answerDraft={activeChallenge?.answerDraft}
             knownArtifactIds={activeChallenge?.knownArtifactIds}
             selectedEvidence={activeChallenge ? selectedEvidence : null}
             onClearSelectedEvidence={actions.clearSelectedEvidence}
