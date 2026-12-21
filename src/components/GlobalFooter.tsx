@@ -6,6 +6,7 @@ interface GlobalFooterProps {
   onRequestFeature: () => void;
   onShareFeedback?: () => void;
   onOpenPrivacyPolicy?: () => void;
+  onOpenTermsOfService?: () => void;
   hasMobileBottomBar?: boolean;
 }
 
@@ -14,6 +15,7 @@ export function GlobalFooter({
   onRequestFeature,
   onShareFeedback,
   onOpenPrivacyPolicy,
+  onOpenTermsOfService,
   hasMobileBottomBar = false,
 }: GlobalFooterProps) {
   return (
@@ -66,6 +68,29 @@ export function GlobalFooter({
               className="inline-flex items-center text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded px-1 py-0.5 whitespace-nowrap transition-colors"
             >
               Privacy Policy
+            </a>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+              |
+            </span>
+            <a
+              href="/terms-of-service"
+              data-testid="terms-of-service-link"
+              onClick={(event) => {
+                if (
+                  event.metaKey ||
+                  event.ctrlKey ||
+                  event.shiftKey ||
+                  event.altKey ||
+                  event.button !== 0
+                ) {
+                  return;
+                }
+                event.preventDefault();
+                onOpenTermsOfService?.();
+              }}
+              className="inline-flex items-center text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded px-1 py-0.5 whitespace-nowrap transition-colors"
+            >
+              Terms of Service
             </a>
           </div>
         </div>

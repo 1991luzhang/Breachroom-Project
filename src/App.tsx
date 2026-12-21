@@ -79,28 +79,65 @@ import {
 
 type AppView = 'home' | 'academy' | 'campaign' | 'dynamic' | 'admin';
 
-type PrivacyPolicyEntryOrigin = 'in_app' | 'direct';
+type LegalPage = 'privacy' | 'terms';
+type LegalPageEntryOrigin = 'in_app' | 'direct';
 
 interface AppHistoryState {
   view: AppView;
   campaignSubView: CampaignSubView;
   roomId: number | null;
+  legalPage?: LegalPage | null;
+  legalEntryOrigin?: LegalPageEntryOrigin;
+  legalDepth?: number;
   privacyPolicyOpen: boolean;
-  privacyEntryOrigin?: PrivacyPolicyEntryOrigin;
+  privacyEntryOrigin?: LegalPageEntryOrigin;
 }
 
 const PRIVACY_POLICY_PATH = '/privacy-policy';
+const TERMS_OF_SERVICE_PATH = '/terms-of-service';
 
-function isPrivacyPolicyPathname(pathname: string): boolean {
-  return pathname.replace(/\/+$/, '') === PRIVACY_POLICY_PATH;
+function getLegalPagePath(page: LegalPage): string {
+  return page === 'terms' ? TERMS_OF_SERVICE_PATH : PRIVACY_POLICY_PATH;
 }
 
-function isPrivacyPolicyLocation(loc: { pathname: string; hash: string }): boolean {
-  return isPrivacyPolicyPathname(loc.pathname) || loc.hash === '#privacy-policy';
+function getLegalSectionHashPrefix(page: LegalPage): string {
+  return page === 'terms' ? '#terms-of-service-' : '#privacy-policy-';
+}
+
+function getLegalPageFromPathname(pathname: string): LegalPage | null {
+  const normalized = pathname.replace(/\/+$/, '');
+  if (normalized === PRIVACY_POLICY_PATH) return 'privacy';
+  if (normalized === TERMS_OF_SERVICE_PATH) return 'terms';
+  return null;
+}
+
+function getLegalPageFromLocation(loc: { pathname: string; hash: string }): LegalPage | null {
+  const byPath = getLegalPageFromPathname(loc.pathname);
+  if (byPath) return byPath;
+  if (loc.hash === '#privacy-policy' || loc.hash.startsWith('#privacy-policy-')) {
+    return 'privacy';
+  }
+  if (loc.hash === '#terms-of-service' || loc.hash.startsWith('#terms-of-service-')) {
+    return 'terms';
+  }
+  return null;
+}
+
+function resolveHistoryLegalPage(
+  state: Partial<AppHistoryState> | null | undefined
+): LegalPage | null {
+  if (!state) return null;
+  if (state.legalPage === 'privacy' || state.legalPage === 'terms') {
+    return state.legalPage;
+  }
+  if (state.privacyPolicyOpen) {
+    return 'privacy';
+  }
+  return null;
 }
 
 function getAppReturnUrl(loc: { pathname: string; search: string }): string {
-  if (isPrivacyPolicyPathname(loc.pathname)) {
+  if (getLegalPageFromPathname(loc.pathname) !== null) {
     return '/';
   }
   return `${loc.pathname || '/'}${loc.search || ''}`;
@@ -135,6 +172,9 @@ const FeedbackModal = lazy(() =>
 );
 const PrivacyPolicyView = lazy(() =>
   import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView }))
+);
+const TermsOfServiceView = lazy(() =>
+  import('./components/TermsOfServiceView').then((m) => ({ default: m.TermsOfServiceView }))
 );
 const RoomWorkspace = lazy(() =>
   import('./components/RoomWorkspace').then((m) => ({ default: m.RoomWorkspace }))
@@ -222,17 +262,20 @@ export default function App() {
   const [accountModalUid, setAccountModalUid] = useState<string | null>(null);
   const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
-  const initialDirectPrivacyPolicy =
-    typeof window !== 'undefined' && isPrivacyPolicyLocation(window.location);
-  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(initialDirectPrivacyPolicy);
-  const prePrivacyScrollYRef = useRef<number>(0);
-  const restoreScrollOnPrivacyCloseRef = useRef<boolean>(false);
-  const privacyReturnUrlRef = useRef<string>(
+  const initialDirectLegalPage =
+    typeof window !== 'undefined' ? getLegalPageFromLocation(window.location) : null;
+  const [activeLegalPage, setActiveLegalPage] = useState<LegalPage | null>(
+    initialDirectLegalPage
+  );
+  const preLegalScrollYRef = useRef<number>(0);
+  const restoreScrollOnLegalCloseRef = useRef<boolean>(false);
+  const legalReturnUrlRef = useRef<string>(
     typeof window !== 'undefined' ? getAppReturnUrl(window.location) : '/'
   );
-  const privacyEntryOriginRef = useRef<PrivacyPolicyEntryOrigin>(
-    initialDirectPrivacyPolicy ? 'direct' : 'in_app'
+  const legalEntryOriginRef = useRef<LegalPageEntryOrigin>(
+    initialDirectLegalPage ? 'direct' : 'in_app'
   );
+  const legalDepthRef = useRef<number>(0);
   const [academyResetNonce, setAcademyResetNonce] = useState(0);
   const [dynamicOpenLibraryNonce, setDynamicOpenLibraryNonce] = useState(0);
   const [dynamicInitialView, setDynamicInitialView] = useState<'library'>('library');
@@ -298,36 +341,52 @@ export default function App() {
     setFeedbackModalKind(kind);
   };
 
-  const openPrivacyPolicy = () => {
+  const openLegalPage = (target: LegalPage) => {
     soundFX.click();
     setAuthModalOpen(false);
     setAccountModalUid(null);
     setFeedbackModalKind(null);
-    if (!privacyPolicyOpen && typeof window !== 'undefined') {
-      prePrivacyScrollYRef.current = window.scrollY;
-      privacyReturnUrlRef.current = getAppReturnUrl(window.location);
-      privacyEntryOriginRef.current = 'in_app';
+    if (activeLegalPage === target) {
+      setNavigationScrollNonce((n) => n + 1);
+      return;
     }
-    setPrivacyPolicyOpen(true);
+    if (activeLegalPage === null) {
+      if (typeof window !== 'undefined') {
+        preLegalScrollYRef.current = window.scrollY;
+        legalReturnUrlRef.current = getAppReturnUrl(window.location);
+      }
+      legalEntryOriginRef.current = 'in_app';
+      legalDepthRef.current = 1;
+    } else {
+      legalDepthRef.current = legalDepthRef.current + 1;
+    }
+    setActiveLegalPage(target);
     setNavigationScrollNonce((n) => n + 1);
   };
 
-  const closePrivacyPolicy = () => {
+  const openPrivacyPolicy = () => openLegalPage('privacy');
+  const openTermsOfService = () => openLegalPage('terms');
+
+  const closeLegalPage = () => {
     soundFX.click();
     if (typeof window !== 'undefined' && window.history) {
       const cur = window.history.state as AppHistoryState | null;
-      if (
-        cur?.privacyPolicyOpen === true &&
-        cur.privacyEntryOrigin === 'in_app' &&
-        window.history.length > 1
-      ) {
-        restoreScrollOnPrivacyCloseRef.current = true;
-        window.history.back();
+      const curLegalPage = resolveHistoryLegalPage(cur);
+      const curOrigin = cur?.legalEntryOrigin ?? cur?.privacyEntryOrigin;
+      const stepsBack = Math.max(1, cur?.legalDepth ?? legalDepthRef.current ?? 1);
+      if (curLegalPage !== null && curOrigin === 'in_app' && window.history.length > stepsBack) {
+        restoreScrollOnLegalCloseRef.current = true;
+        if (stepsBack === 1) {
+          window.history.back();
+        } else {
+          window.history.go(-stepsBack);
+        }
         return;
       }
     }
-    setPrivacyPolicyOpen(false);
-    if (privacyEntryOriginRef.current === 'direct') {
+    legalDepthRef.current = 0;
+    setActiveLegalPage(null);
+    if (legalEntryOriginRef.current === 'direct') {
       setActiveView('home');
       setCampaignSubView('rooms');
       setActiveRoomId(null);
@@ -336,7 +395,7 @@ export default function App() {
       return;
     }
     if (typeof window !== 'undefined') {
-      const targetY = prePrivacyScrollYRef.current;
+      const targetY = preLegalScrollYRef.current;
       window.requestAnimationFrame(() => {
         window.scrollTo({ top: targetY, behavior: 'auto' });
       });
@@ -356,7 +415,7 @@ export default function App() {
       soundFX.click();
     }
     if (
-      privacyPolicyOpen &&
+      activeLegalPage !== null &&
       target.view === 'home' &&
       activeView === 'home' &&
       activeRoomId === null &&
@@ -365,17 +424,21 @@ export default function App() {
       window.history
     ) {
       const cur = window.history.state as AppHistoryState | null;
-      if (
-        cur?.privacyPolicyOpen === true &&
-        cur.privacyEntryOrigin === 'in_app' &&
-        window.history.length > 1
-      ) {
-        restoreScrollOnPrivacyCloseRef.current = false;
-        window.history.back();
+      const curLegalPage = resolveHistoryLegalPage(cur);
+      const curOrigin = cur?.legalEntryOrigin ?? cur?.privacyEntryOrigin;
+      const stepsBack = Math.max(1, cur?.legalDepth ?? legalDepthRef.current ?? 1);
+      if (curLegalPage !== null && curOrigin === 'in_app' && window.history.length > stepsBack) {
+        restoreScrollOnLegalCloseRef.current = false;
+        if (stepsBack === 1) {
+          window.history.back();
+        } else {
+          window.history.go(-stepsBack);
+        }
         return;
       }
     }
-    setPrivacyPolicyOpen(false);
+    legalDepthRef.current = 0;
+    setActiveLegalPage(null);
     setActiveRoomId(null);
     setActiveAcademyChallenge(null);
     setNavigationScrollNonce((n) => n + 1);
@@ -410,18 +473,27 @@ export default function App() {
     user,
   });
 
-  // Keep top-level view and campaign room synchronized with Browser Back/Forward history
+  // Keep top-level view, campaign room, and legal pages synchronized with Browser Back/Forward history
   useEffect(() => {
     if (typeof window === 'undefined' || !window.history) return;
     const handlePopState = (event: PopStateEvent) => {
       const state = event.state as Partial<AppHistoryState> | null;
       applyingPopStateRef.current = true;
       if (state && typeof state.view === 'string') {
-        const nextPrivacyOpen = Boolean(state.privacyPolicyOpen);
-        if (nextPrivacyOpen) {
-          privacyEntryOriginRef.current = state.privacyEntryOrigin ?? 'in_app';
+        const nextLegalPage = resolveHistoryLegalPage(state);
+        if (nextLegalPage !== null) {
+          legalEntryOriginRef.current =
+            state.legalEntryOrigin ?? state.privacyEntryOrigin ?? 'in_app';
+          legalDepthRef.current =
+            typeof state.legalDepth === 'number'
+              ? state.legalDepth
+              : legalEntryOriginRef.current === 'direct'
+                ? 0
+                : 1;
+        } else {
+          legalDepthRef.current = 0;
         }
-        setPrivacyPolicyOpen(nextPrivacyOpen);
+        setActiveLegalPage(nextLegalPage);
         setActiveView(state.view);
         setCampaignSubView(state.campaignSubView === 'leaderboard' ? 'leaderboard' : 'rooms');
         const nextRoomId =
@@ -436,25 +508,26 @@ export default function App() {
         if (state.view !== 'academy') {
           setActiveAcademyChallenge(null);
         }
-        if (!nextPrivacyOpen && restoreScrollOnPrivacyCloseRef.current) {
-          restoreScrollOnPrivacyCloseRef.current = false;
-          const targetY = prePrivacyScrollYRef.current;
+        if (nextLegalPage === null && restoreScrollOnLegalCloseRef.current) {
+          restoreScrollOnLegalCloseRef.current = false;
+          const targetY = preLegalScrollYRef.current;
           window.requestAnimationFrame(() => {
             window.scrollTo({ top: targetY, behavior: 'auto' });
           });
         }
-      } else if (
-        isPrivacyPolicyLocation(window.location) ||
-        window.location.hash.startsWith('#privacy-policy-')
-      ) {
-        // Keep the Privacy Policy open and preserve active workspace state on hash-only or direct policy popstate
-        setPrivacyPolicyOpen(true);
       } else {
-        setPrivacyPolicyOpen(false);
-        setActiveView('home');
-        setCampaignSubView('rooms');
-        setActiveRoomId(null);
-        setActiveAcademyChallenge(null);
+        const legalFromUrl = getLegalPageFromLocation(window.location);
+        if (legalFromUrl !== null) {
+          // Keep the active legal page open and preserve active workspace state on hash-only or direct legal popstate
+          setActiveLegalPage(legalFromUrl);
+        } else {
+          legalDepthRef.current = 0;
+          setActiveLegalPage(null);
+          setActiveView('home');
+          setCampaignSubView('rooms');
+          setActiveRoomId(null);
+          setActiveAcademyChallenge(null);
+        }
       }
       window.setTimeout(() => {
         applyingPopStateRef.current = false;
@@ -470,23 +543,32 @@ export default function App() {
       view: activeView,
       campaignSubView,
       roomId: activeRoomId,
-      privacyPolicyOpen,
-      ...(privacyPolicyOpen ? { privacyEntryOrigin: privacyEntryOriginRef.current } : {}),
+      legalPage: activeLegalPage,
+      privacyPolicyOpen: activeLegalPage === 'privacy',
+      ...(activeLegalPage !== null
+        ? {
+            legalEntryOrigin: legalEntryOriginRef.current,
+            legalDepth: legalDepthRef.current,
+            privacyEntryOrigin: legalEntryOriginRef.current,
+          }
+        : {}),
     };
-    const targetUrl = privacyPolicyOpen
-      ? PRIVACY_POLICY_PATH
-      : privacyReturnUrlRef.current || '/';
+    const targetUrl =
+      activeLegalPage !== null
+        ? getLegalPagePath(activeLegalPage)
+        : legalReturnUrlRef.current || '/';
     if (!historyInitializedRef.current) {
       historyInitializedRef.current = true;
-      const initialUrl = privacyPolicyOpen
-        ? `${PRIVACY_POLICY_PATH}${
-            window.location.hash.startsWith('#privacy-policy-')
-              ? window.location.hash
-              : ''
-          }`
-        : `${window.location.pathname || '/'}${window.location.search || ''}${
-            window.location.hash || ''
-          }`;
+      const initialUrl =
+        activeLegalPage !== null
+          ? `${getLegalPagePath(activeLegalPage)}${
+              window.location.hash.startsWith(getLegalSectionHashPrefix(activeLegalPage))
+                ? window.location.hash
+                : ''
+            }`
+          : `${window.location.pathname || '/'}${window.location.search || ''}${
+              window.location.hash || ''
+            }`;
       window.history.replaceState(nextState, '', initialUrl);
       return;
     }
@@ -497,12 +579,12 @@ export default function App() {
       cur.view === nextState.view &&
       cur.campaignSubView === nextState.campaignSubView &&
       cur.roomId === nextState.roomId &&
-      Boolean(cur.privacyPolicyOpen) === nextState.privacyPolicyOpen
+      resolveHistoryLegalPage(cur) === activeLegalPage
     ) {
       return;
     }
     window.history.pushState(nextState, '', targetUrl);
-  }, [activeView, campaignSubView, activeRoomId, privacyPolicyOpen]);
+  }, [activeView, campaignSubView, activeRoomId, activeLegalPage]);
 
   const updateScopedProgress = (
     targetScope: string,
@@ -1003,9 +1085,16 @@ export default function App() {
       : null;
 
   const feedbackContext: FeedbackContextInfo = useMemo(() => {
-    if (privacyPolicyOpen) {
+    if (activeLegalPage === 'privacy') {
       return {
         currentPage: 'Privacy Policy',
+        mode: 'Home',
+        roomOrChallengeId: 'None',
+      };
+    }
+    if (activeLegalPage === 'terms') {
+      return {
+        currentPage: 'Terms of Service',
         mode: 'Home',
         roomOrChallengeId: 'None',
       };
@@ -1066,6 +1155,7 @@ export default function App() {
     };
   }, [
     activeAcademyChallenge,
+    activeLegalPage,
     activeRoom,
     activeView,
     campaignSubView,
@@ -1073,10 +1163,9 @@ export default function App() {
     dynamicDraft.challenge?.difficulty,
     dynamicDraft.challenge?.domain,
     dynamicDraft.challenge?.incidentId,
-    privacyPolicyOpen,
   ]);
 
-  const privacyReturnLabel = activeRoom
+  const legalReturnLabel = activeRoom
     ? `Room ${String(activeRoom.id).padStart(2, '0')}`
     : activeView === 'campaign'
       ? campaignSubView === 'leaderboard'
@@ -1304,14 +1393,23 @@ export default function App() {
       </header>
 
       <main ref={mainRef} className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
-        {privacyPolicyOpen && (
+        {activeLegalPage === 'privacy' && (
           <Suspense fallback={<LoadingStateCard title="Loading Privacy Policy..." />}>
-            <PrivacyPolicyView onBack={closePrivacyPolicy} returnLabel={privacyReturnLabel} />
+            <PrivacyPolicyView onBack={closeLegalPage} returnLabel={legalReturnLabel} />
+          </Suspense>
+        )}
+        {activeLegalPage === 'terms' && (
+          <Suspense fallback={<LoadingStateCard title="Loading Terms of Service..." />}>
+            <TermsOfServiceView
+              onBack={closeLegalPage}
+              returnLabel={legalReturnLabel}
+              onOpenPrivacyPolicy={openPrivacyPolicy}
+            />
           </Suspense>
         )}
         <div
-          className={privacyPolicyOpen ? 'hidden' : undefined}
-          aria-hidden={privacyPolicyOpen || undefined}
+          className={activeLegalPage !== null ? 'hidden' : undefined}
+          aria-hidden={activeLegalPage !== null || undefined}
         >
         {user && activeCampaignSync.error && !initializingAccount && (
           <StatusBanner
@@ -1579,6 +1677,7 @@ export default function App() {
           openFeedbackModal('feature');
         }}
         onOpenPrivacyPolicy={openPrivacyPolicy}
+        onOpenTermsOfService={openTermsOfService}
         hasMobileBottomBar={true}
       />
 
