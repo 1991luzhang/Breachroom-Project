@@ -935,8 +935,8 @@ export function AskGeminiPanel({
       {/* Conversation Scroll Area */}
       <div
         ref={messagesScrollRef}
-        className={`flex-1 overflow-y-auto px-4 py-4 space-y-3.5 bg-slate-50 dark:bg-slate-950/60 ${
-          isDrawer ? 'pb-16 lg:pb-4' : ''
+        className={`flex-1 flex flex-col overflow-y-auto px-4 py-4 space-y-3.5 bg-slate-50 dark:bg-slate-950/60 ${
+          isDrawer ? 'pb-20 lg:pb-3' : 'pb-3'
         } ${bodyHeightClass}`}
       >
         {messages.length === 0 && !streaming && (
@@ -1069,6 +1069,25 @@ export function AskGeminiPanel({
             )}
           </div>
         )}
+
+        <p
+          id={`ai-assistant-privacy-notice-${threadKey}`}
+          data-testid="ai-privacy-notice"
+          className="mt-auto pt-2 text-[11px] leading-snug text-slate-600 dark:text-slate-400"
+        >
+          Your messages and recent conversation history are sent to Google Gemini. When a challenge
+          is open, relevant evidence, investigation notes, and answer drafts may also be included
+          automatically. Do not enter personal information, passwords, or confidential company data.{' '}
+          <a
+            href="/privacy-policy"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="ai-privacy-policy-link"
+            className="text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded transition-colors"
+          >
+            Privacy Policy
+          </a>
+        </p>
       </div>
 
       {/* Error / Quota Notice Banner */}
@@ -1201,6 +1220,7 @@ export function AskGeminiPanel({
           <textarea
             ref={inputRef}
             id={`ai-assistant-input-${threadKey}`}
+            aria-describedby={`ai-assistant-privacy-notice-${threadKey}`}
             rows={2}
             value={input}
             onChange={(e) => setInput(e.target.value)}
