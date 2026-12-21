@@ -5,6 +5,7 @@ interface GlobalFooterProps {
   onReportBug: () => void;
   onRequestFeature: () => void;
   onShareFeedback?: () => void;
+  onOpenPrivacyPolicy?: () => void;
   hasMobileBottomBar?: boolean;
 }
 
@@ -12,6 +13,7 @@ export function GlobalFooter({
   onReportBug,
   onRequestFeature,
   onShareFeedback,
+  onOpenPrivacyPolicy,
   hasMobileBottomBar = false,
 }: GlobalFooterProps) {
   return (
@@ -24,21 +26,37 @@ export function GlobalFooter({
       }`}
     >
       <div className="max-w-[1440px] mx-auto px-3 sm:px-6 lg:px-8 flex flex-col md:flex-row md:items-center md:justify-between gap-3">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4 min-w-0">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2 sm:gap-x-4 sm:gap-y-1 min-w-0">
           <span className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
             Breachroom · Interactive Cybersecurity &amp; Network Defense Platform
           </span>
           <span className="hidden sm:inline text-slate-300 dark:text-slate-700" aria-hidden="true">
             |
           </span>
-          <div className="flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-            <span className="text-slate-500">Contact Us:</span>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-600 dark:text-slate-400">
+            <div className="flex items-center gap-1.5">
+              <span className="text-slate-500">Contact Us:</span>
+              <a
+                href={`mailto:${FEEDBACK_CONTACT_EMAIL}`}
+                className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded px-1 py-0.5 transition-colors"
+              >
+                <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{FEEDBACK_CONTACT_EMAIL}</span>
+              </a>
+            </div>
+            <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">
+              |
+            </span>
             <a
-              href={`mailto:${FEEDBACK_CONTACT_EMAIL}`}
-              className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded px-1 py-0.5 transition-colors"
+              href="#privacy-policy"
+              data-testid="privacy-policy-link"
+              onClick={(event) => {
+                event.preventDefault();
+                onOpenPrivacyPolicy?.();
+              }}
+              className="inline-flex items-center text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded px-1 py-0.5 whitespace-nowrap transition-colors"
             >
-              <Mail className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{FEEDBACK_CONTACT_EMAIL}</span>
+              Privacy Policy
             </a>
           </div>
         </div>

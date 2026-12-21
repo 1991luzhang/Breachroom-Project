@@ -106,6 +106,9 @@ const DynamicChallengeWorkspace = lazy(() =>
 const FeedbackModal = lazy(() =>
   import('./components/FeedbackModal').then((m) => ({ default: m.FeedbackModal }))
 );
+const PrivacyPolicyView = lazy(() =>
+  import('./components/PrivacyPolicyView').then((m) => ({ default: m.PrivacyPolicyView }))
+);
 const RoomWorkspace = lazy(() =>
   import('./components/RoomWorkspace').then((m) => ({ default: m.RoomWorkspace }))
 );
@@ -192,6 +195,8 @@ export default function App() {
   const [accountModalUid, setAccountModalUid] = useState<string | null>(null);
   const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
+  const [privacyPolicyOpen, setPrivacyPolicyOpen] = useState(false);
+  const prePrivacyScrollYRef = useRef<number>(0);
   const [academyResetNonce, setAcademyResetNonce] = useState(0);
   const [dynamicOpenLibraryNonce, setDynamicOpenLibraryNonce] = useState(0);
   const [dynamicInitialView, setDynamicInitialView] = useState<'library'>('library');
@@ -257,6 +262,29 @@ export default function App() {
     setFeedbackModalKind(kind);
   };
 
+  const openPrivacyPolicy = () => {
+    soundFX.click();
+    setAuthModalOpen(false);
+    setAccountModalUid(null);
+    setFeedbackModalKind(null);
+    if (!privacyPolicyOpen && typeof window !== 'undefined') {
+      prePrivacyScrollYRef.current = window.scrollY;
+    }
+    setPrivacyPolicyOpen(true);
+    setNavigationScrollNonce((n) => n + 1);
+  };
+
+  const closePrivacyPolicy = () => {
+    soundFX.click();
+    setPrivacyPolicyOpen(false);
+    if (typeof window !== 'undefined') {
+      const targetY = prePrivacyScrollYRef.current;
+      window.requestAnimationFrame(() => {
+        window.scrollTo({ top: targetY, behavior: 'auto' });
+      });
+    }
+  };
+
   const navigateToMode = (
     target:
       | { view: 'home' }
@@ -269,6 +297,7 @@ export default function App() {
     if (options?.playSound !== false) {
       soundFX.click();
     }
+    setPrivacyPolicyOpen(false);
     setActiveRoomId(null);
     setActiveAcademyChallenge(null);
     setNavigationScrollNonce((n) => n + 1);
@@ -308,10 +337,16 @@ export default function App() {
     if (typeof window === 'undefined' || !window.history) return;
     const handlePopState = (event: PopStateEvent) => {
       const state = event.state as
-        | { view?: AppView; campaignSubView?: CampaignSubView; roomId?: number | null }
+        | {
+            view?: AppView;
+            campaignSubView?: CampaignSubView;
+            roomId?: number | null;
+            privacyPolicyOpen?: boolean;
+          }
         | null;
       applyingPopStateRef.current = true;
       if (state && typeof state.view === 'string') {
+        setPrivacyPolicyOpen(Boolean(state.privacyPolicyOpen));
         setActiveView(state.view);
         setCampaignSubView(state.campaignSubView === 'leaderboard' ? 'leaderboard' : 'rooms');
         const nextRoomId =
@@ -327,6 +362,7 @@ export default function App() {
           setActiveAcademyChallenge(null);
         }
       } else {
+        setPrivacyPolicyOpen(false);
         setActiveView('home');
         setCampaignSubView('rooms');
         setActiveRoomId(null);
@@ -346,6 +382,7 @@ export default function App() {
       view: activeView,
       campaignSubView,
       roomId: activeRoomId,
+      privacyPolicyOpen,
     };
     if (!historyInitializedRef.current) {
       historyInitializedRef.current = true;
@@ -358,12 +395,13 @@ export default function App() {
       cur &&
       cur.view === nextState.view &&
       cur.campaignSubView === nextState.campaignSubView &&
-      cur.roomId === nextState.roomId
+      cur.roomId === nextState.roomId &&
+      Boolean(cur.privacyPolicyOpen) === nextState.privacyPolicyOpen
     ) {
       return;
     }
     window.history.pushState(nextState, '');
-  }, [activeView, campaignSubView, activeRoomId]);
+  }, [activeView, campaignSubView, activeRoomId, privacyPolicyOpen]);
 
   const updateScopedProgress = (
     targetScope: string,
@@ -864,6 +902,13 @@ export default function App() {
       : null;
 
   const feedbackContext: FeedbackContextInfo = useMemo(() => {
+    if (privacyPolicyOpen) {
+      return {
+        currentPage: 'Privacy Policy',
+        mode: 'Home',
+        roomOrChallengeId: 'None',
+      };
+    }
     if (activeRoom) {
       const paddedId = String(activeRoom.id).padStart(2, '0');
       return {
@@ -927,7 +972,24 @@ export default function App() {
     dynamicDraft.challenge?.difficulty,
     dynamicDraft.challenge?.domain,
     dynamicDraft.challenge?.incidentId,
+    privacyPolicyOpen,
   ]);
+
+  const privacyReturnLabel = activeRoom
+    ? `Room ${String(activeRoom.id).padStart(2, '0')}`
+    : activeView === 'campaign'
+      ? campaignSubView === 'leaderboard'
+        ? 'Leaderboard'
+        : 'Campaign'
+      : activeView === 'academy'
+        ? activeAcademyChallenge
+          ? 'Academy Challenge'
+          : 'Training Academy'
+        : activeView === 'dynamic'
+          ? 'Dynamic Challenge'
+          : activeView === 'admin'
+            ? 'Admin Activity'
+            : 'Home';
 
   useEffect(() => {
     if (activeView !== 'dynamic') {
@@ -1141,6 +1203,15 @@ export default function App() {
       </header>
 
       <main ref={mainRef} className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
+        {privacyPolicyOpen && (
+          <Suspense fallback={<LoadingStateCard title="Loading Privacy Policy..." />}>
+            <PrivacyPolicyView onBack={closePrivacyPolicy} returnLabel={privacyReturnLabel} />
+          </Suspense>
+        )}
+        <div
+          className={privacyPolicyOpen ? 'hidden' : undefined}
+          aria-hidden={privacyPolicyOpen || undefined}
+        >
         {user && activeCampaignSync.error && !initializingAccount && (
           <StatusBanner
             tone={isCampaignUnavailable ? 'error' : 'warning'}
@@ -1390,6 +1461,7 @@ export default function App() {
             onExploreDynamic={() => navigateToMode({ view: 'dynamic' })}
           />
         )}
+        </div>
       </main>
 
       <GlobalFooter
@@ -1405,6 +1477,7 @@ export default function App() {
           soundFX.click();
           openFeedbackModal('feature');
         }}
+        onOpenPrivacyPolicy={openPrivacyPolicy}
         hasMobileBottomBar={true}
       />
 
