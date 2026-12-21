@@ -799,7 +799,7 @@ export function AskGeminiPanel({
       className={shellClass}
     >
       {/* Header */}
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/95 flex items-center justify-between gap-2 shrink-0">
+      <div className={`${isDrawer ? 'order-1' : ''} px-4 py-3 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/95 flex items-center justify-between gap-2 shrink-0`}>
         <div className="min-w-0 space-y-0.5">
           <div className="flex items-center gap-2">
             <Bot className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
@@ -918,7 +918,7 @@ export function AskGeminiPanel({
       {isVerifiedAccount && cloudSyncStatus === 'error' && cloudSyncError && (
         <div
           role="alert"
-          className="px-4 py-2 bg-amber-50 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100 shrink-0"
+          className={`${isDrawer ? 'order-2' : ''} px-4 py-2 bg-amber-50 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-800/60 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-100 shrink-0`}
         >
           <span className="truncate flex-1 min-w-[180px]">{cloudSyncError}</span>
           <button
@@ -935,8 +935,8 @@ export function AskGeminiPanel({
       {/* Conversation Scroll Area */}
       <div
         ref={messagesScrollRef}
-        className={`flex-1 flex flex-col overflow-y-auto px-4 py-4 space-y-3.5 bg-slate-50 dark:bg-slate-950/60 ${
-          isDrawer ? 'pb-20 lg:pb-3' : 'pb-3'
+        className={`${isDrawer ? 'order-4 lg:order-3' : ''} flex-1 overflow-y-auto px-4 py-4 space-y-3.5 bg-slate-50 dark:bg-slate-950/60 ${
+          isDrawer ? 'pb-16 lg:pb-4' : ''
         } ${bodyHeightClass}`}
       >
         {messages.length === 0 && !streaming && (
@@ -1070,24 +1070,6 @@ export function AskGeminiPanel({
           </div>
         )}
 
-        <p
-          id={`ai-assistant-privacy-notice-${threadKey}`}
-          data-testid="ai-privacy-notice"
-          className="mt-auto pt-2 text-[11px] leading-snug text-slate-600 dark:text-slate-400"
-        >
-          Your messages and recent conversation history are sent to Google Gemini. When a challenge
-          is open, relevant evidence, investigation notes, and answer drafts may also be included
-          automatically. Do not enter personal information, passwords, or confidential company data.{' '}
-          <a
-            href="/privacy-policy"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="ai-privacy-policy-link"
-            className="text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded transition-colors"
-          >
-            Privacy Policy
-          </a>
-        </p>
       </div>
 
       {/* Error / Quota Notice Banner */}
@@ -1101,7 +1083,7 @@ export function AskGeminiPanel({
         return (
           <div
             role="alert"
-            className={`px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
+            className={`${isDrawer ? 'order-5' : ''} px-4 py-2.5 border-t flex flex-wrap items-center justify-between gap-2 text-xs shrink-0 ${
               isQuotaNotice
                 ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-100'
                 : 'bg-rose-50 dark:bg-rose-950/40 border-rose-200 dark:border-rose-800/70 text-rose-900 dark:text-rose-100'
@@ -1159,7 +1141,7 @@ export function AskGeminiPanel({
 
       {/* Attached Evidence Chip */}
       {selectedEvidence && (
-        <div className="px-4 py-2 bg-slate-100 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs shrink-0">
+        <div className={`${isDrawer ? 'order-6' : ''} px-4 py-2 bg-slate-100 dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs shrink-0`}>
           <div className="flex items-center gap-2 min-w-0">
             <FileSearch className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0" aria-hidden="true" />
             <div className="min-w-0">
@@ -1187,7 +1169,7 @@ export function AskGeminiPanel({
         <div
           role="status"
           data-testid="tutor-quota-exhausted-banner"
-          className="px-4 py-2.5 border-t bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0"
+          className={`${isDrawer ? 'order-7' : ''} px-4 py-2.5 border-t bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-100 flex flex-wrap items-center justify-between gap-2 text-xs shrink-0`}
         >
           <div className="flex items-start gap-2 min-w-0 flex-1">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
@@ -1205,13 +1187,41 @@ export function AskGeminiPanel({
         </div>
       )}
 
+      {/* Pinned AI Privacy Notice (outside scrollable conversation area) */}
+      <div
+        className={`${
+          isDrawer
+            ? 'order-3 lg:order-8 border-b lg:border-b-0 lg:border-t'
+            : 'border-t'
+        } px-3 sm:px-4 py-2 bg-slate-50 dark:bg-slate-900/95 border-slate-200 dark:border-slate-800 shrink-0`}
+      >
+        <p
+          id={`ai-assistant-privacy-notice-${threadKey}`}
+          data-testid="ai-privacy-notice"
+          className="text-[11px] leading-snug text-slate-600 dark:text-slate-400"
+        >
+          Your messages and recent conversation history are sent to Google Gemini. When a challenge
+          is open, relevant evidence, investigation notes, and answer drafts may also be included
+          automatically. Do not enter personal information, passwords, or confidential company data.{' '}
+          <a
+            href="/privacy-policy"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="ai-privacy-policy-link"
+            className="text-sky-700 dark:text-sky-400 hover:text-sky-600 dark:hover:text-sky-300 font-medium underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400 rounded transition-colors"
+          >
+            Privacy Policy
+          </a>
+        </p>
+      </div>
+
       {/* Composer */}
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void submitQuestion(input);
         }}
-        className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-950/95 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0"
+        className={`${isDrawer ? 'order-9' : ''} p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-950/95 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0`}
       >
         <div className="flex items-end gap-2">
           <label htmlFor={`ai-assistant-input-${threadKey}`} className="sr-only">

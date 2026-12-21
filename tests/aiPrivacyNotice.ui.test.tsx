@@ -4,6 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AskGeminiPanel } from '../src/components/AskGeminiPanel';
 import { AiAssistantProvider, useAiAssistant } from '../src/contexts/AiAssistantContext';
+import { saveLocalTutorThread } from '../src/utils/tutorStorage';
 
 interface MockUser {
   uid: string;
@@ -385,5 +386,96 @@ describe('Phase 1.3 — AI Assistant Privacy Disclosure', () => {
     });
     expect(screen.getByTestId('ai-privacy-notice')).toBeVisible();
     expect(screen.getByTestId('ai-privacy-notice').textContent).toContain(EXPECTED_PRIVACY_TEXT);
+  });
+
+  it('keeps the privacy notice pinned outside the scrollable conversation container across empty, long, and reopened conversations', () => {
+    const threadKey = 'campaign:room-1';
+    const longHistory = Array.from({ length: 10 }, (_, idx) => ({
+      id: `msg-${idx}`,
+      role: idx % 2 === 0 ? ('user' as const) : ('assistant' as const),
+      text: `Long message ${idx + 1} with extended incident analysis details.`,
+      createdAt: new Date(Date.now() + idx * 1000).toISOString(),
+      mode: 'active_learning' as const,
+    }));
+
+    // 1. Empty conversation in drawer mode
+    const { rerender } = render(
+      <AskGeminiPanel
+        challengeType="campaign"
+        threadKey={threadKey}
+        challengeTitle="Room 01 · The Poisoned Inbox"
+        domain="Email Security"
+        difficulty="Easy"
+        roomId={1}
+        isCompleted={false}
+        presentation="drawer"
+        open={true}
+        onClose={vi.fn()}
+      />
+    );
+
+    const assertNoticeOutsideScrollArea = () => {
+      const notice = screen.getByTestId('ai-privacy-notice');
+      const scrollContainer = document.querySelector('#ai-assistant-drawer .overflow-y-auto, .overflow-y-auto');
+      expect(scrollContainer).not.toBeNull();
+      expect(scrollContainer!.contains(notice)).toBe(false);
+      expect(notice).toBeVisible();
+      expect(screen.getByLabelText('Message AI Assistant')).toHaveAttribute(
+        'aria-describedby',
+        notice.id
+      );
+      expect(screen.getByTestId('ai-privacy-policy-link')).toHaveAttribute('href', '/privacy-policy');
+    };
+
+    assertNoticeOutsideScrollArea();
+
+    // 2. Seed a long persisted conversation, close, and reopen
+    saveLocalTutorThread(threadKey, longHistory, null);
+    rerender(
+      <AskGeminiPanel
+        challengeType="campaign"
+        threadKey={threadKey}
+        challengeTitle="Room 01 · The Poisoned Inbox"
+        domain="Email Security"
+        difficulty="Easy"
+        roomId={1}
+        isCompleted={false}
+        presentation="drawer"
+        open={false}
+        onClose={vi.fn()}
+      />
+    );
+    rerender(
+      <AskGeminiPanel
+        challengeType="campaign"
+        threadKey={threadKey}
+        challengeTitle="Room 01 · The Poisoned Inbox"
+        domain="Email Security"
+        difficulty="Easy"
+        roomId={1}
+        isCompleted={false}
+        presentation="drawer"
+        open={true}
+        onClose={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/Long message 10/)).toBeVisible();
+    assertNoticeOutsideScrollArea();
+
+    // 3. Inline presentation also pins notice outside scroll area
+    cleanup();
+    render(
+      <AskGeminiPanel
+        challengeType="general"
+        threadKey="global:assistant"
+        challengeTitle="AI Assistant"
+        domain="General"
+        difficulty="General"
+        isCompleted={false}
+        presentation="inline"
+      />
+    );
+    assertNoticeOutsideScrollArea();
   });
 });
