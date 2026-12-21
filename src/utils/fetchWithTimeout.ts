@@ -1,5 +1,3 @@
-import { isApprovedApiRequestUrl, withEligibilityHeader } from './eligibility';
-
 export class TimeoutError extends Error {
   public readonly timeoutMs: number;
   public readonly phase: 'headers' | 'body' | 'stream_inactivity' | 'stream_total';
@@ -127,12 +125,6 @@ export async function fetchWithTimeout(
   try {
     return await fetch(input, {
       ...rest,
-      ...(rest.credentials !== undefined
-        ? { credentials: rest.credentials }
-        : isApprovedApiRequestUrl(input)
-          ? { credentials: 'same-origin' as RequestCredentials }
-          : {}),
-      headers: withEligibilityHeader(input, rest.headers),
       signal: handle.signal,
     });
   } catch (err) {
@@ -168,12 +160,6 @@ export async function fetchTextWithTimeout(
   try {
     response = await fetch(input, {
       ...rest,
-      ...(rest.credentials !== undefined
-        ? { credentials: rest.credentials }
-        : isApprovedApiRequestUrl(input)
-          ? { credentials: 'same-origin' as RequestCredentials }
-          : {}),
-      headers: withEligibilityHeader(input, rest.headers),
       signal: handle.signal,
     });
 
@@ -302,12 +288,6 @@ export async function fetchJsonWithTimeout<T = Record<string, unknown>>(
   try {
     response = await fetch(input, {
       ...rest,
-      ...(rest.credentials !== undefined
-        ? { credentials: rest.credentials }
-        : isApprovedApiRequestUrl(input)
-          ? { credentials: 'same-origin' as RequestCredentials }
-          : {}),
-      headers: withEligibilityHeader(input, rest.headers),
       signal: handle.signal,
     });
 
@@ -500,12 +480,6 @@ export async function openManagedStream(
   try {
     response = await fetch(input, {
       ...init,
-      ...(init.credentials !== undefined
-        ? { credentials: init.credentials }
-        : isApprovedApiRequestUrl(input)
-          ? { credentials: 'same-origin' as RequestCredentials }
-          : {}),
-      headers: withEligibilityHeader(input, init.headers),
       signal: controller.signal,
     });
   } catch (err) {

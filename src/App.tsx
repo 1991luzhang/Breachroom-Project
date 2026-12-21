@@ -21,7 +21,6 @@ import {
   type AcademyHubFilters,
 } from './components/AcademyHubView';
 import type { CampaignSubView } from './components/CampaignModeView';
-import { EligibilityGateScreen } from './components/EligibilityGateScreen';
 import {
   INITIAL_DYNAMIC_DRAFT,
   INITIAL_LIBRARY_QUERY,
@@ -51,12 +50,6 @@ import {
 } from './utils/achievements';
 import { resolveAccountNavDisplayName } from './utils/accountProfile';
 import { isAdminUser } from './utils/admin';
-import {
-  confirmEligibilityWithServer,
-  fetchEligibilityStatusFromServer,
-  logoutEligibilitySession,
-  setActiveEligibilityScope,
-} from './utils/eligibility';
 import {
   syncCampaignSummaryToFirestore,
   syncRoomCompletionToFirestore,
@@ -133,15 +126,6 @@ interface CampaignSyncState {
   scope: string;
   status: CampaignSyncStatus;
   error: string | null;
-}
-
-type EligibilityGateStatus = 'checking' | 'eligible' | 'required' | 'error';
-
-interface EligibilityGateState {
-  scope: string;
-  status: EligibilityGateStatus;
-  error: string | null;
-  submitting: boolean;
 }
 
 const CACHED_PROGRESS_SYNC_WARNING =
@@ -225,25 +209,6 @@ export default function App() {
     status: 'guest',
     error: null,
   });
-  const [eligibilityState, setEligibilityState] = useState<EligibilityGateState>({
-    scope: 'guest',
-    status: 'checking',
-    error: null,
-    submitting: false,
-  });
-  const [eligibilityCheckNonce, setEligibilityCheckNonce] = useState(0);
-  const eligibilityEpochRef = useRef(0);
-
-  const activeEligibility: EligibilityGateState =
-    eligibilityState.scope === activeScope
-      ? eligibilityState
-      : {
-          scope: activeScope,
-          status: 'checking',
-          error: null,
-          submitting: false,
-        };
-  const isEligibleForApp = authReady && activeEligibility.status === 'eligible';
 
   const activeCampaignSync: CampaignSyncState =
     campaignSyncState.scope === activeScope
@@ -424,132 +389,10 @@ export default function App() {
     saveProgress(progressState.data, user?.uid ?? null);
   }, [authReady, activeScope, progressState, user, initializingAccount, activeCampaignSync.status]);
 
-  // Keep active eligibility token scope aligned with the signed-in user or guest session.
-  useEffect(() => {
-    setActiveEligibilityScope(user?.uid ?? null);
-  }, [user?.uid]);
-
-  // Verify 18+ eligibility strictly against the server-authoritative endpoint.
-  // Never trust or promote client-writable Firestore records or unsigned frontend state.
-  useEffect(() => {
-    if (!authReady) return;
-    const controller = new AbortController();
-    const epoch = ++eligibilityEpochRef.current;
-    const targetUid = user?.uid ?? null;
-    const targetScope = getStorageScope(targetUid);
-    setActiveEligibilityScope(targetUid);
-
-    setEligibilityState({
-      scope: targetScope,
-      status: 'checking',
-      error: null,
-      submitting: false,
-    });
-
-    const checkEligibility = async () => {
-      try {
-        const idToken = user ? await getFreshTokenRef.current() : null;
-        if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-
-        const serverStatus = await fetchEligibilityStatusFromServer({
-          idToken,
-          uid: targetUid,
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-
-        if (serverStatus.eligible) {
-          setEligibilityState({
-            scope: targetScope,
-            status: 'eligible',
-            error: null,
-            submitting: false,
-          });
-          return;
-        }
-
-        setEligibilityState({
-          scope: targetScope,
-          status: 'required',
-          error: null,
-          submitting: false,
-        });
-      } catch (err) {
-        if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-        if (isAbortError(err) && !isTimeoutError(err)) return;
-        setEligibilityState({
-          scope: targetScope,
-          status: 'error',
-          error:
-            err instanceof Error
-              ? err.message
-              : 'Unable to verify age eligibility with the server. Please retry.',
-          submitting: false,
-        });
-      }
-    };
-
-    void checkEligibility();
-    return () => {
-      controller.abort();
-    };
-  }, [authReady, user?.uid, user?.emailVerified, eligibilityCheckNonce]);
-
-  const handleConfirmEligibility = async () => {
-    const targetUid = user?.uid ?? null;
-    const targetScope = getStorageScope(targetUid);
-    const epoch = eligibilityEpochRef.current;
-
-    setEligibilityState((prev) => ({
-      ...prev,
-      scope: targetScope,
-      submitting: true,
-      error: null,
-    }));
-
-    try {
-      const idToken = user ? await getFreshTokenRef.current() : null;
-      if (eligibilityEpochRef.current !== epoch) return;
-
-      const confirmed = await confirmEligibilityWithServer({
-        idToken,
-        uid: targetUid,
-      });
-      if (eligibilityEpochRef.current !== epoch) return;
-
-      if (!confirmed.eligible) {
-        throw new Error('Server did not confirm 18+ eligibility.');
-      }
-
-      setEligibilityState({
-        scope: targetScope,
-        status: 'eligible',
-        error: null,
-        submitting: false,
-      });
-    } catch (err) {
-      if (eligibilityEpochRef.current !== epoch) return;
-      setEligibilityState({
-        scope: targetScope,
-        status: 'required',
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Unable to record your confirmation right now. Please try again.',
-        submitting: false,
-      });
-    }
-  };
-
-  const handleSignOut = async () => {
-    await logoutEligibilitySession();
-    await signOutUser();
-  };
-
   // Synchronize account transitions cleanly: abort pending calls, clear previous user state,
   // load strictly the newly active account's server data, and never auto-merge guest progress.
   useEffect(() => {
-    if (!authReady || !isEligibleForApp) return;
+    if (!authReady) return;
 
     syncAbortRef.current?.abort();
     const controller = new AbortController();
@@ -701,7 +544,7 @@ export default function App() {
     return () => {
       controller.abort();
     };
-  }, [authReady, isEligibleForApp, user?.uid, accountSyncNonce]);
+  }, [authReady, user?.uid, accountSyncNonce]);
 
   // Automatically reconcile Campaign progress when browser connectivity is restored.
   useEffect(() => {
@@ -1103,56 +946,6 @@ export default function App() {
     }
   }, [activeView]);
 
-  if (!isEligibleForApp) {
-    return (
-      <>
-        <EligibilityGateScreen
-          checking={!authReady || activeEligibility.status === 'checking'}
-          submitting={activeEligibility.submitting}
-          error={activeEligibility.error}
-          isAuthenticated={Boolean(user)}
-          userEmail={user?.email ?? null}
-          userDisplayName={user ? navDisplayName : null}
-          theme={theme}
-          onToggleTheme={() => {
-            soundFX.click();
-            toggleTheme();
-          }}
-          onConfirm={handleConfirmEligibility}
-          onRetryCheck={() => setEligibilityCheckNonce((n) => n + 1)}
-          onOpenSignIn={() => openAuthModal('signin')}
-          onSignOut={() => {
-            void handleSignOut();
-          }}
-          onOpenSupport={() => openFeedbackModal('general')}
-        />
-        {authModalOpen && (
-          <Suspense fallback={null}>
-            <AuthModal
-              open={authModalOpen}
-              initialMode={authModalInitialMode}
-              onClose={() => setAuthModalOpen(false)}
-            />
-          </Suspense>
-        )}
-        {feedbackModalKind !== null && (
-          <Suspense fallback={null}>
-            <FeedbackModal
-              open={feedbackModalKind !== null}
-              kind={feedbackModalKind ?? 'general'}
-              context={{
-                currentPage: 'Age Eligibility Gate',
-                mode: 'Eligibility Gate',
-                roomOrChallengeId: 'None',
-              }}
-              onClose={() => setFeedbackModalKind(null)}
-            />
-          </Suspense>
-        )}
-      </>
-    );
-  }
-
   return (
     <AiAssistantProvider onRequestSignIn={openAuthModal}>
     <div className="min-h-screen bg-slate-50 dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 flex flex-col transition-colors">
@@ -1321,7 +1114,7 @@ export default function App() {
                   type="button"
                   onClick={() => {
                     soundFX.click();
-                    void handleSignOut();
+                    void signOutUser();
                   }}
                   aria-label="Sign out"
                   title="Sign out"
@@ -1642,7 +1435,7 @@ export default function App() {
                 ? () => navigateToMode({ view: 'admin' }, { playSound: false })
                 : undefined
             }
-            onSignOut={handleSignOut}
+            onSignOut={signOutUser}
           />
         </Suspense>
       )}

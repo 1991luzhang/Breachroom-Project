@@ -3,7 +3,7 @@ import http from 'http';
 import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
-import { eligibleRequest as request } from '../helpers/eligibilityTestHelper';
+import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../../server/app';
 import { loadServerConfig } from '../../server/config';
@@ -559,18 +559,6 @@ describe('BUG-10 & BUG-11: Server-Side Idempotency, In-Flight Deduplication & Ca
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
     const port = (server.address() as AddressInfo).port;
 
-    const confirmRes = await fetch(`http://127.0.0.1:${port}/api/eligibility/confirm`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: 'Bearer dave',
-        'X-Eligibility-Transport': 'memory-fallback',
-      },
-      body: JSON.stringify({ confirmed: true, policyVersion: '2026-12-20-v1' }),
-    });
-    expect(confirmRes.status).toBe(200);
-    const confirmBody = (await confirmRes.json()) as { token: string };
-
     // Start Stream A and abort it mid-flight
     const acA = new AbortController();
     const reqAPromise = fetch(`http://127.0.0.1:${port}/api/dynamic-challenges/generate-stream`, {
@@ -578,7 +566,6 @@ describe('BUG-10 & BUG-11: Server-Side Idempotency, In-Flight Deduplication & Ca
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer dave',
-        'X-Eligibility-Token': confirmBody.token,
       },
       body: JSON.stringify({ difficulty: 'Easy', forceFresh: true }),
       signal: acA.signal,
@@ -596,7 +583,6 @@ describe('BUG-10 & BUG-11: Server-Side Idempotency, In-Flight Deduplication & Ca
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer dave',
-        'X-Eligibility-Token': confirmBody.token,
       },
       body: JSON.stringify({ difficulty: 'Easy', forceFresh: true }),
     });

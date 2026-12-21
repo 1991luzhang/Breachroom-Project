@@ -13,7 +13,7 @@ import {
 const mockUseAuth = vi.fn();
 const mockFetchSnapshot = vi.fn();
 const mockFetchDetail = vi.fn();
-const mockFetchOperationalMetrics = vi.fn();
+const mockFetchMessages = vi.fn();
 
 vi.mock('../src/contexts/AuthContext', () => ({
   useAuth: () => mockUseAuth(),
@@ -35,12 +35,10 @@ vi.mock('../src/utils/adminActivity', async () => {
     ...actual,
     fetchAdminActivitySnapshot: () => mockFetchSnapshot(),
     fetchAdminUserDetail: (uid: string) => mockFetchDetail(uid),
-    fetchAdminOperationalMetrics: (idToken: string | null) =>
-      mockFetchOperationalMetrics(idToken),
+    fetchAdminTutorMessages: (uid: string, threadId: string) => mockFetchMessages(uid, threadId),
   };
 });
 
-import * as adminActivityModule from '../src/utils/adminActivity';
 import { AdminActivityView } from '../src/components/AdminActivityView';
 
 afterEach(() => {
@@ -51,23 +49,7 @@ beforeEach(() => {
   mockUseAuth.mockReset();
   mockFetchSnapshot.mockReset();
   mockFetchDetail.mockReset();
-  mockFetchOperationalMetrics.mockReset();
-  mockFetchOperationalMetrics.mockResolvedValue({
-    ok: true,
-    databaseMode: 'firestore-admin',
-    uptimeSeconds: 3600,
-    dailyAiRequests: 42,
-    dailyAiRequestsLimit: 500,
-    monthlyAiRequests: 120,
-    monthlyAiRequestsLimit: 5000,
-    dailyAiTokens: 18400,
-    dailyAiTokensLimit: 250000,
-    monthlyAiTokens: 64000,
-    monthlyAiTokensLimit: 2000000,
-    httpErrors: 1,
-    geminiErrors: 0,
-    unhealthyModels: 0,
-  });
+  mockFetchMessages.mockReset();
 });
 
 describe('isAdminUser', () => {
@@ -84,9 +66,7 @@ describe('isAdminUser', () => {
 });
 
 describe('buildAdminActivitySnapshot', () => {
-  it('aggregates Campaign, Academy, Dynamic, and AI Tutor metadata accurately without exposing private transcript APIs', () => {
-    expect('fetchAdminTutorMessages' in adminActivityModule).toBe(false);
-
+  it('aggregates Campaign, Academy, Dynamic, and AI Tutor records accurately', () => {
     const now = Date.UTC(2026, 11, 18, 12, 0, 0);
     const snapshot = buildAdminActivitySnapshot({
       nowMs: now,
@@ -181,17 +161,15 @@ describe('AdminActivityView', () => {
     mockUseAuth.mockReturnValue({
       authReady: true,
       user: { uid: 'u-regular', email: 'player@example.com', emailVerified: true },
-      getFreshToken: vi.fn(async () => 'regular-token'),
     });
 
     render(<AdminActivityView onBackHome={vi.fn()} onRequestSignIn={vi.fn()} />);
 
     expect(screen.getByText('Admin access required')).toBeInTheDocument();
     expect(mockFetchSnapshot).not.toHaveBeenCalled();
-    expect(mockFetchOperationalMetrics).not.toHaveBeenCalled();
   });
 
-  it('loads sanitized activity and operational metrics, filters by mode, opens user detail drawer, and omits AI chat transcripts', async () => {
+  it('loads activity, filters by mode, switches to Users tab, and opens user detail drawer', async () => {
     const now = Date.now();
     const snapshot: AdminActivitySnapshot = buildAdminActivitySnapshot({
       nowMs: now,
@@ -238,25 +216,13 @@ describe('AdminActivityView', () => {
           lastPlayedAtMs: now - 30_000,
         },
       ],
-      rawTutor: [
-        {
-          uid: 'u-1',
-          threadId: 'thread-1',
-          challengeType: 'dynamic',
-          challengeTitle: 'TLS Handshake Question',
-          domain: 'DNS & PKI',
-          messageCount: 3,
-          lastMode: 'active_learning',
-          updatedAtMs: now - 15_000,
-        },
-      ],
+      rawTutor: [],
       warnings: [],
     });
 
     mockUseAuth.mockReturnValue({
       authReady: true,
       user: { uid: 'u-admin', email: '1991luzhang@gmail.com', emailVerified: true },
-      getFreshToken: vi.fn(async () => 'admin-id-token'),
     });
     mockFetchSnapshot.mockResolvedValue(snapshot);
     mockFetchDetail.mockResolvedValue({
@@ -280,17 +246,7 @@ describe('AdminActivityView', () => {
       ],
       academy: [],
       dynamic: [],
-      tutorThreads: [
-        {
-          threadId: 'thread-1',
-          challengeType: 'dynamic',
-          challengeTitle: 'TLS Handshake Question',
-          domain: 'DNS & PKI',
-          messageCount: 3,
-          lastMode: 'active_learning',
-          updatedAtMs: now - 15_000,
-        },
-      ],
+      tutorThreads: [],
     });
 
     render(<AdminActivityView onBackHome={vi.fn()} onRequestSignIn={vi.fn()} />);
@@ -299,7 +255,6 @@ describe('AdminActivityView', () => {
       expect(screen.getByText('DNS Cache Poisoning')).toBeInTheDocument();
     });
     expect(screen.getByText('Campaign Room 2')).toBeInTheDocument();
-    expect(mockFetchOperationalMetrics).toHaveBeenCalledWith('admin-id-token');
 
     // Filter to Campaign only
     fireEvent.click(screen.getByRole('button', { name: 'Campaign' }));
@@ -315,37 +270,17 @@ describe('AdminActivityView', () => {
     });
     expect(mockFetchDetail).toHaveBeenCalledWith('u-1');
     expect(await screen.findByText('Room 2')).toBeInTheDocument();
-
-    // Switch to AI Tutor tab inside user detail drawer: shows thread metadata & privacy restriction notice, NO transcript button
-    fireEvent.click(screen.getByRole('button', { name: /AI Tutor \(1\)/i }));
-    expect(
-      screen.getByText(/AI Assistant chat transcripts, investigation notes, and answer drafts are private/i)
-    ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /View Transcript/i })).not.toBeInTheDocument();
   });
 
-  it('defines strict read-only isAdmin() rules in firestore.rules and blocks admin access to private AI transcripts, notes, and drafts', () => {
+  it('defines strict read-only isAdmin() rules in firestore.rules', () => {
     const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf-8');
     expect(rules).toContain("function isAdmin()");
     expect(rules).toContain("'1991luzhang@gmail.com'");
     expect(rules).toContain("'breachroom2026@gmail.com'");
     expect(rules).toContain("request.auth.token.email.lower() in [");
     expect(rules).toMatch(/match \/\{path=\*\*\}\/rooms\/\{roomId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/);
-    expect(rules).toMatch(/match \/\{path=\*\*\}\/activitySummaries\/\{summaryId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/);
+    expect(rules).toMatch(/match \/\{path=\*\*\}\/academyProgress\/\{challengeId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/);
+    expect(rules).toMatch(/match \/\{path=\*\*\}\/savedChallenges\/\{challengeId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/);
     expect(rules).toMatch(/match \/\{path=\*\*\}\/tutorThreads\/\{threadId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/);
-
-    // Pillar 4: collection-group admin access to private academyProgress & savedChallenges MUST NOT exist
-    expect(rules).not.toMatch(/match \/\{path=\*\*\}\/academyProgress\/\{challengeId\}/);
-    expect(rules).not.toMatch(/match \/\{path=\*\*\}\/savedChallenges\/\{challengeId\}/);
-
-    // Pillar 4: adminActivity client must NOT query private messages, academyProgress, or savedChallenges
-    const adminClientSrc = fs.readFileSync(
-      path.resolve(process.cwd(), 'src/utils/adminActivity.ts'),
-      'utf-8'
-    );
-    expect(adminClientSrc).not.toMatch(/collection(?:Group)?\([^)]*'messages'/);
-    expect(adminClientSrc).not.toContain("'academyProgress'");
-    expect(adminClientSrc).not.toContain("'savedChallenges'");
-    expect(adminClientSrc).toContain("'activitySummaries'");
   });
 });

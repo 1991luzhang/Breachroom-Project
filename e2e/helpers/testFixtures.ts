@@ -1,7 +1,5 @@
 import { test as base, expect } from '@playwright/test';
 
-import { ELIGIBILITY_POLICY_VERSION } from '../../shared/eligibility';
-
 export interface CapturedBrowserDiagnostic {
   timestamp: string;
   kind: 'console.error' | 'pageerror' | 'http_5xx';
@@ -16,26 +14,10 @@ export interface CapturedBrowserDiagnostic {
  * them to the Playwright HTML report & artifact directory whenever a test fails.
  */
 export const test = base.extend<{
-  autoConfirmEligibility: boolean;
   browserDiagnostics: CapturedBrowserDiagnostic[];
 }>({
-  autoConfirmEligibility: [true, { option: true }],
   browserDiagnostics: [
-    async ({ page, request, autoConfirmEligibility }, use, testInfo) => {
-      if (autoConfirmEligibility) {
-        // Confirm guest 18+ eligibility through the real backend endpoint on both the
-        // standalone API request fixture and the browser page context (setting HttpOnly cookies).
-        try {
-          await request.post('/api/eligibility/confirm', {
-            data: { confirmed: true, policyVersion: ELIGIBILITY_POLICY_VERSION },
-          });
-          await page.request.post('/api/eligibility/confirm', {
-            data: { confirmed: true, policyVersion: ELIGIBILITY_POLICY_VERSION },
-          });
-        } catch {
-          // If server is not started or smoke test targets remote URL, continue gracefully
-        }
-      }
+    async ({ page }, use, testInfo) => {
       const diagnostics: CapturedBrowserDiagnostic[] = [];
 
       const onConsole = (msg: import('@playwright/test').ConsoleMessage) => {

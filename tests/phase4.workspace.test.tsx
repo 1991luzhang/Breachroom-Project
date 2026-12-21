@@ -113,21 +113,6 @@ const SAMPLE_MEDIUM_CHALLENGE = {
   investigationFields: SAMPLE_DYNAMIC_SELECTION_FIELDS,
 };
 
-
-vi.mock('../src/utils/eligibility', async () => {
-  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>('../src/utils/eligibility');
-  return {
-    ...actual,
-    fetchEligibilityStatusFromServer: vi.fn(async () => ({
-      eligible: true,
-      confirmedAt: '2026-12-20T00:00:00.000Z',
-      policyVersion: '2026-12-20-v1',
-      requiredPolicyVersion: '2026-12-20-v1',
-      scope: 'guest' as const,
-    })),
-  };
-});
-
 describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Unified Untimed Mode', () => {
   beforeEach(() => {
     authOverride.enabled = false;

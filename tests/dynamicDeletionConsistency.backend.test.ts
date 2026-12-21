@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { eligibleRequest as request } from './helpers/eligibilityTestHelper';
+import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadServerConfig } from '../server/config';
 import type { TokenVerifier } from '../server/auth';

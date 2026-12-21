@@ -80,21 +80,6 @@ function makeMockChallenge(overrides: Record<string, unknown> = {}) {
   };
 }
 
-
-vi.mock('../../src/utils/eligibility', async () => {
-  const actual = await vi.importActual<typeof import('../../src/utils/eligibility')>('../../src/utils/eligibility');
-  return {
-    ...actual,
-    fetchEligibilityStatusFromServer: vi.fn(async () => ({
-      eligible: true,
-      confirmedAt: '2026-12-20T00:00:00.000Z',
-      policyVersion: '2026-12-20-v1',
-      requiredPolicyVersion: '2026-12-20-v1',
-      scope: 'guest' as const,
-    })),
-  };
-});
-
 describe('UI Async Race, Modal Hygiene, Cancel Generation & Navigation Regression Suite', () => {
   beforeEach(() => {
     window.localStorage.clear();

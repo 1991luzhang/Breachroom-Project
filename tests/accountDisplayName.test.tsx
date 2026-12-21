@@ -64,8 +64,6 @@ vi.mock('../src/utils/firestoreSync', () => ({
     firebaseMocks.syncCampaignSummaryToFirestore(...args),
   syncRoomCompletionToFirestore: (...args: unknown[]) =>
     firebaseMocks.syncRoomCompletionToFirestore(...args),
-  loadEligibilityFromFirestore: vi.fn(async () => null),
-  saveEligibilityToFirestore: vi.fn(async () => {}),
 }));
 
 vi.mock('../src/utils/sound', () => ({
@@ -141,21 +139,6 @@ function makeServerRoom(roomId: number, score: number) {
     verified: true,
   };
 }
-
-
-vi.mock('../src/utils/eligibility', async () => {
-  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>('../src/utils/eligibility');
-  return {
-    ...actual,
-    fetchEligibilityStatusFromServer: vi.fn(async () => ({
-      eligible: true,
-      confirmedAt: '2026-12-20T00:00:00.000Z',
-      policyVersion: '2026-12-20-v1',
-      requiredPolicyVersion: '2026-12-20-v1',
-      scope: 'guest' as const,
-    })),
-  };
-});
 
 describe('Account Display Name Synchronization, Editing & UID Isolation', () => {
   const originalFetch = globalThis.fetch;

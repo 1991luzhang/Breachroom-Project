@@ -25,12 +25,7 @@ export interface TutorChatRequestPayload {
   challengeType: TutorChallengeType;
   mode?: TutorConversationMode;
   question: string;
-  history: Array<{
-    role: 'user' | 'assistant';
-    text: string;
-    sharedNotes?: boolean;
-    sharedAnswerDraft?: boolean;
-  }>;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
   roomId?: number;
   sessionId?: string;
   challengeId?: string;
@@ -40,8 +35,6 @@ export interface TutorChatRequestPayload {
   clientSnapshot?: unknown;
   selectedEvidence?: TutorSelectedEvidence;
   currentAnswerDraft?: string;
-  includeNotes?: boolean;
-  includeAnswerDraft?: boolean;
   clientProgress?: TutorClientProgressPayload;
   lastEvaluationSummary?: {
     scorePercent: number;

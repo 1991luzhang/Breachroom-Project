@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fireEvent, render, screen } from '@testing-library/react';
-import { eligibleRequest as request } from './helpers/eligibilityTestHelper';
+import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app';
 import type { TokenVerifier } from '../server/auth';
@@ -118,21 +118,6 @@ function makeFakeTutorGateway(captured: TutorQuestionParams[]): GeminiGateway {
     },
   };
 }
-
-
-vi.mock('../src/utils/eligibility', async () => {
-  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>('../src/utils/eligibility');
-  return {
-    ...actual,
-    fetchEligibilityStatusFromServer: vi.fn(async () => ({
-      eligible: true,
-      confirmedAt: '2026-12-20T00:00:00.000Z',
-      policyVersion: '2026-12-20-v1',
-      requiredPolicyVersion: '2026-12-20-v1',
-      scope: 'guest' as const,
-    })),
-  };
-});
 
 describe('Breachroom Training & Competitive Campaign Architecture', () => {
   const tempDirs: string[] = [];
@@ -439,35 +424,13 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
     expect(activeCall.evidence.length).toBeGreaterThan(0);
     expect(activeCall.visibleQuestions?.length).toBeGreaterThan(0);
     expect(activeCall.selectedEvidence?.artifactId).toBe('mail-1');
-    // Phase 1 Pillar 3: notes and answerDraft MUST NOT be sent by default without explicit opt-in
-    expect(activeCall.playerNotes).toBeUndefined();
-    expect(activeCall.playerAnswerDraft).toBeUndefined();
+    expect(activeCall.playerNotes).toBe('My draft IOC list: rnicrosoft-sso.com');
+    expect(activeCall.playerAnswerDraft).toBe('mail-1 phishing');
     expect(activeCall.revealedHints).toEqual([]);
-    expect(activeCall.privateExpectedAnswer).toBeUndefined();
-    expect(activeCall.privateEvaluationCriteria).toBeUndefined();
+    expect(activeCall.privateExpectedAnswer).toBe('');
+    expect(activeCall.privateEvaluationCriteria).toEqual([]);
     expect(activeCall.postCompletionSolution).toBeUndefined();
     expect(activeCall.postCompletionRecommendations).toBeUndefined();
-
-    // Explicit opt-in includes player notes and current answer draft for that request
-    const optInRes = await request(app)
-      .post('/api/tutor/chat')
-      .set('Authorization', 'Bearer valid-token')
-      .send({
-        challengeType: 'campaign',
-        roomId: 1,
-        question: 'Review my opted-in notes and draft.',
-        history: [],
-        stream: false,
-        includeNotes: true,
-        includeAnswerDraft: true,
-        clientProgress: {
-          notes: 'My draft IOC list: rnicrosoft-sso.com',
-          answerDraft: 'mail-1 phishing',
-        },
-      });
-    expect(optInRes.status).toBe(200);
-    expect(capturedTutorParams[1].playerNotes).toBe('My draft IOC list: rnicrosoft-sso.com');
-    expect(capturedTutorParams[1].playerAnswerDraft).toBe('mail-1 phishing');
 
     const activePrompt = buildTutorSystemPrompt(activeCall);
     expect(activePrompt).toContain("You are Breachroom's general-purpose AI Assistant.");
@@ -490,8 +453,8 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
         stream: false,
       });
     expect(postRes.status).toBe(200);
-    expect(capturedTutorParams).toHaveLength(3);
-    const postCall = capturedTutorParams[2];
+    expect(capturedTutorParams).toHaveLength(2);
+    const postCall = capturedTutorParams[1];
     expect(postCall.mode).toBe('post_completion');
     expect(postCall.evidence.length).toBeGreaterThan(0);
     expect(postCall.postCompletionSolution).toBeTruthy();

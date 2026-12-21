@@ -18,12 +18,6 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Setup Java 21 for Firestore Rules Emulator
-        uses: actions/setup-java@v4
-        with:
-          distribution: 'temurin'
-          java-version: '21'
-
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
 
@@ -41,9 +35,6 @@ jobs:
 
       - name: Run automated security & regression tests
         run: bun run test
-
-      - name: Run Firestore Rules Emulator tests
-        run: bun run test:firestore-emulator
 
       - name: Run dependency security audit
         run: bun audit --audit-level=high

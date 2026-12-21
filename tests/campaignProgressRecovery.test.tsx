@@ -24,8 +24,6 @@ vi.mock('../src/utils/firestoreSync', () => ({
   syncUserProfileToFirestore: vi.fn(async () => {}),
   syncCampaignSummaryToFirestore: vi.fn(async () => {}),
   syncRoomCompletionToFirestore: vi.fn(async () => {}),
-  loadEligibilityFromFirestore: vi.fn(async () => null),
-  saveEligibilityToFirestore: vi.fn(async () => {}),
 }));
 
 vi.mock('../src/utils/sound', () => ({
@@ -122,21 +120,6 @@ function makeProgressResponse(uid: string, progress: PlayerProgress) {
     { status: 200, headers: { 'Content-Type': 'application/json' } }
   );
 }
-
-
-vi.mock('../src/utils/eligibility', async () => {
-  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>('../src/utils/eligibility');
-  return {
-    ...actual,
-    fetchEligibilityStatusFromServer: vi.fn(async () => ({
-      eligible: true,
-      confirmedAt: '2026-12-20T00:00:00.000Z',
-      policyVersion: '2026-12-20-v1',
-      requiredPolicyVersion: '2026-12-20-v1',
-      scope: 'guest' as const,
-    })),
-  };
-});
 
 describe('Campaign Progress Recovery & Outage Resilience', () => {
   beforeEach(() => {

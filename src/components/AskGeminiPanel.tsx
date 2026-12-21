@@ -7,14 +7,12 @@ import {
   CloudOff,
   Copy,
   FileSearch,
-  Info,
   Maximize2,
   MessageSquarePlus,
   Minimize2,
   RefreshCw,
   RotateCcw,
   Send,
-  ShieldAlert,
   Square,
   X,
 } from 'lucide-react';
@@ -41,9 +39,6 @@ import { loadLocalTutorThread, saveLocalTutorThread } from '../utils/tutorStorag
 import { TutorMarkdown } from './TutorMarkdown';
 
 const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export const AI_ASSISTANT_PRIVACY_NOTICE =
-  'Your messages and relevant challenge context are processed by Google Gemini. Do not share personal information, passwords, confidential company data, or real network configurations. AI-generated responses may contain inaccuracies.';
 
 function formatTutorResetTime(iso?: string, mode: 'daily' | 'monthly' = 'daily'): string | null {
   if (!iso) return null;
@@ -157,9 +152,6 @@ export function AskGeminiPanel({
   const [localQuota, setLocalQuota] = useState<TutorQuotaSummary | null>(quota ?? null);
   const [cloudSyncStatus, setCloudSyncStatus] = useState<CloudSyncStatus>('idle');
   const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
-  const [showPrivacyInfo, setShowPrivacyInfo] = useState(false);
-  const [includeNotes, setIncludeNotes] = useState(false);
-  const [includeAnswerDraft, setIncludeAnswerDraft] = useState(false);
 
   const activeAbortRef = useRef<AbortController | null>(null);
   const tutorOpIdRef = useRef(0);
@@ -279,8 +271,6 @@ export function AskGeminiPanel({
     setLastSubmittedQuestion(null);
     setCloudSyncStatus('idle');
     setCloudSyncError(null);
-    setIncludeNotes(false);
-    setIncludeAnswerDraft(false);
 
     const localInitial = loadLocalTutorThread(threadKey, scopeUid);
     setMessages(localInitial);
@@ -455,25 +445,10 @@ export function AskGeminiPanel({
       activeScopeKeyRef.current === scopeAtStart;
 
     const evidenceSnapshot = !isGeneralMode && selectedEvidence ? { ...selectedEvidence } : null;
-    const includeNotesForRequest = !isGeneralMode && includeNotes;
-    const includeAnswerDraftForRequest = !isGeneralMode && includeAnswerDraft;
-    // Reset per-request opt-in controls immediately after capturing selection for this message
-    if (includeNotesForRequest) setIncludeNotes(false);
-    if (includeAnswerDraftForRequest) setIncludeAnswerDraft(false);
-
-    const historySnapshot = messagesRef.current
-      .filter(
-        (m) =>
-          !(m.sharedNotes && !includeNotesForRequest) &&
-          !(m.sharedAnswerDraft && !includeAnswerDraftForRequest)
-      )
-      .slice(-10)
-      .map((m) => ({
-        role: m.role,
-        text: m.text,
-        ...(m.sharedNotes ? { sharedNotes: true } : {}),
-        ...(m.sharedAnswerDraft ? { sharedAnswerDraft: true } : {}),
-      }));
+    const historySnapshot = messagesRef.current.slice(-12).map((m) => ({
+      role: m.role,
+      text: m.text,
+    }));
 
     let accumulated = '';
     let receivedAnyDelta = false;
@@ -512,13 +487,9 @@ export function AskGeminiPanel({
               question: trimmed,
               history: historySnapshot,
               ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
-              includeNotes: includeNotesForRequest,
-              includeAnswerDraft: includeAnswerDraftForRequest,
               clientProgress: {
-                ...(includeNotesForRequest && notes?.trim() ? { notes: notes.slice(0, 2000) } : {}),
-                ...(includeAnswerDraftForRequest && answerDraft?.trim()
-                  ? { answerDraft: answerDraft.slice(0, 2000) }
-                  : {}),
+                ...(notes?.trim() ? { notes: notes.slice(0, 2000) } : {}),
+                ...(answerDraft?.trim() ? { answerDraft: answerDraft.slice(0, 2000) } : {}),
                 ...(typeof revealedHintsCount === 'number' ? { revealedHintsCount } : {}),
                 ...(typeof attemptsUsed === 'number' ? { attemptsUsed } : {}),
                 ...(isCompleted && solvedProof ? { solvedProof } : {}),
@@ -563,8 +534,6 @@ export function AskGeminiPanel({
         createdAt: nowIso,
         mode: result.mode,
         ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
-        ...(includeNotesForRequest ? { sharedNotes: true } : {}),
-        ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
       };
       const assistantMsg: TutorMessageRecord = {
         id: `a_${uidSuffix}`,
@@ -573,8 +542,6 @@ export function AskGeminiPanel({
         createdAt: new Date().toISOString(),
         mode: result.mode,
         ...(result.model ? { model: result.model } : {}),
-        ...(includeNotesForRequest ? { sharedNotes: true } : {}),
-        ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
       };
 
       const nextMessages = [...messagesRef.current, userMsg, assistantMsg];
@@ -635,8 +602,6 @@ export function AskGeminiPanel({
             createdAt: nowIso,
             mode: activeMode,
             ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
-            ...(includeNotesForRequest ? { sharedNotes: true } : {}),
-            ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
           };
           const partialAssistant: TutorMessageRecord = {
             id: `a_${uidSuffix}`,
@@ -644,8 +609,6 @@ export function AskGeminiPanel({
             text: accumulated,
             createdAt: new Date().toISOString(),
             mode: activeMode,
-            ...(includeNotesForRequest ? { sharedNotes: true } : {}),
-            ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
           };
           const nextMessages = [...messagesRef.current, userMsg, partialAssistant];
           setMessages(nextMessages);
@@ -666,8 +629,6 @@ export function AskGeminiPanel({
             createdAt: nowIso,
             mode: activeMode,
             ...(evidenceSnapshot ? { selectedEvidence: evidenceSnapshot } : {}),
-            ...(includeNotesForRequest ? { sharedNotes: true } : {}),
-            ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
           };
           const partialAssistant: TutorMessageRecord = {
             id: `a_${uidSuffix}`,
@@ -675,8 +636,6 @@ export function AskGeminiPanel({
             text: accumulated,
             createdAt: new Date().toISOString(),
             mode: activeMode,
-            ...(includeNotesForRequest ? { sharedNotes: true } : {}),
-            ...(includeAnswerDraftForRequest ? { sharedAnswerDraft: true } : {}),
           };
           const nextMessages = [...messagesRef.current, userMsg, partialAssistant];
           setMessages(nextMessages);
@@ -925,27 +884,6 @@ export function AskGeminiPanel({
             </button>
           )}
 
-          {messages.length > 0 && (
-            <button
-              type="button"
-              data-testid="ai-privacy-notice-toggle"
-              onClick={() => {
-                soundFX.click();
-                setShowPrivacyInfo((v) => !v);
-              }}
-              aria-label="Toggle AI privacy notice"
-              aria-expanded={showPrivacyInfo}
-              title="AI Privacy Notice"
-              className={`p-2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border transition-colors ${
-                showPrivacyInfo
-                  ? 'bg-sky-100 dark:bg-sky-500/20 border-sky-300 dark:border-sky-500/40 text-sky-800 dark:text-sky-200'
-                  : 'bg-slate-100 dark:bg-slate-900 hover:bg-slate-200 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white'
-              }`}
-            >
-              <Info className="w-3.5 h-3.5" aria-hidden="true" />
-            </button>
-          )}
-
           <button
             type="button"
             onClick={() => {
@@ -975,26 +913,6 @@ export function AskGeminiPanel({
           )}
         </div>
       </div>
-
-      {/* Collapsible Privacy Notice During Subsequent Conversations */}
-      {messages.length > 0 && showPrivacyInfo && (
-        <div
-          role="note"
-          data-testid="ai-privacy-notice-banner"
-          className="px-4 py-2.5 bg-slate-100 dark:bg-slate-900/90 border-b border-slate-200 dark:border-slate-800 flex items-start gap-2 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300 shrink-0"
-        >
-          <ShieldAlert className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
-          <p className="flex-1">{AI_ASSISTANT_PRIVACY_NOTICE}</p>
-          <button
-            type="button"
-            onClick={() => setShowPrivacyInfo(false)}
-            aria-label="Hide AI privacy notice"
-            className="p-0.5 rounded text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 shrink-0"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {/* Cloud Sync Failure Notice with Retry */}
       {isVerifiedAccount && cloudSyncStatus === 'error' && cloudSyncError && (
@@ -1038,15 +956,6 @@ export function AskGeminiPanel({
                     ? 'This challenge is completed and its official solution is unlocked. Ask about the visible evidence, root cause, official solution, or any unrelated topic.'
                     : 'Ask directly about the visible configurations, firewall rules, logs, packet captures, topology, or questions on screen—or ask about any general topic.'}
               </p>
-            </div>
-
-            <div
-              role="note"
-              data-testid="ai-privacy-notice"
-              className="rounded-lg border border-sky-200 dark:border-sky-800/70 bg-sky-50/70 dark:bg-sky-950/30 p-3 flex items-start gap-2.5 text-[11px] leading-relaxed text-slate-700 dark:text-slate-300"
-            >
-              <ShieldAlert className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
-              <p>{AI_ASSISTANT_PRIVACY_NOTICE}</p>
             </div>
 
             <div className="space-y-1.5">
@@ -1285,35 +1194,6 @@ export function AskGeminiPanel({
         }}
         className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white dark:bg-slate-950/95 border-t border-slate-200 dark:border-slate-800 space-y-2 shrink-0"
       >
-        {!isGeneralMode && (
-          <div
-            data-testid="ai-context-opt-in-controls"
-            className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-slate-600 dark:text-slate-400"
-          >
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                data-testid="ai-include-notes-checkbox"
-                checked={includeNotes}
-                onChange={(e) => setIncludeNotes(e.target.checked)}
-                disabled={streaming || tutorQuotaExhausted}
-                className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sky-600 focus:ring-sky-500"
-              />
-              <span>Include my investigation notes</span>
-            </label>
-            <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                data-testid="ai-include-answer-draft-checkbox"
-                checked={includeAnswerDraft}
-                onChange={(e) => setIncludeAnswerDraft(e.target.checked)}
-                disabled={streaming || tutorQuotaExhausted}
-                className="w-3.5 h-3.5 rounded border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 text-sky-600 focus:ring-sky-500"
-              />
-              <span>Include my current answer draft</span>
-            </label>
-          </div>
-        )}
         <div className="flex items-end gap-2">
           <label htmlFor={`ai-assistant-input-${threadKey}`} className="sr-only">
             Message AI Assistant

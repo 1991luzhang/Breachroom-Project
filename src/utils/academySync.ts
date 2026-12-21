@@ -33,7 +33,6 @@ import {
 import {
   readTokenEmailVerifiedClaim,
   runWithFreshAuthTokenRetry,
-  syncActivitySummaryToFirestore,
   toFirestoreSyncError,
 } from './firestoreSync';
 
@@ -416,27 +415,6 @@ export async function saveAcademyProgressToFirestore(
         return merged;
       })
     );
-
-    if (authoritative && isActiveAuthenticatedUser(user)) {
-      const topicMeta = ACADEMY_TOPIC_BY_SLUG[authoritative.topicSlug];
-      void syncActivitySummaryToFirestore(user, {
-        mode: 'academy',
-        itemId: authoritative.challengeId,
-        title: topicMeta?.title ? `${topicMeta.title} (${authoritative.challengeId})` : authoritative.challengeId,
-        topicOrDomain: authoritative.topicSlug,
-        difficulty: 'Academy',
-        status: authoritative.status,
-        completed: authoritative.completed,
-        solved: authoritative.completed,
-        gaveUp: false,
-        solutionViewed: authoritative.solutionViewed,
-        bestScore: authoritative.bestScorePercent,
-        bestScorePercent: authoritative.bestScorePercent,
-        attemptsCount: authoritative.attemptsCount,
-        replayCount: 0,
-        lastPlayedAt: authoritative.lastPlayedAt,
-      });
-    }
 
     return authoritative;
   } catch (err) {

@@ -77,13 +77,8 @@ gcloud projects add-iam-policy-binding "$PROJECT_ID" \
   --member="serviceAccount:${SA_EMAIL}" \
   --role="roles/datastore.user"
 
-# 3. Grant Secret Manager access for GEMINI_API_KEY, ELIGIBILITY_SIGNING_SECRET, and optional METRICS_TOKEN
+# 3. Grant Secret Manager access for GEMINI_API_KEY and optional METRICS_TOKEN
 gcloud secrets add-iam-policy-binding GEMINI_API_KEY \
-  --project="$PROJECT_ID" \
-  --member="serviceAccount:${SA_EMAIL}" \
-  --role="roles/secretmanager.secretAccessor"
-
-gcloud secrets add-iam-policy-binding ELIGIBILITY_SIGNING_SECRET \
   --project="$PROJECT_ID" \
   --member="serviceAccount:${SA_EMAIL}" \
   --role="roles/secretmanager.secretAccessor"
@@ -97,13 +92,10 @@ Notes on Firebase ID Token Verification (`verifyIdToken`):
 
 ## 3. Secret Manager & Environment Configuration
 
-Never bake secrets into Docker images or source files. Store `GEMINI_API_KEY`, `ELIGIBILITY_SIGNING_SECRET` (required in production — server fails closed with HTTP `503` if missing), and optional `METRICS_TOKEN` in Google Secret Manager, and configure the same `ELIGIBILITY_SIGNING_SECRET` across both AI Studio **Preview** (`Settings -> Secrets`) and **Published** Cloud Run environments (using comma-separated `ELIGIBILITY_SIGNING_PREVIOUS_SECRETS` for zero-downtime key rotation):
+Never bake secrets into Docker images or source files. Store `GEMINI_API_KEY` (and `METRICS_TOKEN` if used) in Google Secret Manager:
 ```bash
 gcloud secrets create GEMINI_API_KEY --project="$PROJECT_ID" --replication-policy="automatic"
 printf "%s" "$GEMINI_API_KEY" | gcloud secrets versions add GEMINI_API_KEY --project="$PROJECT_ID" --data-file=-
-
-gcloud secrets create ELIGIBILITY_SIGNING_SECRET --project="$PROJECT_ID" --replication-policy="automatic"
-openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add ELIGIBILITY_SIGNING_SECRET --project="$PROJECT_ID" --data-file=-
 
 gcloud secrets create METRICS_TOKEN --project="$PROJECT_ID" --replication-policy="automatic"
 openssl rand -hex 32 | tr -d '\n' | gcloud secrets versions add METRICS_TOKEN --project="$PROJECT_ID" --data-file=-
@@ -174,7 +166,7 @@ gcloud run deploy breachroom \
   --source=. \
   --service-account="$SA_EMAIL" \
   --set-env-vars="NODE_ENV=production,FIRESTORE_ADMIN_ENABLED=true,MULTI_INSTANCE=true,FIREBASE_PROJECT_ID=ringed-bus-f6t0w,FIREBASE_DATABASE_ID=ai-studio-breachroom-219be072-a512-48c7-95f2-0d6f9aad3920,ALLOW_LOCAL_PERSISTENCE_IN_PRODUCTION=false" \
-  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,ELIGIBILITY_SIGNING_SECRET=ELIGIBILITY_SIGNING_SECRET:latest,METRICS_TOKEN=METRICS_TOKEN:latest" \
+  --set-secrets="GEMINI_API_KEY=GEMINI_API_KEY:latest,METRICS_TOKEN=METRICS_TOKEN:latest" \
   --concurrency=80 \
   --cpu=1 \
   --memory=512Mi \
@@ -196,7 +188,6 @@ gcloud firestore fields ttls update expiresAtTimestamp --collection-group=dynami
 gcloud firestore fields ttls update expiresAtTimestamp --collection-group=campaignSessions --database="$DB_ID" --enable-ttl
 gcloud firestore fields ttls update expiresAt --collection-group=rateLimits --database="$DB_ID" --enable-ttl
 gcloud firestore fields ttls update expiresAtTimestamp --collection-group=usageQuotas --database="$DB_ID" --enable-ttl
-gcloud firestore fields ttls update expiresAtTimestamp --collection-group=revokedGuestSessions --database="$DB_ID" --enable-ttl
 ```
 Note: `__global_gemini__` and `__global_feedback__` intentionally omit `expiresAt` / `expiresAtTimestamp` so global billing and feedback ceilings are never removed by TTL or cleanup sweeps.
 

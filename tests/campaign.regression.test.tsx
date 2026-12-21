@@ -48,21 +48,6 @@ vi.mock('../src/contexts/AuthContext', async () => {
   };
 });
 
-
-vi.mock('../src/utils/eligibility', async () => {
-  const actual = await vi.importActual<typeof import('../src/utils/eligibility')>('../src/utils/eligibility');
-  return {
-    ...actual,
-    fetchEligibilityStatusFromServer: vi.fn(async () => ({
-      eligible: true,
-      confirmedAt: '2026-12-20T00:00:00.000Z',
-      policyVersion: '2026-12-20-v1',
-      requiredPolicyVersion: '2026-12-20-v1',
-      scope: 'guest' as const,
-    })),
-  };
-});
-
 describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', () => {
   beforeEach(() => {
     dynAuthOverride.enabled = false;
@@ -438,7 +423,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    expect(await screen.findByText('Think Like a Defender.')).toBeInTheDocument();
+    expect(screen.getByText('Think Like a Defender.')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
     expect(screen.getAllByText('Dynamic Challenge Mode').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByRole('button', { name: 'Enter Campaign' })).toBeInTheDocument();
@@ -538,14 +523,14 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.getByText(/Max 1,000 pts/)).toBeInTheDocument();
   });
 
-  it('renders the redesigned Landing Page with Campaign, Training Academy, and Dynamic Challenge Mode options', async () => {
+  it('renders the redesigned Landing Page with Campaign, Training Academy, and Dynamic Challenge Mode options', () => {
     render(
       <AuthProvider>
         <App />
       </AuthProvider>
     );
 
-    expect(await screen.findByText('Think Like a Defender.')).toBeInTheDocument();
+    expect(screen.getByText('Think Like a Defender.')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
     expect(screen.getByText('Training Academy')).toBeInTheDocument();
     expect(screen.getByText('Dynamic Challenge Mode')).toBeInTheDocument();
@@ -561,7 +546,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
       </AuthProvider>
     );
 
-    fireEvent.click(await screen.findByRole('button', { name: 'Enter Campaign' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     expect(await screen.findByText('0 / 10')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Room' }));

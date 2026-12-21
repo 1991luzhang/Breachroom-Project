@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { eligibleRequest as request } from './helpers/eligibilityTestHelper';
+import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app';
 import { verifyCampaignRoomSolution } from '../server/campaignSpecs';
@@ -426,8 +426,7 @@ describe('Phase 4 Stabilization — Authoritative Rubric Scoring & Strict Diffic
       .send({ difficulty: 'Easy' });
     expect(gen.status).toBe(200);
     const sid = gen.body.sessionId as string;
-    const withCookie = <T extends { set: (field: string, val: string) => T }>(req: T) =>
-      req.set('Authorization', 'Bearer p4-stab-user');
+    const withCookie = (req: request.Test) => req.set('Authorization', 'Bearer p4-stab-user');
 
     // Reveal 1 hint (-75 pts penalty)
     const hintRes = await withCookie(

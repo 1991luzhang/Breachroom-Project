@@ -2,7 +2,7 @@ import fs from 'fs';
 import http from 'http';
 import os from 'os';
 import path from 'path';
-import { eligibleRequest as request } from './helpers/eligibilityTestHelper';
+import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createApp } from '../server/app';
 import { loadServerConfig } from '../server/config';
