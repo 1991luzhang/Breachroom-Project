@@ -429,6 +429,109 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // Phase 1.13: Metadata-only Training Academy summary schema (strictly forbids notes, drafts, or submitted answers).
+    function isValidAcademyActivityMetadata(data, userId, challengeId) {
+      return isValidId(challengeId)
+        && challengeId.size() >= 2
+        && challengeId.size() <= 64
+        && challengeId.matches('^[a-z0-9\\-]+$')
+        && data.keys().hasAll([
+          'uid', 'challengeId', 'topicSlug', 'status', 'completed',
+          'solutionViewed', 'attemptsCount', 'bestScorePercent',
+          'lastPlayedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'challengeId', 'topicSlug', 'status', 'completed',
+          'solutionViewed', 'attemptsCount', 'bestScorePercent',
+          'lastPlayedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 4
+        && data.uid.size() <= 128
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.challengeId is string
+        && data.challengeId == challengeId
+        && data.topicSlug in [
+          'aaa-tacacs-radius',
+          'network-device-hardening',
+          'firewall-acl-security',
+          'vlan-vrf-layer2-security',
+          'routing-bgp-security',
+          'dns-tls-pki',
+          'vulnerability-patch-management',
+          'syslog-siem-ir',
+          'cloud-iam-zero-trust',
+          'kubernetes-container-security'
+        ]
+        && data.status in ['not_started', 'in_progress', 'completed']
+        && data.completed is bool
+        && (data.completed == (data.status == 'completed'))
+        && data.solutionViewed is bool
+        && data.attemptsCount is int
+        && data.attemptsCount >= 0
+        && data.attemptsCount <= 5000
+        && data.bestScorePercent is int
+        && data.bestScorePercent >= 0
+        && data.bestScorePercent <= 100
+        && data.lastPlayedAt is string
+        && data.lastPlayedAt.size() >= 1
+        && data.lastPlayedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Phase 1.13: Metadata-only Dynamic Challenge summary schema (strictly forbids notes, drafts, answers, rubrics, or sealed scenarios).
+    function isValidDynamicActivityMetadata(data, userId, challengeId) {
+      return isValidId(challengeId)
+        && challengeId.size() >= 2
+        && challengeId.size() <= 64
+        && data.keys().hasAll([
+          'uid', 'challengeId', 'title', 'domain', 'difficulty', 'status',
+          'solved', 'gaveUp', 'bestScore', 'bestScorePercent',
+          'attemptsCount', 'replayCount', 'lastPlayedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'challengeId', 'title', 'domain', 'difficulty', 'status',
+          'solved', 'gaveUp', 'bestScore', 'bestScorePercent',
+          'attemptsCount', 'replayCount', 'lastPlayedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string
+        && data.uid.size() >= 4
+        && data.uid.size() <= 128
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && data.challengeId is string
+        && data.challengeId == challengeId
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 240
+        && data.domain is string
+        && data.domain.size() >= 1
+        && data.domain.size() <= 120
+        && data.difficulty in ['Easy', 'Medium', 'Hard', 'Expert']
+        && data.status in ['unfinished', 'completed']
+        && data.solved is bool
+        && data.gaveUp is bool
+        && data.bestScore is int
+        && data.bestScore >= 0
+        && data.bestScore <= 5000
+        && data.bestScorePercent is int
+        && data.bestScorePercent >= 0
+        && data.bestScorePercent <= 100
+        && data.attemptsCount is int
+        && data.attemptsCount >= 0
+        && data.attemptsCount <= 500
+        && data.replayCount is int
+        && data.replayCount >= 0
+        && data.replayCount <= 500
+        && data.lastPlayedAt is string
+        && data.lastPlayedAt.size() >= 1
+        && data.lastPlayedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     // -------------------------------------------------------------------------
     // User Profiles, PII Isolation & Campaign Progress
     // -------------------------------------------------------------------------
@@ -573,9 +676,10 @@ service cloud.firestore {
           && incoming().diff(existing()).affectedKeys().hasOnly(['challengeTitle', 'domain', 'messageCount', 'lastMode', 'updatedAt']);
         allow delete: if isValidId(userId) && isValidId(threadId) && isOwner(userId) && isVerifiedUser();
 
+        // Phase 1.13: Strictly owner-only AI Assistant conversation transcripts (no routine admin access)
         match /messages/{messageId} {
-          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && ((isOwner(userId) && isVerifiedUser()) || isAdmin());
-          allow list: if isValidId(threadId) && ((isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin());
+          allow get: if isValidId(userId) && isValidId(threadId) && isValidId(messageId) && isOwner(userId) && isVerifiedUser();
+          allow list: if isValidId(threadId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
           allow create: if isValidId(userId)
             && isValidId(threadId)
             && isValidId(messageId)
@@ -592,9 +696,10 @@ service cloud.firestore {
         }
       }
 
+      // Phase 1.13: Strictly owner-only Saved Challenges (contains private notes, drafts, and submitted answers)
       match /savedChallenges/{challengeId} {
-        allow get: if isValidId(userId) && isValidId(challengeId) && (isVerifiedOwner(userId) || isAdmin());
-        allow list: if isValidId(userId) && ((isVerifiedOwner(userId) && resource.data.uid == request.auth.uid) || isAdmin());
+        allow get: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
+        allow list: if isValidId(userId) && isVerifiedOwner(userId) && resource.data.uid == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
@@ -660,9 +765,10 @@ service cloud.firestore {
         allow delete: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
       }
 
+      // Phase 1.13: Strictly owner-only Academy Progress (contains private notes, drafts, and submitted answers)
       match /academyProgress/{challengeId} {
-        allow get: if isValidId(userId) && isValidId(challengeId) && ((isOwner(userId) && isVerifiedUser()) || isAdmin());
-        allow list: if isValidId(userId) && ((isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid) || isAdmin());
+        allow get: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
+        allow list: if isValidId(userId) && isOwner(userId) && isVerifiedUser() && resource.data.uid == request.auth.uid;
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isOwner(userId)
@@ -713,6 +819,78 @@ service cloud.firestore {
             'lastPlayedAt', 'firstCompletedAt', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(challengeId) && isOwner(userId) && isVerifiedUser();
+      }
+
+      // Phase 1.13: Metadata-only Training Academy operational activity summary (admin-readable, owner-writable)
+      match /academyActivity/{challengeId} {
+        allow get: if isValidId(userId) && isValidId(challengeId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if (isVerifiedOwner(userId) && resource.data.uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId)
+          && isValidId(challengeId)
+          && isVerifiedOwner(userId)
+          && !isAccountDeletionActive(userId)
+          && hasCurrentLegalAcceptance(userId)
+          && isValidAcademyActivityMetadata(incoming(), userId, challengeId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(challengeId)
+          && isVerifiedOwner(userId)
+          && !isAccountDeletionActive(userId)
+          && hasCurrentLegalAcceptance(userId)
+          && isValidAcademyActivityMetadata(incoming(), userId, challengeId)
+          && incoming().uid == existing().uid
+          && incoming().challengeId == existing().challengeId
+          && incoming().topicSlug == existing().topicSlug
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (!existing().completed || (incoming().completed == true && incoming().status == 'completed'))
+          && incoming().attemptsCount >= existing().attemptsCount
+          && incoming().bestScorePercent >= existing().bestScorePercent
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'completed', 'solutionViewed', 'attemptsCount',
+            'bestScorePercent', 'lastPlayedAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
+      }
+
+      // Phase 1.13: Metadata-only Dynamic Challenge operational activity summary (admin-readable, owner-writable)
+      match /dynamicActivity/{challengeId} {
+        allow get: if isValidId(userId) && isValidId(challengeId) && (isVerifiedOwner(userId) || isAdmin());
+        allow list: if (isVerifiedOwner(userId) && resource.data.uid == request.auth.uid) || isAdmin();
+        allow create: if isValidId(userId)
+          && isValidId(challengeId)
+          && isVerifiedOwner(userId)
+          && !isAccountDeletionActive(userId)
+          && hasCurrentLegalAcceptance(userId)
+          && isValidDynamicActivityMetadata(incoming(), userId, challengeId)
+          && (!exists(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges)
+            || !(challengeId in get(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges).data.deletedIds))
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(userId)
+          && isValidId(challengeId)
+          && isVerifiedOwner(userId)
+          && !isAccountDeletionActive(userId)
+          && hasCurrentLegalAcceptance(userId)
+          && isValidDynamicActivityMetadata(incoming(), userId, challengeId)
+          && incoming().uid == existing().uid
+          && incoming().challengeId == existing().challengeId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (!exists(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges)
+            || !(challengeId in get(/databases/$(database)/documents/users/$(userId)/private/deletedChallenges).data.deletedIds))
+          && (existing().status != 'completed' || incoming().status == 'completed')
+          && incoming().bestScore >= existing().bestScore
+          && incoming().bestScorePercent >= existing().bestScorePercent
+          && incoming().attemptsCount >= existing().attemptsCount
+          && incoming().replayCount >= existing().replayCount
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'domain', 'difficulty', 'status', 'solved', 'gaveUp',
+            'bestScore', 'bestScorePercent', 'attemptsCount', 'replayCount',
+            'lastPlayedAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(challengeId) && isVerifiedOwner(userId);
       }
     }
 
@@ -798,17 +976,17 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Admin-Only Read-Only Collection Group Queries (Activity Dashboard)
+    // Admin-Only Read-Only Collection Group Queries (Metadata-Only Activity Dashboard)
     // -------------------------------------------------------------------------
     match /{path=**}/rooms/{roomId} {
       allow list: if isAdmin();
     }
 
-    match /{path=**}/academyProgress/{challengeId} {
+    match /{path=**}/academyActivity/{challengeId} {
       allow list: if isAdmin();
     }
 
-    match /{path=**}/savedChallenges/{challengeId} {
+    match /{path=**}/dynamicActivity/{challengeId} {
       allow list: if isAdmin();
     }
 

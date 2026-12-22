@@ -836,7 +836,11 @@ export async function createApp(deps: AppDependencies = {}) {
     asyncHandler(async (req, res) => {
       res.setHeader('Cache-Control', 'no-store');
       const actor = resolveActor(req);
-      const rl = await store.consumeRateLimit(`eligibility-accept:${actor.subjectKey}`, 30, 60_000);
+      const rl = await store.consumeRateLimit(
+        `eligibility-accept:${actor.subjectKey}`,
+        config.rateLimitEligibilityAcceptPerMin,
+        60_000
+      );
       if (!rl.allowed) {
         metrics.rateLimitBlocked += 1;
         res.setHeader('Retry-After', String(rl.retryAfterSeconds));

@@ -3,12 +3,15 @@ import {
   collection,
   deleteField,
   doc,
+  getDoc,
   getDocs,
   limit,
   query,
   runTransaction,
   serverTimestamp,
+  setDoc,
   Timestamp,
+  updateDoc,
   where,
 } from 'firebase/firestore';
 import {
@@ -416,10 +419,145 @@ export async function saveAcademyProgressToFirestore(
       })
     );
 
+    if (authoritative && isActiveAuthenticatedUser(user)) {
+      await syncAcademyActivityMetadataToFirestore(user, authoritative).catch((metaErr) => {
+        if (!isSignedOutPermissionError(metaErr, user)) {
+          console.warn('Academy metadata summary sync skipped:', metaErr);
+        }
+      });
+    }
+
     return authoritative;
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) return null;
     const tokenEmailVerifiedClaim = await readTokenEmailVerifiedClaim(user);
     throw toFirestoreSyncError(err, OperationType.WRITE, docPath, { tokenEmailVerifiedClaim });
   }
+}
+
+export const ACADEMY_ACTIVITY_ALLOWED_KEYS = [
+  'uid',
+  'challengeId',
+  'topicSlug',
+  'status',
+  'completed',
+  'solutionViewed',
+  'attemptsCount',
+  'bestScorePercent',
+  'lastPlayedAt',
+  'createdAt',
+  'updatedAt',
+] as const;
+
+export interface AcademyActivityMetadataFields {
+  uid: string;
+  challengeId: string;
+  topicSlug: AcademyTopicSlug;
+  status: AcademyChallengeStatus;
+  completed: boolean;
+  solutionViewed: boolean;
+  attemptsCount: number;
+  bestScorePercent: number;
+  lastPlayedAt: string;
+}
+
+/**
+ * Builds a strictly sanitized, metadata-only Training Academy summary record containing
+ * zero private investigation notes, drafts, hint selections, or submitted answers.
+ */
+export function buildAcademyActivityMetadataFields(
+  uid: string,
+  progress: AcademyChallengeProgress
+): AcademyActivityMetadataFields | null {
+  if (!uid || uid.length < 4 || uid.length > 128) return null;
+  if (!VALID_ACADEMY_ID_REGEX.test(progress.challengeId)) return null;
+  if (!ACADEMY_TOPIC_BY_SLUG[progress.topicSlug]) return null;
+
+  const completed = Boolean(progress.completed || progress.status === 'completed');
+  const status: AcademyChallengeStatus = completed
+    ? 'completed'
+    : progress.status === 'in_progress'
+      ? 'in_progress'
+      : 'not_started';
+
+  return {
+    uid,
+    challengeId: progress.challengeId,
+    topicSlug: progress.topicSlug,
+    status,
+    completed,
+    solutionViewed: Boolean(progress.solutionViewed),
+    attemptsCount: Math.max(0, Math.min(5000, Math.round(Number(progress.attemptsCount ?? 0)))),
+    bestScorePercent: Math.max(
+      0,
+      Math.min(100, Math.round(Number(progress.bestScorePercent ?? 0)))
+    ),
+    lastPlayedAt: (progress.lastPlayedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export async function syncAcademyActivityMetadataToFirestore(
+  user: User,
+  progress: AcademyChallengeProgress
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const fields = buildAcademyActivityMetadataFields(user.uid, progress);
+  if (!fields) return;
+
+  const metaRef = doc(db, 'users', user.uid, 'academyActivity', fields.challengeId);
+  const metaSnap = await getDoc(metaRef);
+  if (!metaSnap || typeof metaSnap.exists !== 'function') return;
+
+  if (!metaSnap.exists()) {
+    await setDoc(metaRef, {
+      uid: fields.uid,
+      challengeId: fields.challengeId,
+      topicSlug: fields.topicSlug,
+      status: fields.status,
+      completed: fields.completed,
+      solutionViewed: fields.solutionViewed,
+      attemptsCount: fields.attemptsCount,
+      bestScorePercent: fields.bestScorePercent,
+      lastPlayedAt: fields.lastPlayedAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return;
+  }
+
+  const prev = (metaSnap.data() ?? {}) as Record<string, unknown>;
+  const prevCompleted = Boolean(prev.completed || prev.status === 'completed');
+  const nextCompleted = Boolean(prevCompleted || fields.completed);
+  const nextStatus: AcademyChallengeStatus = nextCompleted
+    ? 'completed'
+    : fields.status === 'in_progress' || prev.status === 'in_progress'
+      ? 'in_progress'
+      : 'not_started';
+  const nextSolutionViewed = Boolean(prev.solutionViewed || fields.solutionViewed);
+  const prevAttempts = Math.max(0, Math.min(5000, Math.round(Number(prev.attemptsCount ?? 0))));
+  const nextAttempts = Math.max(prevAttempts, fields.attemptsCount);
+  const prevBestPct = Math.max(0, Math.min(100, Math.round(Number(prev.bestScorePercent ?? 0))));
+  const nextBestPct = Math.max(prevBestPct, fields.bestScorePercent);
+  const prevLastPlayed = typeof prev.lastPlayedAt === 'string' ? prev.lastPlayedAt : '';
+  const nextLastPlayed =
+    prevLastPlayed && prevLastPlayed > fields.lastPlayedAt ? prevLastPlayed : fields.lastPlayedAt;
+
+  const unchanged =
+    prev.status === nextStatus &&
+    prev.completed === nextCompleted &&
+    prev.solutionViewed === nextSolutionViewed &&
+    prev.attemptsCount === nextAttempts &&
+    prev.bestScorePercent === nextBestPct &&
+    prev.lastPlayedAt === nextLastPlayed;
+  if (unchanged) return;
+
+  await updateDoc(metaRef, {
+    status: nextStatus,
+    completed: nextCompleted,
+    solutionViewed: nextSolutionViewed,
+    attemptsCount: nextAttempts,
+    bestScorePercent: nextBestPct,
+    lastPlayedAt: nextLastPlayed,
+    updatedAt: serverTimestamp(),
+  });
 }

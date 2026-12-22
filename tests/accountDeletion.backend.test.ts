@@ -1193,11 +1193,24 @@ describe('Phase 1.11 — Secure Account Deletion Backend (POST /api/account/dele
       challengeId: aliceChallengeId,
       notes: aliceSecretNote,
     });
+    await aliceRef.collection('dynamicActivity').doc(aliceChallengeId).set({
+      uid: 'uid-alice',
+      challengeId: aliceChallengeId,
+      title: 'Alice Dynamic Challenge',
+      status: 'completed',
+    });
     await aliceRef.collection('academyProgress').doc('log-analysis-101').set({
       challengeId: 'log-analysis-101',
       completed: true,
       bestScore: 100,
       notes: aliceSecretNote,
+    });
+    await aliceRef.collection('academyActivity').doc('log-analysis-101').set({
+      uid: 'uid-alice',
+      challengeId: 'log-analysis-101',
+      topicSlug: 'log-analysis',
+      status: 'completed',
+      completed: true,
     });
     for (const threadId of ['thread-alpha', 'thread-beta']) {
       const threadRef = aliceRef.collection('tutorThreads').doc(threadId);

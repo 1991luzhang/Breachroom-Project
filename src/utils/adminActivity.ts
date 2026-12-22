@@ -12,6 +12,9 @@ import { db, isFirestorePermissionError } from './firebase';
 
 export type ActivityMode = 'campaign' | 'academy' | 'dynamic' | 'tutor';
 
+export const ADMIN_PRIVACY_NOTICE =
+  'Private investigation notes, player answers, and AI Assistant conversations are not available to administrators.';
+
 export interface AdminUserSummary {
   uid: string;
   callsign: string;
@@ -25,8 +28,10 @@ export interface AdminUserSummary {
   campaignRank: number | null;
   academyCompleted: number;
   academyInProgress: number;
+  hasAcademyMetadata: boolean;
   dynamicCompleted: number;
   dynamicUnfinished: number;
+  hasDynamicMetadata: boolean;
   tutorThreadsCount: number;
   tutorMessagesCount: number;
 }
@@ -91,14 +96,6 @@ export interface AdminTutorThreadRecord {
   updatedAtMs: number | null;
 }
 
-export interface AdminTutorMessageRecord {
-  messageId: string;
-  role: 'user' | 'assistant';
-  text: string;
-  mode: string;
-  createdAtMs: number | null;
-}
-
 export interface AdminUserDetail {
   uid: string;
   email: string | null;
@@ -122,6 +119,8 @@ export interface AdminOverviewMetrics {
   dynamicCompletions: number;
   tutorThreads: number;
   tutorMessages: number;
+  usersWithoutAcademyMetadata: number;
+  usersWithoutDynamicMetadata: number;
 }
 
 export interface AdminActivitySnapshot {
@@ -254,6 +253,13 @@ export function computeAdminOverviewMetrics(
   const dynamicCompletions = dynamicRecords.filter((r) => r.status === 'completed').length;
   const tutorMessages = tutorRecords.reduce((sum, r) => sum + Math.max(0, r.messageCount), 0);
 
+  let usersWithoutAcademyMetadata = 0;
+  let usersWithoutDynamicMetadata = 0;
+  for (const user of users) {
+    if (!user.hasAcademyMetadata) usersWithoutAcademyMetadata += 1;
+    if (!user.hasDynamicMetadata) usersWithoutDynamicMetadata += 1;
+  }
+
   return {
     totalUsers: users.length,
     activeLast7Days,
@@ -264,6 +270,8 @@ export function computeAdminOverviewMetrics(
     dynamicCompletions,
     tutorThreads: tutorRecords.length,
     tutorMessages,
+    usersWithoutAcademyMetadata,
+    usersWithoutDynamicMetadata,
   };
 }
 
@@ -303,8 +311,10 @@ export function buildAdminActivitySnapshot(params: {
       campaignRank: lb?.rank ?? null,
       academyCompleted: 0,
       academyInProgress: 0,
+      hasAcademyMetadata: false,
       dynamicCompleted: 0,
       dynamicUnfinished: 0,
+      hasDynamicMetadata: false,
       tutorThreadsCount: 0,
       tutorMessagesCount: 0,
     });
@@ -327,8 +337,10 @@ export function buildAdminActivitySnapshot(params: {
         campaignRank: lb?.rank ?? null,
         academyCompleted: 0,
         academyInProgress: 0,
+        hasAcademyMetadata: false,
         dynamicCompleted: 0,
         dynamicUnfinished: 0,
+        hasDynamicMetadata: false,
         tutorThreadsCount: 0,
         tutorMessagesCount: 0,
       };
@@ -381,6 +393,7 @@ export function buildAdminActivitySnapshot(params: {
   for (const a of params.rawAcademy) {
     if (!a.uid) continue;
     const summary = ensureUser(a.uid);
+    summary.hasAcademyMetadata = true;
     if (a.completed) {
       summary.academyCompleted += 1;
     } else if (a.status === 'in_progress') {
@@ -412,6 +425,7 @@ export function buildAdminActivitySnapshot(params: {
   for (const d of params.rawDynamic) {
     if (!d.uid) continue;
     const summary = ensureUser(d.uid);
+    summary.hasDynamicMetadata = true;
     if (d.status === 'completed') {
       summary.dynamicCompleted += 1;
     } else {
@@ -651,8 +665,8 @@ export async function fetchAdminActivitySnapshot(): Promise<AdminActivitySnapsho
   try {
     const [roomsSnap, academySnap, dynamicSnap, tutorSnap] = await Promise.all([
       getDocs(query(collectionGroup(db, 'rooms'), limit(MAX_ACTIVITY_DOCS))),
-      getDocs(query(collectionGroup(db, 'academyProgress'), limit(MAX_ACTIVITY_DOCS))),
-      getDocs(query(collectionGroup(db, 'savedChallenges'), limit(MAX_ACTIVITY_DOCS))),
+      getDocs(query(collectionGroup(db, 'academyActivity'), limit(MAX_ACTIVITY_DOCS))),
+      getDocs(query(collectionGroup(db, 'dynamicActivity'), limit(MAX_ACTIVITY_DOCS))),
       getDocs(query(collectionGroup(db, 'tutorThreads'), limit(MAX_ACTIVITY_DOCS))),
     ]);
 
@@ -683,8 +697,8 @@ export async function fetchAdminActivitySnapshot(): Promise<AdminActivitySnapsho
       targetUids.map(async (uid) => {
         const [rSnap, aSnap, dSnap, tSnap] = await Promise.all([
           getDocs(query(collection(db, 'users', uid, 'rooms'), limit(25))),
-          getDocs(query(collection(db, 'users', uid, 'academyProgress'), limit(25))),
-          getDocs(query(collection(db, 'users', uid, 'savedChallenges'), limit(25))),
+          getDocs(query(collection(db, 'users', uid, 'academyActivity'), limit(25))),
+          getDocs(query(collection(db, 'users', uid, 'dynamicActivity'), limit(25))),
           getDocs(query(collection(db, 'users', uid, 'tutorThreads'), limit(25))),
         ]);
         return {
@@ -732,8 +746,8 @@ export async function fetchAdminUserDetail(uid: string): Promise<AdminUserDetail
       getDoc(doc(db, 'users', uid, 'private', 'info')).catch(() => null),
       getDoc(doc(db, 'users', uid, 'progress', 'campaign')).catch(() => null),
       getDocs(query(collection(db, 'users', uid, 'rooms'), limit(MAX_USER_DETAIL_DOCS))),
-      getDocs(query(collection(db, 'users', uid, 'academyProgress'), limit(MAX_USER_DETAIL_DOCS))),
-      getDocs(query(collection(db, 'users', uid, 'savedChallenges'), limit(MAX_USER_DETAIL_DOCS))),
+      getDocs(query(collection(db, 'users', uid, 'academyActivity'), limit(MAX_USER_DETAIL_DOCS))),
+      getDocs(query(collection(db, 'users', uid, 'dynamicActivity'), limit(MAX_USER_DETAIL_DOCS))),
       getDocs(query(collection(db, 'users', uid, 'tutorThreads'), limit(MAX_USER_DETAIL_DOCS))),
     ]);
 
@@ -766,25 +780,4 @@ export async function fetchAdminUserDetail(uid: string): Promise<AdminUserDetail
       .map((d) => parseTutorThreadDoc(d.id, d.ref.path, d.data() as Record<string, unknown>))
       .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0)),
   };
-}
-
-export async function fetchAdminTutorMessages(
-  uid: string,
-  threadId: string
-): Promise<AdminTutorMessageRecord[]> {
-  const snap = await getDocs(
-    query(collection(db, 'users', uid, 'tutorThreads', threadId, 'messages'), limit(50))
-  );
-  return snap.docs
-    .map((d) => {
-      const data = d.data() as Record<string, unknown>;
-      return {
-        messageId: d.id,
-        role: (data.role === 'assistant' ? 'assistant' : 'user') as 'user' | 'assistant',
-        text: asString(data.text, ''),
-        mode: asString(data.mode, 'active_learning'),
-        createdAtMs: toMillis(data.createdAt),
-      };
-    })
-    .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0));
 }

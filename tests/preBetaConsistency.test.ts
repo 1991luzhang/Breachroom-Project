@@ -995,8 +995,14 @@ describe('Pre-Beta Consistency: Draft Revisions & Authoritative Deletion (All 10
     const sessionId = '88888888-aaaa-4888-8888-888888888888';
     await seedStoreChallenge(fsStore, 'uid-a', challengeId, sessionId);
 
-    // Seed client-visible Firestore docs (savedChallenges + tutorThreads + message) as if browser created them
+    // Seed client-visible Firestore docs (savedChallenges + dynamicActivity + tutorThreads + message) as if browser created them
     adminState.docs.set(`users/uid-a/savedChallenges/${challengeId}`, {
+      uid: 'uid-a',
+      challengeId,
+      status: 'unfinished',
+      title: 'Lateral Movement Investigation',
+    });
+    adminState.docs.set(`users/uid-a/dynamicActivity/${challengeId}`, {
       uid: 'uid-a',
       challengeId,
       status: 'unfinished',
@@ -1027,8 +1033,9 @@ describe('Pre-Beta Consistency: Draft Revisions & Authoritative Deletion (All 10
     expect(clientTombstone!.createdAt).toBeInstanceOf(Date);
     expect(clientTombstone!.updatedAt).toBeInstanceOf(Date);
 
-    // Verify client-visible savedChallenges doc and tutor thread/messages were purged server-side
+    // Verify client-visible savedChallenges, dynamicActivity, and tutor thread/messages were purged server-side
     expect(adminState.docs.has(`users/uid-a/savedChallenges/${challengeId}`)).toBe(false);
+    expect(adminState.docs.has(`users/uid-a/dynamicActivity/${challengeId}`)).toBe(false);
     expect(adminState.docs.has(`users/uid-a/tutorThreads/dynamic_${challengeId}`)).toBe(false);
     expect(adminState.docs.has(`users/uid-a/tutorThreads/dynamic_${challengeId}/messages/m1`)).toBe(false);
 

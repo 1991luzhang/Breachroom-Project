@@ -733,6 +733,119 @@
         "startedAt",
         "updatedAt"
       ]
+    },
+    "AcademyActivityMetadata": {
+      "title": "AcademyActivityMetadata",
+      "description": "Metadata-only Training Academy participation and completion summary under users/{userId}/academyActivity/{challengeId} containing zero investigation notes, drafts, or submitted answers (owner-writable, admin-readable).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9\\-]+$"
+        },
+        "topicSlug": {
+          "type": "string",
+          "enum": [
+            "aaa-tacacs-radius",
+            "network-device-hardening",
+            "firewall-acl-security",
+            "vlan-vrf-layer2-security",
+            "routing-bgp-security",
+            "dns-tls-pki",
+            "vulnerability-patch-management",
+            "syslog-siem-ir",
+            "cloud-iam-zero-trust",
+            "kubernetes-container-security"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "in_progress", "completed"]
+        },
+        "completed": { "type": "boolean" },
+        "solutionViewed": { "type": "boolean" },
+        "attemptsCount": { "type": "integer" },
+        "bestScorePercent": { "type": "integer" },
+        "lastPlayedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "challengeId",
+        "topicSlug",
+        "status",
+        "completed",
+        "solutionViewed",
+        "attemptsCount",
+        "bestScorePercent",
+        "lastPlayedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DynamicActivityMetadata": {
+      "title": "DynamicActivityMetadata",
+      "description": "Metadata-only Dynamic Challenge generation and completion summary under users/{userId}/dynamicActivity/{challengeId} containing zero investigation notes, drafts, submitted answers, grading rubrics, or sealed scenarios (owner-writable, admin-readable).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "challengeId": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "domain": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "difficulty": {
+          "type": "string",
+          "enum": ["Easy", "Medium", "Hard", "Expert"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["unfinished", "completed"]
+        },
+        "solved": { "type": "boolean" },
+        "gaveUp": { "type": "boolean" },
+        "bestScore": { "type": "integer" },
+        "bestScorePercent": { "type": "integer" },
+        "attemptsCount": { "type": "integer" },
+        "replayCount": { "type": "integer" },
+        "lastPlayedAt": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "challengeId",
+        "title",
+        "domain",
+        "difficulty",
+        "status",
+        "solved",
+        "gaveUp",
+        "bestScore",
+        "bestScorePercent",
+        "attemptsCount",
+        "replayCount",
+        "lastPlayedAt",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -754,19 +867,27 @@
     },
     "/users/{userId}/tutorThreads/{threadId}": {
       "schema": { "$ref": "#/entities/TutorThread" },
-      "description": "Owner-only Ask Gemini tutor thread metadata per challenge."
+      "description": "AI Assistant operational thread metadata per challenge (no prompt/response content; owner-writable, admin-readable)."
     },
     "/users/{userId}/tutorThreads/{threadId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/TutorMessage" },
-      "description": "Owner-only immutable Ask Gemini conversation messages."
+      "description": "Strictly owner-only immutable AI Assistant conversation messages (no routine administrator access)."
     },
     "/users/{userId}/savedChallenges/{challengeId}": {
       "schema": { "$ref": "#/entities/ClientSavedChallenge" },
-      "description": "Owner-only Challenge Library entries, investigation drafts, and unlocked review snapshots."
+      "description": "Strictly owner-only Challenge Library entries, investigation drafts, notes, submitted answers, and unlocked review snapshots (no routine administrator access)."
     },
     "/users/{userId}/academyProgress/{challengeId}": {
       "schema": { "$ref": "#/entities/AcademyChallengeProgress" },
-      "description": "Owner-only Training Academy per-challenge progress, drafts, notes, favorites, first/best attempts, and completion status."
+      "description": "Strictly owner-only Training Academy per-challenge progress, drafts, notes, favorites, first/best attempts, and completion status (no routine administrator access)."
+    },
+    "/users/{userId}/academyActivity/{challengeId}": {
+      "schema": { "$ref": "#/entities/AcademyActivityMetadata" },
+      "description": "Metadata-only Training Academy operational activity summary (no drafts, notes, or submitted answers; owner-writable, admin-readable)."
+    },
+    "/users/{userId}/dynamicActivity/{challengeId}": {
+      "schema": { "$ref": "#/entities/DynamicActivityMetadata" },
+      "description": "Metadata-only Dynamic Challenge operational activity summary (no drafts, notes, answers, rubrics, or sealed scenarios; owner-writable, admin-readable)."
     },
     "/dynamicSessions/{sessionId}": {
       "schema": { "$ref": "#/entities/DynamicChallengeSession" },

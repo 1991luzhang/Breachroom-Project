@@ -138,6 +138,7 @@ export default defineConfig({
             DATA_DIR: isolatedDataDir,
             RATE_LIMIT_ACADEMY_READ_PER_MIN: '1000',
             RATE_LIMIT_ACADEMY_ACTION_PER_MIN: '600',
+            RATE_LIMIT_ELIGIBILITY_ACCEPT_PER_MIN: '1000',
             SCENARIO_SEAL_SECRET:
               process.env.SCENARIO_SEAL_SECRET ||
               'e2e-isolated-test-seal-secret-not-for-production',

@@ -35,6 +35,8 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(rulesContent).toContain('match /messages/{messageId}');
     expect(rulesContent).toContain('match /savedChallenges/{challengeId}');
     expect(rulesContent).toContain('match /academyProgress/{challengeId}');
+    expect(rulesContent).toContain('match /academyActivity/{challengeId}');
+    expect(rulesContent).toContain('match /dynamicActivity/{challengeId}');
     expect(rulesContent).toContain('match /claimedGuestSnapshots/{snapshotId}');
     expect(collectionPaths).toEqual(
       expect.arrayContaining([
@@ -42,6 +44,8 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
         '/users/{userId}/tutorThreads/{threadId}/messages/{messageId}',
         '/users/{userId}/savedChallenges/{challengeId}',
         '/users/{userId}/academyProgress/{challengeId}',
+        '/users/{userId}/academyActivity/{challengeId}',
+        '/users/{userId}/dynamicActivity/{challengeId}',
         '/claimedGuestSnapshots/{snapshotId}',
       ])
     );
@@ -233,8 +237,9 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
       usersBlock.match(/allow (?:create|update): if (?!false;)[\s\S]*?;/g) ?? [];
     // /users/{userId} (create, update) + /private (create, update) + /progress (create, update) +
     // /rooms (create) + /tutorThreads (create, update) + /messages (create) +
-    // /savedChallenges (create, update) + /academyProgress (create, update) = 14 conditional rules
-    expect(conditionalCreatesAndUpdates.length).toBe(14);
+    // /savedChallenges (create, update) + /academyProgress (create, update) +
+    // /academyActivity (create, update) + /dynamicActivity (create, update) = 18 conditional rules
+    expect(conditionalCreatesAndUpdates.length).toBe(18);
     for (const ruleBlock of conditionalCreatesAndUpdates) {
       expect(ruleBlock).toContain('!isAccountDeletionActive(userId)');
     }
@@ -279,5 +284,97 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
         (f) => f.collectionGroup === 'accountDeletions' && f.fieldPath === 'expiresAtTimestamp'
       )
     ).toBe(false);
+  });
+
+  it('enforces Phase 1.13 administrator privacy hardening by revoking routine admin reads on private content and restricting admin telemetry to strict metadata-only allowlists', () => {
+    // 1. Private content subcollections must NOT allow isAdmin() reads (get or list)
+    const messagesBlock =
+      rulesContent.match(/match \/messages\/\{messageId\}\s*\{[\s\S]*?\n        \}/)?.[0] ?? '';
+    expect(messagesBlock.length).toBeGreaterThan(0);
+    expect(messagesBlock).not.toContain('isAdmin()');
+    expect(messagesBlock).toMatch(
+      /allow get:\s*if isValidId\(userId\) && isValidId\(threadId\) && isValidId\(messageId\) && isOwner\(userId\) && isVerifiedUser\(\);/
+    );
+    expect(messagesBlock).toMatch(
+      /allow list:\s*if isValidId\(threadId\) && isOwner\(userId\) && isVerifiedUser\(\) && resource\.data\.uid == request\.auth\.uid;/
+    );
+
+    const savedChallengesBlock =
+      rulesContent.match(/match \/savedChallenges\/\{challengeId\}\s*\{[\s\S]*?\n      \}/)?.[0] ?? '';
+    expect(savedChallengesBlock.length).toBeGreaterThan(0);
+    expect(savedChallengesBlock).not.toContain('isAdmin()');
+    expect(savedChallengesBlock).toMatch(
+      /allow get:\s*if isValidId\(userId\) && isValidId\(challengeId\) && isVerifiedOwner\(userId\);/
+    );
+    expect(savedChallengesBlock).toMatch(
+      /allow list:\s*if isValidId\(userId\) && isVerifiedOwner\(userId\) && resource\.data\.uid == request\.auth\.uid;/
+    );
+
+    const academyProgressBlock =
+      rulesContent.match(/match \/academyProgress\/\{challengeId\}\s*\{[\s\S]*?\n      \}/)?.[0] ?? '';
+    expect(academyProgressBlock.length).toBeGreaterThan(0);
+    expect(academyProgressBlock).not.toContain('isAdmin()');
+    expect(academyProgressBlock).toMatch(
+      /allow get:\s*if isValidId\(userId\) && isValidId\(challengeId\) && isOwner\(userId\) && isVerifiedUser\(\);/
+    );
+    expect(academyProgressBlock).toMatch(
+      /allow list:\s*if isValidId\(userId\) && isOwner\(userId\) && isVerifiedUser\(\) && resource\.data\.uid == request\.auth\.uid;/
+    );
+
+    // 2. Collection group admin queries must target ONLY sanitized metadata collections
+    expect(rulesContent).not.toMatch(/match \/\{path=\*\*\}\/savedChallenges\/\{challengeId\}/);
+    expect(rulesContent).not.toMatch(/match \/\{path=\*\*\}\/academyProgress\/\{challengeId\}/);
+    expect(rulesContent).not.toMatch(/match \/\{path=\*\*\}\/messages\/\{messageId\}/);
+    expect(rulesContent).toMatch(
+      /match \/\{path=\*\*\}\/academyActivity\/\{challengeId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/
+    );
+    expect(rulesContent).toMatch(
+      /match \/\{path=\*\*\}\/dynamicActivity\/\{challengeId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/
+    );
+    expect(rulesContent).toMatch(
+      /match \/\{path=\*\*\}\/tutorThreads\/\{threadId\}\s*\{\s*allow list: if isAdmin\(\);\s*\}/
+    );
+
+    // 3. Sanitized metadata validators must enforce strict allowlists with zero private content fields
+    const academyMetaFn =
+      rulesContent.match(/function isValidAcademyActivityMetadata\([\s\S]*?\n    \}/)?.[0] ?? '';
+    const dynamicMetaFn =
+      rulesContent.match(/function isValidDynamicActivityMetadata\([\s\S]*?\n    \}/)?.[0] ?? '';
+    expect(academyMetaFn).toContain('data.keys().hasAll(');
+    expect(academyMetaFn).toContain('data.keys().hasOnly(');
+    expect(dynamicMetaFn).toContain('data.keys().hasAll(');
+    expect(dynamicMetaFn).toContain('data.keys().hasOnly(');
+
+    const forbiddenPrivateFields = [
+      'draft',
+      'draftState',
+      'notes',
+      'answers',
+      'lastSubmittedAnswer',
+      'attemptHistory',
+      'firstAttempt',
+      'bestAttempt',
+      'latestAttempt',
+      'solutionBreakdown',
+      'sealedScenario',
+      'completionProof',
+      'evidence',
+      'briefing',
+      'objective',
+      'text',
+    ];
+    for (const field of forbiddenPrivateFields) {
+      expect(academyMetaFn).not.toContain(`'${field}'`);
+      expect(dynamicMetaFn).not.toContain(`'${field}'`);
+    }
+
+    // 4. Blueprint schemas exist for the sanitized metadata collections
+    const entities = (
+      blueprint as {
+        entities?: Record<string, { properties?: Record<string, unknown>; required?: string[] }>;
+      }
+    ).entities;
+    expect(entities?.AcademyActivityMetadata).toBeDefined();
+    expect(entities?.DynamicActivityMetadata).toBeDefined();
   });
 });

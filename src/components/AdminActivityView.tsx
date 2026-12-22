@@ -2,26 +2,24 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
-  ChevronDown,
   ChevronRight,
   Loader2,
   Lock,
-  MessageSquare,
   RefreshCw,
   Search,
+  ShieldCheck,
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
 import { subscribeAccountSignOut } from '../utils/accountSessionCleanup';
 import { isAdminUser } from '../utils/admin';
 import {
+  ADMIN_PRIVACY_NOTICE,
   type ActivityMode,
   type AdminActivitySnapshot,
-  type AdminTutorMessageRecord,
   type AdminUserDetail,
   type AdminUserSummary,
   fetchAdminActivitySnapshot,
-  fetchAdminTutorMessages,
   fetchAdminUserDetail,
   formatActivityTimestamp,
   formatRelativeTime,
@@ -84,11 +82,6 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
   const [detailError, setDetailError] = useState<string | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>('campaign');
 
-  const [expandedThreadId, setExpandedThreadId] = useState<string | null>(null);
-  const [threadMessages, setThreadMessages] = useState<Record<string, AdminTutorMessageRecord[]>>({});
-  const [loadingThreadId, setLoadingThreadId] = useState<string | null>(null);
-  const [threadErrors, setThreadErrors] = useState<Record<string, string>>({});
-
   const activeRequestRef = useRef(0);
   const activeDetailRef = useRef(0);
 
@@ -128,10 +121,6 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
       setDetail(null);
       setDetailLoading(false);
       setDetailError(null);
-      setExpandedThreadId(null);
-      setThreadMessages({});
-      setLoadingThreadId(null);
-      setThreadErrors({});
     });
   }, []);
 
@@ -148,9 +137,6 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
     setDetailError(null);
     setDetailLoading(true);
     setDetailTab('campaign');
-    setExpandedThreadId(null);
-    setThreadMessages({});
-    setThreadErrors({});
 
     try {
       const loaded = await fetchAdminUserDetail(summary.uid);
@@ -178,7 +164,6 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
     setDetail(null);
     setDetailError(null);
     setDetailLoading(false);
-    setExpandedThreadId(null);
   }, []);
 
   useEffect(() => {
@@ -191,36 +176,6 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [selectedUser, closeUserDetail]);
-
-  const handleToggleThread = useCallback(
-    async (uid: string, threadId: string) => {
-      if (expandedThreadId === threadId) {
-        setExpandedThreadId(null);
-        return;
-      }
-      setExpandedThreadId(threadId);
-      if (threadMessages[threadId]) return;
-      setLoadingThreadId(threadId);
-      setThreadErrors((prev) => {
-        if (!(threadId in prev)) return prev;
-        const copy = { ...prev };
-        delete copy[threadId];
-        return copy;
-      });
-      try {
-        const msgs = await fetchAdminTutorMessages(uid, threadId);
-        setThreadMessages((prev) => ({ ...prev, [threadId]: msgs }));
-      } catch (err) {
-        setThreadErrors((prev) => ({
-          ...prev,
-          [threadId]: err instanceof Error ? err.message : 'Unable to load thread messages.',
-        }));
-      } finally {
-        setLoadingThreadId((curr) => (curr === threadId ? null : curr));
-      }
-    },
-    [expandedThreadId, threadMessages]
-  );
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
 
@@ -255,9 +210,15 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
         return (b.campaignScore ?? -1) - (a.campaignScore ?? -1);
       }
       if (userSortKey === 'academyCompleted') {
+        if (b.hasAcademyMetadata !== a.hasAcademyMetadata) {
+          return b.hasAcademyMetadata ? 1 : -1;
+        }
         return b.academyCompleted - a.academyCompleted;
       }
       if (userSortKey === 'dynamicCompleted') {
+        if (b.hasDynamicMetadata !== a.hasDynamicMetadata) {
+          return b.hasDynamicMetadata ? 1 : -1;
+        }
         return b.dynamicCompleted - a.dynamicCompleted;
       }
       if (userSortKey === 'tutor') {
@@ -434,7 +395,7 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
           <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
             {loading && !snapshot
               ? 'Loading...'
-              : `${snapshot?.metrics.academyAttempts ?? 0} total attempts`}
+              : `${snapshot?.metrics.academyAttempts ?? 0} metadata-indexed attempts`}
           </div>
         </div>
 
@@ -452,6 +413,14 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
           </div>
         </div>
       </section>
+
+      <div
+        data-testid="admin-privacy-notice"
+        className="flex items-start gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/70 px-3.5 py-2.5 text-xs text-slate-600 dark:text-slate-300"
+      >
+        <ShieldCheck className="w-4 h-4 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+        <span>{ADMIN_PRIVACY_NOTICE}</span>
+      </div>
 
       {/* Toolbar: Primary Tabs + Filters + Search */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -702,24 +671,60 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
                         </div>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                      <div className="text-slate-900 dark:text-slate-100">
-                        {u.academyCompleted} done
-                      </div>
-                      {u.academyInProgress > 0 && (
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {u.academyInProgress} in progress
-                        </div>
+                    <td
+                      className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap"
+                      title={
+                        u.hasAcademyMetadata
+                          ? undefined
+                          : 'No metadata-indexed Academy summary recorded (pre-hardening historical records are not backfilled)'
+                      }
+                    >
+                      {u.hasAcademyMetadata ? (
+                        <>
+                          <div className="text-slate-900 dark:text-slate-100">
+                            {u.academyCompleted} done
+                          </div>
+                          {u.academyInProgress > 0 && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {u.academyInProgress} in progress
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-slate-500 dark:text-slate-400">—</div>
+                          <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                            No metadata
+                          </div>
+                        </>
                       )}
                     </td>
-                    <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
-                      <div className="text-slate-900 dark:text-slate-100">
-                        {u.dynamicCompleted} done
-                      </div>
-                      {u.dynamicUnfinished > 0 && (
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {u.dynamicUnfinished} open
-                        </div>
+                    <td
+                      className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap"
+                      title={
+                        u.hasDynamicMetadata
+                          ? undefined
+                          : 'No metadata-indexed Dynamic Challenge summary recorded (pre-hardening historical records are not backfilled)'
+                      }
+                    >
+                      {u.hasDynamicMetadata ? (
+                        <>
+                          <div className="text-slate-900 dark:text-slate-100">
+                            {u.dynamicCompleted} done
+                          </div>
+                          {u.dynamicUnfinished > 0 && (
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {u.dynamicUnfinished} open
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          <div className="text-slate-500 dark:text-slate-400">—</div>
+                          <div className="text-[11px] text-slate-400 dark:text-slate-500">
+                            No metadata
+                          </div>
+                        </>
                       )}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums whitespace-nowrap">
@@ -748,7 +753,7 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
       </section>
 
       <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-        Showing up to 100 signed-in users and 100 recent records per mode. Guest activity stays in each visitor’s browser storage until they sign in and migrate.
+        Showing up to 100 signed-in users and 100 recent metadata summaries per mode. Academy and Dynamic Challenge counts reflect metadata-only operational summaries recorded after administrator privacy hardening; earlier private records are not backfilled, and missing metadata is shown as unindexed (—). Guest activity stays in each visitor’s browser storage until they sign in and migrate.
       </p>
 
       {/* User Detail Slide-Over Drawer */}
@@ -818,6 +823,14 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
               </div>
             )}
 
+            <div
+              data-testid="admin-drawer-privacy-notice"
+              className="px-5 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50/90 dark:bg-slate-900/70 flex items-start gap-2 text-xs text-slate-600 dark:text-slate-300"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <span>{ADMIN_PRIVACY_NOTICE}</span>
+            </div>
+
             <div className="flex-1 overflow-y-auto px-5 py-4">
               {detailLoading ? (
                 <div className="py-12 flex items-center justify-center gap-2 text-sm text-slate-500 dark:text-slate-400">
@@ -865,8 +878,8 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
                   )
                 ) : detailTab === 'academy' ? (
                   detail.academy.length === 0 ? (
-                    <p className="text-sm text-slate-500 dark:text-slate-400 py-8 text-center">
-                      No Academy challenge progress yet.
+                    <p className="text-sm text-slate-500 dark:text-slate-400 py-8 text-center leading-relaxed">
+                      No metadata-indexed Academy activity recorded for this user. Activity prior to administrator privacy hardening is not backfilled.
                     </p>
                   ) : (
                     <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -898,8 +911,8 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
                   )
                 ) : detailTab === 'dynamic' ? (
                   detail.dynamic.length === 0 ? (
-                    <p className="text-sm text-slate-500 dark:text-slate-400 py-8 text-center">
-                      No saved Dynamic Challenge activity yet.
+                    <p className="text-sm text-slate-500 dark:text-slate-400 py-8 text-center leading-relaxed">
+                      No metadata-indexed Dynamic Challenge activity recorded for this user. Activity prior to administrator privacy hardening is not backfilled.
                     </p>
                   ) : (
                     <div className="divide-y divide-slate-200 dark:divide-slate-800">
@@ -946,80 +959,33 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
                   )
                 ) : detail.tutorThreads.length === 0 ? (
                   <p className="text-sm text-slate-500 dark:text-slate-400 py-8 text-center">
-                    No AI Tutor conversations yet.
+                    No AI Tutor thread metadata recorded yet.
                   </p>
                 ) : (
                   <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {detail.tutorThreads.map((thread) => {
-                      const isExpanded = expandedThreadId === thread.threadId;
-                      const msgs = threadMessages[thread.threadId];
-                      const threadErr = threadErrors[thread.threadId];
-                      const isLoadingThread = loadingThreadId === thread.threadId;
-
-                      return (
-                        <div key={thread.threadId} className="py-3 space-y-2 text-xs">
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleThread(detail.uid, thread.threadId)}
-                            className="w-full text-left flex items-start justify-between gap-3 hover:bg-slate-50 dark:hover:bg-slate-900/70 rounded-lg p-1.5 -m-1.5 transition-colors"
-                          >
-                            <div className="flex items-start gap-2 min-w-0">
-                              {isExpanded ? (
-                                <ChevronDown className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" aria-hidden="true" />
-                              ) : (
-                                <ChevronRight className="w-4 h-4 text-slate-400 mt-0.5 shrink-0" aria-hidden="true" />
-                              )}
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                  {thread.challengeTitle}
-                                </div>
-                                <div className="text-slate-500 dark:text-slate-400">
-                                  {thread.challengeType} · {thread.domain || 'General'} · {thread.messageCount} messages
-                                </div>
-                              </div>
-                            </div>
-                            <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
-                              {formatRelativeTime(thread.updatedAtMs)}
+                    {detail.tutorThreads.map((thread) => (
+                      <div
+                        key={thread.threadId}
+                        className="py-3 flex items-start justify-between gap-4 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                            {thread.challengeTitle}
+                          </div>
+                          <div className="text-slate-500 dark:text-slate-400">
+                            <span>
+                              {thread.lastMode === 'post_completion' ? 'Review Q&A' : 'Active Q&A'}
                             </span>
-                          </button>
-
-                          {isExpanded && (
-                            <div className="pl-6 pt-1 space-y-2">
-                              {isLoadingThread ? (
-                                <div className="flex items-center gap-2 text-slate-500 dark:text-slate-400 py-2">
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
-                                  <span>Loading messages...</span>
-                                </div>
-                              ) : threadErr ? (
-                                <div className="text-rose-700 dark:text-rose-300">{threadErr}</div>
-                              ) : !msgs || msgs.length === 0 ? (
-                                <div className="text-slate-500 dark:text-slate-400">No messages saved.</div>
-                              ) : (
-                                msgs.map((msg) => (
-                                  <div
-                                    key={msg.messageId}
-                                    className="border-b border-slate-100 dark:border-slate-800/80 pb-2 last:border-b-0 space-y-0.5"
-                                  >
-                                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                                      <span className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300">
-                                        <MessageSquare className="w-3 h-3" aria-hidden="true" />
-                                        {msg.role === 'user' ? 'User' : 'Tutor'}
-                                      </span>
-                                      <span className="font-mono tabular-nums">
-                                        {formatActivityTimestamp(msg.createdAtMs)}
-                                      </span>
-                                    </div>
-                                    <p className="text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
-                                      {msg.text}
-                                    </p>
-                                  </div>
-                                ))
-                              )}
-                            </div>
-                          )}
+                            {' · '}
+                            {thread.challengeType} · {thread.domain || 'General'} · {thread.messageCount}{' '}
+                            {thread.messageCount === 1 ? 'message' : 'messages'}
+                          </div>
                         </div>
-                      );
-                    })}
+                        <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                          {formatRelativeTime(thread.updatedAtMs)}
+                        </span>
+                      </div>
+                    ))}
                   </div>
                 )
               ) : null}

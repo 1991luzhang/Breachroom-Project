@@ -1,6 +1,7 @@
 import { reload, type User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocs,
@@ -2071,6 +2072,7 @@ export async function saveChallengeToFirestore(
 
   let shouldRecordEncounter = false;
   let encounterSolution: DynamicSolutionBreakdown | null = null;
+  let dynamicMetadataToSync: DynamicActivityMetadataFields | null = null;
   const txDiag: {
     stage: 'get' | 'create' | 'update_unfinished' | 'update_completed';
     existingData: Record<string, unknown> | null;
@@ -2299,6 +2301,30 @@ export async function saveChallengeToFirestore(
         };
         txDiag.payload = completedUpdate;
         tx.update(docRef, completedUpdate);
+        dynamicMetadataToSync = buildDynamicActivityMetadataFields({
+          uid: user.uid,
+          challengeId,
+          title:
+            typeof existingData.title === 'string' && existingData.title
+              ? existingData.title
+              : s?.title || ch.title || 'Untitled Challenge',
+          domain:
+            typeof existingData.domain === 'string' && existingData.domain
+              ? existingData.domain
+              : s?.domain || ch.domain || 'Security Operations',
+          difficulty:
+            typeof existingData.difficulty === 'string' && existingData.difficulty
+              ? existingData.difficulty
+              : s?.difficulty ?? ch.difficulty,
+          status: 'completed',
+          solved: Boolean(existingData.solved),
+          gaveUp: Boolean(existingData.gaveUp),
+          bestScore: nextBestScore,
+          bestScorePercent: nextBestScorePercent,
+          attemptsCount: clampInt(existingData.attemptsCount, 0, 500, 0),
+          replayCount: nextReplay,
+          lastPlayedAt: hasLastPlayedAdvance ? explicitLastPlayed : prevLastPlayed || nowIso,
+        });
         if (incomingDraft && !hasDraftAdvance) {
           return {
             ok: true,
@@ -2583,6 +2609,31 @@ export async function saveChallengeToFirestore(
           (safeSolutionBreakdown as DynamicSolutionBreakdown | null) ?? rawSolution ?? null;
       }
 
+      dynamicMetadataToSync = buildDynamicActivityMetadataFields({
+        uid: user.uid,
+        challengeId,
+        title:
+          (typeof existingData?.title === 'string' && existingData.title
+            ? existingData.title
+            : s?.title || ch.title || 'Untitled Challenge'),
+        domain:
+          (typeof existingData?.domain === 'string' && existingData.domain
+            ? existingData.domain
+            : s?.domain || ch.domain || 'Security Operations'),
+        difficulty:
+          (typeof existingData?.difficulty === 'string' && existingData.difficulty
+            ? existingData.difficulty
+            : s?.difficulty ?? ch.difficulty),
+        status: merged.status,
+        solved: merged.solved,
+        gaveUp: merged.gaveUp,
+        bestScore: merged.bestScore,
+        bestScorePercent: merged.bestScorePercent,
+        attemptsCount: merged.attemptsCount,
+        replayCount: merged.replayCount,
+        lastPlayedAt: merged.lastPlayedAt,
+      });
+
       if (isDraftStaleConflict) {
         return {
           ok: false,
@@ -2727,6 +2778,15 @@ export async function saveChallengeToFirestore(
         console.error('Encounter history sync warning:', encErr);
       });
     }
+  }
+
+  if (txResult.ok && dynamicMetadataToSync && isActiveAuthenticatedUser(user)) {
+    const metadataSnapshot = dynamicMetadataToSync;
+    await syncDynamicActivityMetadataToFirestore(user, metadataSnapshot).catch((metaErr) => {
+      if (!isSignedOutPermissionError(metaErr, user)) {
+        console.warn('Dynamic activity metadata summary sync skipped:', metaErr);
+      }
+    });
   }
   return txResult;
 }
@@ -2887,6 +2947,7 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
             for (const target of deleteTargets.slice(i, i + CHUNK_SIZE)) {
               if (target.kind === 'challenge') {
                 batch.delete(doc(db, 'users', user.uid, 'savedChallenges', target.id));
+                batch.delete(doc(db, 'users', user.uid, 'dynamicActivity', target.id));
               } else {
                 batch.delete(
                   doc(
@@ -3500,8 +3561,9 @@ export async function recordSavedChallengeReplayInFirestore(
     updatedAt: serverTimestamp(),
   };
 
+  let syncedReplayMetadata: DynamicActivityMetadataFields | null = null;
   try {
-    return await runWithFreshAuthTokenRetry(user, () =>
+    const replayTxResult = await runWithFreshAuthTokenRetry(user, () =>
       runTransaction(db, async (tx): Promise<FirestoreWriteResult> => {
         const [snap, tombstoneSnap] = await Promise.all([
           tx.get(docRef),
@@ -3521,14 +3583,48 @@ export async function recordSavedChallengeReplayInFirestore(
         const nextReplay = Math.max(prevReplay, clampInt(replayCount, 0, 500, 1));
         const prevLastPlayed =
           typeof existingData.lastPlayedAt === 'string' ? existingData.lastPlayedAt : '';
+        const nextLastPlayed = !prevLastPlayed || nowIso > prevLastPlayed ? nowIso : prevLastPlayed;
         tx.update(docRef, {
           replayCount: nextReplay,
-          lastPlayedAt: !prevLastPlayed || nowIso > prevLastPlayed ? nowIso : prevLastPlayed,
+          lastPlayedAt: nextLastPlayed,
           updatedAt: serverTimestamp(),
+        });
+        const maxScore = clampInt(existingData.maxScore, 250, 5000, 1000);
+        const bestScore = clampInt(existingData.bestScore, 0, 5000, 0);
+        syncedReplayMetadata = buildDynamicActivityMetadataFields({
+          uid: user.uid,
+          challengeId: safeId,
+          title:
+            typeof existingData.title === 'string' && existingData.title
+              ? existingData.title
+              : 'Untitled Challenge',
+          domain:
+            typeof existingData.domain === 'string' && existingData.domain
+              ? existingData.domain
+              : 'Security Operations',
+          difficulty:
+            typeof existingData.difficulty === 'string' ? existingData.difficulty : 'Medium',
+          status: existingData.status === 'completed' ? 'completed' : 'unfinished',
+          solved: Boolean(existingData.solved),
+          gaveUp: Boolean(existingData.gaveUp),
+          bestScore,
+          bestScorePercent: deriveDocBestScorePercent(existingData, maxScore, bestScore),
+          attemptsCount: clampInt(existingData.attemptsCount, 0, 500, 0),
+          replayCount: nextReplay,
+          lastPlayedAt: nextLastPlayed,
         });
         return { ok: true, status: 'written', metadataPersisted: true };
       })
     );
+    if (replayTxResult.ok && syncedReplayMetadata && isActiveAuthenticatedUser(user)) {
+      const metadataSnapshot = syncedReplayMetadata;
+      await syncDynamicActivityMetadataToFirestore(user, metadataSnapshot).catch((metaErr) => {
+        if (!isSignedOutPermissionError(metaErr, user)) {
+          console.warn('Dynamic replay metadata summary sync skipped:', metaErr);
+        }
+      });
+    }
+    return replayTxResult;
   } catch (err) {
     if (isSignedOutPermissionError(err, user)) {
       return { ok: false, status: 'auth_changed', message: 'Signed out before cloud save finished.' };
@@ -3641,6 +3737,10 @@ export async function deleteSavedChallengeFromFirestore(
       })
     );
 
+    if (isActiveAuthenticatedUser(user)) {
+      await deleteDoc(doc(db, 'users', user.uid, 'dynamicActivity', safeId)).catch(() => {});
+    }
+
     if (preservedSig && isActiveAuthenticatedUser(user)) {
       await recordEncounterSignaturesInFirestore(user, [preservedSig]).catch((encErr) => {
         console.error('Encounter history preserve-on-delete warning:', encErr);
@@ -3653,6 +3753,171 @@ export async function deleteSavedChallengeFromFirestore(
     const tokenEmailVerifiedClaim = await readTokenEmailVerifiedClaim(user);
     throw toFirestoreSyncError(err, OperationType.DELETE, docPath, { tokenEmailVerifiedClaim });
   }
+}
+
+export const DYNAMIC_ACTIVITY_ALLOWED_KEYS = [
+  'uid',
+  'challengeId',
+  'title',
+  'domain',
+  'difficulty',
+  'status',
+  'solved',
+  'gaveUp',
+  'bestScore',
+  'bestScorePercent',
+  'attemptsCount',
+  'replayCount',
+  'lastPlayedAt',
+  'createdAt',
+  'updatedAt',
+] as const;
+
+export interface DynamicActivityMetadataFields {
+  uid: string;
+  challengeId: string;
+  title: string;
+  domain: string;
+  difficulty: 'Easy' | 'Medium' | 'Hard' | 'Expert';
+  status: 'unfinished' | 'completed';
+  solved: boolean;
+  gaveUp: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  replayCount: number;
+  lastPlayedAt: string;
+}
+
+/**
+ * Builds a strictly sanitized, metadata-only Dynamic Challenge summary record containing
+ * zero private investigation notes, drafts, submitted answers, grading rubrics, or sealed scenarios.
+ */
+export function buildDynamicActivityMetadataFields(params: {
+  uid: string;
+  challengeId: string;
+  title: unknown;
+  domain: unknown;
+  difficulty: unknown;
+  status: 'unfinished' | 'completed';
+  solved: boolean;
+  gaveUp: boolean;
+  bestScore: number;
+  bestScorePercent: number;
+  attemptsCount: number;
+  replayCount: number;
+  lastPlayedAt: string;
+}): DynamicActivityMetadataFields | null {
+  if (!params.uid || params.uid.length < 4 || params.uid.length > 128) return null;
+  const safeId = toSafeChallengeDocId(params.challengeId);
+  if (!safeId) return null;
+  const titleRaw = typeof params.title === 'string' ? params.title.trim() : '';
+  const domainRaw = typeof params.domain === 'string' ? params.domain.trim() : '';
+
+  return {
+    uid: params.uid,
+    challengeId: safeId,
+    title: (titleRaw || 'Untitled Challenge').slice(0, 240),
+    domain: (domainRaw || 'Security Operations').slice(0, 120),
+    difficulty: normalizeDifficulty(params.difficulty),
+    status: params.status === 'completed' ? 'completed' : 'unfinished',
+    solved: Boolean(params.solved),
+    gaveUp: Boolean(params.gaveUp),
+    bestScore: clampInt(params.bestScore, 0, 5000, 0),
+    bestScorePercent: clampInt(params.bestScorePercent, 0, 100, 0),
+    attemptsCount: clampInt(params.attemptsCount, 0, 500, 0),
+    replayCount: clampInt(params.replayCount, 0, 500, 0),
+    lastPlayedAt: (params.lastPlayedAt || new Date().toISOString()).slice(0, 64),
+  };
+}
+
+export async function syncDynamicActivityMetadataToFirestore(
+  user: User,
+  fields: DynamicActivityMetadataFields
+): Promise<void> {
+  if (!isActiveAuthenticatedUser(user)) return;
+  const safeId = toSafeChallengeDocId(fields.challengeId);
+  if (!safeId) return;
+
+  const metaRef = doc(db, 'users', user.uid, 'dynamicActivity', safeId);
+  const metaSnap = await getDoc(metaRef);
+  if (!metaSnap || typeof metaSnap.exists !== 'function') return;
+
+  const tombstoneSnap = await getDoc(
+    doc(db, 'users', user.uid, 'private', 'deletedChallenges')
+  ).catch(() => null);
+  if (tombstoneSnap && typeof tombstoneSnap.exists === 'function' && tombstoneSnap.exists()) {
+    const rawDeleted = (tombstoneSnap.data() as { deletedIds?: unknown }).deletedIds;
+    if (Array.isArray(rawDeleted) && rawDeleted.includes(safeId)) {
+      return;
+    }
+  }
+
+  if (!metaSnap.exists()) {
+    await setDoc(metaRef, {
+      uid: fields.uid,
+      challengeId: safeId,
+      title: fields.title,
+      domain: fields.domain,
+      difficulty: fields.difficulty,
+      status: fields.status,
+      solved: fields.solved,
+      gaveUp: fields.gaveUp,
+      bestScore: fields.bestScore,
+      bestScorePercent: fields.bestScorePercent,
+      attemptsCount: fields.attemptsCount,
+      replayCount: fields.replayCount,
+      lastPlayedAt: fields.lastPlayedAt,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    return;
+  }
+
+  const prev = (metaSnap.data() ?? {}) as Record<string, unknown>;
+  const nextStatus: 'unfinished' | 'completed' =
+    prev.status === 'completed' || fields.status === 'completed' ? 'completed' : 'unfinished';
+  const nextSolved = Boolean(prev.solved || fields.solved);
+  const nextGaveUp = Boolean(prev.gaveUp || fields.gaveUp);
+  const nextBestScore = Math.max(clampInt(prev.bestScore, 0, 5000, 0), fields.bestScore);
+  const nextBestPct = Math.max(
+    clampInt(prev.bestScorePercent, 0, 100, 0),
+    fields.bestScorePercent
+  );
+  const nextAttempts = Math.max(clampInt(prev.attemptsCount, 0, 500, 0), fields.attemptsCount);
+  const nextReplay = Math.max(clampInt(prev.replayCount, 0, 500, 0), fields.replayCount);
+  const prevLastPlayed = typeof prev.lastPlayedAt === 'string' ? prev.lastPlayedAt : '';
+  const nextLastPlayed =
+    prevLastPlayed && prevLastPlayed > fields.lastPlayedAt ? prevLastPlayed : fields.lastPlayedAt;
+
+  const unchanged =
+    prev.title === fields.title &&
+    prev.domain === fields.domain &&
+    prev.difficulty === fields.difficulty &&
+    prev.status === nextStatus &&
+    prev.solved === nextSolved &&
+    prev.gaveUp === nextGaveUp &&
+    prev.bestScore === nextBestScore &&
+    prev.bestScorePercent === nextBestPct &&
+    prev.attemptsCount === nextAttempts &&
+    prev.replayCount === nextReplay &&
+    prev.lastPlayedAt === nextLastPlayed;
+  if (unchanged) return;
+
+  await updateDoc(metaRef, {
+    title: fields.title,
+    domain: fields.domain,
+    difficulty: fields.difficulty,
+    status: nextStatus,
+    solved: nextSolved,
+    gaveUp: nextGaveUp,
+    bestScore: nextBestScore,
+    bestScorePercent: nextBestPct,
+    attemptsCount: nextAttempts,
+    replayCount: nextReplay,
+    lastPlayedAt: nextLastPlayed,
+    updatedAt: serverTimestamp(),
+  });
 }
 
 

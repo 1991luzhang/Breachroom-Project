@@ -8881,6 +8881,14 @@ export async function createPersistenceStore(
             }
           }
         }
+        const clientActivityRef = userDocRef.collection('dynamicActivity').doc(challengeId);
+        const clientActivitySnap = await clientActivityRef.get();
+        if (clientActivitySnap.exists) {
+          const actData = clientActivitySnap.data() as Record<string, unknown> | undefined;
+          if (!actData?.uid || actData.uid === uid) {
+            clientSavedDeleteRefs.push(clientActivityRef);
+          }
+        }
         const threadDocId = toFirestoreThreadDocId(`dynamic:${challengeId}`);
         const threadRef = userDocRef.collection('tutorThreads').doc(threadDocId) as FirebaseFirestore.DocumentReference & {
           collection?: (name: string) => FirebaseFirestore.CollectionReference;
@@ -11533,9 +11541,11 @@ export async function createPersistenceStore(
         }
       }
 
-      // 6b. Remaining user subcollections (/savedChallenges, /academyProgress, /rooms, /progress)
+      // 6b. Remaining user subcollections (/savedChallenges, /academyProgress, /dynamicActivity, /academyActivity, /rooms, /progress)
       await drainSubcollectionDeletes(userDocRef.collection('savedChallenges'));
       await drainSubcollectionDeletes(userDocRef.collection('academyProgress'));
+      await drainSubcollectionDeletes(userDocRef.collection('dynamicActivity'));
+      await drainSubcollectionDeletes(userDocRef.collection('academyActivity'));
       await drainSubcollectionDeletes(userDocRef.collection('rooms'));
       await drainSubcollectionDeletes(userDocRef.collection('progress'));
 
@@ -11709,6 +11719,8 @@ export async function createPersistenceStore(
         userRoomsSnap,
         userSavedChallengesSubSnap,
         userAcademySnap,
+        userDynamicActivitySnap,
+        userAcademyActivitySnap,
         userTutorThreadsSnap,
         campaignProgressSnap,
         leaderboardSnap,
@@ -11732,6 +11744,8 @@ export async function createPersistenceStore(
         userDocRef.collection('rooms').limit(1).get(),
         userDocRef.collection('savedChallenges').limit(1).get(),
         userDocRef.collection('academyProgress').limit(1).get(),
+        userDocRef.collection('dynamicActivity').limit(1).get(),
+        userDocRef.collection('academyActivity').limit(1).get(),
         userDocRef.collection('tutorThreads').limit(1).get(),
         db.collection('userCampaignProgress').doc(uid).get(),
         db.collection('leaderboard').doc(uid).get(),
@@ -11756,6 +11770,8 @@ export async function createPersistenceStore(
       if (!userRoomsSnap.empty) remainingLocations.push('users.rooms');
       if (!userSavedChallengesSubSnap.empty) remainingLocations.push('users.savedChallenges');
       if (!userAcademySnap.empty) remainingLocations.push('users.academyProgress');
+      if (!userDynamicActivitySnap.empty) remainingLocations.push('users.dynamicActivity');
+      if (!userAcademyActivitySnap.empty) remainingLocations.push('users.academyActivity');
       let hasRemainingTutorThread = !userTutorThreadsSnap.empty;
       let hasRemainingTutorMessage = false;
 
