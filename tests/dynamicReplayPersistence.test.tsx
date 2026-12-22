@@ -845,7 +845,7 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
       ).checked
     ).toBe(true);
 
-    // 2. Return to Library and click fresh Replay -> starts EMPTY AND clears single draftState while preserving optionOrderByField
+    // 2. Return to Library and click fresh Replay -> starts EMPTY without prematurely overwriting saved drafts before the user saves
     fireEvent.click(screen.getByRole('button', { name: /Back to Challenge Library/i }));
     fireEvent.click(
       await screen.findByRole('button', { name: /More actions for TACACS\+ Fallback Replay Scenario/i })
@@ -858,14 +858,8 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
       expect(rootInputs.length).toBeGreaterThan(0);
       expect(rootInputs.every((el) => !el.checked)).toBe(true);
     });
-    await waitFor(() => {
-      expect(saveDraftServerMock).toHaveBeenCalledTimes(1);
-      expect(updateDraftFirestoreMock).toHaveBeenCalledTimes(1);
-    });
-    expect(saveDraftServerMock.mock.calls[0]?.[1]?.selectedAnswers).toEqual({});
-    expect(saveDraftServerMock.mock.calls[0]?.[1]?.optionOrderByField).toEqual(preservedOrder);
-    expect(updateDraftFirestoreMock.mock.calls[0]?.[2]?.selectedAnswers).toEqual({});
-    expect(updateDraftFirestoreMock.mock.calls[0]?.[2]?.optionOrderByField).toEqual(preservedOrder);
+    expect(saveDraftServerMock).not.toHaveBeenCalled();
+    expect(updateDraftFirestoreMock).not.toHaveBeenCalled();
     const remInputsAfterFresh = Array.from(
       container.querySelectorAll('#dynamic-field-remediation input[type="checkbox"]')
     ) as HTMLInputElement[];

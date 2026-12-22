@@ -961,7 +961,12 @@ export interface PersistenceStore {
     isFinal: boolean;
     gaveUp?: boolean;
   }): Promise<void>;
-  recordSavedChallengeReplayStart(uid: string, challengeId: string, sessionId: string): Promise<void>;
+  recordSavedChallengeReplayStart(
+    uid: string,
+    challengeId: string,
+    sessionId: string,
+    options?: { preserveDraft?: boolean }
+  ): Promise<void>;
   recordSavedChallengeSessionLink(uid: string, challengeId: string, sessionId: string): Promise<void>;
   upsertRehydratedSavedChallenge(params: {
     uid: string;
@@ -5061,7 +5066,8 @@ export class LocalAtomicStore implements PersistenceStore {
   async recordSavedChallengeReplayStart(
     uid: string,
     challengeId: string,
-    sessionId: string
+    sessionId: string,
+    options?: { preserveDraft?: boolean }
   ): Promise<void> {
     await this.runWithLock(`library:${uid}`, () => {
       this.assertTombstonesAvailable();
@@ -5072,21 +5078,13 @@ export class LocalAtomicStore implements PersistenceStore {
       const entry = this.userSavedChallenges.get(entryId);
       if (!entry || entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
       const nowIso = new Date().toISOString();
-      const existingDraft = resolveEffectiveDynamicDraft(entry);
-      const nextRevision = getDraftRevision(existingDraft) + 1;
-      entry.replayCount = (entry.replayCount ?? 0) + 1;
+      if (!options?.preserveDraft) {
+        entry.replayCount = (entry.replayCount ?? 0) + 1;
+      }
       entry.lastPlayedAt = nowIso;
       entry.activeSessionId = sessionId;
-      entry.draftState = {
-        answer: '',
-        answerFormat: 'selection',
-        notes: existingDraft?.notes ?? '',
-        bookmarkedEvidenceIds: existingDraft?.bookmarkedEvidenceIds ?? [],
-        markedLines: existingDraft?.markedLines ?? {},
-        revision: nextRevision,
-        updatedAt: nowIso,
-      };
-      delete (entry as { replayDraftState?: SavedInvestigationDraft | null }).replayDraftState;
+      // Preserve any existing draftState untouched until the user explicitly saves or submits.
+      // Never wipe saved replay drafts on Resume or overwrite prior data on Replay without saving.
       this.userSavedChallenges.set(entryId, entry);
       this.persistUserSavedChallenges();
     });
@@ -8685,7 +8683,7 @@ export async function createPersistenceStore(
         txUpdateSafe(tx, entryRef, updates);
       });
     },
-    async recordSavedChallengeReplayStart(uid, challengeId, sessionId) {
+    async recordSavedChallengeReplayStart(uid, challengeId, sessionId, options) {
       const entryId = buildUserEntryId(uid, challengeId);
       const [tombSnap, scenarioSnap] = await Promise.all([
         db.collection('deletedDynamicChallenges').doc(entryId).get(),
@@ -8704,23 +8702,15 @@ export async function createPersistenceStore(
         const entry = snap.data() as UserSavedChallengeEntry;
         if (entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
         const nowIso = new Date().toISOString();
-        const existingDraft = resolveEffectiveDynamicDraft(entry);
-        const nextRevision = getDraftRevision(existingDraft) + 1;
-        tx.update(entryRef, {
-          replayCount: (entry.replayCount ?? 0) + 1,
+        const updates: Record<string, unknown> = {
           activeSessionId: sessionId,
           lastPlayedAt: nowIso,
-          draftState: {
-            answer: '',
-            answerFormat: 'selection',
-            notes: existingDraft?.notes ?? '',
-            bookmarkedEvidenceIds: existingDraft?.bookmarkedEvidenceIds ?? [],
-            markedLines: existingDraft?.markedLines ?? {},
-            revision: nextRevision,
-            updatedAt: nowIso,
-          },
-          replayDraftState: null,
-        });
+        };
+        if (!options?.preserveDraft) {
+          updates.replayCount = (entry.replayCount ?? 0) + 1;
+        }
+        // Preserve any existing draftState untouched until the user explicitly saves or submits.
+        tx.update(entryRef, updates);
       });
     },
     async recordSavedChallengeSessionLink(uid, challengeId, sessionId) {

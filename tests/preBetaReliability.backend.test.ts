@@ -377,7 +377,7 @@ describe('Pre-Beta Reliability — Backend Draft Revisions, Single-Layer Deletio
     }
   });
 
-  it('bumps draftState.revision on replay reset so overlapping pre-reset autosaves are rejected as conflicts', async () => {
+  it('preserves existing draftState on replay start without overwriting and rejects stale writes after a new replay save', async () => {
     for (const { label, store } of await makeStores()) {
       const scenario = makeScenario(UID_A, CID_1);
       await store.saveGeneratedChallengeToLibrary({
@@ -395,31 +395,32 @@ describe('Pre-Beta Reliability — Backend Draft Revisions, Single-Layer Deletio
         { expectedRevision: 0 }
       );
       expect(savedDraft.status, label).toBe('ok');
-      const preResetRev = savedDraft.revision!;
+      const preReplayRev = savedDraft.revision!;
 
       await store.recordSavedChallengeReplayStart(UID_A, CID_1, SID_REPLAY);
       const afterReplay = await store.getSavedChallengeForOwner(UID_A, CID_1);
       expect(afterReplay.status, label).toBe('ok');
-      const postResetRev = afterReplay.entry?.draftState?.revision ?? 0;
-      expect(postResetRev, label).toBeGreaterThan(preResetRev);
-
-      const overlappingAutosave = await store.saveChallengeDraft(
-        UID_A,
-        CID_1,
-        makeDraft('Pre-reset stale autosave', '2026-12-19T12:05:00.000Z'),
-        { expectedRevision: preResetRev }
-      );
-      expect(overlappingAutosave.status, label).toBe('conflict');
-      expect(overlappingAutosave.revision, label).toBe(postResetRev);
+      expect(afterReplay.entry?.draftState?.revision, label).toBe(preReplayRev);
+      expect(afterReplay.entry?.draftState?.notes, label).toBe('Pre-replay work');
+      expect(afterReplay.entry?.draftState?.selectedAnswers, label).toEqual({ root_cause: 'opt_a' });
 
       const freshSave = await store.saveChallengeDraft(
         UID_A,
         CID_1,
         makeDraft('Fresh replay note', '2026-12-19T12:06:00.000Z'),
-        { expectedRevision: postResetRev }
+        { expectedRevision: preReplayRev }
       );
       expect(freshSave.status, label).toBe('ok');
-      expect(freshSave.revision, label).toBe(postResetRev + 1);
+      expect(freshSave.revision, label).toBe(preReplayRev + 1);
+
+      const overlappingAutosave = await store.saveChallengeDraft(
+        UID_A,
+        CID_1,
+        makeDraft('Pre-reset stale autosave', '2026-12-19T12:07:00.000Z'),
+        { expectedRevision: preReplayRev }
+      );
+      expect(overlappingAutosave.status, label).toBe('conflict');
+      expect(overlappingAutosave.revision, label).toBe(preReplayRev + 1);
     }
   });
 

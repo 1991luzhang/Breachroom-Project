@@ -1933,12 +1933,29 @@ export async function resumeSavedChallenge(
   };
 }
 
+export interface ReplaySavedChallengeOptions extends ChallengeRehydrationPayload {
+  preserveDraft?: boolean;
+}
+
 export async function replaySavedChallenge(
   challengeId: string,
   idToken: string,
-  rehydration?: ChallengeRehydrationPayload,
+  rehydration?: ReplaySavedChallengeOptions,
   signal?: AbortSignal
 ): Promise<ReplayChallengeResponse> {
+  const bodyPayload: Record<string, unknown> = {};
+  if (rehydration?.preserveDraft) {
+    bodyPayload.preserveDraft = true;
+  }
+  if (rehydration?.sealedScenario) {
+    bodyPayload.sealedScenario = rehydration.sealedScenario;
+    if (rehydration.completionProof) {
+      bodyPayload.completionProof = rehydration.completionProof;
+    }
+    if (rehydration.clientSnapshot) {
+      bodyPayload.clientSnapshot = rehydration.clientSnapshot;
+    }
+  }
   const { response, data } = await fetchJsonWithTimeout<
     ReplayChallengeResponse & {
       error?: string;
@@ -1951,19 +1968,7 @@ export async function replaySavedChallenge(
     signal,
     timeoutMs: DYNAMIC_HINT_TIMEOUT_MS,
     timeoutMessage: 'Starting challenge replay timed out. Please try again.',
-    body: JSON.stringify(
-      rehydration?.sealedScenario
-        ? {
-            sealedScenario: rehydration.sealedScenario,
-            ...(rehydration.completionProof
-              ? { completionProof: rehydration.completionProof }
-              : {}),
-            ...(rehydration.clientSnapshot
-              ? { clientSnapshot: rehydration.clientSnapshot }
-              : {}),
-          }
-        : {}
-    ),
+    body: JSON.stringify(bodyPayload),
   });
   if (!response.ok || !data || !data.challenge) {
     throw new DynamicChallengeApiError(

@@ -4757,14 +4757,22 @@ export async function createApp(deps: AppDependencies = {}) {
         }
         throw err;
       }
-      await store.recordSavedChallengeReplayStart(uid, scenario.challengeId, replaySession.sessionId);
+      const preserveDraft =
+        Boolean(
+          req.body &&
+            typeof req.body === 'object' &&
+            (req.body as Record<string, unknown>).preserveDraft === true
+        );
+      await store.recordSavedChallengeReplayStart(uid, scenario.challengeId, replaySession.sessionId, {
+        preserveDraft,
+      });
       const updatedLookup = await store.getSavedChallengeForOwner(uid, scenario.challengeId);
       const updatedEntry =
         updatedLookup.status === 'ok' && updatedLookup.entry
           ? updatedLookup.entry
           : {
               ...entry,
-              replayCount: (entry.replayCount ?? 0) + 1,
+              replayCount: preserveDraft ? (entry.replayCount ?? 0) : (entry.replayCount ?? 0) + 1,
             };
 
       res.json({

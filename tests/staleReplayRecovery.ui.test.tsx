@@ -828,11 +828,18 @@ describe('Dynamic Challenge Stale Replay Recovery Regression Suite', () => {
     expect(latestDraft!.reviewEntry?.bestScorePercent).toBe(93);
     expect(saveChallengeFirestoreMock).not.toHaveBeenCalled();
 
-    // Draft reset uses authoritative rev 4 as expectedRevision (never an older revision)
+    // Fresh Replay without saving MUST NOT overwrite previously saved cloud drafts
+    expect(updateDraftFirestoreMock).not.toHaveBeenCalled();
+    expect(saveDraftServerMock).not.toHaveBeenCalled();
+
+    // First real save during Replay binds authoritative rev 4 as expectedRevision (never an older revision)
+    const notesInput = screen.getByLabelText(/^Notes\b/i) as HTMLTextAreaElement;
+    fireEvent.change(notesInput, { target: { value: 'New replay notes after opening replay' } });
+    fireEvent.click(screen.getByTestId('workspace-save-progress-btn'));
     await waitFor(() => {
       expect(updateDraftFirestoreMock).toHaveBeenCalledTimes(1);
     });
-    expect(updateDraftFirestoreMock.mock.calls[0][2]?.selectedAnswers).toEqual({});
+    expect(updateDraftFirestoreMock.mock.calls[0][2]?.notes).toBe('New replay notes after opening replay');
     expect(updateDraftFirestoreMock.mock.calls[0][3]?.expectedRevision).toBe(4);
   });
 });

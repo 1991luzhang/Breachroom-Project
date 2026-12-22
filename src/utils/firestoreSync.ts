@@ -3267,6 +3267,7 @@ export async function updateSavedChallengeDraftInFirestore(
           return { ok: false, status: 'not_found', message: 'Saved challenge record was not found in cloud storage.' };
         }
         const existing = snap.data() as Record<string, unknown>;
+        // Completed challenges under older rules or late non-replay writes return ok: false / no_op
         if (existing.status === 'completed') {
           return { ok: false, status: 'no_op', message: 'Challenge is already completed.' };
         }

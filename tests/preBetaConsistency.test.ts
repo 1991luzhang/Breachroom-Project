@@ -690,7 +690,7 @@ describe('Pre-Beta Consistency: Draft Revisions & Authoritative Deletion (All 10
   });
 
   // Scenario 3: Completed challenge replay with existing draft revisions
-  it('Scenario 3: replaying a completed challenge bumps revision cleanly, rejects stale pre-replay writes, and accepts post-replay drafts', async () => {
+  it('Scenario 3: replaying a completed challenge preserves prior draft until saved, advances revision cleanly on save, and rejects stale writes', async () => {
     const app = await buildTestApp();
     const gen = await request(app)
       .post('/api/dynamic-challenges/generate')
@@ -712,35 +712,46 @@ describe('Pre-Beta Consistency: Draft Revisions & Authoritative Deletion (All 10
       });
     expect(giveUpRes.body.draftRevision).toBe(2);
 
-    // Replay from library -> bumps revision from 2 to 3 and returns draftState.revision === 3
+    // Replay from library without saving preserves existing completed draft at rev 2
     const replayRes = await request(app)
       .post(`/api/dynamic-challenges/library/${challengeId}/replay`)
       .set('Authorization', 'Bearer token-a')
       .send({});
     expect(replayRes.status).toBe(200);
-    expect(replayRes.body.draftState?.revision).toBe(3);
+    expect(replayRes.body.draftState?.revision).toBe(2);
+    expect(replayRes.body.draftState?.notes).toBe('n1');
+    expect(replayRes.body.draftState?.completed).toBe(true);
+
+    // First save during replay with expectedRevision 2 succeeds -> revision 3
+    const freshWrite = await request(app)
+      .put(`/api/dynamic-challenges/library/${challengeId}/draft`)
+      .set('Authorization', 'Bearer token-a')
+      .send({
+        ...makeDraft('replay note', '2026-01-01T00:04:00.000Z'),
+        expectedRevision: 2,
+      });
+    expect(freshWrite.status).toBe(200);
+    expect(freshWrite.body.revision).toBe(3);
 
     // Stale write with pre-replay revision 2 is rejected with 409 and returns authoritative revision 3
     const staleWrite = await request(app)
       .put(`/api/dynamic-challenges/library/${challengeId}/draft`)
       .set('Authorization', 'Bearer token-a')
       .send({
-        ...makeDraft('stale', '2026-01-01T00:03:00.000Z'),
+        ...makeDraft('stale', '2026-01-01T00:05:00.000Z'),
         expectedRevision: 2,
       });
     expect(staleWrite.status).toBe(409);
     expect(staleWrite.body.revision).toBe(3);
 
-    // Post-replay write with revision 3 succeeds -> revision 4
-    const freshWrite = await request(app)
-      .put(`/api/dynamic-challenges/library/${challengeId}/draft`)
+    // Resuming the saved replay draft with preserveDraft: true keeps rev 3 intact
+    const resumeReplayRes = await request(app)
+      .post(`/api/dynamic-challenges/library/${challengeId}/replay`)
       .set('Authorization', 'Bearer token-a')
-      .send({
-        ...makeDraft('replay note', '2026-01-01T00:04:00.000Z'),
-        expectedRevision: 3,
-      });
-    expect(freshWrite.status).toBe(200);
-    expect(freshWrite.body.revision).toBe(4);
+      .send({ preserveDraft: true });
+    expect(resumeReplayRes.status).toBe(200);
+    expect(resumeReplayRes.body.draftState?.revision).toBe(3);
+    expect(resumeReplayRes.body.draftState?.notes).toBe('replay note');
   });
 
   // Scenario 4: Concurrent saves from different devices
