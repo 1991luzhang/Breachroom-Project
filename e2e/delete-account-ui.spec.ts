@@ -283,20 +283,29 @@ test.describe('Phase 1.12 — Delete Account UI End-to-End', () => {
     await completeEligibilityGate(page);
     await signInViaAuthModal(page, TEST_ACCOUNT_A);
 
-    // Seed Account A caches, Account B caches, and global UI preferences
+    // Seed Account A caches, Account B caches, shared guest migration ledger, and global UI preferences
     const keysA = getAccountScopedStorageKeys(TEST_ACCOUNT_A.uid);
     const keysB = getAccountScopedStorageKeys(TEST_ACCOUNT_B.uid);
     await page.evaluate(
-      ({ uidAKeys, uidBKeys }) => {
+      ({ uidA, uidB, uidAKeys, uidBKeys }) => {
         for (const k of uidAKeys) {
           localStorage.setItem(k, JSON.stringify({ seededFor: 'alpha' }));
         }
         for (const k of uidBKeys) {
           localStorage.setItem(k, JSON.stringify({ seededFor: 'bravo' }));
         }
+        localStorage.setItem(
+          'breachroom_guest_migration_claims_v1',
+          JSON.stringify({
+            snapshotId: 'gs_e2e_ledger_snap_1',
+            claimedByUid: uidA,
+            claimedAt: '2026-12-22T01:02:03.000Z',
+            dismissedByUids: [uidA, uidB],
+          })
+        );
         localStorage.setItem('breachroom_ui_settings_v1', JSON.stringify({ theme: 'dark', muted: false }));
       },
-      { uidAKeys: keysA, uidBKeys: keysB }
+      { uidA: TEST_ACCOUNT_A.uid, uidB: TEST_ACCOUNT_B.uid, uidAKeys: keysA, uidBKeys: keysB }
     );
 
     // Open Account Profile -> Delete Account
@@ -329,7 +338,7 @@ test.describe('Phase 1.12 — Delete Account UI End-to-End', () => {
     expect(lastBody).not.toContain('TestPass123!');
     expect(lastBody).not.toContain(TEST_ACCOUNT_A.uid);
 
-    // Verify Account A localStorage cleared, Account B & global settings & guest eligibility preserved
+    // Verify Account A localStorage cleared, migration ledger scrubbed/anonymized, and Account B & global settings & guest eligibility preserved
     const storageCheck = await page.evaluate(
       ({ uidAKeys, uidBKeys }) => {
         const remainingA = uidAKeys.filter((k) => localStorage.getItem(k) !== null);
@@ -337,6 +346,7 @@ test.describe('Phase 1.12 — Delete Account UI End-to-End', () => {
         return {
           remainingA,
           remainingBCount: remainingB.length,
+          migrationLedgerRaw: localStorage.getItem('breachroom_guest_migration_claims_v1'),
           uiSettings: localStorage.getItem('breachroom_ui_settings_v1'),
           guestEligibility: sessionStorage.getItem('breachroom_guest_eligibility_v1'),
         };
@@ -346,6 +356,14 @@ test.describe('Phase 1.12 — Delete Account UI End-to-End', () => {
 
     expect(storageCheck.remainingA).toEqual([]);
     expect(storageCheck.remainingBCount).toBe(keysB.length);
+    expect(storageCheck.migrationLedgerRaw).toBeTruthy();
+    expect(storageCheck.migrationLedgerRaw).not.toContain(TEST_ACCOUNT_A.uid);
+    expect(JSON.parse(storageCheck.migrationLedgerRaw!)).toEqual({
+      snapshotId: 'gs_e2e_ledger_snap_1',
+      claimedByUid: 'deleted',
+      claimedAt: '2026-12-22T01:02:03.000Z',
+      dismissedByUids: [TEST_ACCOUNT_B.uid],
+    });
     expect(storageCheck.uiSettings).toContain('"theme":"dark"');
     expect(storageCheck.guestEligibility).toBeTruthy();
 

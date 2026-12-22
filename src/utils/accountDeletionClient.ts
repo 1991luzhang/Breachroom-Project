@@ -16,13 +16,22 @@ export const ACCOUNT_DELETION_UNAVAILABLE_MESSAGE =
   'Account deletion is temporarily unavailable. Please try again later.';
 export const ACCOUNT_DELETION_COMPLETED_MESSAGE =
   'Your Breachroom account has been permanently deleted.';
+export const ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE =
+  'The active account changed before deletion was submitted. No account deletion request was sent. Please confirm which account is signed in and try again.';
 export const ACCOUNT_DELETION_SUPPORT_EMAIL = FEEDBACK_CONTACT_EMAIL;
+
+export interface BoundReauthOptions {
+  expectedUid?: string;
+  expectedEpoch?: number;
+  targetUser?: User | null;
+}
 
 export type ReauthenticationErrorCode =
   | 'cancelled'
   | 'popup_blocked'
   | 'invalid_credential'
   | 'user_mismatch'
+  | 'account_changed'
   | 'network'
   | 'too_many_requests'
   | 'session_expired'
@@ -71,6 +80,10 @@ export type AccountDeletionResult =
       completedAt: string | null;
     }
   | {
+      outcome: 'account_changed';
+      message: string;
+    }
+  | {
       outcome: 'stale_session';
     }
   | {
@@ -107,6 +120,92 @@ export type AccountDeletionResult =
       outcome: 'network_unknown';
       message: string;
     };
+
+function decodeBase64UrlUtf8(segment: string): string | null {
+  if (!segment || !/^[A-Za-z0-9_-]+={0,2}$/.test(segment)) {
+    return null;
+  }
+  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
+  const remainder = normalized.length % 4;
+  if (remainder === 1) {
+    return null;
+  }
+  const padded = remainder === 0 ? normalized : normalized + '='.repeat(4 - remainder);
+  try {
+    if (typeof atob === 'function') {
+      const binary = atob(padded);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      if (typeof TextDecoder !== 'undefined') {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      }
+      return binary;
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(padded, 'base64').toString('utf8');
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Extracts the subject UID (`sub` / `user_id`) from a Firebase ID token JWT payload.
+ * Fails closed (`null`) if the token is not a well-formed 3-segment JWT, has invalid
+ * base64url JSON, lacks a non-empty subject claim, or has conflicting `sub` and `user_id` claims.
+ */
+export function extractFirebaseIdTokenSubjectUid(token: string | null | undefined): string | null {
+  if (typeof token !== 'string') {
+    return null;
+  }
+  const trimmed = token.trim();
+  if (!trimmed) {
+    return null;
+  }
+  const segments = trimmed.split('.');
+  if (segments.length !== 3 || !segments[0] || !segments[1] || !segments[2]) {
+    return null;
+  }
+  const payloadJson = decodeBase64UrlUtf8(segments[1]);
+  if (!payloadJson) {
+    return null;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(payloadJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return null;
+  }
+  const claims = parsed as Record<string, unknown>;
+  const sub = typeof claims.sub === 'string' && claims.sub.trim() ? claims.sub.trim() : null;
+  const userId =
+    typeof claims.user_id === 'string' && claims.user_id.trim() ? claims.user_id.trim() : null;
+  if (sub && userId && sub !== userId) {
+    return null;
+  }
+  return sub ?? userId;
+}
+
+/**
+ * Verifies that a Firebase ID token's subject UID matches the confirmed account UID.
+ */
+export function doesFirebaseTokenMatchUid(
+  token: string | null | undefined,
+  expectedUid: string
+): boolean {
+  const cleanExpected = typeof expectedUid === 'string' ? expectedUid.trim() : '';
+  if (!cleanExpected) {
+    return false;
+  }
+  const subjectUid = extractFirebaseIdTokenSubjectUid(token);
+  return subjectUid !== null && subjectUid === cleanExpected;
+}
 
 export function getSupportedReauthProviders(user: User | null): SupportedReauthProviders {
   const providerData = Array.isArray(user?.providerData) ? user.providerData : [];
@@ -189,34 +288,71 @@ function sanitizeClientMessage(raw: unknown, fallback: string): string {
 
 export interface RequestAccountDeletionOptions {
   expectedUid: string;
-  getIdToken: (forceRefresh?: boolean) => Promise<string | null>;
+  targetUser?: User | null;
+  getIdToken?: (forceRefresh?: boolean) => Promise<string | null>;
   tokenOverride?: string | null;
+  expectedEpoch?: number;
+  getAuthSessionEpoch?: () => number;
+  getActiveUid?: () => string | null;
   isSessionActive?: () => boolean;
+  onBeforeSendRequest?: () => void;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
 
 /**
- * Calls POST /api/account/delete with strict confirmation semantics:
- * - Never sends a client-supplied UID or password.
- * - Never puts tokens or sensitive data in URLs.
+ * Calls POST /api/account/delete with strict confirmation and account-binding semantics:
+ * - Binds token acquisition directly to the confirmed Firebase User when supplied.
+ * - Verifies that the acquired token's JWT subject UID matches `expectedUid` before sending.
+ * - Rechecks active account identity and session epoch immediately before sending.
+ * - Aborts without submitting any request if any identity, token, or session mismatch occurs.
+ * - Never sends a client-supplied UID or password, and never logs or persists tokens.
  * - Never auto-retries destructive requests.
  * - Only reports success on an authoritative HTTP 200 with deleted === true and status === 'completed'.
  */
 export async function requestAccountDeletion(
   options: RequestAccountDeletionOptions
 ): Promise<AccountDeletionResult> {
-  const isSessionStillActive = () =>
-    options.isSessionActive ? options.isSessionActive() : true;
+  const confirmedUid = typeof options.expectedUid === 'string' ? options.expectedUid.trim() : '';
 
-  if (!options.expectedUid || !isSessionStillActive()) {
-    return { outcome: 'stale_session' };
+  const isConfirmedIdentityCurrent = (): boolean => {
+    if (!confirmedUid) return false;
+    if (options.targetUser && options.targetUser.uid !== confirmedUid) {
+      return false;
+    }
+    if (options.getActiveUid && options.getActiveUid() !== confirmedUid) {
+      return false;
+    }
+    if (
+      typeof options.expectedEpoch === 'number' &&
+      options.getAuthSessionEpoch &&
+      options.getAuthSessionEpoch() !== options.expectedEpoch
+    ) {
+      return false;
+    }
+    if (options.isSessionActive && !options.isSessionActive()) {
+      return false;
+    }
+    return true;
+  };
+
+  if (!isConfirmedIdentityCurrent()) {
+    return {
+      outcome: 'account_changed',
+      message: ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+    };
   }
 
   let token: string | null = null;
   if (typeof options.tokenOverride === 'string' && options.tokenOverride.trim()) {
     token = options.tokenOverride.trim();
-  } else {
+  } else if (options.targetUser && typeof options.targetUser.getIdToken === 'function') {
+    try {
+      token = await options.targetUser.getIdToken(false);
+    } catch {
+      token = null;
+    }
+  } else if (typeof options.getIdToken === 'function') {
     try {
       token = await options.getIdToken(false);
     } catch {
@@ -224,8 +360,11 @@ export async function requestAccountDeletion(
     }
   }
 
-  if (!isSessionStillActive()) {
-    return { outcome: 'stale_session' };
+  if (!isConfirmedIdentityCurrent()) {
+    return {
+      outcome: 'account_changed',
+      message: ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+    };
   }
 
   if (!token) {
@@ -237,6 +376,49 @@ export async function requestAccountDeletion(
       message: 'Your sign-in session has expired. Sign in again to delete your account.',
     };
   }
+
+  if (!doesFirebaseTokenMatchUid(token, confirmedUid)) {
+    return {
+      outcome: 'account_changed',
+      message: ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+    };
+  }
+
+  if (
+    !options.tokenOverride &&
+    options.targetUser &&
+    typeof options.targetUser.getIdTokenResult === 'function'
+  ) {
+    try {
+      const tokenResult = await options.targetUser.getIdTokenResult(false);
+      const claimSub =
+        typeof tokenResult?.claims?.sub === 'string' && tokenResult.claims.sub.trim()
+          ? tokenResult.claims.sub.trim()
+          : null;
+      const claimUserId =
+        typeof tokenResult?.claims?.user_id === 'string' && tokenResult.claims.user_id.trim()
+          ? tokenResult.claims.user_id.trim()
+          : null;
+      if ((claimSub && claimSub !== confirmedUid) || (claimUserId && claimUserId !== confirmedUid)) {
+        return {
+          outcome: 'account_changed',
+          message: ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+        };
+      }
+    } catch {
+      // Primary JWT subject verification above remains authoritative on the acquired token string.
+    }
+  }
+
+  // Final synchronous recheck of active Firebase account and session epoch immediately before sending.
+  if (!isConfirmedIdentityCurrent()) {
+    return {
+      outcome: 'account_changed',
+      message: ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+    };
+  }
+
+  options.onBeforeSendRequest?.();
 
   try {
     const { response, data } = await fetchJsonWithTimeout<AccountDeletionApiPayload>(
@@ -254,7 +436,7 @@ export async function requestAccountDeletion(
       }
     );
 
-    if (!isSessionStillActive()) {
+    if (!isConfirmedIdentityCurrent()) {
       return { outcome: 'stale_session' };
     }
 
@@ -438,7 +620,7 @@ export async function requestAccountDeletion(
       ),
     };
   } catch (err) {
-    if (!isSessionStillActive()) {
+    if (!isConfirmedIdentityCurrent()) {
       return { outcome: 'stale_session' };
     }
     if (isAbortError(err) && options.signal?.aborted) {

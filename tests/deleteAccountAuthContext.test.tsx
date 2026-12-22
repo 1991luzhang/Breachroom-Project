@@ -3,10 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, render, waitFor } from '@testing-library/react';
 import type { User } from 'firebase/auth';
 import {
+  ANONYMIZED_GUEST_CLAIM_UID,
   getAccountScopedStorageKeys,
+  GUEST_MIGRATION_CLAIMS_KEY,
   resetAccountSessionFenceForTests,
 } from '../src/utils/accountSessionCleanup';
-import { ReauthenticationError } from '../src/utils/accountDeletionClient';
+import {
+  ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+  ReauthenticationError,
+} from '../src/utils/accountDeletionClient';
 
 const mockState = vi.hoisted(() => ({
   currentUser: null as User | null,
@@ -70,7 +75,21 @@ vi.mock('firebase/auth', () => {
 
 import { AuthProvider, useAuth, type AuthContextValue } from '../src/contexts/AuthContext';
 
-function makeFirebaseUser(uid: string, email: string, token: string): User {
+function buildMockJwt(uid: string, authTimeSec: number = Math.floor(Date.now() / 1000)): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const payload = Buffer.from(
+    JSON.stringify({
+      sub: uid,
+      user_id: uid,
+      auth_time: authTimeSec,
+      email_verified: true,
+    })
+  ).toString('base64url');
+  return `${header}.${payload}.mock-sig`;
+}
+
+function makeFirebaseUser(uid: string, email: string, token?: string): User {
+  const resolvedToken = token ?? buildMockJwt(uid);
   return {
     uid,
     email,
@@ -86,11 +105,11 @@ function makeFirebaseUser(uid: string, email: string, token: string): User {
         photoURL: null,
       },
     ],
-    getIdToken: vi.fn().mockResolvedValue(token),
+    getIdToken: vi.fn().mockResolvedValue(resolvedToken),
     getIdTokenResult: vi.fn().mockResolvedValue({
-      token,
+      token: resolvedToken,
       authTime: new Date().toISOString(),
-      claims: { auth_time: Math.floor(Date.now() / 1000), email_verified: true },
+      claims: { sub: uid, user_id: uid, auth_time: Math.floor(Date.now() / 1000), email_verified: true },
     }),
   } as unknown as User;
 }
@@ -117,8 +136,9 @@ describe('Phase 1.12 — AuthContext reauthentication & deleted-account exit saf
     resetAccountSessionFenceForTests();
   });
 
-  it('reauthenticates with Google and Password using Firebase SDK, returns fresh token, and maps errors cleanly', async () => {
-    const userA = makeFirebaseUser('uid-reauth-a', 'alpha@breachroom.test', 'fresh-token-1');
+  it('reauthenticates with Google and Password bound to the confirmed user, verifies JWT subject UID, and maps errors cleanly', async () => {
+    const freshJwtA = buildMockJwt('uid-reauth-a');
+    const userA = makeFirebaseUser('uid-reauth-a', 'alpha@breachroom.test', freshJwtA);
     mockState.currentUser = userA;
 
     let ctx!: AuthContextValue;
@@ -137,30 +157,52 @@ describe('Phase 1.12 — AuthContext reauthentication & deleted-account exit saf
       expect(ctx.user?.uid).toBe('uid-reauth-a');
     });
 
-    // Google reauth success -> force-refreshes token
+    const epochA = ctx.getAuthSessionEpoch!();
+
+    // Google reauth success -> binds to userA and verifies token subject claim
     mockState.reauthenticateWithPopup.mockResolvedValueOnce({ user: userA });
-    const gToken = await ctx.reauthenticateWithGoogle!();
-    expect(gToken).toBe('fresh-token-1');
+    const gToken = await ctx.reauthenticateWithGoogle!({
+      expectedUid: userA.uid,
+      expectedEpoch: epochA,
+      targetUser: userA,
+    });
+    expect(gToken).toBe(freshJwtA);
     expect(userA.getIdToken).toHaveBeenCalledWith(true);
 
     // Google popup closed -> ReauthenticationError('cancelled')
     mockState.reauthenticateWithPopup.mockRejectedValueOnce({ code: 'auth/popup-closed-by-user' });
-    await expect(ctx.reauthenticateWithGoogle!()).rejects.toMatchObject({
+    await expect(
+      ctx.reauthenticateWithGoogle!({
+        expectedUid: userA.uid,
+        expectedEpoch: epochA,
+        targetUser: userA,
+      })
+    ).rejects.toMatchObject({
       name: 'ReauthenticationError',
       code: 'cancelled',
     });
 
     // Google popup blocked -> ReauthenticationError('popup_blocked')
     mockState.reauthenticateWithPopup.mockRejectedValueOnce({ code: 'auth/popup-blocked' });
-    await expect(ctx.reauthenticateWithGoogle!()).rejects.toMatchObject({
+    await expect(
+      ctx.reauthenticateWithGoogle!({
+        expectedUid: userA.uid,
+        expectedEpoch: epochA,
+        targetUser: userA,
+      })
+    ).rejects.toMatchObject({
       name: 'ReauthenticationError',
       code: 'popup_blocked',
     });
 
-    // Password reauth success -> uses EmailAuthProvider.credential and force-refreshes token
+    // Password reauth success -> uses EmailAuthProvider.credential on boundUser and verifies JWT subject
     mockState.reauthenticateWithCredential.mockResolvedValueOnce({ user: userA });
-    const pToken = await ctx.reauthenticateWithPassword!('CorrectHorseBatteryStaple!');
-    expect(pToken).toBe('fresh-token-1');
+    const pToken = await ctx.reauthenticateWithPassword!('CorrectHorseBatteryStaple!', {
+      expectedUid: userA.uid,
+      expectedEpoch: epochA,
+      targetUser: userA,
+    });
+    expect(pToken).toBe(freshJwtA);
     expect(mockState.credentialMock).toHaveBeenCalledWith(
       'alpha@breachroom.test',
       'CorrectHorseBatteryStaple!'
@@ -168,16 +210,99 @@ describe('Phase 1.12 — AuthContext reauthentication & deleted-account exit saf
 
     // Wrong password -> ReauthenticationError('invalid_credential')
     mockState.reauthenticateWithCredential.mockRejectedValueOnce({ code: 'auth/wrong-password' });
-    await expect(ctx.reauthenticateWithPassword!('wrong')).rejects.toMatchObject({
+    await expect(
+      ctx.reauthenticateWithPassword!('wrong', {
+        expectedUid: userA.uid,
+        expectedEpoch: epochA,
+        targetUser: userA,
+      })
+    ).rejects.toMatchObject({
       name: 'ReauthenticationError',
       code: 'invalid_credential',
     });
     expect(new ReauthenticationError('cancelled', 'x')).toBeInstanceOf(Error);
   });
 
-  it('skips sign-out for stale deleted-account exit when Account B is now active, and reports local sign-out/cleanup failure separately without denying server deletion', async () => {
-    const userA = makeFirebaseUser('uid-alpha-del', 'alpha@breachroom.test', 'tok-a');
-    const userB = makeFirebaseUser('uid-bravo-keep', 'bravo@breachroom.test', 'tok-b');
+  it('rejects reauthentication when the acquired token belongs to another UID or the active account changes mid-reauthentication', async () => {
+    const userA = makeFirebaseUser('uid-reauth-alpha', 'alpha@breachroom.test');
+    const userB = makeFirebaseUser('uid-reauth-bravo', 'bravo@breachroom.test');
+    mockState.currentUser = userA;
+
+    let ctx!: AuthContextValue;
+    function Probe() {
+      ctx = useAuth();
+      return null;
+    }
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>
+    );
+
+    await waitFor(() => {
+      expect(ctx.user?.uid).toBe(userA.uid);
+    });
+
+    const epochA = ctx.getAuthSessionEpoch!();
+
+    // 1) Mismatched JWT subject claim returned by getIdToken(true) after Google reauth -> rejected with account_changed
+    mockState.reauthenticateWithPopup.mockResolvedValueOnce({ user: userA });
+    (userA.getIdToken as ReturnType<typeof vi.fn>).mockResolvedValueOnce(buildMockJwt(userB.uid));
+
+    await expect(
+      ctx.reauthenticateWithGoogle!({
+        expectedUid: userA.uid,
+        expectedEpoch: epochA,
+        targetUser: userA,
+      })
+    ).rejects.toMatchObject({
+      name: 'ReauthenticationError',
+      code: 'account_changed',
+      message: ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+    });
+
+    // 2) Account switches from A to B while password reauthentication is awaiting Firebase response
+    mockState.reauthenticateWithCredential.mockImplementationOnce(async () => {
+      mockState.currentUser = userB;
+      for (const cb of mockState.authListeners) cb(userB);
+      return { user: userA };
+    });
+
+    await expect(
+      ctx.reauthenticateWithPassword!('CorrectPass123!', {
+        expectedUid: userA.uid,
+        expectedEpoch: epochA,
+        targetUser: userA,
+      })
+    ).rejects.toMatchObject({
+      name: 'ReauthenticationError',
+      code: 'account_changed',
+      message: ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+    });
+
+    await waitFor(() => {
+      expect(ctx.user?.uid).toBe(userB.uid);
+    });
+
+    // 3) Calling reauthentication still bound to Account A after Account B is active rejects before touching Firebase reauth
+    mockState.reauthenticateWithPopup.mockClear();
+    await expect(
+      ctx.reauthenticateWithGoogle!({
+        expectedUid: userA.uid,
+        expectedEpoch: epochA,
+        targetUser: userA,
+      })
+    ).rejects.toMatchObject({
+      name: 'ReauthenticationError',
+      code: 'account_changed',
+    });
+    expect(mockState.reauthenticateWithPopup).not.toHaveBeenCalled();
+  });
+
+  it('skips sign-out for stale deleted-account exit when Account B is now active while scrubbing Account A storage & migration ledger, and leaves ledger intact on normal sign-out', async () => {
+    const userA = makeFirebaseUser('uid-alpha-del', 'alpha@breachroom.test');
+    const userB = makeFirebaseUser('uid-bravo-keep', 'bravo@breachroom.test');
     mockState.currentUser = userA;
 
     for (const key of getAccountScopedStorageKeys(userA.uid)) {
@@ -186,6 +311,15 @@ describe('Phase 1.12 — AuthContext reauthentication & deleted-account exit saf
     for (const key of getAccountScopedStorageKeys(userB.uid)) {
       localStorage.setItem(key, '{"b":2}');
     }
+    localStorage.setItem(
+      GUEST_MIGRATION_CLAIMS_KEY,
+      JSON.stringify({
+        snapshotId: 'gs_shared_ledger_1',
+        claimedByUid: userA.uid,
+        claimedAt: '2026-12-20T10:00:00.000Z',
+        dismissedByUids: [userA.uid, userB.uid],
+      })
+    );
 
     let ctx!: AuthContextValue;
     function Probe() {
@@ -215,11 +349,23 @@ describe('Phase 1.12 — AuthContext reauthentication & deleted-account exit saf
       expect(ctx.user?.uid).toBe(userB.uid);
     });
 
-    // Stale Account A deletion response MUST NOT sign out Account B or remove Account B's storage
+    // Stale Account A deletion response MUST NOT sign out Account B or remove Account B's storage,
+    // while still scrubbing deleted Account A from local caches and the migration ledger.
     const staleResult = await ctx.completeDeletedAccountSignOut!(userA.uid, epochA);
     expect(staleResult.skippedStale).toBe(true);
     expect(mockState.signOut).not.toHaveBeenCalled();
     expect(ctx.user?.uid).toBe(userB.uid);
+
+    const ledgerAfterStaleDeleteA = JSON.parse(
+      localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY) || '{}'
+    );
+    expect(ledgerAfterStaleDeleteA).toEqual({
+      snapshotId: 'gs_shared_ledger_1',
+      claimedByUid: ANONYMIZED_GUEST_CLAIM_UID,
+      claimedAt: '2026-12-20T10:00:00.000Z',
+      dismissedByUids: [userB.uid],
+    });
+
     for (const key of getAccountScopedStorageKeys(userB.uid)) {
       if (key.startsWith('breachroom_account_profile_v1:')) {
         expect(localStorage.getItem(key)).toContain(userB.uid);
@@ -228,19 +374,53 @@ describe('Phase 1.12 — AuthContext reauthentication & deleted-account exit saf
       }
     }
 
-    // Now simulate deleting Account B where server confirmed 200, but local signOut fails unexpectedly
+    // Normal sign-out of Account B MUST NOT modify the guest migration ledger!
+    await act(async () => {
+      await ctx.signOutUser();
+    });
+    expect(ctx.user).toBeNull();
+    const ledgerAfterNormalSignOut = JSON.parse(
+      localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY) || '{}'
+    );
+    expect(ledgerAfterNormalSignOut).toEqual({
+      snapshotId: 'gs_shared_ledger_1',
+      claimedByUid: ANONYMIZED_GUEST_CLAIM_UID,
+      claimedAt: '2026-12-20T10:00:00.000Z',
+      dismissedByUids: [userB.uid],
+    });
+  });
+
+  it('surfaces malformed migration ledger or local sign-out failures in completeDeletedAccountSignOut warning without crashing', async () => {
+    const userB = makeFirebaseUser('uid-bravo-del', 'bravo@breachroom.test');
+    mockState.currentUser = userB;
+    localStorage.setItem(GUEST_MIGRATION_CLAIMS_KEY, '{malformed-json');
+
+    let ctx!: AuthContextValue;
+    function Probe() {
+      ctx = useAuth();
+      return null;
+    }
+
+    render(
+      <AuthProvider>
+        <Probe />
+      </AuthProvider>
+    );
+
+    await waitFor(() => {
+      expect(ctx.user?.uid).toBe(userB.uid);
+    });
+
     const epochB = ctx.getAuthSessionEpoch!();
-    mockState.signOut.mockRejectedValueOnce(new Error('IndexedDB signOut error'));
-    const failLocalResult = await act(async () =>
+    const malformedResult = await act(async () =>
       ctx.completeDeletedAccountSignOut!(userB.uid, epochB)
     );
-    expect(failLocalResult.skippedStale).toBe(false);
-    expect(failLocalResult.signOutOk).toBe(false);
-    expect(failLocalResult.localCleanupOk).toBe(true);
-    expect(failLocalResult.warning).toContain('permanently deleted on our servers');
+    expect(malformedResult.skippedStale).toBe(false);
+    expect(malformedResult.signOutOk).toBe(true);
+    expect(malformedResult.localCleanupOk).toBe(false);
+    expect(malformedResult.warning).toContain(
+      'some browser storage entries could not be cleared automatically'
+    );
     expect(ctx.user).toBeNull();
-    for (const key of getAccountScopedStorageKeys(userB.uid)) {
-      expect(localStorage.getItem(key)).toBeNull();
-    }
   });
 });

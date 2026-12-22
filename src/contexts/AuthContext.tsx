@@ -45,11 +45,15 @@ import {
   cleanupAccountBrowserStorage,
   isFatalAuthSessionError,
   isUidStorageWriteAllowed,
+  scrubDeletedUidFromGuestMigrationLedger,
   subscribeCrossTabSignOut,
   type AccountSignOutReason,
 } from '../utils/accountSessionCleanup';
 import {
+  ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+  doesFirebaseTokenMatchUid,
   ReauthenticationError,
+  type BoundReauthOptions,
   type DeletedAccountExitResult,
 } from '../utils/accountDeletionClient';
 
@@ -67,8 +71,11 @@ export interface AuthContextValue {
   signOutUser: () => Promise<void>;
   getFreshToken: (forceRefresh?: boolean) => Promise<string | null>;
   getAuthSessionEpoch?: () => number;
-  reauthenticateWithGoogle?: () => Promise<string>;
-  reauthenticateWithPassword?: (password: string) => Promise<string>;
+  reauthenticateWithGoogle?: (options?: BoundReauthOptions) => Promise<string>;
+  reauthenticateWithPassword?: (
+    password: string,
+    options?: BoundReauthOptions
+  ) => Promise<string>;
   completeDeletedAccountSignOut?: (
     deletedUid: string,
     expectedEpoch?: number
@@ -603,59 +610,138 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     []
   );
 
-  const reauthenticateWithGoogle = useCallback(async (): Promise<string> => {
-    const activeUser = auth.currentUser;
-    if (!activeUser) {
-      throw new ReauthenticationError(
-        'session_expired',
-        'Your sign-in session has expired. Sign in again to continue.'
-      );
-    }
-    const targetUid = activeUser.uid;
-    const epochAtStart = authEpochRef.current;
+  const reauthenticateWithGoogle = useCallback(
+    async (options?: BoundReauthOptions): Promise<string> => {
+      const requestedUid =
+        typeof options?.expectedUid === 'string' && options.expectedUid.trim()
+          ? options.expectedUid.trim()
+          : null;
+      const requestedEpoch =
+        typeof options?.expectedEpoch === 'number' ? options.expectedEpoch : undefined;
 
-    const provider = new GoogleAuthProvider();
-    const customParams: Record<string, string> = { prompt: 'select_account' };
-    if (activeUser.email) {
-      customParams.login_hint = activeUser.email;
-    }
-    provider.setCustomParameters(customParams);
-
-    try {
-      await reauthenticateWithPopup(activeUser, provider);
-      if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+      if (typeof requestedEpoch === 'number' && authEpochRef.current !== requestedEpoch) {
         throw new ReauthenticationError(
-          'stale_session',
-          'Your active account session changed before verification completed.'
+          'account_changed',
+          ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
         );
       }
-      const currentUser =
-        auth.currentUser && auth.currentUser.uid === targetUid ? auth.currentUser : activeUser;
-      const freshToken = await currentUser.getIdToken(true);
-      if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
-        throw new ReauthenticationError(
-          'stale_session',
-          'Your active account session changed before verification completed.'
-        );
-      }
-      setUser(currentUser);
-      setIdToken(freshToken);
-      return freshToken;
-    } catch (err) {
-      throw mapReauthenticationError(err, 'google');
-    }
-  }, [mapReauthenticationError]);
 
-  const reauthenticateWithPassword = useCallback(
-    async (password: string): Promise<string> => {
       const activeUser = auth.currentUser;
-      if (!activeUser) {
+      const boundUser = options?.targetUser ?? activeUser;
+      if (!activeUser || !boundUser) {
+        if (requestedUid) {
+          throw new ReauthenticationError(
+            'account_changed',
+            ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+          );
+        }
         throw new ReauthenticationError(
           'session_expired',
           'Your sign-in session has expired. Sign in again to continue.'
         );
       }
-      if (!activeUser.email) {
+
+      const confirmedUid = requestedUid ?? boundUser.uid;
+      if (activeUser.uid !== confirmedUid || boundUser.uid !== confirmedUid) {
+        throw new ReauthenticationError(
+          'account_changed',
+          ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+        );
+      }
+
+      const epochAtStart = requestedEpoch ?? authEpochRef.current;
+
+      const provider = new GoogleAuthProvider();
+      const customParams: Record<string, string> = { prompt: 'select_account' };
+      if (boundUser.email) {
+        customParams.login_hint = boundUser.email;
+      }
+      provider.setCustomParameters(customParams);
+
+      try {
+        const credResult = await reauthenticateWithPopup(boundUser, provider);
+        if (
+          authEpochRef.current !== epochAtStart ||
+          auth.currentUser?.uid !== confirmedUid ||
+          boundUser.uid !== confirmedUid ||
+          (credResult?.user && credResult.user.uid !== confirmedUid)
+        ) {
+          throw new ReauthenticationError(
+            'account_changed',
+            ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+          );
+        }
+        const freshToken = await boundUser.getIdToken(true);
+        if (
+          authEpochRef.current !== epochAtStart ||
+          auth.currentUser?.uid !== confirmedUid ||
+          boundUser.uid !== confirmedUid ||
+          !doesFirebaseTokenMatchUid(freshToken, confirmedUid)
+        ) {
+          throw new ReauthenticationError(
+            'account_changed',
+            ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+          );
+        }
+        setUser(boundUser);
+        setIdToken(freshToken);
+        return freshToken;
+      } catch (err) {
+        if (
+          !(err instanceof ReauthenticationError) &&
+          (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== confirmedUid)
+        ) {
+          throw new ReauthenticationError(
+            'account_changed',
+            ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+          );
+        }
+        throw mapReauthenticationError(err, 'google');
+      }
+    },
+    [mapReauthenticationError]
+  );
+
+  const reauthenticateWithPassword = useCallback(
+    async (password: string, options?: BoundReauthOptions): Promise<string> => {
+      const requestedUid =
+        typeof options?.expectedUid === 'string' && options.expectedUid.trim()
+          ? options.expectedUid.trim()
+          : null;
+      const requestedEpoch =
+        typeof options?.expectedEpoch === 'number' ? options.expectedEpoch : undefined;
+
+      if (typeof requestedEpoch === 'number' && authEpochRef.current !== requestedEpoch) {
+        throw new ReauthenticationError(
+          'account_changed',
+          ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+        );
+      }
+
+      const activeUser = auth.currentUser;
+      const boundUser = options?.targetUser ?? activeUser;
+      if (!activeUser || !boundUser) {
+        if (requestedUid) {
+          throw new ReauthenticationError(
+            'account_changed',
+            ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+          );
+        }
+        throw new ReauthenticationError(
+          'session_expired',
+          'Your sign-in session has expired. Sign in again to continue.'
+        );
+      }
+
+      const confirmedUid = requestedUid ?? boundUser.uid;
+      if (activeUser.uid !== confirmedUid || boundUser.uid !== confirmedUid) {
+        throw new ReauthenticationError(
+          'account_changed',
+          ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+        );
+      }
+
+      if (!boundUser.email) {
         throw new ReauthenticationError(
           'unsupported_provider',
           'Password verification is not available for this account.'
@@ -668,31 +754,47 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         );
       }
 
-      const targetUid = activeUser.uid;
-      const epochAtStart = authEpochRef.current;
+      const epochAtStart = requestedEpoch ?? authEpochRef.current;
 
       try {
-        const credential = EmailAuthProvider.credential(activeUser.email, password);
-        await reauthenticateWithCredential(activeUser, credential);
-        if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+        const credential = EmailAuthProvider.credential(boundUser.email, password);
+        const credResult = await reauthenticateWithCredential(boundUser, credential);
+        if (
+          authEpochRef.current !== epochAtStart ||
+          auth.currentUser?.uid !== confirmedUid ||
+          boundUser.uid !== confirmedUid ||
+          (credResult?.user && credResult.user.uid !== confirmedUid)
+        ) {
           throw new ReauthenticationError(
-            'stale_session',
-            'Your active account session changed before verification completed.'
+            'account_changed',
+            ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
           );
         }
-        const currentUser =
-          auth.currentUser && auth.currentUser.uid === targetUid ? auth.currentUser : activeUser;
-        const freshToken = await currentUser.getIdToken(true);
-        if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+        const freshToken = await boundUser.getIdToken(true);
+        if (
+          authEpochRef.current !== epochAtStart ||
+          auth.currentUser?.uid !== confirmedUid ||
+          boundUser.uid !== confirmedUid ||
+          !doesFirebaseTokenMatchUid(freshToken, confirmedUid)
+        ) {
           throw new ReauthenticationError(
-            'stale_session',
-            'Your active account session changed before verification completed.'
+            'account_changed',
+            ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
           );
         }
-        setUser(currentUser);
+        setUser(boundUser);
         setIdToken(freshToken);
         return freshToken;
       } catch (err) {
+        if (
+          !(err instanceof ReauthenticationError) &&
+          (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== confirmedUid)
+        ) {
+          throw new ReauthenticationError(
+            'account_changed',
+            ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+          );
+        }
         throw mapReauthenticationError(err, 'password');
       }
     },
@@ -716,13 +818,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
       if (epochChanged || differentUserActive) {
         // Never sign out or clear a newer authenticated session when a stale deletion finishes.
+        let staleLocalCleanupOk = true;
         if (cleanDeletedUid && cleanDeletedUid !== currentActiveUid) {
-          cleanupAccountBrowserStorage(cleanDeletedUid);
+          const storageSweep = cleanupAccountBrowserStorage(cleanDeletedUid);
+          const ledgerSweep = scrubDeletedUidFromGuestMigrationLedger(cleanDeletedUid);
+          staleLocalCleanupOk = storageSweep.ok && ledgerSweep.ok;
         }
         return {
           skippedStale: true,
           signOutOk: true,
-          localCleanupOk: true,
+          localCleanupOk: staleLocalCleanupOk,
         };
       }
 
@@ -747,12 +852,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       } finally {
         if (targetUid) {
           const secondaryResult = cleanupAccountBrowserStorage(targetUid);
-          if (!secondaryResult.ok) {
+          const secondaryLedgerResult = scrubDeletedUidFromGuestMigrationLedger(targetUid);
+          if (!secondaryResult.ok || !secondaryLedgerResult.ok) {
             postSignOutCleanupOk = false;
           }
           queueMicrotask(() => {
             if (!isUidStorageWriteAllowed(targetUid)) {
               cleanupAccountBrowserStorage(targetUid);
+              scrubDeletedUidFromGuestMigrationLedger(targetUid);
             }
           });
         }

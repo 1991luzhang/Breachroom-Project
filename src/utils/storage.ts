@@ -13,8 +13,19 @@ import type {
   UnifiedSolutionAnalysis,
 } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from './achievements';
-import { isUidStorageWriteAllowed } from './accountSessionCleanup';
+import {
+  ANONYMIZED_GUEST_CLAIM_UID,
+  GUEST_MIGRATION_CLAIMS_KEY,
+  isUidStorageWriteAllowed,
+  scrubDeletedUidFromGuestMigrationLedger,
+} from './accountSessionCleanup';
 import { fetchJsonWithTimeout, isTimeoutError } from './fetchWithTimeout';
+
+export {
+  ANONYMIZED_GUEST_CLAIM_UID,
+  GUEST_MIGRATION_CLAIMS_KEY,
+  scrubDeletedUidFromGuestMigrationLedger,
+};
 
 const LEGACY_STORAGE_KEY = 'breachroom_progress_v1';
 const LEGACY_ACTIVE_CAMPAIGN_KEY = 'breachroom_active_campaign_rooms_v1';
@@ -22,7 +33,6 @@ const PROGRESS_STORAGE_PREFIX = 'breachroom_progress_v2:';
 const ACTIVE_CAMPAIGN_PREFIX = 'breachroom_active_campaign_rooms_v2:';
 const CAMPAIGN_ROOM_DRAFTS_PREFIX = 'breachroom_campaign_room_drafts_v1:';
 const CAMPAIGN_ROOM_DRAFTS_V2_PREFIX = 'breachroom_campaign_room_drafts_v2:';
-const GUEST_MIGRATION_CLAIMS_KEY = 'breachroom_guest_migration_claims_v1';
 const GUEST_CAMPAIGN_CLIENT_ID_KEY = 'breachroom_guest_campaign_client_id';
 
 export interface LocalActiveCampaignRoomState {

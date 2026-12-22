@@ -13,15 +13,20 @@ import {
   X,
 } from 'lucide-react';
 import {
+  ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
   ACCOUNT_DELETION_CONFIRMATION_TEXT,
   ACCOUNT_DELETION_IN_PROGRESS_MESSAGE,
   ACCOUNT_DELETION_SUPPORT_EMAIL,
   ACCOUNT_DELETION_UNAVAILABLE_MESSAGE,
   checkRequiresReauthentication,
+  doesFirebaseTokenMatchUid,
   getSupportedReauthProviders,
   ReauthenticationError,
   requestAccountDeletion,
+  type BoundReauthOptions,
 } from '../utils/accountDeletionClient';
+import { getActiveTrackedAuthenticatedUid } from '../utils/accountSessionCleanup';
+import { auth } from '../utils/firebase';
 import { soundFX } from '../utils/sound';
 
 type DialogPhase =
@@ -41,6 +46,15 @@ interface StatusFeedbackState {
   retryable?: boolean;
   retryAfterSeconds?: number;
   authExpired?: boolean;
+  accountChanged?: boolean;
+}
+
+interface ConfirmedAccountSnapshot {
+  user: User;
+  uid: string;
+  epoch: number | undefined;
+  hadFirebaseCurrentUser: boolean;
+  hadTrackedSessionUid: boolean;
 }
 
 export interface DeleteAccountDialogProps {
@@ -52,8 +66,11 @@ export interface DeleteAccountDialogProps {
   exportError?: string | null;
   onDownloadMyData?: () => Promise<void> | void;
   onOpenPrivacyPolicy?: () => void;
-  reauthenticateWithGoogle?: () => Promise<string>;
-  reauthenticateWithPassword?: (password: string) => Promise<string>;
+  reauthenticateWithGoogle?: (options?: BoundReauthOptions) => Promise<string>;
+  reauthenticateWithPassword?: (
+    password: string,
+    options?: BoundReauthOptions
+  ) => Promise<string>;
   onAccountDeleted?: (deletedUid: string, epochAtStart?: number) => Promise<void>;
   onClose: () => void;
 }
@@ -85,17 +102,94 @@ export function DeleteAccountDialog({
   const confirmInputRef = useRef<HTMLInputElement | null>(null);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
-  const activeUidRef = useRef(user.uid);
-  activeUidRef.current = user.uid;
-  const freshReauthTokenRef = useRef<{ uid: string; token: string; obtainedAt: number } | null>(
-    null
+  const openRef = useRef(open);
+  openRef.current = open;
+  const wasOpenRef = useRef(false);
+  const networkFetchSentRef = useRef(false);
+  const latestPropUserRef = useRef(user);
+  latestPropUserRef.current = user;
+
+  const captureConfirmedSnapshot = useCallback(
+    (targetUser: User): ConfirmedAccountSnapshot => ({
+      user: targetUser,
+      uid: targetUser.uid,
+      epoch: getAuthSessionEpoch ? getAuthSessionEpoch() : undefined,
+      hadFirebaseCurrentUser: auth.currentUser?.uid === targetUser.uid,
+      hadTrackedSessionUid: getActiveTrackedAuthenticatedUid() === targetUser.uid,
+    }),
+    [getAuthSessionEpoch]
   );
+
+  const confirmedAccountRef = useRef<ConfirmedAccountSnapshot | null>(null);
+  if (open && !wasOpenRef.current && !confirmedAccountRef.current) {
+    confirmedAccountRef.current = captureConfirmedSnapshot(user);
+  }
+
+  const freshReauthTokenRef = useRef<{
+    uid: string;
+    epoch: number | undefined;
+    token: string;
+    obtainedAt: number;
+  } | null>(null);
 
   const isLockedBusy = phase === 'deleting' || phase === 'reauthenticating';
   const confirmationMatches = confirmationText === ACCOUNT_DELETION_CONFIRMATION_TEXT;
-  const { hasGoogle, hasPassword } = getSupportedReauthProviders(user);
+  const boundProviderUser = confirmedAccountRef.current?.user ?? user;
+  const { hasGoogle, hasPassword } = getSupportedReauthProviders(boundProviderUser);
   const canUseGoogleReauth = hasGoogle && Boolean(reauthenticateWithGoogle);
   const canUsePasswordReauth = hasPassword && Boolean(reauthenticateWithPassword);
+
+  const resolveLiveActiveUid = useCallback((): string | null => {
+    const liveFirebaseUid = auth.currentUser?.uid ?? null;
+    if (liveFirebaseUid) {
+      return liveFirebaseUid;
+    }
+    const snapshot = confirmedAccountRef.current;
+    if (snapshot?.hadFirebaseCurrentUser) {
+      return null;
+    }
+    const trackedUid = getActiveTrackedAuthenticatedUid();
+    if (trackedUid) {
+      return trackedUid;
+    }
+    if (snapshot?.hadTrackedSessionUid) {
+      return null;
+    }
+    return latestPropUserRef.current?.uid ?? null;
+  }, []);
+
+  const isSnapshotSessionCurrent = useCallback(
+    (snapshot: ConfirmedAccountSnapshot | null): snapshot is ConfirmedAccountSnapshot => {
+      if (!snapshot || !snapshot.uid) return false;
+      if (snapshot.user.uid !== snapshot.uid) return false;
+      if (latestPropUserRef.current.uid !== snapshot.uid) return false;
+      if (resolveLiveActiveUid() !== snapshot.uid) return false;
+      if (
+        typeof snapshot.epoch === 'number' &&
+        getAuthSessionEpoch &&
+        getAuthSessionEpoch() !== snapshot.epoch
+      ) {
+        return false;
+      }
+      return true;
+    },
+    [getAuthSessionEpoch, resolveLiveActiveUid]
+  );
+
+  const abortForAccountChange = useCallback((customMessage?: string) => {
+    freshReauthTokenRef.current = null;
+    inFlightRef.current = false;
+    setPasswordInput('');
+    setReauthError(null);
+    soundFX.error();
+    setPhase('non_retryable_failure');
+    setStatusFeedback({
+      message: customMessage || ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
+      mayHaveStarted: false,
+      retryable: false,
+      accountChanged: true,
+    });
+  }, []);
 
   const resetDialogState = useCallback(() => {
     setConfirmationText('');
@@ -105,6 +199,7 @@ export function DeleteAccountDialog({
     setStatusFeedback(null);
     freshReauthTokenRef.current = null;
     inFlightRef.current = false;
+    networkFetchSentRef.current = false;
   }, []);
 
   useEffect(() => {
@@ -113,20 +208,36 @@ export function DeleteAccountDialog({
       mountedRef.current = false;
       freshReauthTokenRef.current = null;
       inFlightRef.current = false;
+      networkFetchSentRef.current = false;
+      confirmedAccountRef.current = null;
     };
   }, []);
 
   useEffect(() => {
     if (!open) {
+      wasOpenRef.current = false;
+      confirmedAccountRef.current = null;
       resetDialogState();
       return;
     }
-    resetDialogState();
-    const timer = window.setTimeout(() => {
-      confirmInputRef.current?.focus();
-    }, 0);
-    return () => window.clearTimeout(timer);
-  }, [open, user.uid, resetDialogState]);
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      confirmedAccountRef.current = captureConfirmedSnapshot(latestPropUserRef.current);
+      resetDialogState();
+      const timer = window.setTimeout(() => {
+        confirmInputRef.current?.focus();
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [open, captureConfirmedSnapshot, resetDialogState]);
+
+  useEffect(() => {
+    if (!open) return;
+    const snapshot = confirmedAccountRef.current;
+    if (snapshot && user.uid !== snapshot.uid && !networkFetchSentRef.current) {
+      abortForAccountChange();
+    }
+  }, [open, user.uid, abortForAccountChange]);
 
   const handleRequestClose = useCallback(() => {
     if (isLockedBusy || inFlightRef.current) return;
@@ -178,38 +289,58 @@ export function DeleteAccountDialog({
   }, [open, isLockedBusy, handleRequestClose]);
 
   const executeDeletionRequest = useCallback(
-    async (tokenOverride?: string | null) => {
-      const targetUid = activeUidRef.current;
-      const epochAtStart = getAuthSessionEpoch ? getAuthSessionEpoch() : undefined;
+    async (snapshot: ConfirmedAccountSnapshot, tokenOverride?: string | null) => {
+      if (!isSnapshotSessionCurrent(snapshot)) {
+        abortForAccountChange();
+        return;
+      }
 
-      const isSessionStillCurrent = () => {
-        if (activeUidRef.current !== targetUid) return false;
-        if (
-          typeof epochAtStart === 'number' &&
-          getAuthSessionEpoch &&
-          getAuthSessionEpoch() !== epochAtStart
-        ) {
-          return false;
-        }
-        return true;
-      };
-
-      const resolveToken = getIdToken
-        ? (forceRefresh?: boolean) => getIdToken(forceRefresh)
-        : (forceRefresh?: boolean) => user.getIdToken(Boolean(forceRefresh));
+      const boundResolveToken =
+        typeof snapshot.user.getIdToken === 'function'
+          ? (forceRefresh?: boolean) => snapshot.user.getIdToken(Boolean(forceRefresh))
+          : getIdToken;
 
       setPhase('deleting');
       setReauthError(null);
       setStatusFeedback(null);
 
+      let requestWasDispatched = false;
       const result = await requestAccountDeletion({
-        expectedUid: targetUid,
-        getIdToken: resolveToken,
+        expectedUid: snapshot.uid,
+        targetUser: snapshot.user,
+        getIdToken: boundResolveToken,
         tokenOverride,
-        isSessionActive: isSessionStillCurrent,
+        expectedEpoch: snapshot.epoch,
+        getAuthSessionEpoch,
+        getActiveUid: resolveLiveActiveUid,
+        isSessionActive: () => isSnapshotSessionCurrent(snapshot),
+        onBeforeSendRequest: () => {
+          requestWasDispatched = true;
+          networkFetchSentRef.current = true;
+        },
       });
+      networkFetchSentRef.current = false;
 
-      if (!mountedRef.current || !isSessionStillCurrent() || result.outcome === 'stale_session') {
+      if (!mountedRef.current || !openRef.current) {
+        inFlightRef.current = false;
+        return;
+      }
+
+      if (result.outcome === 'account_changed') {
+        abortForAccountChange(result.message);
+        return;
+      }
+
+      if (!isSnapshotSessionCurrent(snapshot)) {
+        if (!requestWasDispatched) {
+          abortForAccountChange();
+          return;
+        }
+        inFlightRef.current = false;
+        return;
+      }
+
+      if (result.outcome === 'stale_session') {
         inFlightRef.current = false;
         return;
       }
@@ -218,7 +349,7 @@ export function DeleteAccountDialog({
         freshReauthTokenRef.current = null;
         inFlightRef.current = false;
         if (onAccountDeleted) {
-          await onAccountDeleted(targetUid, epochAtStart);
+          await onAccountDeleted(snapshot.uid, snapshot.epoch);
         } else {
           onClose();
         }
@@ -288,11 +419,25 @@ export function DeleteAccountDialog({
         retryable: true,
       });
     },
-    [getAuthSessionEpoch, getIdToken, onAccountDeleted, onClose, user]
+    [
+      abortForAccountChange,
+      getAuthSessionEpoch,
+      getIdToken,
+      isSnapshotSessionCurrent,
+      onAccountDeleted,
+      onClose,
+      resolveLiveActiveUid,
+    ]
   );
 
   const handleStartDeletion = async () => {
     if (!confirmationMatches || inFlightRef.current || isLockedBusy || exportBusy) {
+      return;
+    }
+
+    const snapshot = confirmedAccountRef.current;
+    if (!isSnapshotSessionCurrent(snapshot)) {
+      abortForAccountChange();
       return;
     }
 
@@ -302,17 +447,27 @@ export function DeleteAccountDialog({
     const cachedFresh = freshReauthTokenRef.current;
     const hasRecentDialogToken =
       cachedFresh &&
-      cachedFresh.uid === user.uid &&
-      Date.now() - cachedFresh.obtainedAt < 240_000;
+      cachedFresh.uid === snapshot.uid &&
+      cachedFresh.epoch === snapshot.epoch &&
+      Date.now() - cachedFresh.obtainedAt < 240_000 &&
+      doesFirebaseTokenMatchUid(cachedFresh.token, snapshot.uid);
+
+    if (cachedFresh && !hasRecentDialogToken) {
+      freshReauthTokenRef.current = null;
+    }
 
     if (hasRecentDialogToken) {
-      await executeDeletionRequest(cachedFresh.token);
+      await executeDeletionRequest(snapshot, cachedFresh.token);
       return;
     }
 
-    const needsReauth = await checkRequiresReauthentication(user);
-    if (!mountedRef.current || activeUidRef.current !== user.uid) {
+    const needsReauth = await checkRequiresReauthentication(snapshot.user);
+    if (!mountedRef.current || !openRef.current) {
       inFlightRef.current = false;
+      return;
+    }
+    if (!isSnapshotSessionCurrent(snapshot)) {
+      abortForAccountChange();
       return;
     }
 
@@ -324,7 +479,7 @@ export function DeleteAccountDialog({
       return;
     }
 
-    await executeDeletionRequest(null);
+    await executeDeletionRequest(snapshot, null);
   };
 
   const handleGoogleReauth = async () => {
@@ -333,6 +488,12 @@ export function DeleteAccountDialog({
     }
     if (!confirmationMatches) return;
 
+    const snapshot = confirmedAccountRef.current;
+    if (!isSnapshotSessionCurrent(snapshot)) {
+      abortForAccountChange();
+      return;
+    }
+
     inFlightRef.current = true;
     soundFX.click();
     setPhase('reauthenticating');
@@ -340,20 +501,41 @@ export function DeleteAccountDialog({
     setStatusFeedback(null);
 
     try {
-      const freshToken = await reauthenticateWithGoogle();
-      if (!mountedRef.current || activeUidRef.current !== user.uid) {
+      const freshToken = await reauthenticateWithGoogle({
+        expectedUid: snapshot.uid,
+        expectedEpoch: snapshot.epoch,
+        targetUser: snapshot.user,
+      });
+      if (!mountedRef.current || !openRef.current) {
         inFlightRef.current = false;
         return;
       }
+      if (!isSnapshotSessionCurrent(snapshot) || !doesFirebaseTokenMatchUid(freshToken, snapshot.uid)) {
+        abortForAccountChange();
+        return;
+      }
       freshReauthTokenRef.current = {
-        uid: user.uid,
+        uid: snapshot.uid,
+        epoch: snapshot.epoch,
         token: freshToken,
         obtainedAt: Date.now(),
       };
-      await executeDeletionRequest(freshToken);
+      await executeDeletionRequest(snapshot, freshToken);
     } catch (err) {
-      if (!mountedRef.current || activeUidRef.current !== user.uid) {
+      if (!mountedRef.current || !openRef.current) {
         inFlightRef.current = false;
+        return;
+      }
+      if (
+        (err instanceof ReauthenticationError &&
+          (err.code === 'account_changed' || err.code === 'stale_session')) ||
+        !isSnapshotSessionCurrent(snapshot)
+      ) {
+        abortForAccountChange(
+          err instanceof ReauthenticationError
+            ? err.message
+            : ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+        );
         return;
       }
       inFlightRef.current = false;
@@ -387,6 +569,12 @@ export function DeleteAccountDialog({
     // Clear password immediately from React state so credentials never linger in memory/DOM.
     setPasswordInput('');
 
+    const snapshot = confirmedAccountRef.current;
+    if (!isSnapshotSessionCurrent(snapshot)) {
+      abortForAccountChange();
+      return;
+    }
+
     if (!submittedPassword) {
       soundFX.error();
       setReauthError('Enter your current password to verify your identity.');
@@ -400,20 +588,41 @@ export function DeleteAccountDialog({
     setStatusFeedback(null);
 
     try {
-      const freshToken = await reauthenticateWithPassword(submittedPassword);
-      if (!mountedRef.current || activeUidRef.current !== user.uid) {
+      const freshToken = await reauthenticateWithPassword(submittedPassword, {
+        expectedUid: snapshot.uid,
+        expectedEpoch: snapshot.epoch,
+        targetUser: snapshot.user,
+      });
+      if (!mountedRef.current || !openRef.current) {
         inFlightRef.current = false;
         return;
       }
+      if (!isSnapshotSessionCurrent(snapshot) || !doesFirebaseTokenMatchUid(freshToken, snapshot.uid)) {
+        abortForAccountChange();
+        return;
+      }
       freshReauthTokenRef.current = {
-        uid: user.uid,
+        uid: snapshot.uid,
+        epoch: snapshot.epoch,
         token: freshToken,
         obtainedAt: Date.now(),
       };
-      await executeDeletionRequest(freshToken);
+      await executeDeletionRequest(snapshot, freshToken);
     } catch (err) {
-      if (!mountedRef.current || activeUidRef.current !== user.uid) {
+      if (!mountedRef.current || !openRef.current) {
         inFlightRef.current = false;
+        return;
+      }
+      if (
+        (err instanceof ReauthenticationError &&
+          (err.code === 'account_changed' || err.code === 'stale_session')) ||
+        !isSnapshotSessionCurrent(snapshot)
+      ) {
+        abortForAccountChange(
+          err instanceof ReauthenticationError
+            ? err.message
+            : ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE
+        );
         return;
       }
       inFlightRef.current = false;
@@ -440,9 +649,10 @@ export function DeleteAccountDialog({
     statusFeedback?.retryable === true;
 
   const showPrimaryDeleteButton =
-    phase === 'confirm' ||
-    phase === 'unavailable' ||
-    phase === 'non_retryable_failure';
+    (phase === 'confirm' ||
+      phase === 'unavailable' ||
+      phase === 'non_retryable_failure') &&
+    !statusFeedback?.accountChanged;
 
   return (
     <div
@@ -573,7 +783,7 @@ export function DeleteAccountDialog({
             data-testid="delete-account-confirm-input"
             type="text"
             value={confirmationText}
-            disabled={isLockedBusy}
+            disabled={isLockedBusy || Boolean(statusFeedback?.accountChanged)}
             autoComplete="off"
             autoCorrect="off"
             autoCapitalize="characters"
@@ -582,8 +792,8 @@ export function DeleteAccountDialog({
             onChange={(event) => {
               setConfirmationText(event.target.value);
               if (
-                phase === 'unavailable' ||
-                phase === 'non_retryable_failure'
+                !statusFeedback?.accountChanged &&
+                (phase === 'unavailable' || phase === 'non_retryable_failure')
               ) {
                 setPhase('confirm');
                 setStatusFeedback(null);

@@ -3,19 +3,52 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { User } from 'firebase/auth';
 import { AccountProfileModal } from '../src/components/AccountProfileModal';
+import { DeleteAccountDialog } from '../src/components/DeleteAccountDialog';
 import {
+  ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE,
   ACCOUNT_DELETION_IN_PROGRESS_MESSAGE,
   ACCOUNT_DELETION_SUPPORT_EMAIL,
   ACCOUNT_DELETION_UNAVAILABLE_MESSAGE,
+  doesFirebaseTokenMatchUid,
+  extractFirebaseIdTokenSubjectUid,
   ReauthenticationError,
 } from '../src/utils/accountDeletionClient';
 import {
+  ANONYMIZED_GUEST_CLAIM_UID,
+  beginAuthenticatedSession,
   beginSignOutCleanup,
   cleanupAccountBrowserStorage,
   getAccountScopedStorageKeys,
+  GUEST_MIGRATION_CLAIMS_KEY,
   isUidStorageWriteAllowed,
   resetAccountSessionFenceForTests,
+  scrubDeletedUidFromGuestMigrationLedger,
 } from '../src/utils/accountSessionCleanup';
+import {
+  createEmptyProgress,
+  getPendingGuestMigrationCandidate,
+  markGuestSnapshotClaimed,
+  markGuestSnapshotDismissed,
+  saveProgress,
+} from '../src/utils/storage';
+
+function buildMockFirebaseJwt(
+  uid: string,
+  options?: { authTimeSec?: number; subOverride?: string | null; userIdOverride?: string | null }
+): string {
+  const authTimeSec = options?.authTimeSec ?? Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  const payloadObj: Record<string, unknown> = {
+    auth_time: authTimeSec,
+    email_verified: true,
+  };
+  const subVal = options?.subOverride !== undefined ? options.subOverride : uid;
+  const userIdVal = options?.userIdOverride !== undefined ? options.userIdOverride : uid;
+  if (subVal !== null) payloadObj.sub = subVal;
+  if (userIdVal !== null) payloadObj.user_id = userIdVal;
+  const payload = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  return `${header}.${payload}.mock-signature`;
+}
 
 function createMockUser(overrides?: {
   uid?: string;
@@ -28,7 +61,7 @@ function createMockUser(overrides?: {
   const email = overrides?.email ?? 'operator@breachroom.test';
   const providerIds = overrides?.providerIds ?? ['password'];
   const authTimeSec = overrides?.authTimeSec ?? Math.floor(Date.now() / 1000);
-  const token = overrides?.token ?? `id-token-${uid}`;
+  const token = overrides?.token ?? buildMockFirebaseJwt(uid, { authTimeSec });
 
   return {
     uid,
@@ -47,7 +80,7 @@ function createMockUser(overrides?: {
     getIdTokenResult: vi.fn().mockResolvedValue({
       token,
       authTime: new Date(authTimeSec * 1000).toISOString(),
-      claims: { auth_time: authTimeSec, email_verified: true },
+      claims: { sub: uid, user_id: uid, auth_time: authTimeSec, email_verified: true },
     }),
   } as unknown as User;
 }
@@ -260,6 +293,7 @@ describe('Phase 1.12 — Delete Account UI & Security Integration', () => {
     );
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
+    const freshGoogleJwt = buildMockFirebaseJwt('uid-google-1');
     const reauthGoogle = vi
       .fn<() => Promise<string>>()
       .mockRejectedValueOnce(
@@ -271,7 +305,7 @@ describe('Phase 1.12 — Delete Account UI & Security Integration', () => {
           'Your browser blocked the Google verification popup. Allow popups for Breachroom and try again.'
         )
       )
-      .mockResolvedValueOnce('fresh-google-token-xyz');
+      .mockResolvedValueOnce(freshGoogleJwt);
 
     const onAccountDeleted = vi.fn().mockResolvedValue(undefined);
 
@@ -326,7 +360,7 @@ describe('Phase 1.12 — Delete Account UI & Security Integration', () => {
     expect(url).toBe('/api/account/delete');
     expect(init.method).toBe('POST');
     const headers = init.headers as Record<string, string>;
-    expect(headers.Authorization).toBe('Bearer fresh-google-token-xyz');
+    expect(headers.Authorization).toBe(`Bearer ${freshGoogleJwt}`);
     expect(headers['X-Breachroom-Eligibility-Token']).toBeUndefined();
     const parsedBody = JSON.parse(String(init.body));
     expect(parsedBody).toEqual({ confirmAccountDeletion: true });
@@ -360,12 +394,14 @@ describe('Phase 1.12 — Delete Account UI & Security Integration', () => {
       );
     globalThis.fetch = fetchMock as unknown as typeof fetch;
 
+    const freshPasswordJwt = buildMockFirebaseJwt('uid-pass-1');
+    const unboundWrongTokenGetter = vi.fn().mockResolvedValue(buildMockFirebaseJwt('uid-wrong-global'));
     const reauthPassword = vi
       .fn<(pw: string) => Promise<string>>()
       .mockRejectedValueOnce(
         new ReauthenticationError('invalid_credential', 'Incorrect password. Please try again.')
       )
-      .mockResolvedValueOnce('fresh-password-token-999');
+      .mockResolvedValueOnce(freshPasswordJwt);
 
     const onAccountDeleted = vi.fn().mockResolvedValue(undefined);
 
@@ -378,7 +414,7 @@ describe('Phase 1.12 — Delete Account UI & Security Integration', () => {
         displayNameSource="provider"
         providerDisplayName="Password User"
         campaignCallsign=""
-        getIdToken={vi.fn().mockResolvedValue('stale-server-token')}
+        getIdToken={unboundWrongTokenGetter}
         reauthenticateWithPassword={reauthPassword}
         onAccountDeleted={onAccountDeleted}
         onSignOut={vi.fn().mockResolvedValue(undefined)}
@@ -395,6 +431,8 @@ describe('Phase 1.12 — Delete Account UI & Security Integration', () => {
     await waitFor(() => {
       expect(screen.getByTestId('delete-reauth-password-input')).toBeTruthy();
     });
+    // Token acquisition bound directly to confirmed user.getIdToken, never the unbound global getter
+    expect(unboundWrongTokenGetter).not.toHaveBeenCalled();
 
     const pwInput = screen.getByTestId('delete-reauth-password-input') as HTMLInputElement;
     // Wrong password -> cleared immediately, error shown, NO second POST /api/account/delete
@@ -419,7 +457,7 @@ describe('Phase 1.12 — Delete Account UI & Security Integration', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const secondInit = fetchMock.mock.calls[1]?.[1] as RequestInit;
     expect((secondInit.headers as Record<string, string>).Authorization).toBe(
-      'Bearer fresh-password-token-999'
+      `Bearer ${freshPasswordJwt}`
     );
     expect(String(secondInit.body)).not.toContain('SuperSecretPass!2026');
     expect(JSON.stringify(localStorage)).not.toContain('SuperSecretPass!2026');
@@ -773,5 +811,329 @@ describe('Phase 1.12 — Delete Account UI & Security Integration', () => {
     expect(failedSweep.ok).toBe(false);
     expect(failedSweep.failedKeys.length).toBeGreaterThan(0);
     removeSpy.mockRestore();
+  });
+
+  it('scrubs deleted UID from guest migration ledger, preserves anti-replay protection and other users/guest records, does not create missing ledger, and leaves ledger intact on normal sign-out', () => {
+    const deletedUid = 'uid-deleted-ledger-a';
+    const otherUidB = 'uid-keep-ledger-b';
+    const otherUidC = 'uid-keep-ledger-c';
+
+    // 1) Does NOT create a migration ledger when none exists
+    expect(localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY)).toBeNull();
+    const emptyRes = scrubDeletedUidFromGuestMigrationLedger(deletedUid);
+    expect(emptyRes).toEqual({ ok: true, modified: false });
+    expect(localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY)).toBeNull();
+
+    // 2) Seed guest progress, have deletedUid claim snapshot, and add otherUidB/otherUidC to dismissedByUids
+    const guestProg = createEmptyProgress(null);
+    guestProg.readIntelIds = ['intel-1'];
+    saveProgress(guestProg, null);
+    markGuestSnapshotClaimed('gs_anti_replay_snap_01', deletedUid);
+    markGuestSnapshotDismissed('gs_anti_replay_snap_01', otherUidB);
+    markGuestSnapshotDismissed('gs_anti_replay_snap_01', otherUidC);
+
+    const beforeRaw = localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY)!;
+    const beforeParsed = JSON.parse(beforeRaw) as {
+      snapshotId: string;
+      claimedByUid: string | null;
+      claimedAt: string | null;
+      dismissedByUids: string[];
+    };
+    expect(beforeParsed.claimedByUid).toBe(deletedUid);
+    expect(beforeParsed.dismissedByUids).toEqual([deletedUid, otherUidB, otherUidC]);
+
+    // 3) Normal sign-out MUST NOT modify the migration ledger
+    beginSignOutCleanup(deletedUid, { reason: 'user_sign_out', broadcast: false });
+    beginSignOutCleanup(deletedUid, { reason: 'account_switch', nextUid: otherUidB, broadcast: false });
+    expect(localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY)).toBe(beforeRaw);
+
+    // 4) Authoritative account_deleted cleanup scrubs deletedUid and anonymizes claimedByUid
+    const delCleanup = beginSignOutCleanup(deletedUid, {
+      reason: 'account_deleted',
+      broadcast: false,
+    });
+    expect(delCleanup.ok).toBe(true);
+
+    const afterRaw = localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY)!;
+    expect(afterRaw).not.toContain(deletedUid);
+    const afterParsed = JSON.parse(afterRaw) as {
+      snapshotId: string;
+      claimedByUid: string | null;
+      claimedAt: string | null;
+      dismissedByUids: string[];
+    };
+    expect(afterParsed.snapshotId).toBe('gs_anti_replay_snap_01');
+    expect(afterParsed.claimedAt).toBe(beforeParsed.claimedAt);
+    expect(afterParsed.claimedByUid).toBe(ANONYMIZED_GUEST_CLAIM_UID);
+    expect(afterParsed.dismissedByUids).toEqual([otherUidB, otherUidC]);
+
+    // 5) Anti-replay protection remains effective for that claimed snapshot!
+    localStorage.setItem(
+      'breachroom_progress_v2:guest',
+      JSON.stringify({ ...guestProg, readIntelIds: ['intel-1'] })
+    );
+    expect(getPendingGuestMigrationCandidate('uid-brand-new', false)).toBeNull();
+
+    // 6) When another user (otherUidB) owns claimedByUid, deleting deletedUid leaves otherUidB's claim and guest progress completely unchanged
+    const otherOwnedLedger = {
+      snapshotId: 'gs_other_user_snap_02',
+      claimedByUid: otherUidB,
+      claimedAt: '2026-12-22T08:30:00.000Z',
+      dismissedByUids: [otherUidB, otherUidC],
+    };
+    localStorage.setItem(GUEST_MIGRATION_CLAIMS_KEY, JSON.stringify(otherOwnedLedger));
+    const untouchedGuestProgress = localStorage.getItem('breachroom_progress_v2:guest');
+
+    const noOpResult = scrubDeletedUidFromGuestMigrationLedger(deletedUid);
+    expect(noOpResult).toEqual({ ok: true, modified: false });
+    expect(JSON.parse(localStorage.getItem(GUEST_MIGRATION_CLAIMS_KEY)!)).toEqual(otherOwnedLedger);
+    expect(localStorage.getItem('breachroom_progress_v2:guest')).toBe(untouchedGuestProgress);
+  });
+
+  it('handles malformed JSON and restricted browser storage in guest migration ledger cleanup without crashing and reports failedKeys', () => {
+    const uid = 'uid-storage-failure-test';
+
+    // 1) Malformed JSON does not crash and marks cleanup ok: false
+    localStorage.setItem(GUEST_MIGRATION_CLAIMS_KEY, '{corrupt_json');
+    const corruptCleanup = beginSignOutCleanup(uid, {
+      reason: 'account_deleted',
+      broadcast: false,
+    });
+    expect(corruptCleanup.ok).toBe(false);
+    expect(corruptCleanup.failedKeys).toContain(GUEST_MIGRATION_CLAIMS_KEY);
+
+    // 2) Non-object JSON array does not crash and marks ok: false
+    localStorage.setItem(GUEST_MIGRATION_CLAIMS_KEY, '["unexpected"]');
+    expect(scrubDeletedUidFromGuestMigrationLedger(uid)).toEqual({ ok: false, modified: false });
+
+    // 3) Storage write failure (QuotaExceededError / SecurityError) when scrubbing UID
+    localStorage.setItem(
+      GUEST_MIGRATION_CLAIMS_KEY,
+      JSON.stringify({
+        snapshotId: 'gs_quota_1',
+        claimedByUid: uid,
+        claimedAt: '2026-12-22T00:00:00.000Z',
+        dismissedByUids: [uid],
+      })
+    );
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    const quotaCleanup = beginSignOutCleanup(uid, {
+      reason: 'account_deleted',
+      broadcast: false,
+    });
+    expect(quotaCleanup.ok).toBe(false);
+    expect(quotaCleanup.failedKeys).toContain(GUEST_MIGRATION_CLAIMS_KEY);
+    setItemSpy.mockRestore();
+
+    // 4) Storage getItem throwing SecurityError
+    const getItemSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new DOMException('Access denied', 'SecurityError');
+    });
+    expect(scrubDeletedUidFromGuestMigrationLedger(uid)).toEqual({ ok: false, modified: false });
+    getItemSpy.mockRestore();
+  });
+
+  it('prevents POST /api/account/delete entirely when acquired or reauthenticated tokens have a mismatched or invalid subject UID', async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+
+    // Validate JWT subject helper edge cases
+    const validJwt = buildMockFirebaseJwt('uid-valid-subject');
+    expect(extractFirebaseIdTokenSubjectUid(validJwt)).toBe('uid-valid-subject');
+    expect(doesFirebaseTokenMatchUid(validJwt, 'uid-valid-subject')).toBe(true);
+    expect(doesFirebaseTokenMatchUid(validJwt, 'uid-other')).toBe(false);
+    expect(doesFirebaseTokenMatchUid('not-a-jwt', 'uid-valid-subject')).toBe(false);
+    expect(
+      extractFirebaseIdTokenSubjectUid(
+        buildMockFirebaseJwt('uid-a', { subOverride: 'uid-a', userIdOverride: 'uid-b' })
+      )
+    ).toBeNull();
+
+    // 1) Initial getIdToken returns a JWT belonging to a different account -> zero fetch calls, account-changed message shown
+    const mismatchedUser = createMockUser({
+      uid: 'uid-confirmed-a',
+      token: buildMockFirebaseJwt('uid-intruder-b'),
+    });
+    const onAccountDeleted = vi.fn().mockResolvedValue(undefined);
+
+    const firstView = render(
+      <DeleteAccountDialog
+        open={true}
+        user={mismatchedUser}
+        onAccountDeleted={onAccountDeleted}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByTestId('delete-account-confirm-input'), {
+      target: { value: 'DELETE' },
+    });
+    fireEvent.click(screen.getByTestId('confirm-delete-account-btn'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('delete-account-status-non_retryable_failure').textContent
+      ).toContain(ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onAccountDeleted).not.toHaveBeenCalled();
+    firstView.unmount();
+
+    // 2) Stale login -> Google reauth returns a JWT for a different account -> zero fetch calls, account-changed message shown
+    const staleGoogleUser = createMockUser({
+      uid: 'uid-confirmed-google-a',
+      providerIds: ['google.com'],
+      authTimeSec: Math.floor(Date.now() / 1000) - 600,
+    });
+    const mismatchedGoogleReauth = vi
+      .fn<() => Promise<string>>()
+      .mockResolvedValue(buildMockFirebaseJwt('uid-different-google-b'));
+
+    render(
+      <DeleteAccountDialog
+        open={true}
+        user={staleGoogleUser}
+        reauthenticateWithGoogle={mismatchedGoogleReauth}
+        onAccountDeleted={onAccountDeleted}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByTestId('delete-account-confirm-input'), {
+      target: { value: 'DELETE' },
+    });
+    fireEvent.click(screen.getByTestId('confirm-delete-account-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('delete-reauth-google-btn')).toBeTruthy();
+    });
+    fireEvent.click(screen.getByTestId('delete-reauth-google-btn'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('delete-account-status-non_retryable_failure').textContent
+      ).toContain(ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onAccountDeleted).not.toHaveBeenCalled();
+  });
+
+  it('aborts without calling POST /api/account/delete and displays account-changed message when switching from Account A to Account B during token acquisition or password reauthentication', async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const onAccountDeleted = vi.fn().mockResolvedValue(undefined);
+
+    // Scenario A: Account switches from A to B while Account A's user.getIdToken(false) is pending
+    let sessionEpoch = 10;
+    beginAuthenticatedSession('uid-switch-a');
+
+    let resolveTokenA!: (token: string) => void;
+    const userA = createMockUser({ uid: 'uid-switch-a', email: 'a@breachroom.test' });
+    const userB = createMockUser({ uid: 'uid-switch-b', email: 'b@breachroom.test' });
+    (userA.getIdToken as ReturnType<typeof vi.fn>).mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveTokenA = resolve;
+        })
+    );
+
+    const viewA = render(
+      <DeleteAccountDialog
+        open={true}
+        user={userA}
+        getAuthSessionEpoch={() => sessionEpoch}
+        onAccountDeleted={onAccountDeleted}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByTestId('delete-account-confirm-input'), {
+      target: { value: 'DELETE' },
+    });
+    fireEvent.click(screen.getByTestId('confirm-delete-account-btn'));
+
+    await waitFor(() => {
+      expect(userA.getIdToken).toHaveBeenCalledTimes(1);
+    });
+
+    // Switch active session to Account B BEFORE Account A's getIdToken resolves
+    sessionEpoch = 11;
+    beginAuthenticatedSession('uid-switch-b');
+    resolveTokenA(buildMockFirebaseJwt('uid-switch-a'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('delete-account-status-non_retryable_failure').textContent
+      ).toContain(ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(userB.getIdToken).not.toHaveBeenCalled();
+    expect(onAccountDeleted).not.toHaveBeenCalled();
+    viewA.unmount();
+
+    // Scenario B: Account switches from A to B while password reauthentication is awaiting completion
+    sessionEpoch = 20;
+    beginAuthenticatedSession('uid-reauth-switch-a');
+    const staleUserA = createMockUser({
+      uid: 'uid-reauth-switch-a',
+      providerIds: ['password'],
+      authTimeSec: Math.floor(Date.now() / 1000) - 600,
+    });
+
+    let resolvePasswordReauth!: (token: string) => void;
+    const reauthPassword = vi.fn().mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvePasswordReauth = resolve;
+        })
+    );
+
+    render(
+      <DeleteAccountDialog
+        open={true}
+        user={staleUserA}
+        getAuthSessionEpoch={() => sessionEpoch}
+        reauthenticateWithPassword={reauthPassword}
+        onAccountDeleted={onAccountDeleted}
+        onClose={vi.fn()}
+      />
+    );
+
+    fireEvent.change(screen.getByTestId('delete-account-confirm-input'), {
+      target: { value: 'DELETE' },
+    });
+    fireEvent.click(screen.getByTestId('confirm-delete-account-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('delete-reauth-password-input')).toBeTruthy();
+    });
+
+    fireEvent.change(screen.getByTestId('delete-reauth-password-input'), {
+      target: { value: 'ValidPassword!1' },
+    });
+    fireEvent.click(screen.getByTestId('delete-reauth-password-btn'));
+
+    await waitFor(() => {
+      expect(reauthPassword).toHaveBeenCalledWith('ValidPassword!1', {
+        expectedUid: 'uid-reauth-switch-a',
+        expectedEpoch: 20,
+        targetUser: staleUserA,
+      });
+    });
+
+    // Switch active account to Account B while password reauthentication is in flight
+    sessionEpoch = 21;
+    beginAuthenticatedSession('uid-switch-b');
+    resolvePasswordReauth(buildMockFirebaseJwt('uid-reauth-switch-a'));
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('delete-account-status-non_retryable_failure').textContent
+      ).toContain(ACCOUNT_DELETION_ACCOUNT_CHANGED_MESSAGE);
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(onAccountDeleted).not.toHaveBeenCalled();
   });
 });

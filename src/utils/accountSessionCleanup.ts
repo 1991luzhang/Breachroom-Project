@@ -44,6 +44,9 @@ const CROSS_TAB_CHANNEL_NAME = 'breachroom_auth_session_v1';
 const CROSS_TAB_STORAGE_EVENT_KEY = 'breachroom_auth_session_event_v1';
 const DYNAMIC_SAVED_DRAFTS_PREFIX = 'breachroom_dynamic_saved_drafts_v1:user:';
 
+export const GUEST_MIGRATION_CLAIMS_KEY = 'breachroom_guest_migration_claims_v1';
+export const ANONYMIZED_GUEST_CLAIM_UID = 'deleted';
+
 const TAB_INSTANCE_ID = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
 
 const FATAL_AUTH_ERROR_CODES = new Set([
@@ -285,12 +288,107 @@ export function subscribeAccountSignOut(
 }
 
 /**
+ * Scrubs a permanently deleted account's UID from the shared localStorage guest migration
+ * ledger (`breachroom_guest_migration_claims_v1`) without creating a ledger when none exists:
+ * - Removes `uid` from `dismissedByUids` while preserving other users' UIDs.
+ * - Anonymizes `claimedByUid` to `'deleted'` when it matches `uid`, preserving `snapshotId`,
+ *   `claimedAt`, and non-null anti-replay protection.
+ * - Leaves other users' records and unrelated guest progress untouched.
+ * - Handles inaccessible storage, malformed JSON, and storage write failures without throwing.
+ */
+export function scrubDeletedUidFromGuestMigrationLedger(uid?: string | null): {
+  ok: boolean;
+  modified: boolean;
+} {
+  const cleanUid = typeof uid === 'string' ? uid.trim() : '';
+  if (!cleanUid) {
+    return { ok: true, modified: false };
+  }
+
+  const storageLookup = tryGetLocalStorage();
+  if (!storageLookup.available) {
+    return { ok: storageLookup.isServer, modified: false };
+  }
+
+  const { storage } = storageLookup;
+  let raw: string | null;
+  try {
+    raw = storage.getItem(GUEST_MIGRATION_CLAIMS_KEY);
+  } catch {
+    return { ok: false, modified: false };
+  }
+
+  // Never create a new migration ledger when none exists.
+  if (raw === null) {
+    return { ok: true, modified: false };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { ok: false, modified: false };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, modified: false };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  if (record.dismissedByUids !== undefined && !Array.isArray(record.dismissedByUids)) {
+    return { ok: false, modified: false };
+  }
+  if (
+    record.claimedByUid !== undefined &&
+    record.claimedByUid !== null &&
+    typeof record.claimedByUid !== 'string'
+  ) {
+    return { ok: false, modified: false };
+  }
+
+  let modified = false;
+  const nextRecord: Record<string, unknown> = { ...record };
+
+  if (
+    typeof record.claimedByUid === 'string' &&
+    record.claimedByUid.trim() === cleanUid &&
+    cleanUid !== ANONYMIZED_GUEST_CLAIM_UID
+  ) {
+    nextRecord.claimedByUid = ANONYMIZED_GUEST_CLAIM_UID;
+    modified = true;
+  }
+
+  if (Array.isArray(record.dismissedByUids)) {
+    const filteredDismissed = record.dismissedByUids.filter(
+      (entry) => !(typeof entry === 'string' && entry.trim() === cleanUid)
+    );
+    if (filteredDismissed.length !== record.dismissedByUids.length) {
+      nextRecord.dismissedByUids = filteredDismissed;
+      modified = true;
+    }
+  }
+
+  if (!modified) {
+    return { ok: true, modified: false };
+  }
+
+  try {
+    storage.setItem(GUEST_MIGRATION_CLAIMS_KEY, JSON.stringify(nextRecord));
+    return { ok: true, modified: true };
+  } catch {
+    return { ok: false, modified: false };
+  }
+}
+
+/**
  * Executes the centralized account cleanup sequence:
  * 1. Captures outgoing UID and advances session generation.
  * 2. Activates write-fence for the outgoing UID (blocking late async/debounced/unmount writes).
  * 3. Synchronously notifies registered workspaces/streams to cancel timers and abort requests.
  * 4. Performs targeted removal of all 10 UID-scoped localStorage keys.
- * 5. Optionally broadcasts a non-PII cross-tab sign-out event.
+ * 5. For confirmed permanent account deletion only, scrubs the deleted UID from the shared
+ *    guest migration ledger while preserving anti-replay protection and other users' records.
+ * 6. Optionally broadcasts a non-PII cross-tab sign-out event.
  */
 export function beginSignOutCleanup(
   outgoingUid: string | null | undefined,
@@ -335,6 +433,14 @@ export function beginSignOutCleanup(
   }
 
   const cleanup = cleanupAccountBrowserStorage(cleanOutgoingUid);
+  const failedKeys = [...cleanup.failedKeys];
+
+  if (reason === 'account_deleted' && cleanOutgoingUid) {
+    const ledgerCleanup = scrubDeletedUidFromGuestMigrationLedger(cleanOutgoingUid);
+    if (!ledgerCleanup.ok && !failedKeys.includes(GUEST_MIGRATION_CLAIMS_KEY)) {
+      failedKeys.push(GUEST_MIGRATION_CLAIMS_KEY);
+    }
+  }
 
   if (options?.broadcast !== false && reason !== 'cross_tab_sign_out' && reason !== 'account_switch') {
     broadcastCrossTabSignOut();
@@ -344,8 +450,8 @@ export function beginSignOutCleanup(
     outgoingUid: cleanOutgoingUid,
     generation,
     removedKeys: cleanup.removedKeys,
-    failedKeys: cleanup.failedKeys,
-    ok: cleanup.ok,
+    failedKeys,
+    ok: failedKeys.length === 0,
   };
 }
 
