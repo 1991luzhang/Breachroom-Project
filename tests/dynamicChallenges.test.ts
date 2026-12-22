@@ -9,10 +9,6 @@ import { loadServerConfig } from '../server/config';
 import type { GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
-import {
-  acceptGuestEligibilityInTest,
-  wrapTokenVerifierWithTestEligibility,
-} from './helpers/eligibilityBackendHelper';
 
 function makeAuth(): TokenVerifier {
   return async (token: string) => {
@@ -145,7 +141,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       config,
       store,
       gemini: makeGateway(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -191,7 +187,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       config,
       store,
       gemini: makeGateway(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -233,7 +229,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       config,
       store,
       gemini: makeGateway(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -304,7 +300,7 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       config,
       store,
       gemini: multiGateway,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -401,12 +397,11 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
       config,
       store,
       gemini: makeGateway(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
     });
-    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     const gen = await request(app)
       .post('/api/dynamic-challenges/generate')
@@ -416,16 +411,10 @@ describe('Dynamic Challenge Mode End-to-End API Flow', () => {
     const sid = gen.body.sessionId;
 
     // Guest cannot give up on signed-in user's session
-    const forbidden = await request(app)
-      .post(`/api/dynamic-challenges/${sid}/give-up`)
-      .set(guestHeaders)
-      .send({});
+    const forbidden = await request(app).post(`/api/dynamic-challenges/${sid}/give-up`).send({});
     expect(forbidden.status).toBe(403);
 
-    const badId = await request(app)
-      .post('/api/dynamic-challenges/not-a-uuid/give-up')
-      .set(guestHeaders)
-      .send({});
+    const badId = await request(app).post('/api/dynamic-challenges/not-a-uuid/give-up').send({});
     expect(badId.status).toBe(400);
 
     const giveUp = await request(app)

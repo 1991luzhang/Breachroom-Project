@@ -27,10 +27,6 @@ import {
 } from '../shared/guestEntitlements';
 import { ROOMS } from '../src/data/levels';
 import { SAMPLE_CORRECT_DYNAMIC_ANSWERS } from './helpers/dynamicSelectionFixture';
-import {
-  acceptGuestEligibilityInTest,
-  wrapTokenVerifierWithTestEligibility,
-} from './helpers/eligibilityBackendHelper';
 
 const tempDirs: string[] = [];
 
@@ -250,20 +246,18 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
       nodeEnv: 'test',
       geminiApiKey: 'test-key',
     });
-    const store = new LocalAtomicStore(config);
     const gemini = makeTestGateway();
     const { app } = await createApp({
       config,
-      store,
+      store: new LocalAtomicStore(config),
       gemini,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(mockTokenVerifier, store),
+      tokenVerifier: mockTokenVerifier,
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
     });
-    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
-    const catalogRes = await request(app).get('/api/academy/catalog').set(guestHeaders);
+    const catalogRes = await request(app).get('/api/academy/catalog');
     expect(catalogRes.status).toBe(200);
     expect(catalogRes.body.topics).toHaveLength(10);
     expect(catalogRes.body.challenges).toHaveLength(100);
@@ -287,9 +281,7 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
 
     // Every #1 challenge is accessible to guests with 0 Gemini calls
     for (const first of firstInEachModule) {
-      const getRes = await request(app)
-        .get(`/api/academy/challenges/${first.challengeId}`)
-        .set(guestHeaders);
+      const getRes = await request(app).get(`/api/academy/challenges/${first.challengeId}`);
       expect(getRes.status).toBe(200);
       expect(getRes.body.challengeId).toBe(first.challengeId);
     }
@@ -298,13 +290,11 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     const sampleFirst = firstInEachModule[0];
     const hintRes = await request(app)
       .post(`/api/academy/challenges/${sampleFirst.challengeId}/hints`)
-      .set(guestHeaders)
       .send({ hintIndex: 0 });
     expect(hintRes.status).toBe(200);
 
     const submitRes = await request(app)
       .post(`/api/academy/challenges/${sampleFirst.challengeId}/submit`)
-      .set(guestHeaders)
       .send({
         answers: sampleFirst.solution.canonicalAnswersByField,
       });
@@ -313,16 +303,13 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
 
     const revealRes = await request(app)
       .post(`/api/academy/challenges/${sampleFirst.challengeId}/reveal-solution`)
-      .set(guestHeaders)
       .send({});
     expect(revealRes.status).toBe(200);
     expect(revealRes.body.solutionBreakdown).toBeTruthy();
 
     // All 90 remaining Academy challenges are blocked with 403 guest_access_locked & "Sign up to unlock"
     for (const locked of lockedChallenges.slice(0, 15)) {
-      const getLocked = await request(app)
-        .get(`/api/academy/challenges/${locked.challengeId}`)
-        .set(guestHeaders);
+      const getLocked = await request(app).get(`/api/academy/challenges/${locked.challengeId}`);
       expect(getLocked.status).toBe(403);
       expect(getLocked.body.errorCode).toBe('guest_access_locked');
       expect(getLocked.body.error).toBe(SIGN_UP_TO_UNLOCK_LABEL);
@@ -337,7 +324,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
             : {};
       const res = await request(app)
         .post(`/api/academy/challenges/${oneLocked.challengeId}/${endpoint}`)
-        .set(guestHeaders)
         .send(payload);
       expect(res.status).toBe(403);
       expect(res.body.errorCode).toBe('guest_access_locked');
@@ -366,18 +352,16 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
       config,
       store,
       gemini,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(mockTokenVerifier, store),
+      tokenVerifier: mockTokenVerifier,
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
     });
-    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // 1. Direct generation endpoints reject guests immediately before Gemini or quota
     for (const route of ['/api/dynamic-challenges/generate', '/api/dynamic-challenges/generate-stream']) {
       const genBlocked = await request(app)
         .post(route)
-        .set(guestHeaders)
         .set('x-guest-session', 'guest-ent-bypass-attempt')
         .send({ difficulty: 'Easy', domain: 'Routing Security and BGP', tier: 'pro' });
       expect(genBlocked.status).toBe(401);
@@ -387,13 +371,12 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     expect(gemini.generateScenario).not.toHaveBeenCalled();
 
     // Cloud library requires authentication
-    const libRes = await request(app).get('/api/dynamic-challenges/library').set(guestHeaders);
+    const libRes = await request(app).get('/api/dynamic-challenges/library');
     expect(libRes.status).toBe(401);
 
     // 2. Guest predefined sample session loads, resumes, reveals hints, grades deterministically, supports give-up & replay with 0 Gemini calls
     const sampleStart = await request(app)
       .post('/api/dynamic-challenges/guest-sample/session')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-sample-actor-1')
       .send({});
     expect(sampleStart.status).toBe(200);
@@ -408,7 +391,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     // Resume preserves same active sessionId
     const sampleResume = await request(app)
       .post('/api/dynamic-challenges/guest-sample/session')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-sample-actor-1')
       .send({ sessionId: challenge.sessionId });
     expect(sampleResume.status).toBe(200);
@@ -417,7 +399,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     // Hints work without Gemini
     const hintRes = await request(app)
       .post(`/api/dynamic-challenges/${challenge.sessionId}/hints`)
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-sample-actor-1')
       .send({});
     expect(hintRes.status).toBe(200);
@@ -426,7 +407,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     // Deterministic grading of the sample challenge
     const submitRes = await request(app)
       .post(`/api/dynamic-challenges/${challenge.sessionId}/submit`)
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-sample-actor-1')
       .send({
         answers: {
@@ -443,7 +423,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     // Replay mode provisions fresh replay session with 0 Gemini calls
     const replayStart = await request(app)
       .post('/api/dynamic-challenges/guest-sample/session')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-sample-actor-1')
       .send({ replay: true });
     expect(replayStart.status).toBe(200);
@@ -453,7 +432,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     // Give up works on replay session without Gemini
     const giveUpRes = await request(app)
       .post(`/api/dynamic-challenges/${replayStart.body.challenge.sessionId}/give-up`)
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-sample-actor-1')
       .send({});
     expect(giveUpRes.status).toBe(200);
@@ -472,7 +450,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
 
     const guestSubmitAlice = await request(app)
       .post(`/api/dynamic-challenges/${aliceGen.body.sessionId}/submit`)
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-sample-actor-1')
       .send({ answers: SAMPLE_CORRECT_DYNAMIC_ANSWERS });
     expect([403, 404]).toContain(guestSubmitAlice.status);
@@ -485,38 +462,31 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
       geminiApiKey: 'test-key',
       quotaTutorGuestDaily: 10,
     });
-    const store = new LocalAtomicStore(config);
     const gemini = makeTestGateway();
     const { app } = await createApp({
       config,
-      store,
+      store: new LocalAtomicStore(config),
       gemini,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(mockTokenVerifier, store),
+      tokenVerifier: mockTokenVerifier,
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
     });
-    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // Authoritative Campaign session endpoints require auth (401); rooms 3-10 blocked for guests
-    const room3Session = await request(app)
-      .post('/api/campaign/rooms/3/session')
-      .set(guestHeaders)
-      .send({});
+    const room3Session = await request(app).post('/api/campaign/rooms/3/session').send({});
     expect(room3Session.status).toBe(401);
 
     const ACADEMY_CHALLENGES = getAllAcademyChallenges();
     // AI Assistant allows general, Campaign 1-2, Academy #1, Dynamic sample; blocks Campaign 3-10 & Academy #2+
     const allowedGeneral = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-tutor-general')
       .send({ challengeType: 'general', question: 'What is DNS tunneling?', stream: false });
     expect(allowedGeneral.status).toBe(200);
 
     const allowedRoom2 = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-tutor-room2')
       .send({
         challengeType: 'campaign',
@@ -531,7 +501,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
 
     const allowedAcademy1 = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-tutor-acad1')
       .send({
         challengeType: 'academy',
@@ -543,12 +512,10 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
 
     const sampleRes = await request(app)
       .post('/api/dynamic-challenges/guest-sample/session')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-tutor-dyn')
       .send({});
     const allowedDynamicSample = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-tutor-dyn')
       .send({
         challengeType: 'dynamic',
@@ -563,7 +530,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     // Locked Campaign Room 3 -> 403 guest_access_locked without calling Gemini
     const blockedRoom3 = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-tutor-1')
       .send({
         challengeType: 'campaign',
@@ -578,7 +544,6 @@ describe('Centralized Guest Access Model — Policy, Backend Security & Zero-Gem
     // Locked Academy #2 -> 403 guest_access_locked without calling Gemini
     const blockedAcademy2 = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-tutor-1')
       .send({
         challengeType: 'academy',

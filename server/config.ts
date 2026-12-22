@@ -180,8 +180,6 @@ export interface ServerConfig {
   firestoreAdminEnabled: boolean;
   scenarioSealSecret: string;
   scenarioSealPreviousSecrets: string[];
-  eligibilityTokenSecret: string;
-  eligibilityTokenPreviousSecrets: string[];
   dataDir: string;
   distDir: string;
   allowedOrigins: string[];
@@ -286,21 +284,6 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
           .filter(Boolean)
           .slice(0, 10)
       : (process.env.SCENARIO_SEAL_PREVIOUS_SECRETS || '')
-          .split(',')
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 10);
-  const eligibilityTokenSecret =
-    overrides?.eligibilityTokenSecret !== undefined
-      ? overrides.eligibilityTokenSecret.trim()
-      : process.env.ELIGIBILITY_TOKEN_SECRET?.trim() || '';
-  const eligibilityTokenPreviousSecrets =
-    overrides?.eligibilityTokenPreviousSecrets !== undefined
-      ? overrides.eligibilityTokenPreviousSecrets
-          .map((s) => s.trim())
-          .filter(Boolean)
-          .slice(0, 10)
-      : (process.env.ELIGIBILITY_TOKEN_PREVIOUS_SECRETS || '')
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean)
@@ -530,8 +513,6 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
     firestoreAdminEnabled: process.env.FIRESTORE_ADMIN_ENABLED === 'true',
     scenarioSealSecret,
     scenarioSealPreviousSecrets,
-    eligibilityTokenSecret,
-    eligibilityTokenPreviousSecrets,
     dataDir: process.env.DATA_DIR?.trim() || path.join(ROOT_DIR, 'data'),
     distDir: path.join(ROOT_DIR, 'dist'),
     allowedOrigins: Array.from(new Set(allowedOrigins)),

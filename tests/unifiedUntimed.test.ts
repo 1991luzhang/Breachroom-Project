@@ -15,7 +15,6 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 const ROOM_1_VALID_SOLUTION = {
   verdicts: {
@@ -116,7 +115,7 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
       config,
       store,
       gemini: makeFakeGateway(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeMultiUserAuth(), store),
+      tokenVerifier: makeMultiUserAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -208,7 +207,7 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
       config,
       store,
       gemini: makeFakeGateway(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeMultiUserAuth(), store),
+      tokenVerifier: makeMultiUserAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -304,7 +303,7 @@ describe('Unified Untimed Gameplay — Scoring, Leaderboard Integrity, Backward 
       config,
       store,
       gemini: makeFakeGateway(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeMultiUserAuth(), store),
+      tokenVerifier: makeMultiUserAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,

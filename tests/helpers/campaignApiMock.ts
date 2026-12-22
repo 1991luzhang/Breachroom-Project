@@ -9,7 +9,6 @@ import {
 } from '../../server/campaignSpecs';
 import { canAccessCampaignRoom, SIGN_UP_TO_UNLOCK_LABEL } from '../../shared/guestEntitlements';
 import type { PuzzleSolvePayload, PuzzleVerifyResult } from '../../src/types/game';
-import { tryHandleEligibilityMockFetch } from './eligibilityTestHelper';
 
 export function createServerBackedPuzzleVerifier(
   roomId: number,
@@ -77,8 +76,6 @@ export function createCampaignFetchHandler(options?: {
   };
 
   const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response | null> => {
-    const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-    if (eligibilityRes) return eligibilityRes;
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const body = parseBody(init);
 

@@ -13,7 +13,6 @@ import type {
   UnifiedSolutionAnalysis,
 } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from './achievements';
-import { isEligibilityRequiredResponse } from './eligibilityTransport';
 import { fetchJsonWithTimeout, isTimeoutError } from './fetchWithTimeout';
 
 const LEGACY_STORAGE_KEY = 'breachroom_progress_v1';
@@ -1129,11 +1128,6 @@ export async function startServerCampaignSession(
     body: JSON.stringify({}),
   });
   if (res.status === 403) {
-    if (isEligibilityRequiredResponse(res.status, data)) {
-      throw new Error(
-        data?.error || 'Please confirm your age and accept the Terms of Use before continuing.'
-      );
-    }
     return { locked: true };
   }
   if (!res.ok || !data?.sessionId) {
@@ -1516,15 +1510,7 @@ export async function fetchServerCampaignRoomSolution(
     timeoutMs: 12_000,
     timeoutMessage: 'Loading official campaign solution timed out.',
   });
-  if (res.status === 403) {
-    if (isEligibilityRequiredResponse(res.status, data)) {
-      throw new Error(
-        data?.error || 'Please confirm your age and accept the Terms of Use before continuing.'
-      );
-    }
-    return null;
-  }
-  if (res.status === 404) {
+  if (res.status === 403 || res.status === 404) {
     return null;
   }
   if (!res.ok) {
@@ -1676,17 +1662,6 @@ export async function verifyGuestCampaignRoom(
       }),
     });
     if (res.status === 403) {
-      if (isEligibilityRequiredResponse(res.status, data)) {
-        return {
-          ok: false,
-          locked: false,
-          isApplicationError: true,
-          penaltyApplied: false,
-          error:
-            data?.error ||
-            'Please confirm your age and accept the Terms of Use before continuing.',
-        };
-      }
       return {
         ok: false,
         locked: true,
@@ -1772,15 +1747,7 @@ export async function fetchGuestCampaignRoomSolution(
       ...(solutionProof ? { solutionProof } : {}),
     }),
   });
-  if (res.status === 403) {
-    if (isEligibilityRequiredResponse(res.status, data)) {
-      throw new Error(
-        data?.error || 'Please confirm your age and accept the Terms of Use before continuing.'
-      );
-    }
-    return { solutionAnalysis: null, solutionProof: null };
-  }
-  if (res.status === 404) {
+  if (res.status === 403 || res.status === 404) {
     return { solutionAnalysis: null, solutionProof: null };
   }
   if (!res.ok) {

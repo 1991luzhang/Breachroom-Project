@@ -1,10 +1,4 @@
-import { expect, type APIRequestContext, type Page, type Route } from '@playwright/test';
-import {
-  CURRENT_PRIVACY_VERSION,
-  CURRENT_TERMS_VERSION,
-  ELIGIBILITY_TOKEN_HEADER,
-  MINIMUM_AGE_REQUIREMENT,
-} from '../../shared/eligibility';
+import { expect, type Page, type Route } from '@playwright/test';
 import { installMockFirestore, type MockFirestoreController } from './mockFirestore';
 
 export interface MockAuthAccount {
@@ -56,18 +50,6 @@ export function buildFakeJwt(account: MockAuthAccount, expiresInSeconds = 3600):
   return `${header}.${payload}.e2e-signature`;
 }
 
-export interface MockEligibilityOptions {
-  /**
-   * When true, signed-in mock accounts start unaccepted unless listed in `acceptedUids`.
-   * Defaults to false so feature E2E specs can sign in cleanly after passing the guest gate.
-   */
-  requireAccountAcceptance?: boolean;
-  acceptedUids?: string[];
-  requiredTermsVersion?: string;
-  requiredPrivacyVersion?: string;
-  failAcceptWithError?: string | null;
-}
-
 /**
  * Intercepts Firebase Auth & Firestore network requests so browser tests can execute
  * the real AuthModal / AuthContext / IndexedDB session restoration without touching
@@ -79,7 +61,6 @@ export async function installMockFirebaseAuth(
     accounts?: MockAuthAccount[];
     firestoreStatus?: number;
     initialFirestoreDocs?: Record<string, Record<string, unknown>>;
-    eligibility?: MockEligibilityOptions;
   }
 ) {
   const accounts = new Map<string, MockAuthAccount>();
@@ -255,206 +236,6 @@ export async function installMockFirebaseAuth(
     initialDocs: options?.initialFirestoreDocs,
   });
 
-  // Deterministic Phase 1.6 /api/eligibility/* handling for mocked Firebase JWTs + optional policy bump testing
-  let requiredTermsVersion = options?.eligibility?.requiredTermsVersion ?? CURRENT_TERMS_VERSION;
-  let requiredPrivacyVersion =
-    options?.eligibility?.requiredPrivacyVersion ?? CURRENT_PRIVACY_VERSION;
-  let failAcceptWithError = options?.eligibility?.failAcceptWithError ?? null;
-  const requireAccountAcceptance = options?.eligibility?.requireAccountAcceptance === true;
-
-  const userAcceptances = new Map<
-    string,
-    { termsVersion: string; privacyVersion: string; acceptedAt: string }
-  >();
-  for (const uid of options?.eligibility?.acceptedUids ?? []) {
-    userAcceptances.set(uid, {
-      termsVersion: requiredTermsVersion,
-      privacyVersion: requiredPrivacyVersion,
-      acceptedAt: new Date().toISOString(),
-    });
-  }
-  const mockGuestTokens = new Map<
-    string,
-    { termsVersion: string; privacyVersion: string; acceptedAt: string; expiresAt: string }
-  >();
-
-  const decodeUidFromAuthHeader = (authHeader?: string): string | null => {
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const token = authHeader.slice(7).trim();
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    try {
-      const payload = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as {
-        user_id?: string;
-        sub?: string;
-      };
-      return payload.user_id || payload.sub || null;
-    } catch {
-      return null;
-    }
-  };
-
-  await page.route('**/api/eligibility/*', async (route: Route) => {
-    const req = route.request();
-    const url = req.url();
-    const headers = req.headers();
-    const authUid = decodeUidFromAuthHeader(headers['authorization']);
-    const hasVersionOverride =
-      requiredTermsVersion !== CURRENT_TERMS_VERSION ||
-      requiredPrivacyVersion !== CURRENT_PRIVACY_VERSION;
-
-    // For unauthenticated guest requests without policy overrides, forward to the real local Express server
-    if (!authUid && !hasVersionOverride && !failAcceptWithError) {
-      await route.fallback();
-      return;
-    }
-
-    if (url.includes('/api/eligibility/status')) {
-      if (authUid) {
-        let rec = userAcceptances.get(authUid) ?? null;
-        if (!rec && !requireAccountAcceptance) {
-          rec = {
-            termsVersion: requiredTermsVersion,
-            privacyVersion: requiredPrivacyVersion,
-            acceptedAt: new Date().toISOString(),
-          };
-          userAcceptances.set(authUid, rec);
-        }
-        const eligible = Boolean(
-          rec &&
-            rec.termsVersion === requiredTermsVersion &&
-            rec.privacyVersion === requiredPrivacyVersion
-        );
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          headers: { 'Cache-Control': 'no-store' },
-          body: JSON.stringify({
-            eligible,
-            scope: 'user',
-            requiredTermsVersion,
-            requiredPrivacyVersion,
-            minimumAge: MINIMUM_AGE_REQUIREMENT,
-            acceptedTermsVersion: rec?.termsVersion ?? null,
-            acceptedPrivacyVersion: rec?.privacyVersion ?? null,
-            acceptedAt: rec?.acceptedAt ?? null,
-          }),
-        });
-        return;
-      }
-
-      const guestToken = headers[ELIGIBILITY_TOKEN_HEADER] ?? '';
-      const guestRec = guestToken ? mockGuestTokens.get(guestToken) ?? null : null;
-      const eligible = Boolean(
-        guestRec &&
-          guestRec.termsVersion === requiredTermsVersion &&
-          guestRec.privacyVersion === requiredPrivacyVersion
-      );
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'Cache-Control': 'no-store' },
-        body: JSON.stringify({
-          eligible,
-          scope: 'guest',
-          requiredTermsVersion,
-          requiredPrivacyVersion,
-          minimumAge: MINIMUM_AGE_REQUIREMENT,
-          acceptedTermsVersion: eligible ? guestRec!.termsVersion : null,
-          acceptedPrivacyVersion: eligible ? guestRec!.privacyVersion : null,
-          acceptedAt: eligible ? guestRec!.acceptedAt : null,
-        }),
-      });
-      return;
-    }
-
-    if (url.includes('/api/eligibility/accept')) {
-      if (failAcceptWithError) {
-        await route.fulfill({
-          status: 400,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            error: failAcceptWithError,
-            errorCode: 'eligibility_confirmation_incomplete',
-          }),
-        });
-        return;
-      }
-      let body: Record<string, unknown> = {};
-      try {
-        body = JSON.parse(req.postData() || '{}') as Record<string, unknown>;
-      } catch {
-        body = {};
-      }
-      if (body.ageConfirmed !== true || body.termsAccepted !== true) {
-        await route.fulfill({
-          status: 400,
-          contentType: 'application/json',
-          body: JSON.stringify({
-            error:
-              'You must confirm that you are at least 18 years old and agree to the Terms of Use and Privacy Policy.',
-            errorCode: 'eligibility_confirmation_incomplete',
-          }),
-        });
-        return;
-      }
-
-      const nowIso = new Date().toISOString();
-      if (authUid) {
-        userAcceptances.set(authUid, {
-          termsVersion: requiredTermsVersion,
-          privacyVersion: requiredPrivacyVersion,
-          acceptedAt: nowIso,
-        });
-        await route.fulfill({
-          status: 200,
-          contentType: 'application/json',
-          headers: { 'Cache-Control': 'no-store' },
-          body: JSON.stringify({
-            eligible: true,
-            scope: 'user',
-            requiredTermsVersion,
-            requiredPrivacyVersion,
-            minimumAge: MINIMUM_AGE_REQUIREMENT,
-            acceptedTermsVersion: requiredTermsVersion,
-            acceptedPrivacyVersion: requiredPrivacyVersion,
-            acceptedAt: nowIso,
-          }),
-        });
-        return;
-      }
-
-      const token = `bre1.mock-${Date.now()}-${Math.random().toString(36).slice(2)}.sig`;
-      const expiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
-      mockGuestTokens.set(token, {
-        termsVersion: requiredTermsVersion,
-        privacyVersion: requiredPrivacyVersion,
-        acceptedAt: nowIso,
-        expiresAt,
-      });
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        headers: { 'Cache-Control': 'no-store' },
-        body: JSON.stringify({
-          eligible: true,
-          scope: 'guest',
-          requiredTermsVersion,
-          requiredPrivacyVersion,
-          minimumAge: MINIMUM_AGE_REQUIREMENT,
-          acceptedTermsVersion: requiredTermsVersion,
-          acceptedPrivacyVersion: requiredPrivacyVersion,
-          acceptedAt: nowIso,
-          guestToken: token,
-          expiresAt,
-        }),
-      });
-      return;
-    }
-
-    await route.fallback();
-  });
-
   return {
     setExpiredTokens(val: boolean) {
       expiredTokens = val;
@@ -466,19 +247,6 @@ export async function installMockFirebaseAuth(
       activeAccount = acc;
     },
     firestore,
-    setRequiredPolicyVersions(termsVersion: string, privacyVersion: string) {
-      requiredTermsVersion = termsVersion;
-      requiredPrivacyVersion = privacyVersion;
-    },
-    setFailAcceptError(message: string | null) {
-      failAcceptWithError = message;
-    },
-    getUserAcceptance(uid: string) {
-      return userAcceptances.get(uid) ?? null;
-    },
-    clearUserAcceptance(uid: string) {
-      userAcceptances.delete(uid);
-    },
   };
 }
 
@@ -511,83 +279,21 @@ export async function signOutFromHeader(page: Page) {
   ).toBeVisible({ timeout: 15_000 });
 }
 
-export async function stripMockAuthForLocalAcademyServer(page: Page) {
-  let cachedGuestToken: string | null = null;
-  await page.route('**/api/academy/**', async (route: Route) => {
-    const headers = { ...route.request().headers() };
-    const hadAuth = Boolean(headers['authorization']);
-    delete headers['authorization'];
-    if (hadAuth && !headers[ELIGIBILITY_TOKEN_HEADER]) {
-      if (!cachedGuestToken) {
-        const res = await page.request.post('/api/eligibility/accept', {
-          data: {
-            ageConfirmed: true,
-            termsAccepted: true,
-            termsVersion: CURRENT_TERMS_VERSION,
-            privacyVersion: CURRENT_PRIVACY_VERSION,
-          },
-        });
-        if (res.ok()) {
-          const data = (await res.json()) as { guestToken?: string };
-          cachedGuestToken = data.guestToken ?? null;
-        }
-      }
-      if (cachedGuestToken) {
-        headers[ELIGIBILITY_TOKEN_HEADER] = cachedGuestToken;
-      }
-    }
-    await route.continue({ headers });
-  });
-}
-
-export async function acceptGuestEligibilityApi(
-  request: APIRequestContext
-): Promise<Record<string, string>> {
-  const res = await request.post('/api/eligibility/accept', {
-    data: {
-      ageConfirmed: true,
-      termsAccepted: true,
-      termsVersion: CURRENT_TERMS_VERSION,
-      privacyVersion: CURRENT_PRIVACY_VERSION,
-    },
-  });
-  expect(res.status(), 'Guest eligibility accept API should return 200').toBe(200);
-  const body = (await res.json()) as { guestToken?: string };
-  if (!body.guestToken) {
-    throw new Error('Guest eligibility accept API did not return guestToken');
-  }
-  return { [ELIGIBILITY_TOKEN_HEADER]: body.guestToken };
-}
-
 export async function completeEligibilityGate(page: Page) {
   const gate = page.getByTestId('eligibility-gate-screen');
-  const mainAppReady = page
-    .locator(
-      'button[data-ask-gemini-trigger="primary"], [data-testid="privacy-policy-page"], [data-testid="terms-of-service-page"]'
-    )
-    .first();
-
-  await Promise.race([
-    gate.waitFor({ state: 'visible', timeout: 20_000 }),
-    mainAppReady.waitFor({ state: 'visible', timeout: 20_000 }),
-  ]);
-
-  if (!(await gate.isVisible())) {
-    return;
-  }
-
+  await expect(gate).toBeVisible({ timeout: 15_000 });
   const ageCheckbox = page.getByTestId('eligibility-age-checkbox');
   const termsCheckbox = page.getByTestId('eligibility-terms-checkbox');
   const continueBtn = page.getByTestId('eligibility-continue-btn');
   if (!(await ageCheckbox.isChecked())) {
-    await ageCheckbox.check();
+    await ageCheckbox.click();
   }
   if (!(await termsCheckbox.isChecked())) {
-    await termsCheckbox.check();
+    await termsCheckbox.click();
   }
   await expect(continueBtn).toBeEnabled();
   await continueBtn.click();
-  await expect(gate).toBeHidden({ timeout: 15_000 });
+  await expect(gate).toBeHidden({ timeout: 10_000 });
 }
 
 export function createSelectionDynamicScenario(overrides?: {

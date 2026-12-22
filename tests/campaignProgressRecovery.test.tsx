@@ -24,8 +24,6 @@ vi.mock('../src/utils/firestoreSync', () => ({
   syncUserProfileToFirestore: vi.fn(async () => {}),
   syncCampaignSummaryToFirestore: vi.fn(async () => {}),
   syncRoomCompletionToFirestore: vi.fn(async () => {}),
-  loadLegalAcceptanceFromFirestore: vi.fn(async () => null),
-  saveLegalAcceptanceToFirestore: vi.fn(async () => {}),
 }));
 
 vi.mock('../src/utils/sound', () => ({
@@ -49,12 +47,7 @@ import {
   saveCampaignRoomDraft,
   saveProgress,
 } from '../src/utils/storage';
-import {
-  completeEligibilityInTest,
-  makeEligibilityAcceptJson,
-  makeEligibilityStatusJson,
-  tryHandleEligibilityMockFetch,
-} from './helpers/eligibilityTestHelper';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 const MOCK_ENTITLEMENT = {
   authenticated: true,
@@ -132,7 +125,6 @@ function makeProgressResponse(uid: string, progress: PlayerProgress) {
 describe('Campaign Progress Recovery & Outage Resilience', () => {
   beforeEach(() => {
     window.localStorage.clear();
-    window.sessionStorage.clear();
     Element.prototype.scrollIntoView = vi.fn();
     mockAuthState.authReady = true;
     mockAuthState.user = null;
@@ -141,7 +133,6 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
 
   afterEach(() => {
     cleanup();
-    window.sessionStorage.clear();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -178,9 +169,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-        if (eligibilityRes) return eligibilityRes;
+      vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
         if (url.includes('/api/account/progress')) {
           return new Response(JSON.stringify({ error: 'Database unavailable' }), { status: 500 });
@@ -192,7 +181,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'alpha@breachroom.test', 'AlphaVet');
     mockAuthState.idToken = `token-${uid}`;
     render(<App />);
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(
@@ -223,9 +212,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-        if (eligibilityRes) return eligibilityRes;
+      vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).includes('/api/account/progress')) {
           throw new TimeoutError('Loading account progress timed out.', 15_000, 'headers');
         }
@@ -236,7 +223,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'timeout@breachroom.test', 'TimeoutOp');
     mockAuthState.idToken = `token-${uid}`;
     render(<App />);
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(
@@ -253,9 +240,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-        if (eligibilityRes) return eligibilityRes;
+      vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).includes('/api/account/progress')) {
           if (serverDown) {
             return new Response(JSON.stringify({ error: 'Outage' }), { status: 503 });
@@ -269,7 +254,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'nocache@breachroom.test', 'FreshServerOp');
     mockAuthState.idToken = `token-${uid}`;
     render(<App />);
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     fireEvent.click(await screen.findByRole('button', { name: 'Enter Campaign' }));
 
@@ -297,9 +282,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-        if (eligibilityRes) return eligibilityRes;
+      vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).includes('/api/account/progress')) {
           if (!serverOnline) {
             return new Response(JSON.stringify({ error: 'Offline' }), { status: 500 });
@@ -313,7 +296,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'reconnect@breachroom.test', 'ReconnectOp');
     mockAuthState.idToken = `token-${uid}`;
     render(<App />);
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(
@@ -348,9 +331,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-        if (eligibilityRes) return eligibilityRes;
+      vi.fn(async (input: RequestInfo | URL) => {
         if (String(input).includes('/api/account/progress')) {
           return new Response(JSON.stringify({ error: 'Service down' }), { status: 500 });
         }
@@ -361,7 +342,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(uid, 'refresh@breachroom.test', 'RefreshOp');
     mockAuthState.idToken = `token-${uid}`;
     const first = render(<App />);
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(
@@ -372,7 +353,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
 
     // Simulate page reload during continued server outage
     render(<App />);
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
     await waitFor(() => {
       expect(
         screen.getByText('Unable to sync progress. Showing last saved progress.')
@@ -401,30 +382,12 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
       bobUid
     );
 
-    let aliceAccepted = false;
     let rejectAlice!: (reason?: unknown) => void;
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const url = String(input);
-        const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
-        if (url.includes('/api/eligibility/status')) {
-          const eligible = authHeader?.includes(aliceUid) ? aliceAccepted : true;
-          return new Response(
-            JSON.stringify(makeEligibilityStatusJson({ eligible, scope: 'user' })),
-            { status: 200, headers: { 'Content-Type': 'application/json' } }
-          );
-        }
-        if (url.includes('/api/eligibility/accept')) {
-          if (authHeader?.includes(aliceUid)) {
-            aliceAccepted = true;
-          }
-          return new Response(JSON.stringify(makeEligibilityAcceptJson('user')), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          });
-        }
-        if (url.includes('/api/account/progress')) {
+        if (String(input).includes('/api/account/progress')) {
+          const authHeader = (init?.headers as Record<string, string> | undefined)?.Authorization;
           if (authHeader?.includes(aliceUid)) {
             return await new Promise<Response>((_, reject) => {
               rejectAlice = reject;
@@ -439,7 +402,7 @@ describe('Campaign Progress Recovery & Outage Resilience', () => {
     mockAuthState.user = makeUser(aliceUid, 'alice@breachroom.test', 'AliceOp');
     mockAuthState.idToken = `token-${aliceUid}`;
     const { rerender } = render(<App />);
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     // Wait until Alice's fetch is actually in-flight, then switch to Bob
     await waitFor(() => {

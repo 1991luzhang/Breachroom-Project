@@ -173,7 +173,6 @@ export interface PuzzleVerifyProps {
   attemptsRemaining?: number;
   maxAttempts?: number;
   isReplay?: boolean;
-  getAuthToken?: () => Promise<string | null>;
 }
 
 export type PlayMode = 'learning' | 'timed';

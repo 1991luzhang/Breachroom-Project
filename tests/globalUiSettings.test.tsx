@@ -19,10 +19,7 @@ import {
   setGlobalTheme,
   syncUiSettingsFromStorage,
 } from '../src/utils/uiSettings';
-import {
-  completeEligibilityInTest,
-  tryHandleEligibilityMockFetch,
-} from './helpers/eligibilityTestHelper';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 // Hoisted stable auth mock to prevent effect loops in workspace components
 const getFreshTokenStable = vi.fn(async () => null as string | null);
@@ -55,9 +52,7 @@ function getNonGlobalMuteControls(): HTMLElement[] {
 }
 
 function createMockFetch() {
-  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-    if (eligibilityRes) return eligibilityRes;
+  return vi.fn(async (input: RequestInfo | URL) => {
     const url = typeof input === 'string' ? input : input.toString();
     if (url.includes('/api/account/entitlements')) {
       return new Response(
@@ -126,13 +121,13 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     setGlobalMuted(false);
   });
 
-  it('orders primary navigation tabs as Home, Campaign, Academy, Dynamic Challenge, Leaderboard to match homepage mode cards', async () => {
+  it('orders primary navigation tabs as Home, Campaign, Academy, Dynamic Challenge, Leaderboard to match homepage mode cards', () => {
     render(
       <UiSettingsProvider>
         <App />
       </UiSettingsProvider>
     );
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
     const tabLabels = Array.from(nav.querySelectorAll('button')).map((btn) =>
@@ -153,7 +148,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     const nav = screen.getByRole('navigation', { name: 'Primary navigation' });
     const dynamicTab = Array.from(nav.querySelectorAll('button')).find(
@@ -189,7 +184,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
     ).toBeTruthy();
   });
 
-  it('defaults to dark mode and unmuted audio, and toggles theme immediately without reload or network calls', async () => {
+  it('defaults to dark mode and unmuted audio, and toggles theme immediately without reload or network calls', () => {
     const fetchMock = createMockFetch();
     vi.stubGlobal('fetch', fetchMock);
 
@@ -198,7 +193,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     // Default state: dark mode, unmuted
     expect(document.documentElement.classList.contains('dark')).toBe(true);
@@ -243,7 +238,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     // Enable light mode and mute audio globally
     fireEvent.click(screen.getByTestId('global-theme-toggle'));
@@ -288,7 +283,7 @@ describe('Global UI Settings: Centralized Sound Control & Light/Dark Theme', () 
         <App />
       </UiSettingsProvider>
     );
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     await waitFor(() => {
       expect(document.documentElement.getAttribute('data-theme')).toBe('light');

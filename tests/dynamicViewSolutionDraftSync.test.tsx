@@ -14,7 +14,6 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
-import { seedTestUsersEligibility } from './helpers/eligibilityBackendHelper';
 import type {
   DynamicChallengeEvaluation,
   DynamicChallengePublic,
@@ -205,7 +204,6 @@ describe('Dynamic mode View Solution draft synchronization', () => {
       fallbackChallengePoolEnabled: false,
     });
     const store = new LocalAtomicStore(config);
-    await seedTestUsersEligibility(store, 'user-vs-sync');
     const logger = new StructuredLogger(true);
     const metrics = new MetricsRegistry();
 

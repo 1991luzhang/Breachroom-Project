@@ -23,7 +23,6 @@ import {
   isRecoverableDynamicSessionError,
   isValidDynamicSessionId,
 } from '../src/utils/dynamicChallenges';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 const tempDirs: string[] = [];
 const originalSealSecret = process.env.SCENARIO_SEAL_SECRET;
@@ -154,7 +153,7 @@ async function buildContainer(options: {
     config,
     store,
     gemini,
-    tokenVerifier: wrapTokenVerifierWithTestEligibility(createTokenVerifier(), store),
+    tokenVerifier: createTokenVerifier(),
     logger,
     enableFrontendMiddleware: false,
   });

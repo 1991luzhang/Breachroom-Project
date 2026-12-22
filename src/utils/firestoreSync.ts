@@ -54,12 +54,6 @@ import {
   type EncounterScenarioSignature,
   type FingerprintEvidenceLike,
 } from '../../shared/scenarioFingerprint';
-import {
-  CURRENT_PRIVACY_VERSION,
-  CURRENT_TERMS_VERSION,
-  MINIMUM_AGE_REQUIREMENT,
-  type UserLegalAcceptanceRecord,
-} from '../../shared/eligibility';
 
 const CALLSIGN_REGEX = /^[a-zA-Z0-9 _.-]{2,24}$/;
 export const MAX_SAFE_FIRESTORE_DOC_BYTES = 850_000;
@@ -129,7 +123,6 @@ function describeFirestoreResourcePath(path: string | null): string {
   if (path.includes('/savedChallenges')) return 'Challenge Library';
   if (path.includes('/private/encounterHistory')) return 'encounter history';
   if (path.includes('/private/deletedChallenges')) return 'deletion ledger';
-  if (path.includes('/private/legalAcceptance')) return 'legal acceptance record';
   if (path.includes('/private/info')) return 'account profile';
   if (path.includes('/academyProgress')) return 'Training Academy progress';
   if (path.includes('/tutorThreads')) return 'AI Assistant history';
@@ -3658,123 +3651,5 @@ export async function deleteSavedChallengeFromFirestore(
     throw toFirestoreSyncError(err, OperationType.DELETE, docPath, { tokenEmailVerifiedClaim });
   }
 }
-
-export async function loadLegalAcceptanceFromFirestore(
-  user: User
-): Promise<UserLegalAcceptanceRecord | null> {
-  if (!isActiveAuthenticatedUser(user)) return null;
-  const docPath = `users/${user.uid}/private/legalAcceptance`;
-  const docRef = doc(db, 'users', user.uid, 'private', 'legalAcceptance');
-
-  try {
-    const snap = await runWithFreshAuthTokenRetry(user, () => getDoc(docRef));
-    if (!snap.exists()) return null;
-    const data = snap.data() as Record<string, unknown>;
-    if (
-      data.uid !== user.uid ||
-      typeof data.termsVersion !== 'string' ||
-      !data.termsVersion.trim() ||
-      typeof data.privacyVersion !== 'string' ||
-      !data.privacyVersion.trim() ||
-      data.minimumAge !== MINIMUM_AGE_REQUIREMENT ||
-      data.ageConfirmed !== true ||
-      data.termsAccepted !== true ||
-      typeof data.acceptedAt !== 'string' ||
-      !data.acceptedAt.trim()
-    ) {
-      return null;
-    }
-    return {
-      uid: user.uid,
-      termsVersion: data.termsVersion.trim(),
-      privacyVersion: data.privacyVersion.trim(),
-      minimumAge: MINIMUM_AGE_REQUIREMENT,
-      ageConfirmed: true,
-      termsAccepted: true,
-      acceptedAt: data.acceptedAt.trim(),
-      ...(data.updatedAt !== undefined ? { updatedAt: toIsoString(data.updatedAt) } : {}),
-    };
-  } catch (err) {
-    if (isFirestoreOfflineError(err) || isSignedOutPermissionError(err, user)) {
-      return null;
-    }
-    handleFirestoreError(err, OperationType.GET, docPath);
-  }
-}
-
-export async function saveLegalAcceptanceToFirestore(
-  user: User,
-  params?: {
-    termsVersion?: string;
-    privacyVersion?: string;
-    acceptedAt?: string;
-  }
-): Promise<{ persisted: boolean; offline?: boolean }> {
-  if (!isActiveAuthenticatedUser(user)) {
-    return { persisted: false };
-  }
-  const termsVersion = (params?.termsVersion || CURRENT_TERMS_VERSION).trim().slice(0, 64);
-  const privacyVersion = (params?.privacyVersion || CURRENT_PRIVACY_VERSION).trim().slice(0, 64);
-  const acceptedAt = (params?.acceptedAt || new Date().toISOString()).trim().slice(0, 64);
-  const docPath = `users/${user.uid}/private/legalAcceptance`;
-  const docRef = doc(db, 'users', user.uid, 'private', 'legalAcceptance');
-
-  try {
-    return await runWithFreshAuthTokenRetry(user, () =>
-      runTransaction(db, async (tx) => {
-        const snap = await tx.get(docRef);
-        if (!isActiveAuthenticatedUser(user)) {
-          return { persisted: false };
-        }
-        if (!snap.exists()) {
-          tx.set(docRef, {
-            uid: user.uid,
-            termsVersion,
-            privacyVersion,
-            minimumAge: MINIMUM_AGE_REQUIREMENT,
-            ageConfirmed: true,
-            termsAccepted: true,
-            acceptedAt,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-          return { persisted: true };
-        }
-
-        const existing = snap.data() as Record<string, unknown>;
-        if (
-          existing.uid === user.uid &&
-          existing.termsVersion === termsVersion &&
-          existing.privacyVersion === privacyVersion &&
-          existing.minimumAge === MINIMUM_AGE_REQUIREMENT &&
-          existing.ageConfirmed === true &&
-          existing.termsAccepted === true
-        ) {
-          return { persisted: true };
-        }
-
-        tx.update(docRef, {
-          termsVersion,
-          privacyVersion,
-          minimumAge: MINIMUM_AGE_REQUIREMENT,
-          ageConfirmed: true,
-          termsAccepted: true,
-          acceptedAt,
-          updatedAt: serverTimestamp(),
-        });
-        return { persisted: true };
-      })
-    );
-  } catch (err) {
-    if (isFirestoreOfflineError(err)) {
-      return { persisted: false, offline: true };
-    }
-    if (isSignedOutPermissionError(err, user)) {
-      return { persisted: false };
-    }
-    handleFirestoreError(err, OperationType.WRITE, docPath);
-  }
-}
-
 
 

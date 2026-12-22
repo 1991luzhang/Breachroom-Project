@@ -21,7 +21,6 @@ import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
 import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 const tempDirs: string[] = [];
 
@@ -94,10 +93,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
       config,
       store,
       gemini: fakeGemini,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(
-        async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
-        store
-      ),
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -189,10 +185,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
         generateScenario: mockGenerate,
           askTutorStream: vi.fn(),
       },
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(
-        async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
-        store
-      ),
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -349,10 +342,7 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
         generateScenario: mockGenerate,
           askTutorStream: vi.fn(),
       },
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(
-        async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
-        store
-      ),
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       logger: new StructuredLogger(true),
       enableFrontendMiddleware: false,
     });
@@ -455,15 +445,12 @@ describe('Unified Dynamic Challenge Mode Generation Flow (Steps 1–5 & Strict I
       config,
       store,
       gemini: gateway,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(
-        async (tok: string) => ({
-          uid: tok,
-          email: `${tok}@example.com`,
-          name: null,
-          emailVerified: true,
-        }),
-        store
-      ),
+      tokenVerifier: async (tok: string) => ({
+        uid: tok,
+        email: `${tok}@example.com`,
+        name: null,
+        emailVerified: true,
+      }),
       logger,
       enableFrontendMiddleware: false,
     });

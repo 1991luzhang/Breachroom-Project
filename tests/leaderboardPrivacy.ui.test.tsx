@@ -4,10 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { LeaderboardView } from '../src/components/LeaderboardView';
 import type { LeaderboardEntry, PlayerProgress } from '../src/types/game';
-import {
-  completeEligibilityInTest,
-  tryHandleEligibilityMockFetch,
-} from './helpers/eligibilityTestHelper';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 const authMockState = vi.hoisted(() => ({
   user: {
@@ -317,9 +314,7 @@ describe('Leaderboard Privacy Controls UI', () => {
   it('removes Performance Profile across App navigation, Home copy, and CampaignModeView while preserving scorecards and Leaderboard', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-        if (eligibilityRes) return eligibilityRes;
+      vi.fn(async (input: RequestInfo | URL) => {
         const url = typeof input === 'string' ? input : input.toString();
         if (url.endsWith('/api/account/progress')) {
           return {
@@ -376,7 +371,7 @@ describe('Leaderboard Privacy Controls UI', () => {
     );
 
     render(<App />);
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     expect(await screen.findByText(/Think Like a Defender\./i)).toBeInTheDocument();
     expect(screen.queryByText(/Performance Profile/i)).not.toBeInTheDocument();

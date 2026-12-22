@@ -11,7 +11,6 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 const adminState = vi.hoisted(() => ({
   docs: new Map<string, Record<string, unknown>>(),
@@ -496,7 +495,7 @@ describe('Pre-Beta Reliability — Backend Draft Revisions, Single-Layer Deletio
       store,
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), store),
+      tokenVerifier: makeVerifier(),
       gemini: { generateScenario: vi.fn() } as unknown as GeminiGateway,
     });
 

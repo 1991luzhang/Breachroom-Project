@@ -8,10 +8,7 @@ import { LeaderboardView } from '../src/components/LeaderboardView';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import type { PlayerProgress } from '../src/types/game';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
-import {
-  completeEligibilityInTest,
-  tryHandleEligibilityMockFetch,
-} from './helpers/eligibilityTestHelper';
+import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
 
 const authOverride = vi.hoisted(() => ({
   enabled: false,
@@ -339,8 +336,6 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const eligibilityRes = tryHandleEligibilityMockFetch(input, init);
-        if (eligibilityRes) return eligibilityRes;
         const url = String(input);
         if (url.includes('/api/account/progress')) {
           return {
@@ -508,7 +503,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
         <App />
       </AuthProvider>
     );
-    await completeEligibilityInTest();
+    completeEligibilityInTest();
 
     // Landing page presents the 3 primary modes (Training Academy, Dynamic Challenge Mode, Campaign Mode)
     const modesSection = await screen.findByRole('region', { name: 'Game Modes' });

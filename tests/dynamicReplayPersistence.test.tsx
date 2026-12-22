@@ -14,7 +14,6 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
-import { seedTestUsersEligibility } from './helpers/eligibilityBackendHelper';
 import {
   getGuestChallengeRecord,
   listLocalDynamicReplayDraftIds,
@@ -275,7 +274,6 @@ describe('Dynamic Challenge single draftState answer persistence (Academy-aligne
       fallbackChallengePoolEnabled: false,
     });
     const store = new LocalAtomicStore(config);
-    await seedTestUsersEligibility(store, 'user-replay-fix');
     const logger = new StructuredLogger(true);
     const metrics = new MetricsRegistry();
 

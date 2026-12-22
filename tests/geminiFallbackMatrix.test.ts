@@ -16,7 +16,6 @@ import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { DETERMINISTIC_REFERENCE_SCENARIOS, validateScenarioQuality } from '../server/scenarioQuality';
 import { LocalAtomicStore } from '../server/store';
 import { withRawSelectionTasks } from './helpers/dynamicSelectionFixture';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-fallback-matrix-'));
@@ -327,7 +326,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       gemini: gateway,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(matrixTokenVerifier, store),
+      tokenVerifier: matrixTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
@@ -512,7 +511,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       gemini: gateway,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(matrixTokenVerifier, store),
+      tokenVerifier: matrixTokenVerifier,
       enableFrontendMiddleware: false,
     });
 
@@ -757,7 +756,7 @@ describe('Gemini Fallback Reliability Matrix (All 10 Failure Scenarios)', () => 
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       gemini: gateway,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(matrixTokenVerifier, store),
+      tokenVerifier: matrixTokenVerifier,
       enableFrontendMiddleware: false,
     });
 

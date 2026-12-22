@@ -15,7 +15,6 @@ import {
   SAMPLE_DYNAMIC_SELECTION_RULES,
   SAMPLE_WRONG_DYNAMIC_ANSWERS,
 } from './helpers/dynamicSelectionFixture';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-sec-test-'));
@@ -125,7 +124,7 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
       config,
       store,
       gemini,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeFakeVerifier(), store),
+      tokenVerifier: makeFakeVerifier(),
       logger,
       metrics,
       enableFrontendMiddleware: false,
@@ -443,7 +442,6 @@ describe('Backend Security, Rate Limits, Atomic Grading & Leaderboard Integrity'
 
     const badId = await request(app)
       .post('/api/dynamic-challenges/not-a-uuid/submit')
-      .set('Authorization', 'Bearer valid-user-1')
       .send({ answer: 'test' });
     expect(badId.status).toBe(400);
 

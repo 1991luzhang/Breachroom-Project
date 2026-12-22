@@ -21,10 +21,6 @@ import crypto from 'crypto';
 import { createGuestSampleDynamicSession } from '../server/guestSampleChallenge';
 import { ROOMS } from '../src/data/levels';
 import { withSelectionTasks } from './helpers/dynamicSelectionFixture';
-import {
-  acceptGuestEligibilityInTest,
-  wrapTokenVerifierWithTestEligibility,
-} from './helpers/eligibilityBackendHelper';
 
 function makeAuth(): TokenVerifier {
   return async (token: string) => {
@@ -250,7 +246,7 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       config,
       store,
       gemini: makeFakeDynamicGateway(capturedParams),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
@@ -363,17 +359,15 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       config,
       store,
       gemini: gateway,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),
       enableFrontendMiddleware: false,
     });
-    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     // 1. Active Campaign Room 1 tutoring succeeds in active_learning mode even if a legacy playMode field is sent
     const activeRes = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .send({
         challengeType: 'campaign',
         roomId: 1,
@@ -391,7 +385,6 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
     shouldFailTutor = true;
     const failRes = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .send({
         challengeType: 'campaign',
         roomId: 1,
@@ -412,7 +405,6 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
     shouldFailTutor = false;
     const forgedProofRes = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .send({
         challengeType: 'campaign',
         roomId: 1,
@@ -437,7 +429,6 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
 
     const guestVerifyRes = await request(app)
       .post('/api/campaign/guest/rooms/1/verify')
-      .set(guestHeaders)
       .set('X-Guest-Session', 'tutor-guest-client-1')
       .send({
         solution: {
@@ -455,7 +446,6 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
 
     const room1ProofRes = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .set('X-Guest-Session', 'tutor-guest-client-1')
       .send({
         challengeType: 'campaign',
@@ -472,7 +462,6 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
     // 4. Exhausted tutor quota returns 429 tutor_quota_exceeded
     const quotaBlocked = await request(app)
       .post('/api/tutor/chat')
-      .set(guestHeaders)
       .send({
         challengeType: 'campaign',
         roomId: 2,
@@ -586,7 +575,7 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       config,
       store,
       gemini: gateway,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger,
       metrics,
       enableFrontendMiddleware: false,
@@ -695,7 +684,7 @@ describe('Ask Gemini Cybersecurity Tutor Backend', () => {
       config,
       store,
       gemini: gateway,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeAuth(), store),
+      tokenVerifier: makeAuth(),
       logger,
       metrics,
       enableFrontendMiddleware: false,

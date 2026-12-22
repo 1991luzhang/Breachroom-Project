@@ -39,7 +39,6 @@ import {
   toRawSelectionTasks,
   withRawSelectionTasks,
 } from './helpers/dynamicSelectionFixture';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 function createTempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-p4-stab-'));
@@ -417,10 +416,7 @@ describe('Phase 4 Stabilization — Authoritative Rubric Scoring & Strict Diffic
       config,
       store,
       gemini,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(
-        async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
-        store
-      ),
+      tokenVerifier: async (tok) => ({ uid: tok, email: `${tok}@example.test`, name: tok, emailVerified: true }),
       enableFrontendMiddleware: false,
     });
 

@@ -11,7 +11,6 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 // ---------------------------------------------------------------------------
 // Shared In-Memory Firestore Admin SDK Mock with Fault Injection
@@ -673,7 +672,7 @@ describe('Dynamic Challenge Deletion Consistency — Backend Parity & Tombstones
       config,
       store,
       gemini: makeDummyGemini(),
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), store),
+      tokenVerifier: makeVerifier(),
       logger: new StructuredLogger(false),
       metrics: new MetricsRegistry(),
     });

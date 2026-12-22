@@ -21,7 +21,6 @@ import { AuthProvider } from '../src/contexts/AuthContext';
 import { ROOMS } from '../src/data/levels';
 import type { PlayerProgress } from '../src/types/game';
 import { createCampaignFetchHandler } from './helpers/campaignApiMock';
-import { seedTestUsersEligibility } from './helpers/eligibilityBackendHelper';
 
 const compAuthOverride = vi.hoisted(() => ({
   enabled: false,
@@ -135,7 +134,6 @@ describe('Breachroom Training & Competitive Campaign Architecture', () => {
       rateLimitTutorPerMin: 20,
     });
     const store = new LocalAtomicStore(config);
-    await seedTestUsersEligibility(store, opts?.uid ?? 'comp-user-1');
     const { app } = await createApp({
       config,
       store,

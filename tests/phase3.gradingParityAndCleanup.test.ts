@@ -24,10 +24,6 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
-import {
-  acceptGuestEligibilityInTest,
-  wrapTokenVerifierWithTestEligibility,
-} from './helpers/eligibilityBackendHelper';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'breachroom-phase3-parity-'));
@@ -266,17 +262,13 @@ describe('Phase 3: Academy & Dynamic grading parity, replay safety, and obsolete
       store,
       logger,
       metrics,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(
-        mockTokenVerifier as unknown as NonNullable<NonNullable<Parameters<typeof createApp>[0]>['tokenVerifier']>,
-        store
-      ),
+      tokenVerifier: mockTokenVerifier as unknown as NonNullable<Parameters<typeof createApp>[0]>['tokenVerifier'],
       gemini: {
         generateScenario: generateCalls,
         askTutorStream: tutorCalls,
         managesGlobalBudget: false,
       } as unknown as NonNullable<Parameters<typeof createApp>[0]>['gemini'],
     });
-    const guestHeaders = await acceptGuestEligibilityInTest(app);
 
     const sampleChallenge = getAllAcademyChallenges()[0];
     const correctAnswers: Record<string, string | string[]> = {};
@@ -286,11 +278,9 @@ describe('Phase 3: Academy & Dynamic grading parity, replay safety, and obsolete
     }
 
     // Academy catalog, detail, hint, submit, retry, solution reveal = 0 Gemini calls
-    const cat = await request(app).get('/api/academy/catalog').set(guestHeaders);
+    const cat = await request(app).get('/api/academy/catalog');
     expect(cat.status).toBe(200);
-    const detail = await request(app)
-      .get(`/api/academy/challenges/${sampleChallenge.challengeId}`)
-      .set(guestHeaders);
+    const detail = await request(app).get(`/api/academy/challenges/${sampleChallenge.challengeId}`);
     expect(detail.status).toBe(200);
     expect(JSON.stringify(detail.body)).not.toContain('canonicalAnswer');
     expect(JSON.stringify(detail.body)).not.toContain('gradingRules');
@@ -298,27 +288,23 @@ describe('Phase 3: Academy & Dynamic grading parity, replay safety, and obsolete
 
     const hintRes = await request(app)
       .post(`/api/academy/challenges/${sampleChallenge.challengeId}/hints`)
-      .set(guestHeaders)
       .send({ hintIndex: 0 });
     expect(hintRes.status).toBe(200);
 
     const submitPass = await request(app)
       .post(`/api/academy/challenges/${sampleChallenge.challengeId}/submit`)
-      .set(guestHeaders)
       .send({ answers: correctAnswers });
     expect(submitPass.status).toBe(200);
     expect(submitPass.body.scorePercent).toBe(100);
 
     const submitLow = await request(app)
       .post(`/api/academy/challenges/${sampleChallenge.challengeId}/submit`)
-      .set(guestHeaders)
       .send({ answers: {} });
     expect(submitLow.status).toBe(200);
     expect(submitLow.body.scorePercent).toBe(0);
 
     const reveal = await request(app)
       .post(`/api/academy/challenges/${sampleChallenge.challengeId}/reveal-solution`)
-      .set(guestHeaders)
       .send({});
     expect(reveal.status).toBe(200);
 

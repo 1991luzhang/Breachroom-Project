@@ -3,7 +3,6 @@ import { CheckCircle2, KeyRound, Search } from 'lucide-react';
 import { normalizeCampaignPassword } from '../../../shared/campaignNormalization';
 import type { PuzzleSolvePayload, PuzzleVerifyProps } from '../../types/game';
 import { soundFX } from '../../utils/sound';
-import { fetchJsonWithTimeout } from '../../utils/fetchWithTimeout';
 import { useIsolatedPaneScroll } from '../../utils/useIsolatedPaneScroll';
 import { CampaignEvaluationBanner } from './CampaignEvaluationBanner';
 
@@ -57,7 +56,6 @@ export function Room02Hashing({
   attemptsRemaining,
   maxAttempts = 3,
   isReplay = false,
-  getAuthToken,
 }: Props) {
   const leftPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(768);
   const rightPaneScrollRef = useIsolatedPaneScroll<HTMLDivElement>(768);
@@ -143,27 +141,19 @@ export function Room02Hashing({
       return;
     }
     try {
-      const authToken = getAuthToken ? await getAuthToken().catch(() => null) : null;
-      const { response: res, data } = await fetchJsonWithTimeout<{
-        plaintext?: string | null;
-        error?: string;
-        errorCode?: string;
-      }>('/api/campaign/rooms/2/lookup', {
+      const res = await fetch('/api/campaign/rooms/2/lookup', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(authToken ? { Authorization: `Bearer ${authToken}` } : {}),
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ digest: record.digest }),
-        timeoutMs: 10_000,
       });
-      if (!res.ok || !data) {
+      if (!res.ok) {
         setFeedback({
           type: 'info',
           text: `Lookup service unavailable for ${record.user}.`,
         });
         return;
       }
+      const data = (await res.json()) as { plaintext?: string | null };
       if (typeof data.plaintext === 'string' && data.plaintext.length > 0) {
         const resolved = data.plaintext;
         setCrackedUsers((prev) => ({ ...prev, [record.user]: resolved }));

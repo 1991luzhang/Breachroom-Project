@@ -64,8 +64,6 @@ vi.mock('../src/utils/firestoreSync', () => ({
     firebaseMocks.syncCampaignSummaryToFirestore(...args),
   syncRoomCompletionToFirestore: (...args: unknown[]) =>
     firebaseMocks.syncRoomCompletionToFirestore(...args),
-  loadLegalAcceptanceFromFirestore: vi.fn(async () => null),
-  saveLegalAcceptanceToFirestore: vi.fn(async () => {}),
 }));
 
 vi.mock('../src/utils/sound', () => ({

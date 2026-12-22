@@ -1,11 +1,6 @@
 import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import {
-  CURRENT_PRIVACY_VERSION,
-  CURRENT_TERMS_VERSION,
-  MINIMUM_AGE_REQUIREMENT,
-} from '../shared/eligibility';
 
 const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
 const blueprintPath = path.resolve(process.cwd(), 'firebase-blueprint.json');
@@ -170,60 +165,5 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(savedMatch).toContain("(!('revision' in incoming().draftState) || (incoming().draftState.revision is int && incoming().draftState.revision >= 0))");
     expect(savedMatch).toContain('incoming().draftState.revision >= existing().draftState.revision');
     expect(savedMatch).toContain("!('draftState' in incoming().diff(existing()).affectedKeys())");
-  });
-
-  it('makes private/legalAcceptance server-write-only, syncs policy versions, and enforces hasCurrentLegalAcceptance on protected client writes', () => {
-    expect(rulesContent).toContain('function hasCurrentLegalAcceptance(userId)');
-    expect(rulesContent).toContain(`minimumAge == ${MINIMUM_AGE_REQUIREMENT}`);
-    expect(rulesContent).toContain('ageConfirmed == true');
-    expect(rulesContent).toContain('termsAccepted == true');
-    expect(rulesContent).toContain(`termsVersion == '${CURRENT_TERMS_VERSION}'`);
-    expect(rulesContent).toContain(`privacyVersion == '${CURRENT_PRIVACY_VERSION}'`);
-
-    const privateMatch =
-      rulesContent.match(/match \/private\/\{docId\}[\s\S]*?allow delete: if false;/)?.[0] ?? '';
-    expect(privateMatch).toContain("docId == 'legalAcceptance'");
-    expect(privateMatch).toContain('allow get:');
-    // Clients must NOT be able to create, update, or delete authoritative legalAcceptance records
-    expect(privateMatch.match(/allow create:[\s\S]*?allow update:/)?.[0] ?? '').not.toContain(
-      "docId == 'legalAcceptance'"
-    );
-    expect(privateMatch.match(/allow update:[\s\S]*?allow delete:/)?.[0] ?? '').not.toContain(
-      "docId == 'legalAcceptance'"
-    );
-    expect(privateMatch).toContain('allow delete: if false;');
-
-    // Protected client write paths must verify current server-written legal acceptance
-    const gatedSections = [
-      rulesContent.match(/match \/progress\/\{progressId\}[\s\S]*?allow delete:/)?.[0] ?? '',
-      rulesContent.match(/match \/rooms\/\{roomId\}[\s\S]*?allow delete:/)?.[0] ?? '',
-      rulesContent.match(/match \/tutorThreads\/\{threadId\}[\s\S]*?match \/messages\/\{messageId\}/)?.[0] ?? '',
-      rulesContent.match(/match \/messages\/\{messageId\}[\s\S]*?allow delete:/)?.[0] ?? '',
-      rulesContent.match(/match \/savedChallenges\/\{challengeId\}[\s\S]*?allow delete:/)?.[0] ?? '',
-      rulesContent.match(/match \/academyProgress\/\{challengeId\}[\s\S]*?allow delete:/)?.[0] ?? '',
-    ];
-    for (const section of gatedSections) {
-      expect(section).toContain('hasCurrentLegalAcceptance(userId)');
-    }
-
-    const legalEntity = (
-      blueprint as {
-        entities?: Record<string, { properties?: Record<string, unknown>; required?: string[] }>;
-      }
-    ).entities?.LegalAcceptanceRecord;
-    expect(legalEntity).toBeDefined();
-    expect(legalEntity?.required).toEqual([
-      'uid',
-      'termsVersion',
-      'privacyVersion',
-      'minimumAge',
-      'ageConfirmed',
-      'termsAccepted',
-      'acceptedAt',
-      'createdAt',
-      'updatedAt',
-    ]);
-    expect(legalEntity?.properties?.dateOfBirth).toBeUndefined();
-    expect(legalEntity?.properties?.dob).toBeUndefined();
   });
 });

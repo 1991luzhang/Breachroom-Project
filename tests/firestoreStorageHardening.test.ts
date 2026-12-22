@@ -14,10 +14,6 @@ import {
   SAMPLE_PARTIAL_DYNAMIC_ANSWERS,
 } from './helpers/dynamicSelectionFixture';
 import { createPersistenceStore, stripUndefinedForFirestore } from '../server/store';
-import {
-  acceptGuestEligibilityInTest,
-  seedTestUsersEligibility,
-} from './helpers/eligibilityBackendHelper';
 
 type DocMap = Map<string, Record<string, unknown>>;
 
@@ -111,7 +107,7 @@ function makeStrictFakeFirestore() {
     return queryObj;
   };
 
-  const dbObj = {
+  return {
     settings(opts: Record<string, unknown>) {
       fakeDbState.settingsCalls.push(opts);
     },
@@ -122,9 +118,6 @@ function makeStrictFakeFirestore() {
           return {
             id: docId,
             __colName: colName,
-            collection(subColName: string) {
-              return dbObj.collection(`${colName}/${docId}/${subColName}`);
-            },
             async get() {
               const data = colMap.get(docId);
               return {
@@ -241,7 +234,6 @@ function makeStrictFakeFirestore() {
       return next;
     },
   };
-  return dbObj;
 }
 
 vi.mock('firebase-admin/app', () => ({
@@ -359,8 +351,6 @@ describe('Firestore Storage Hardening & Undefined-Property Rejection Prevention'
     expect(store.mode).toBe('firestore-admin');
     expect(fakeDbState.settingsCalls).toEqual([{ ignoreUndefinedProperties: true }]);
 
-    await seedTestUsersEligibility(store, 'uid-alice');
-
     const { app } = await createApp({
       config,
       store,
@@ -379,10 +369,8 @@ describe('Firestore Storage Hardening & Undefined-Property Rejection Prevention'
     expect(guestGenBlocked.status).toBe(401);
     expect(guestGenBlocked.body.errorCode).toBe('auth_required');
 
-    const guestHeaders = await acceptGuestEligibilityInTest(app);
     const guestSample = await request(app)
       .post('/api/dynamic-challenges/guest-sample/session')
-      .set(guestHeaders)
       .set('x-guest-session', 'guest-strict-test-1')
       .send({});
     expect(guestSample.status).toBe(200);
@@ -462,7 +450,6 @@ describe('Firestore Storage Hardening & Undefined-Property Rejection Prevention'
       quotaFreeMonthly: 20,
     });
     const store = await createPersistenceStore(config);
-    await seedTestUsersEligibility(store, 'uid-alice');
     const logger = new StructuredLogger(true);
     const errorLogs: Array<Record<string, unknown>> = [];
     vi.spyOn(logger, 'error').mockImplementation((event, fields) => {

@@ -9,7 +9,6 @@ import { loadServerConfig } from '../server/config';
 import type { GeminiGateway } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';
 import { LocalAtomicStore } from '../server/store';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 const VALID_SOLUTIONS: Record<number, Record<string, unknown>> = {
   1: {
@@ -113,7 +112,7 @@ describe('Leaderboard Privacy Controls & Persistence', () => {
     const { app } = await createApp({
       config,
       store,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(makeVerifier(), store),
+      tokenVerifier: makeVerifier(),
       gemini: makeFakeGemini(),
       logger: new StructuredLogger(true),
       metrics: new MetricsRegistry(),

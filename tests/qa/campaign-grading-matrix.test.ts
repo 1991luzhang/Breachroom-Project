@@ -13,7 +13,6 @@ import {
 import { loadServerConfig } from '../../server/config';
 import { DETERMINISTIC_REFERENCE_SCENARIOS } from '../../server/scenarioQuality';
 import { LocalAtomicStore } from '../../server/store';
-import { seedTestUsersEligibility } from '../helpers/eligibilityBackendHelper';
 import { auditGeneratedScenarioIndependently } from './independentRubric';
 
 const tempDirs: string[] = [];
@@ -313,7 +312,6 @@ describe('QA Campaign Grading Matrix — All 10 Original Rooms (Correct, Alterna
   it('enforces sequential progression, server-tracked hints/mistakes penalties, and replay protection across all 10 rooms via API', async () => {
     const config = loadServerConfig({ dataDir: makeTempDir('breachroom-qa-campaign-') });
     const store = new LocalAtomicStore(config);
-    await seedTestUsersEligibility(store, 'qa-campaign-player');
     const { app } = await createApp({
       config,
       store,

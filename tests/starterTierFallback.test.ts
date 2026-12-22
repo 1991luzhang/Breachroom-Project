@@ -7,7 +7,6 @@ import { loadServerConfig } from '../server/config';
 import type { TokenVerifier } from '../server/auth';
 import { createApp } from '../server/app';
 import { createPersistenceStore } from '../server/store';
-import { wrapTokenVerifierWithTestEligibility } from './helpers/eligibilityBackendHelper';
 
 vi.mock('firebase-admin/app', () => ({
   getApp: () => ({ name: 'mock-app' }),
@@ -84,7 +83,7 @@ describe('Starter Tier PERMISSION_DENIED Automatic Fallback', () => {
     const { app } = await createApp({
       config,
       store,
-      tokenVerifier: wrapTokenVerifierWithTestEligibility(tokenVerifier, store),
+      tokenVerifier,
       enableFrontendMiddleware: false,
     });
 

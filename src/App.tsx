@@ -52,14 +52,6 @@ import {
 import { resolveAccountNavDisplayName } from './utils/accountProfile';
 import { isAdminUser } from './utils/admin';
 import {
-  acceptServerEligibility,
-  clearStoredGuestEligibilityToken,
-  EligibilityVerificationError,
-  fetchServerEligibilityStatus,
-  onEligibilityRequired,
-  readStoredGuestEligibilityToken,
-} from './utils/eligibilityClient';
-import {
   syncCampaignSummaryToFirestore,
   syncRoomCompletionToFirestore,
   syncUserProfileToFirestore,
@@ -271,13 +263,7 @@ export default function App() {
   const [accountModalUid, setAccountModalUid] = useState<string | null>(null);
   const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
-  const [eligibilityStatus, setEligibilityStatus] = useState<
-    'checking' | 'required' | 'accepted' | 'error'
-  >('checking');
-  const [eligibilityRetryNonce, setEligibilityRetryNonce] = useState(0);
-  const [eligibilitySubmitting, setEligibilitySubmitting] = useState(false);
-  const [eligibilityError, setEligibilityError] = useState<string | null>(null);
-  const eligibilityAcknowledged = eligibilityStatus === 'accepted';
+  const [eligibilityAcknowledged, setEligibilityAcknowledged] = useState(false);
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const initialDirectLegalPage =
@@ -336,8 +322,6 @@ export default function App() {
   getFreshTokenRef.current = getFreshToken;
   const userUidRef = useRef<string | null>(user?.uid ?? null);
   userUidRef.current = user?.uid ?? null;
-  const eligibilityEpochRef = useRef(0);
-  const eligibilityAbortRef = useRef<AbortController | null>(null);
   const applyingPopStateRef = useRef(false);
   const historyInitializedRef = useRef(false);
 
@@ -422,42 +406,11 @@ export default function App() {
     }
   };
 
-  const handleContinueEligibility = async () => {
-    if (!ageConfirmed || !termsAccepted || eligibilitySubmitting) return;
+  const handleContinueEligibility = () => {
+    if (!ageConfirmed || !termsAccepted) return;
     soundFX.click();
-    setEligibilitySubmitting(true);
-    setEligibilityError(null);
-    const epochAtSubmit = eligibilityEpochRef.current;
-    const targetUser = user;
-
-    try {
-      const idToken = targetUser ? await getFreshTokenRef.current().catch(() => null) : null;
-      if (eligibilityEpochRef.current !== epochAtSubmit) return;
-      if (targetUser && !idToken) {
-        throw new Error('Authentication session unavailable. Please sign in again.');
-      }
-
-      await acceptServerEligibility({
-        idToken,
-        ageConfirmed: true,
-        termsAccepted: true,
-      });
-      if (eligibilityEpochRef.current !== epochAtSubmit) return;
-
-      setEligibilityStatus('accepted');
-      setNavigationScrollNonce((n) => n + 1);
-    } catch (err) {
-      if (eligibilityEpochRef.current !== epochAtSubmit) return;
-      setEligibilityError(
-        err instanceof Error
-          ? err.message
-          : 'Unable to confirm your eligibility right now. Please try again.'
-      );
-    } finally {
-      if (eligibilityEpochRef.current === epochAtSubmit) {
-        setEligibilitySubmitting(false);
-      }
-    }
+    setEligibilityAcknowledged(true);
+    setNavigationScrollNonce((n) => n + 1);
   };
 
   const navigateToMode = (
@@ -670,88 +623,6 @@ export default function App() {
     if (user && (initializingAccount || activeCampaignSync.status !== 'verified')) return;
     saveProgress(progressState.data, user?.uid ?? null);
   }, [authReady, activeScope, progressState, user, initializingAccount, activeCampaignSync.status]);
-
-  useEffect(() => {
-    return onEligibilityRequired((detail) => {
-      if (!userUidRef.current) {
-        clearStoredGuestEligibilityToken();
-      }
-      setAgeConfirmed(false);
-      setTermsAccepted(false);
-      setEligibilityError(
-        detail?.error ||
-          'Please confirm that you meet the age requirement and agree to the current Terms of Use and Privacy Policy to continue.'
-      );
-      setEligibilityStatus('required');
-    });
-  }, []);
-
-  useEffect(() => {
-    if (!authReady) return;
-
-    eligibilityAbortRef.current?.abort();
-    const controller = new AbortController();
-    eligibilityAbortRef.current = controller;
-    const epoch = ++eligibilityEpochRef.current;
-
-    setAgeConfirmed(false);
-    setTermsAccepted(false);
-    setEligibilityError(null);
-    setEligibilitySubmitting(false);
-    setEligibilityStatus('checking');
-
-    const verifyEligibility = async () => {
-      try {
-        if (user) {
-          const idToken = await getFreshTokenRef.current().catch(() => null);
-          if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-          if (!idToken) {
-            throw new EligibilityVerificationError(
-              'Authentication session unavailable. Please retry or sign in again.',
-              401
-            );
-          }
-
-          const serverStatus = await fetchServerEligibilityStatus(idToken, controller.signal);
-          if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-
-          setEligibilityStatus(serverStatus.eligible === true ? 'accepted' : 'required');
-          return;
-        }
-
-        const storedToken = readStoredGuestEligibilityToken();
-        const guestStatus = await fetchServerEligibilityStatus(null, controller.signal);
-        if (controller.signal.aborted || eligibilityEpochRef.current !== epoch) return;
-
-        if (guestStatus.eligible === true) {
-          setEligibilityStatus('accepted');
-          return;
-        }
-
-        if (storedToken) {
-          clearStoredGuestEligibilityToken();
-        }
-        setEligibilityStatus('required');
-      } catch (err) {
-        if (!controller.signal.aborted && eligibilityEpochRef.current === epoch) {
-          if (isAbortError(err) && !isTimeoutError(err)) {
-            return;
-          }
-          setEligibilityError(
-            err instanceof Error && err.message
-              ? err.message
-              : 'Unable to verify your terms acceptance right now. Please try again.'
-          );
-          setEligibilityStatus('error');
-        }
-      }
-    };
-
-    void verifyEligibility();
-    return () => {
-      controller.abort();
-    };
-  }, [authReady, user?.uid, eligibilityRetryNonce]);
 
   // Synchronize account transitions cleanly: abort pending calls, clear previous user state,
   // load strictly the newly active account's server data, and never auto-merge guest progress.
@@ -1564,60 +1435,16 @@ export default function App() {
           className={activeLegalPage !== null ? 'hidden' : undefined}
           aria-hidden={activeLegalPage !== null || undefined}
         >
-        {eligibilityStatus === 'checking' ? (
-          <LoadingStateCard
-            title="Verifying session..."
-            description="Checking eligibility confirmation for this session."
-          />
-        ) : eligibilityStatus === 'error' ? (
-          <section
-            data-testid="eligibility-verify-error"
-            aria-labelledby="eligibility-verify-error-heading"
-            className="max-w-xl mx-auto py-4 sm:py-10"
-          >
-            <div className="rounded-xl border border-rose-300 dark:border-rose-800/80 bg-white dark:bg-slate-900/75 p-5 sm:p-8 space-y-5 transition-colors">
-              <div className="space-y-2">
-                <h1
-                  id="eligibility-verify-error-heading"
-                  className="text-xl sm:text-2xl font-bold font-display tracking-tight text-slate-900 dark:text-slate-100"
-                >
-                  Unable to Verify Session Eligibility
-                </h1>
-                <p
-                  role="alert"
-                  className="text-sm text-rose-800 dark:text-rose-200 leading-relaxed"
-                >
-                  {eligibilityError ||
-                    'Unable to verify your terms acceptance right now. Please check your connection and try again.'}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  data-testid="eligibility-verify-retry-btn"
-                  onClick={() => {
-                    soundFX.click();
-                    setEligibilityRetryNonce((n) => n + 1);
-                  }}
-                  className="min-h-[44px] inline-flex items-center justify-center px-5 py-2.5 rounded-lg bg-sky-600 hover:bg-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 text-sm font-semibold transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-500 dark:focus-visible:ring-sky-400"
-                >
-                  Retry Verification
-                </button>
-              </div>
-            </div>
-          </section>
-        ) : !eligibilityAcknowledged ? (
+        {!eligibilityAcknowledged ? (
           <TermsEligibilityView
             ageConfirmed={ageConfirmed}
             onAgeConfirmedChange={setAgeConfirmed}
             termsAccepted={termsAccepted}
             onTermsAcceptedChange={setTermsAccepted}
-            onContinue={() => void handleContinueEligibility()}
+            onContinue={handleContinueEligibility}
             onOpenTermsOfService={openTermsOfService}
             onOpenPrivacyPolicy={openPrivacyPolicy}
             accountEmail={user?.email ?? null}
-            isSubmitting={eligibilitySubmitting}
-            errorMessage={eligibilityError}
           />
         ) : (
         <>

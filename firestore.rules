@@ -87,19 +87,6 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
-    // Keep these version strings synchronized with shared/eligibility.ts.
-    // Authoritative records under users/{userId}/private/legalAcceptance are written
-    // exclusively by the server (Firebase Admin SDK) when FIRESTORE_ADMIN_ENABLED=true.
-    function hasCurrentLegalAcceptance(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId)/private/legalAcceptance)
-        && get(/databases/$(database)/documents/users/$(userId)/private/legalAcceptance).data.uid == userId
-        && get(/databases/$(database)/documents/users/$(userId)/private/legalAcceptance).data.minimumAge == 18
-        && get(/databases/$(database)/documents/users/$(userId)/private/legalAcceptance).data.ageConfirmed == true
-        && get(/databases/$(database)/documents/users/$(userId)/private/legalAcceptance).data.termsAccepted == true
-        && get(/databases/$(database)/documents/users/$(userId)/private/legalAcceptance).data.termsVersion == '2026-12-21-v1'
-        && get(/databases/$(database)/documents/users/$(userId)/private/legalAcceptance).data.privacyVersion == '2026-12-21-v1';
-    }
-
     function isValidCampaignProgress(data, userId) {
       return data.keys().hasAll(['uid', 'readIntelIds', 'unlockedAchievements', 'muted', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'readIntelIds', 'unlockedAchievements', 'muted', 'updatedAt'])
@@ -449,7 +436,7 @@ service cloud.firestore {
           && (
             (isOwner(userId) && (
               docId == 'info' ||
-              ((docId == 'deletedChallenges' || docId == 'encounterHistory' || docId == 'legalAcceptance') && isVerifiedUser())
+              ((docId == 'deletedChallenges' || docId == 'encounterHistory') && isVerifiedUser())
             )) ||
             (isAdmin() && docId == 'info')
           );
@@ -485,8 +472,6 @@ service cloud.firestore {
               && (incoming().entries.size() >= existing().entries.size() || incoming().entries.size() == 300)
               && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']))
           );
-        // Authoritative legalAcceptance records are strictly server-only writes (Admin SDK);
-        // clients may only read (get) their own record and cannot create, update, or delete it.
         allow delete: if false;
       }
 
@@ -498,7 +483,6 @@ service cloud.firestore {
           && progressId == 'campaign'
           && isOwner(userId)
           && isVerifiedUser()
-          && hasCurrentLegalAcceptance(userId)
           && isValidCampaignProgress(incoming(), userId)
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId)
@@ -506,7 +490,6 @@ service cloud.firestore {
           && progressId == 'campaign'
           && isOwner(userId)
           && isVerifiedUser()
-          && hasCurrentLegalAcceptance(userId)
           && isValidCampaignProgress(incoming(), userId)
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
@@ -521,7 +504,6 @@ service cloud.firestore {
           && isValidId(roomId)
           && isOwner(userId)
           && isVerifiedUser()
-          && hasCurrentLegalAcceptance(userId)
           && isValidRoomCompletion(incoming(), userId, roomId)
           && incoming().completedAt == request.time;
         // Terminal State Locking: finalized competitive room outcomes are immutable once created
@@ -536,7 +518,6 @@ service cloud.firestore {
           && isValidId(threadId)
           && isOwner(userId)
           && isVerifiedUser()
-          && hasCurrentLegalAcceptance(userId)
           && isValidTutorThread(incoming(), userId, threadId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -544,7 +525,6 @@ service cloud.firestore {
           && isValidId(threadId)
           && isOwner(userId)
           && isVerifiedUser()
-          && hasCurrentLegalAcceptance(userId)
           && isValidTutorThread(incoming(), userId, threadId)
           && incoming().uid == existing().uid
           && incoming().threadKey == existing().threadKey
@@ -562,7 +542,6 @@ service cloud.firestore {
             && isValidId(messageId)
             && isOwner(userId)
             && isVerifiedUser()
-            && hasCurrentLegalAcceptance(userId)
             && isValidTutorMessage(incoming(), userId, threadId)
             && incoming().createdAt == request.time
             && existsAfter(/databases/$(database)/documents/users/$(userId)/tutorThreads/$(threadId))
@@ -578,7 +557,6 @@ service cloud.firestore {
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
-          && hasCurrentLegalAcceptance(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().keys().hasAll([
             'incidentId', 'severity', 'environment', 'maxScore', 'source', 'gaveUp',
@@ -594,7 +572,6 @@ service cloud.firestore {
         allow update: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
-          && hasCurrentLegalAcceptance(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
           && incoming().challengeId == existing().challengeId
@@ -645,7 +622,6 @@ service cloud.firestore {
           && isValidId(challengeId)
           && isOwner(userId)
           && isVerifiedUser()
-          && hasCurrentLegalAcceptance(userId)
           && isValidAcademyProgress(incoming(), userId, challengeId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -653,7 +629,6 @@ service cloud.firestore {
           && isValidId(challengeId)
           && isOwner(userId)
           && isVerifiedUser()
-          && hasCurrentLegalAcceptance(userId)
           && isValidAcademyProgress(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
           && incoming().challengeId == existing().challengeId
