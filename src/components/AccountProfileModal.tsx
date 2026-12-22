@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
   CheckCircle2,
+  Download,
   Loader2,
   LogOut,
   RotateCcw,
@@ -10,6 +11,7 @@ import {
   UserCheck,
   X,
 } from 'lucide-react';
+import { downloadPersonalDataExport } from '../utils/accountDataExport';
 import {
   ACCOUNT_DISPLAY_NAME_MAX_LENGTH,
   ACCOUNT_DISPLAY_NAME_MIN_LENGTH,
@@ -27,6 +29,7 @@ interface AccountProfileModalProps {
   displayNameSource: AccountDisplayNameSource;
   providerDisplayName: string | null;
   campaignCallsign: string;
+  getIdToken?: () => Promise<string | null>;
   onSaveDisplayName?: (nextDisplayName: string) => Promise<string>;
   onResetToProvider?: () => Promise<string>;
   onOpenAdminActivity?: () => void;
@@ -41,6 +44,7 @@ export function AccountProfileModal({
   displayNameSource,
   providerDisplayName,
   campaignCallsign,
+  getIdToken,
   onSaveDisplayName,
   onResetToProvider,
   onOpenAdminActivity,
@@ -50,19 +54,40 @@ export function AccountProfileModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const opIdRef = useRef(0);
+  const exportInFlightRef = useRef(false);
+  const exportAbortRef = useRef<AbortController | null>(null);
   const activeUidRef = useRef<string | null>(user?.uid ?? null);
   activeUidRef.current = user?.uid ?? null;
 
-  // Reset form state whenever modal opens or authenticated user UID changes
+  // Reset form state and cancel any in-flight export whenever modal opens/closes or UID changes
   useEffect(() => {
     opIdRef.current += 1;
+    if (exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
+    }
+    exportInFlightRef.current = false;
     setDraftName(resolvedDisplayName);
     setBusy(false);
     setError(null);
     setNotice(null);
+    setExportBusy(false);
+    setExportError(null);
   }, [open, user?.uid]);
+
+  useEffect(() => {
+    return () => {
+      if (exportAbortRef.current) {
+        exportAbortRef.current.abort();
+        exportAbortRef.current = null;
+      }
+      exportInFlightRef.current = false;
+    };
+  }, []);
 
   // Keep draft aligned if profile finishes syncing before user starts typing
   useEffect(() => {
@@ -70,16 +95,18 @@ export function AccountProfileModal({
     setDraftName((prev) => (prev === '' ? resolvedDisplayName : prev));
   }, [open, busy, resolvedDisplayName]);
 
+  const anyOperationBusy = busy || exportBusy;
+
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !busy) {
+      if (event.key === 'Escape' && !anyOperationBusy) {
         onClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, busy, onClose]);
+  }, [open, anyOperationBusy, onClose]);
 
   if (!open || !user) return null;
 
@@ -156,9 +183,53 @@ export function AccountProfileModal({
     }
   };
 
+  const handleDownloadPersonalData = async () => {
+    if (exportInFlightRef.current || busy) return;
+    exportInFlightRef.current = true;
+    soundFX.click();
+
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
+    setExportBusy(true);
+    setExportError(null);
+
+    try {
+      const resolveToken = getIdToken
+        ? () => getIdToken()
+        : () => user.getIdToken();
+      await downloadPersonalDataExport({
+        expectedUid: targetUid,
+        getIdToken: resolveToken,
+        isSessionActive: () => activeUidRef.current === targetUid,
+        signal: controller.signal,
+      });
+    } catch (err) {
+      if (controller.signal.aborted || activeUidRef.current !== targetUid) return;
+      soundFX.error();
+      setExportError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to prepare your personal data export right now. Please try again.'
+      );
+    } finally {
+      if (exportAbortRef.current === controller) {
+        exportAbortRef.current = null;
+      }
+      exportInFlightRef.current = false;
+      if (activeUidRef.current === targetUid) {
+        setExportBusy(false);
+      }
+    }
+  };
+
   const handleSignOut = async () => {
     soundFX.click();
     opIdRef.current += 1;
+    if (exportAbortRef.current) {
+      exportAbortRef.current.abort();
+      exportAbortRef.current = null;
+    }
+    exportInFlightRef.current = false;
     onClose();
     await onSignOut();
   };
@@ -170,12 +241,12 @@ export function AccountProfileModal({
       aria-modal="true"
       aria-labelledby="account-profile-modal-title"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !busy) {
+        if (event.target === event.currentTarget && !anyOperationBusy) {
           onClose();
         }
       }}
     >
-      <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 shadow-2xl">
+      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-5 shadow-2xl">
         <div className="flex items-start justify-between gap-3">
           <div className="space-y-1">
             <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
@@ -188,7 +259,7 @@ export function AccountProfileModal({
           </div>
           <button
             type="button"
-            disabled={busy}
+            disabled={anyOperationBusy}
             onClick={onClose}
             aria-label="Close account profile dialog"
             className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-50 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
@@ -228,7 +299,7 @@ export function AccountProfileModal({
             id="account-display-name-input"
             type="text"
             value={draftName}
-            disabled={busy}
+            disabled={anyOperationBusy}
             minLength={ACCOUNT_DISPLAY_NAME_MIN_LENGTH}
             maxLength={ACCOUNT_DISPLAY_NAME_MAX_LENGTH}
             onChange={(event) => {
@@ -268,7 +339,7 @@ export function AccountProfileModal({
           <div className="flex flex-wrap items-center gap-2 pt-1">
             <button
               type="submit"
-              disabled={busy || !hasChanges}
+              disabled={anyOperationBusy || !hasChanges}
               className="flex-1 min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-sky-500 hover:bg-sky-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 rounded-lg transition-colors"
             >
               {busy ? (
@@ -284,7 +355,7 @@ export function AccountProfileModal({
             {canResetToProvider && providerDisplayName && (
               <button
                 type="button"
-                disabled={busy}
+                disabled={anyOperationBusy}
                 onClick={() => void handleResetToProvider()}
                 className="min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-medium bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 disabled:opacity-50 text-slate-800 dark:text-slate-200 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors"
               >
@@ -311,10 +382,48 @@ export function AccountProfileModal({
           </p>
         </div>
 
+        <div className="rounded-lg bg-slate-50 dark:bg-slate-950/50 border border-slate-200 dark:border-slate-800/90 px-3.5 py-3 space-y-2.5">
+          <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+            Download a copy of your account information, saved progress, challenges, and AI Assistant conversations.
+          </p>
+
+          {exportError && (
+            <div
+              role="alert"
+              data-testid="account-data-export-error"
+              className="flex items-start gap-2 rounded-lg border border-rose-200 dark:border-rose-800/70 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs text-rose-800 dark:text-rose-200"
+            >
+              <AlertTriangle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
+              <span>{exportError}</span>
+            </div>
+          )}
+
+          <button
+            type="button"
+            data-testid="download-my-data-btn"
+            disabled={anyOperationBusy}
+            aria-busy={exportBusy}
+            onClick={() => void handleDownloadPersonalData()}
+            className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed text-slate-900 dark:text-slate-100 border border-slate-300 dark:border-slate-700 rounded-lg transition-colors"
+          >
+            {exportBusy ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-600 dark:text-sky-400" />
+                <span>Preparing download...</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
+                <span>Download My Data</span>
+              </>
+            )}
+          </button>
+        </div>
+
         {onOpenAdminActivity && (
           <button
             type="button"
-            disabled={busy}
+            disabled={anyOperationBusy}
             onClick={() => {
               soundFX.click();
               onClose();
@@ -332,7 +441,7 @@ export function AccountProfileModal({
         <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
           <button
             type="button"
-            disabled={busy}
+            disabled={anyOperationBusy}
             onClick={() => void handleSignOut()}
             className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300 hover:text-rose-800 dark:hover:text-rose-200 bg-rose-50 dark:bg-rose-950/30 hover:bg-rose-100 dark:hover:bg-rose-950/60 border border-rose-200 dark:border-rose-900/60 rounded-lg transition-colors"
           >
@@ -341,7 +450,7 @@ export function AccountProfileModal({
           </button>
           <button
             type="button"
-            disabled={busy}
+            disabled={anyOperationBusy}
             onClick={onClose}
             className="px-4 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
           >
@@ -352,3 +461,4 @@ export function AccountProfileModal({
     </div>
   );
 }
+

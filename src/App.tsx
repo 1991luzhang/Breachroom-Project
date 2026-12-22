@@ -2118,6 +2118,7 @@ export default function App() {
             displayNameSource={displayNameSource ?? 'provider'}
             providerDisplayName={providerDisplayName ?? null}
             campaignCallsign={progress.callsign}
+            getIdToken={getFreshToken}
             onSaveDisplayName={updateAccountDisplayName}
             onResetToProvider={resetAccountDisplayNameToProvider}
             onOpenAdminActivity={

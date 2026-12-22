@@ -53,6 +53,10 @@ import {
   type EncounterScenarioSignature,
 } from '../shared/scenarioFingerprint';
 import { hasExplicitLegacyDynamicMarker } from '../shared/dynamicSelection';
+import type {
+  RawFirestoreTutorThreadExport,
+  RawStoreUserExportData,
+} from './accountExport';
 
 export function buildSignatureFromServerScenario(item: {
   id?: string | null;
@@ -1124,6 +1128,7 @@ export interface PersistenceStore {
   saveUserLegalAcceptance(record: UserLegalAcceptanceRecord): Promise<UserLegalAcceptanceRecord>;
   getGuestEligibilityByHash(tokenHash: string): Promise<GuestEligibilityRecord | null>;
   saveGuestEligibility(record: GuestEligibilityRecord): Promise<GuestEligibilityRecord>;
+  exportUserAccountData(uid: string, nowMs?: number): Promise<RawStoreUserExportData>;
   cleanupExpiredRecords(options?: { nowMs?: number; quotaRetentionDays?: number; maxBatch?: number }): Promise<CleanupResult>;
   flush(): Promise<void>;
 }
@@ -6440,6 +6445,76 @@ export class LocalAtomicStore implements PersistenceStore {
     });
   }
 
+  async exportUserAccountData(uid: string, nowMs?: number): Promise<RawStoreUserExportData> {
+    const now = nowMs ?? Date.now();
+    this.assertTombstonesAvailable();
+    const subjectKey = `user:${uid}`;
+
+    const [
+      legalAcceptance,
+      campaignProgress,
+      dynamicStats,
+      entitlementRecord,
+      dynamicGenerationQuota,
+      aiAssistantQuota,
+    ] = await Promise.all([
+      this.getUserLegalAcceptance(uid),
+      this.getUserProgress(uid),
+      this.getDynamicStats(subjectKey),
+      this.getEntitlement(uid),
+      this.getUsageQuota(subjectKey, now),
+      this.getTutorUsageQuota(subjectKey, now),
+    ]);
+
+    const savedChallenges: UserSavedChallengeEntry[] = [];
+    const validChallengeIds = new Set<string>();
+    for (const entry of this.userSavedChallenges.values()) {
+      if (!entry || entry.uid !== uid || typeof entry.challengeId !== 'string') continue;
+      if (this.deletedChallenges.has(buildUserEntryId(uid, entry.challengeId))) continue;
+      if (hasExplicitLegacyDynamicMarker(entry)) continue;
+      const scenario = this.savedScenarios.get(entry.challengeId);
+      if (!scenario || scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) continue;
+      savedChallenges.push({ ...entry });
+      validChallengeIds.add(entry.challengeId);
+    }
+
+    const dynamicAttempts: SavedChallengeAttemptRecord[] = [];
+    for (const challengeId of validChallengeIds) {
+      const entryId = buildUserEntryId(uid, challengeId);
+      const list = this.challengeAttempts.get(entryId);
+      if (!Array.isArray(list)) continue;
+      for (const att of list) {
+        if (att && att.uid === uid && att.challengeId === challengeId) {
+          dynamicAttempts.push({ ...att });
+        }
+      }
+    }
+
+    const allSortedLb = sortLeaderboard(Array.from(this.leaderboard.values()));
+    const lbIdx = allSortedLb.findIndex((entry) => entry.uid === uid);
+    const ownLb = this.leaderboard.get(uid);
+
+    return {
+      persistenceMode: 'local-atomic',
+      firestoreAccountProfile: null,
+      legalAcceptance,
+      campaignProgress,
+      firestoreCampaignMirror: null,
+      academyProgressDocs: null,
+      dynamicStats,
+      savedChallenges,
+      dynamicAttempts,
+      tutorThreads: null,
+      leaderboardEntry: ownLb && ownLb.uid === uid ? { ...ownLb } : null,
+      leaderboardRank: lbIdx >= 0 ? lbIdx + 1 : null,
+      totalRankedPlayers: allSortedLb.length,
+      entitlementRecord:
+        entitlementRecord && entitlementRecord.uid === uid ? { ...entitlementRecord } : null,
+      dynamicGenerationQuota,
+      aiAssistantQuota,
+    };
+  }
+
   async flush(): Promise<void> {
     this.persistSessions();
     this.persistCampaignSessions();
@@ -10178,6 +10253,398 @@ export async function createPersistenceStore(
         acceptedAt: payload.acceptedAt,
         expiresAt: payload.expiresAt,
         expiresAtMs: payload.expiresAtMs,
+      };
+    },
+    async exportUserAccountData(uid: string, nowMs?: number): Promise<RawStoreUserExportData> {
+      const now = nowMs ?? Date.now();
+      const subjectKey = `user:${uid}`;
+      const userDocRef = db.collection('users').doc(uid);
+
+      const [
+        userPublicSnap,
+        userPrivateInfoSnap,
+        legalSnap,
+        clientDeletedSnap,
+        campaignProgress,
+        campaignMirrorSnap,
+        campaignRoomsSnap,
+        academySnap,
+        tutorThreadsSnap,
+        serverSavedSnap,
+        serverDeletedSnap,
+        clientSavedSnap,
+        serverAttemptsSnap,
+        dynamicStats,
+        ownLbSnap,
+        allLbSnap,
+        entitlementRecord,
+        dynamicGenerationQuota,
+        aiAssistantQuota,
+      ] = await Promise.all([
+        userDocRef.get(),
+        userDocRef.collection('private').doc('info').get(),
+        userDocRef.collection('private').doc('legalAcceptance').get(),
+        userDocRef.collection('private').doc('deletedChallenges').get(),
+        firestoreStore.getUserProgress(uid),
+        userDocRef.collection('progress').doc('campaign').get(),
+        userDocRef.collection('rooms').get(),
+        userDocRef.collection('academyProgress').get(),
+        userDocRef.collection('tutorThreads').get(),
+        db.collection('userSavedChallenges').where('uid', '==', uid).get(),
+        db.collection('deletedDynamicChallenges').where('uid', '==', uid).get(),
+        userDocRef.collection('savedChallenges').get(),
+        db.collection('dynamicChallengeAttempts').where('uid', '==', uid).get(),
+        firestoreStore.getDynamicStats(subjectKey),
+        db.collection('leaderboard').doc(uid).get(),
+        db.collection('leaderboard').get(),
+        firestoreStore.getEntitlement(uid),
+        firestoreStore.getUsageQuota(subjectKey, now),
+        firestoreStore.getTutorUsageQuota(subjectKey, now),
+      ]);
+
+      const publicData = userPublicSnap.exists
+        ? (userPublicSnap.data() as Record<string, unknown> | undefined)
+        : undefined;
+      const privateInfoData = userPrivateInfoSnap.exists
+        ? (userPrivateInfoSnap.data() as Record<string, unknown> | undefined)
+        : undefined;
+
+      const firestoreAccountProfile = {
+        publicCallsign:
+          typeof publicData?.callsign === 'string' && publicData.callsign.trim()
+            ? publicData.callsign.trim()
+            : null,
+        publicCreatedAt: publicData?.createdAt ?? null,
+        publicUpdatedAt: publicData?.updatedAt ?? null,
+        privateDisplayName:
+          typeof privateInfoData?.displayName === 'string' && privateInfoData.displayName.trim()
+            ? privateInfoData.displayName.trim()
+            : null,
+        privateDisplayNameSource:
+          privateInfoData?.displayNameSource === 'custom'
+            ? ('custom' as const)
+            : privateInfoData?.displayNameSource === 'provider'
+              ? ('provider' as const)
+              : null,
+        privateCreatedAt: privateInfoData?.createdAt ?? null,
+        privateUpdatedAt: privateInfoData?.updatedAt ?? null,
+      };
+
+      let legalAcceptance: (UserLegalAcceptanceRecord & { createdAt?: unknown }) | null = null;
+      if (legalSnap.exists) {
+        const lData = legalSnap.data() as Record<string, unknown> | undefined;
+        if (
+          lData &&
+          typeof lData.termsVersion === 'string' &&
+          typeof lData.privacyVersion === 'string' &&
+          lData.ageConfirmed !== false &&
+          lData.termsAccepted !== false &&
+          lData.privacyAcknowledged !== false
+        ) {
+          legalAcceptance = {
+            uid,
+            minimumAge: typeof lData.minimumAge === 'number' ? lData.minimumAge : 18,
+            ageConfirmed: true,
+            termsAccepted: true,
+            privacyAcknowledged: true,
+            termsVersion: lData.termsVersion,
+            privacyVersion: lData.privacyVersion,
+            acceptedAt: typeof lData.acceptedAt === 'string' ? lData.acceptedAt : '',
+            updatedAt: typeof lData.updatedAt === 'string' ? lData.updatedAt : '',
+            createdAt: lData.createdAt,
+          };
+        }
+      }
+
+      const mirrorData = campaignMirrorSnap.exists
+        ? (campaignMirrorSnap.data() as Record<string, unknown> | undefined)
+        : undefined;
+      const mirrorRooms: Record<string, unknown>[] = [];
+      for (const roomDoc of campaignRoomsSnap.docs) {
+        const rData = roomDoc.data() as Record<string, unknown> | undefined;
+        if (!rData) continue;
+        if (typeof rData.uid === 'string' && rData.uid !== uid) continue;
+        mirrorRooms.push({
+          ...rData,
+          roomId: rData.roomId ?? Number(roomDoc.id),
+        });
+      }
+      const firestoreCampaignMirror = {
+        unlockedAchievements: Array.isArray(mirrorData?.unlockedAchievements)
+          ? mirrorData.unlockedAchievements.filter((x): x is string => typeof x === 'string')
+          : [],
+        readIntelIds: Array.isArray(mirrorData?.readIntelIds)
+          ? mirrorData.readIntelIds.filter((x): x is string => typeof x === 'string')
+          : [],
+        muted: typeof mirrorData?.muted === 'boolean' ? mirrorData.muted : null,
+        updatedAt: mirrorData?.updatedAt ?? null,
+        rooms: mirrorRooms,
+      };
+
+      const academyProgressDocs: Array<{ docId: string; data: Record<string, unknown> }> = [];
+      for (const aDoc of academySnap.docs) {
+        const aData = aDoc.data() as Record<string, unknown> | undefined;
+        if (!aData) continue;
+        if (typeof aData.uid === 'string' && aData.uid !== uid) continue;
+        academyProgressDocs.push({ docId: aDoc.id, data: aData });
+      }
+
+      const deletedSet = new Set<string>();
+      for (const dDoc of serverDeletedSnap.docs) {
+        const dData = dDoc.data() as Partial<DeletedChallengeTombstoneRecord> | undefined;
+        if (dData && dData.uid === uid && typeof dData.challengeId === 'string') {
+          deletedSet.add(dData.challengeId);
+        }
+      }
+      if (clientDeletedSnap.exists) {
+        const cDelData = clientDeletedSnap.data() as { deletedIds?: unknown } | undefined;
+        if (Array.isArray(cDelData?.deletedIds)) {
+          for (const cid of cDelData.deletedIds) {
+            if (typeof cid === 'string' && cid.trim()) {
+              deletedSet.add(cid.trim());
+            }
+          }
+        }
+      }
+
+      const candidateServerEntries = serverSavedSnap.docs
+        .map((d) => d.data() as UserSavedChallengeEntry)
+        .filter(
+          (entry) =>
+            entry &&
+            entry.uid === uid &&
+            typeof entry.challengeId === 'string' &&
+            !deletedSet.has(entry.challengeId) &&
+            !hasExplicitLegacyDynamicMarker(entry)
+        );
+
+      const entriesByChallengeId = new Map<string, UserSavedChallengeEntry>();
+      if (candidateServerEntries.length > 0) {
+        const scenarioSnaps = await Promise.all(
+          candidateServerEntries.map((e) => db.collection('savedScenarios').doc(e.challengeId).get())
+        );
+        for (let i = 0; i < candidateServerEntries.length; i += 1) {
+          const scSnap = scenarioSnaps[i];
+          if (!scSnap.exists) continue;
+          const sc = scSnap.data() as SavedScenarioRecord;
+          if (sc && sc.ownerUid === uid && hasSelectionGradingTasks(sc)) {
+            entriesByChallengeId.set(candidateServerEntries[i].challengeId, {
+              ...candidateServerEntries[i],
+            });
+          }
+        }
+      }
+
+      const attemptsById = new Map<string, SavedChallengeAttemptRecord>();
+
+      for (const cDoc of clientSavedSnap.docs) {
+        const raw = cDoc.data() as Record<string, unknown> | undefined;
+        if (!raw) continue;
+        if (typeof raw.uid === 'string' && raw.uid !== uid) continue;
+        const challengeId =
+          typeof raw.challengeId === 'string' && raw.challengeId.trim()
+            ? raw.challengeId.trim()
+            : cDoc.id;
+        if (!challengeId || deletedSet.has(challengeId) || deletedSet.has(cDoc.id)) continue;
+        if (hasExplicitLegacyDynamicMarker(raw)) continue;
+        if (!Array.isArray(raw.investigationFields) || raw.investigationFields.length === 0) {
+          continue;
+        }
+
+        const clientDraft =
+          raw.draftState && typeof raw.draftState === 'object' && !Array.isArray(raw.draftState)
+            ? (raw.draftState as SavedInvestigationDraft)
+            : null;
+        const clientEval =
+          raw.latestEvaluation &&
+          typeof raw.latestEvaluation === 'object' &&
+          !Array.isArray(raw.latestEvaluation)
+            ? (raw.latestEvaluation as DynamicEvaluationPayload)
+            : null;
+
+        const clientEntry: UserSavedChallengeEntry = {
+          entryId: buildUserEntryId(uid, challengeId),
+          challengeId,
+          uid,
+          incidentId: typeof raw.incidentId === 'string' ? raw.incidentId : 'INC-001',
+          title: typeof raw.title === 'string' ? raw.title : 'Untitled Challenge',
+          domain: typeof raw.domain === 'string' ? raw.domain : 'Security Operations',
+          difficulty:
+            raw.difficulty === 'Easy' ||
+            raw.difficulty === 'Medium' ||
+            raw.difficulty === 'Hard' ||
+            raw.difficulty === 'Expert'
+              ? raw.difficulty
+              : 'Medium',
+          severity:
+            raw.severity === 'Low' ||
+            raw.severity === 'Medium' ||
+            raw.severity === 'High' ||
+            raw.severity === 'Critical'
+              ? raw.severity
+              : 'Medium',
+          environment:
+            typeof raw.environment === 'string'
+              ? raw.environment
+              : 'Enterprise Production Network',
+          maxScore: typeof raw.maxScore === 'number' ? raw.maxScore : 1000,
+          source: raw.source === 'offline_practice' ? 'offline_practice' : 'live_generated',
+          version: typeof raw.version === 'number' ? raw.version : 1,
+          generatedAt: typeof raw.generatedAt === 'string' ? raw.generatedAt : '',
+          status: raw.status === 'completed' ? 'completed' : 'unfinished',
+          solved: Boolean(raw.solved),
+          gaveUp: Boolean(raw.gaveUp),
+          solutionUnlocked: Boolean(raw.solutionUnlocked),
+          bestScore: typeof raw.bestScore === 'number' ? raw.bestScore : 0,
+          bestScorePercent: typeof raw.bestScorePercent === 'number' ? raw.bestScorePercent : 0,
+          attemptsCount: typeof raw.attemptsCount === 'number' ? raw.attemptsCount : 0,
+          maxAttempts: typeof raw.maxAttempts === 'number' ? raw.maxAttempts : 3,
+          replayCount: typeof raw.replayCount === 'number' ? raw.replayCount : 0,
+          hintsRevealed: typeof raw.hintsRevealed === 'number' ? raw.hintsRevealed : 0,
+          favorite: Boolean(raw.favorite),
+          lastPlayedAt: typeof raw.lastPlayedAt === 'string' ? raw.lastPlayedAt : '',
+          completedAt: typeof raw.completedAt === 'string' ? raw.completedAt : null,
+          activeSessionId: null,
+          draftState: clientDraft,
+          latestEvaluation: clientEval,
+          lastSubmittedAnswer:
+            typeof raw.lastSubmittedAnswer === 'string' ? raw.lastSubmittedAnswer : null,
+        };
+
+        const existing = entriesByChallengeId.get(challengeId);
+        if (!existing) {
+          entriesByChallengeId.set(challengeId, clientEntry);
+        } else {
+          const existingDraft = resolveEffectiveDynamicDraft(existing);
+          const existingRev = getDraftRevision(existingDraft);
+          const clientRev = getDraftRevision(clientDraft);
+          const existingTs = existingDraft?.updatedAt ? Date.parse(existingDraft.updatedAt) : NaN;
+          const clientTs = clientDraft?.updatedAt ? Date.parse(clientDraft.updatedAt) : NaN;
+          const preferClientDraft =
+            clientDraft !== null &&
+            (existingDraft === null ||
+              clientRev > existingRev ||
+              (clientRev === existingRev &&
+                Number.isFinite(clientTs) &&
+                (!Number.isFinite(existingTs) || clientTs > existingTs)));
+
+          entriesByChallengeId.set(challengeId, {
+            ...existing,
+            status:
+              existing.status === 'completed' || clientEntry.status === 'completed'
+                ? 'completed'
+                : 'unfinished',
+            solved: existing.solved || clientEntry.solved,
+            gaveUp: existing.gaveUp || clientEntry.gaveUp,
+            solutionUnlocked: existing.solutionUnlocked || clientEntry.solutionUnlocked,
+            bestScore: Math.max(existing.bestScore ?? 0, clientEntry.bestScore ?? 0),
+            bestScorePercent: Math.max(
+              existing.bestScorePercent ?? 0,
+              clientEntry.bestScorePercent ?? 0
+            ),
+            attemptsCount: Math.max(existing.attemptsCount ?? 0, clientEntry.attemptsCount ?? 0),
+            replayCount: Math.max(existing.replayCount ?? 0, clientEntry.replayCount ?? 0),
+            hintsRevealed: Math.max(existing.hintsRevealed ?? 0, clientEntry.hintsRevealed ?? 0),
+            lastPlayedAt:
+              (clientEntry.lastPlayedAt || '') > (existing.lastPlayedAt || '')
+                ? clientEntry.lastPlayedAt
+                : existing.lastPlayedAt,
+            completedAt: existing.completedAt ?? clientEntry.completedAt,
+            draftState: preferClientDraft ? clientDraft : existingDraft,
+            latestEvaluation: existing.latestEvaluation ?? clientEntry.latestEvaluation,
+            lastSubmittedAnswer: existing.lastSubmittedAnswer ?? clientEntry.lastSubmittedAnswer,
+          });
+        }
+
+        if (Array.isArray(raw.attemptHistory)) {
+          for (const rawAtt of raw.attemptHistory) {
+            if (!rawAtt || typeof rawAtt !== 'object') continue;
+            const att = rawAtt as SavedChallengeAttemptRecord;
+            if (typeof att.attemptId !== 'string' || !att.attemptId) continue;
+            if (att.uid && att.uid !== uid) continue;
+            const attChallengeId =
+              typeof att.challengeId === 'string' && att.challengeId ? att.challengeId : challengeId;
+            if (deletedSet.has(attChallengeId)) continue;
+            attemptsById.set(att.attemptId, {
+              ...att,
+              uid,
+              challengeId: attChallengeId,
+            });
+          }
+        }
+      }
+
+      for (const attDoc of serverAttemptsSnap.docs) {
+        const att = attDoc.data() as SavedChallengeAttemptRecord | undefined;
+        if (!att || att.uid !== uid || typeof att.challengeId !== 'string') continue;
+        if (deletedSet.has(att.challengeId) || !entriesByChallengeId.has(att.challengeId)) continue;
+        const attemptId =
+          typeof att.attemptId === 'string' && att.attemptId ? att.attemptId : attDoc.id;
+        attemptsById.set(attemptId, {
+          ...att,
+          attemptId,
+        });
+      }
+
+      const validThreadDocs = tutorThreadsSnap.docs.filter((tDoc) => {
+        const tData = tDoc.data() as Record<string, unknown> | undefined;
+        if (!tData) return false;
+        if (typeof tData.uid === 'string' && tData.uid !== uid) return false;
+        return true;
+      });
+
+      const tutorThreads: RawFirestoreTutorThreadExport[] = await Promise.all(
+        validThreadDocs.map(async (tDoc) => {
+          const tData = (tDoc.data() as Record<string, unknown>) ?? {};
+          const msgsSnap = await tDoc.ref.collection('messages').get();
+          const messages: Array<{ docId: string; data: Record<string, unknown> }> = [];
+          for (const mDoc of msgsSnap.docs) {
+            const mData = mDoc.data() as Record<string, unknown> | undefined;
+            if (!mData) continue;
+            if (typeof mData.uid === 'string' && mData.uid !== uid) continue;
+            messages.push({ docId: mDoc.id, data: mData });
+          }
+          return {
+            docId: tDoc.id,
+            data: tData,
+            messages,
+          };
+        })
+      );
+
+      let ownLeaderboardEntry: VerifiedLeaderboardEntry | null = null;
+      if (ownLbSnap.exists) {
+        const lbData = ownLbSnap.data() as VerifiedLeaderboardEntry | undefined;
+        if (lbData && lbData.uid === uid && lbData.verified === true && lbData.roomsCleared > 0) {
+          ownLeaderboardEntry = { ...lbData };
+        }
+      }
+
+      const allVerifiedLb = sortLeaderboard(
+        allLbSnap.docs
+          .map((d) => d.data() as VerifiedLeaderboardEntry)
+          .filter((entry) => entry && typeof entry.uid === 'string' && entry.verified === true && entry.roomsCleared > 0)
+      );
+      const lbIdx = allVerifiedLb.findIndex((entry) => entry.uid === uid);
+
+      return {
+        persistenceMode: 'firestore-admin',
+        firestoreAccountProfile,
+        legalAcceptance,
+        campaignProgress,
+        firestoreCampaignMirror,
+        academyProgressDocs,
+        dynamicStats,
+        savedChallenges: Array.from(entriesByChallengeId.values()),
+        dynamicAttempts: Array.from(attemptsById.values()),
+        tutorThreads,
+        leaderboardEntry: ownLeaderboardEntry,
+        leaderboardRank: lbIdx >= 0 ? lbIdx + 1 : null,
+        totalRankedPlayers: allVerifiedLb.length,
+        entitlementRecord:
+          entitlementRecord && entitlementRecord.uid === uid ? { ...entitlementRecord } : null,
+        dynamicGenerationQuota,
+        aiAssistantQuota,
       };
     },
     async cleanupExpiredRecords(options = {}) {

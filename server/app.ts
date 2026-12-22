@@ -3,6 +3,10 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import fs from 'fs';
 import path from 'path';
 import { createAuthMiddleware, createFirebaseTokenVerifier, type TokenVerifier } from './auth';
+import {
+  buildAccountExportFilename,
+  buildPersonalDataExportPayload,
+} from './accountExport';
 import { createAcademyRouter } from './academyRoutes';
 import { getAcademyChallengeById } from './academy';
 import { ACADEMY_TOPIC_BY_SLUG } from '../shared/academy';
@@ -661,7 +665,7 @@ export async function createApp(deps: AppDependencies = {}) {
       'Access-Control-Allow-Headers',
       `Content-Type, Authorization, X-Request-Id, ${ELIGIBILITY_TOKEN_HEADER}, X-Eligibility-Token`
     );
-    res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id');
+    res.setHeader('Access-Control-Expose-Headers', 'X-Request-Id, Content-Disposition');
 
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -1360,6 +1364,58 @@ export async function createApp(deps: AppDependencies = {}) {
         leaderboardRank: rankInfo.rank,
         totalRankedPlayers: rankInfo.totalRankedPlayers,
       });
+    })
+  );
+
+  // Phase 1.8 & 1.9: Self-Service Personal Data Export (authenticated user's own UID only;
+  // intentionally available even if updated legal terms have not yet been accepted)
+  app.get(
+    '/api/account/export',
+    (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    },
+    requireAuth,
+    asyncHandler(async (req, res) => {
+      const authUser = req.authUser!;
+      const uid = authUser.uid;
+
+      const rl = await store.consumeRateLimit(`account-export:user:${uid}`, 6, 60_000);
+      if (!rl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(rl.retryAfterSeconds));
+        res.status(429).json({
+          error: 'Too many personal data export requests. Please wait a moment before trying again.',
+          errorCode: 'rate_limit_exceeded',
+          retryAfterSeconds: rl.retryAfterSeconds,
+        });
+        return;
+      }
+
+      const nowMs = nowFn();
+      try {
+        const rawData = await store.exportUserAccountData(uid, nowMs);
+        const payload = buildPersonalDataExportPayload({
+          authUser,
+          rawData,
+          config,
+          nowMs,
+        });
+        const filename = buildAccountExportFilename(payload.exportMetadata.exportedAt);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+        res.status(200).send(`${JSON.stringify(payload, null, 2)}\n`);
+      } catch (err) {
+        logger.error('account_export_failed', {
+          requestId: req.requestId,
+          errorName: err instanceof Error ? err.name : 'ExportError',
+        });
+        res.status(503).json({
+          error: 'Unable to prepare your personal data export right now. Please try again.',
+          errorCode: 'account_export_unavailable',
+          retryable: true,
+        });
+      }
     })
   );
 
