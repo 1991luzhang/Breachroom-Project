@@ -681,6 +681,59 @@
         "expiresAt",
         "expiresAtMs"
       ]
+    },
+    "AccountDeletionStatus": {
+      "title": "AccountDeletionStatus",
+      "description": "Server-only account deletion lease and anti-resurrection status marker with zero PII and automatic TTL cleanup (no client access).",
+      "type": "object",
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["in_progress", "failed", "completed"]
+        },
+        "leaseId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "leaseExpiresAtMs": {
+          "type": "integer"
+        },
+        "attemptCount": {
+          "type": "integer"
+        },
+        "lastStage": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "startedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "expiresAtMs": {
+          "type": "integer"
+        },
+        "expiresAtTimestamp": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "status",
+        "leaseExpiresAtMs",
+        "attemptCount",
+        "lastStage",
+        "startedAt",
+        "updatedAt",
+        "expiresAtMs"
+      ]
     }
   },
   "firestore": {
@@ -763,6 +816,10 @@
     "/guestEligibilityTokens/{tokenHash}": {
       "schema": { "$ref": "#/entities/GuestEligibilityToken" },
       "description": "Server-only SHA-256 hashed guest opaque eligibility token records with <= 24h TTL and zero PII (no client access)."
+    },
+    "/accountDeletions/{userId}": {
+      "schema": { "$ref": "#/entities/AccountDeletionStatus" },
+      "description": "Server-only account deletion lease and anti-resurrection status records with TTL expiry and zero PII (no client access)."
     }
   }
 }

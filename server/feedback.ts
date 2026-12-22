@@ -524,6 +524,25 @@ export class FeedbackDuplicateGuard {
   record(actorKey: string, fingerprint: string, now = Date.now()): void {
     this.markDelivered(actorKey, fingerprint, now);
   }
+
+  evictForActorKey(actorKey: string): number {
+    if (!actorKey) return 0;
+    const prefix = `${actorKey}:`;
+    let removed = 0;
+    for (const key of Array.from(this.deliveredEntries.keys())) {
+      if (key.startsWith(prefix)) {
+        this.deliveredEntries.delete(key);
+        removed += 1;
+      }
+    }
+    for (const key of Array.from(this.inFlightKeys)) {
+      if (key.startsWith(prefix)) {
+        this.inFlightKeys.delete(key);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
 }
 
 interface ResolvedSmtpSettings {

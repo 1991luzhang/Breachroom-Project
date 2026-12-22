@@ -26,6 +26,7 @@ type MiddlewareFn = (req: Request, res: Response, next: NextFunction) => void;
 export interface AcademyRouterDeps {
   asyncHandler: AsyncHandler;
   optionalAuth?: MiddlewareFn;
+  requireAccountNotDeleting?: MiddlewareFn;
   requireEligibility?: MiddlewareFn;
   resolveActor?: (req: Request) => { subjectKey: string };
   store?: Pick<PersistenceStore, 'consumeRateLimit'>;
@@ -38,12 +39,24 @@ const VALID_ACADEMY_CHALLENGE_ID_RE = /^[a-z0-9-]{2,64}$/;
 export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterDeps): Router {
   const deps: AcademyRouterDeps =
     typeof depsOrHandler === 'function' ? { asyncHandler: depsOrHandler } : depsOrHandler;
-  const { asyncHandler, optionalAuth, requireEligibility, resolveActor, store, config, metrics } = deps;
+  const {
+    asyncHandler,
+    optionalAuth,
+    requireAccountNotDeleting,
+    requireEligibility,
+    resolveActor,
+    store,
+    config,
+    metrics,
+  } = deps;
   const eligibilityGuard: MiddlewareFn = requireEligibility ?? ((_req, _res, next) => next());
 
   const router = createRouter();
   if (optionalAuth) {
     router.use(optionalAuth);
+  }
+  if (requireAccountNotDeleting) {
+    router.use(requireAccountNotDeleting);
   }
 
   const enforceBurstLimit = async (

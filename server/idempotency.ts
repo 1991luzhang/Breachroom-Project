@@ -127,6 +127,26 @@ export class IdempotencyStore {
     }
   }
 
+  evictForSubjectKey(subjectKey: string): number {
+    if (!subjectKey) return 0;
+    const token = `:${subjectKey}:`;
+    let removed = 0;
+    for (const key of Array.from(this.completed.keys())) {
+      if (key.includes(token)) {
+        this.completed.delete(key);
+        removed += 1;
+      }
+    }
+    for (const [key, entry] of Array.from(this.inFlight.entries())) {
+      if (key.includes(token)) {
+        this.inFlight.delete(key);
+        entry.resolve(null);
+        removed += 1;
+      }
+    }
+    return removed;
+  }
+
   /** Test/diagnostic helper */
   size(): { completed: number; inFlight: number } {
     this.pruneExpired();

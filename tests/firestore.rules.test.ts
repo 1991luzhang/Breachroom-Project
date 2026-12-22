@@ -212,4 +212,64 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
       )
     ).toBe(true);
   });
+
+  it('enforces Phase 1.11 server-only accountDeletions deny-all rule, client write freeze during deletion, blueprint schema, and TTL index', () => {
+    // 1. Server-only /accountDeletions/{userId} is denied to all clients (including owners & admins)
+    expect(rulesContent).toMatch(
+      /match \/accountDeletions\/\{userId\}\s*\{\s*allow read, write: if false;\s*\}/
+    );
+    expect(rulesContent).toContain('function isAccountDeletionActive(userId)');
+    expect(rulesContent).toContain(
+      'exists(/databases/$(database)/documents/accountDeletions/$(userId))'
+    );
+
+    // 2. Every conditional allow create / allow update under /users/{userId} checks !isAccountDeletionActive(userId)
+    const usersBlock =
+      rulesContent.match(/match \/users\/\{userId\}[\s\S]*?(?=\n    \/\/ -+\n    \/\/ Public Verified Leaderboard)/)?.[0] ??
+      '';
+    expect(usersBlock.length).toBeGreaterThan(0);
+
+    const conditionalCreatesAndUpdates =
+      usersBlock.match(/allow (?:create|update): if (?!false;)[\s\S]*?;/g) ?? [];
+    // /users/{userId} (create, update) + /private (create, update) + /progress (create, update) +
+    // /rooms (create) + /tutorThreads (create, update) + /messages (create) +
+    // /savedChallenges (create, update) + /academyProgress (create, update) = 14 conditional rules
+    expect(conditionalCreatesAndUpdates.length).toBe(14);
+    for (const ruleBlock of conditionalCreatesAndUpdates) {
+      expect(ruleBlock).toContain('!isAccountDeletionActive(userId)');
+    }
+
+    // 3. firebase-blueprint.json schema & path parity
+    const entities = (
+      blueprint as {
+        entities?: Record<string, { properties?: Record<string, unknown>; required?: string[] }>;
+      }
+    ).entities;
+    expect(entities?.AccountDeletionStatus).toBeDefined();
+    expect(entities?.AccountDeletionStatus?.properties?.leaseId).toBeDefined();
+    expect(entities?.AccountDeletionStatus?.required).toEqual([
+      'status',
+      'leaseExpiresAtMs',
+      'attemptCount',
+      'lastStage',
+      'startedAt',
+      'updatedAt',
+      'expiresAtMs',
+    ]);
+    expect(Object.keys(blueprint.firestore)).toContain('/accountDeletions/{userId}');
+
+    // 4. firestore.indexes.json TTL override on accountDeletions.expiresAtTimestamp
+    const indexesPath = path.resolve(process.cwd(), 'firestore.indexes.json');
+    const indexesJson = JSON.parse(fs.readFileSync(indexesPath, 'utf-8')) as {
+      fieldOverrides: { collectionGroup: string; fieldPath: string; ttl?: boolean }[];
+    };
+    expect(
+      indexesJson.fieldOverrides.some(
+        (f) =>
+          f.collectionGroup === 'accountDeletions' &&
+          f.fieldPath === 'expiresAtTimestamp' &&
+          f.ttl === true
+      )
+    ).toBe(true);
+  });
 });

@@ -2,6 +2,17 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { readFirebaseConfigFallback, type ServerConfig } from './config';
+import {
+  ACCOUNT_DELETION_COMPLETED_TTL_MS,
+  ACCOUNT_DELETION_INCOMPLETE_TTL_MS,
+  ACCOUNT_DELETION_LEASE_TTL_MS,
+  AccountDeletionBlockedError,
+  AccountDeletionUnavailableError,
+  buildUserRateLimitBucketKeys,
+  FIRESTORE_DELETE_BATCH_SIZE,
+  isFirebasePermissionOrConfigError,
+  type AccountDeletionStatusRecord,
+} from './accountDeletion';
 import type {
   GuestEligibilityRecord,
   UserLegalAcceptanceRecord,
@@ -743,6 +754,34 @@ export interface CleanupResult {
   deletedRateLimits: number;
   deletedUsageQuotas: number;
   deletedGuestEligibility?: number;
+  deletedAccountDeletionStatuses?: number;
+}
+
+export type AccountDeletionLeaseAcquisition =
+  | {
+      status: 'acquired';
+      leaseId: string;
+      record: AccountDeletionStatusRecord;
+    }
+  | {
+      status: 'in_progress';
+      retryAfterSeconds: number;
+      record: AccountDeletionStatusRecord;
+    }
+  | {
+      status: 'already_completed';
+      record: AccountDeletionStatusRecord;
+    };
+
+export interface AccountDeletionExecutionSummary {
+  deletedDocumentsCount: number;
+  anonymizedGuestSnapshotsCount: number;
+  batchesCommitted: number;
+}
+
+export interface AccountDeletionVerificationResult {
+  verified: boolean;
+  remainingLocations: string[];
 }
 
 export interface ClaimedGuestSnapshotRecord {
@@ -1129,6 +1168,33 @@ export interface PersistenceStore {
   getGuestEligibilityByHash(tokenHash: string): Promise<GuestEligibilityRecord | null>;
   saveGuestEligibility(record: GuestEligibilityRecord): Promise<GuestEligibilityRecord>;
   exportUserAccountData(uid: string, nowMs?: number): Promise<RawStoreUserExportData>;
+  verifyAccountDeletionStorageCapability(uid: string): Promise<{ available: true }>;
+  isAccountDeletionBlocked(uid: string, nowMs?: number): Promise<boolean>;
+  getAccountDeletionStatus(uid: string): Promise<AccountDeletionStatusRecord | null>;
+  acquireAccountDeletionLease(uid: string, nowMs?: number): Promise<AccountDeletionLeaseAcquisition>;
+  updateAccountDeletionStage(
+    uid: string,
+    leaseId: string,
+    stage: string,
+    nowMs?: number
+  ): Promise<void>;
+  markAccountDeletionFailed(
+    uid: string,
+    leaseId: string,
+    stage: string,
+    nowMs?: number
+  ): Promise<void>;
+  finalizeAccountDeletion(
+    uid: string,
+    leaseId: string,
+    nowMs?: number
+  ): Promise<AccountDeletionStatusRecord>;
+  deleteUserAccountData(
+    uid: string,
+    leaseId: string,
+    options?: { nowMs?: number; maxBatchSize?: number }
+  ): Promise<AccountDeletionExecutionSummary>;
+  verifyUserAccountDataDeleted(uid: string): Promise<AccountDeletionVerificationResult>;
   cleanupExpiredRecords(options?: { nowMs?: number; quotaRetentionDays?: number; maxBatch?: number }): Promise<CleanupResult>;
   flush(): Promise<void>;
 }
@@ -6515,6 +6581,77 @@ export class LocalAtomicStore implements PersistenceStore {
     };
   }
 
+  async verifyAccountDeletionStorageCapability(_uid: string): Promise<{ available: true }> {
+    throw new AccountDeletionUnavailableError(
+      'Account deletion requires full server-side Firebase Admin access and is unavailable in Preview / local-atomic mode.'
+    );
+  }
+
+  async isAccountDeletionBlocked(_uid: string, _nowMs?: number): Promise<boolean> {
+    return false;
+  }
+
+  async getAccountDeletionStatus(_uid: string): Promise<AccountDeletionStatusRecord | null> {
+    return null;
+  }
+
+  async acquireAccountDeletionLease(
+    _uid: string,
+    _nowMs?: number
+  ): Promise<AccountDeletionLeaseAcquisition> {
+    throw new AccountDeletionUnavailableError(
+      'Account deletion requires full server-side Firebase Admin access and is unavailable in Preview / local-atomic mode.'
+    );
+  }
+
+  async updateAccountDeletionStage(
+    _uid: string,
+    _leaseId: string,
+    _stage: string,
+    _nowMs?: number
+  ): Promise<void> {
+    throw new AccountDeletionUnavailableError(
+      'Account deletion requires full server-side Firebase Admin access and is unavailable in Preview / local-atomic mode.'
+    );
+  }
+
+  async markAccountDeletionFailed(
+    _uid: string,
+    _leaseId: string,
+    _stage: string,
+    _nowMs?: number
+  ): Promise<void> {
+    throw new AccountDeletionUnavailableError(
+      'Account deletion requires full server-side Firebase Admin access and is unavailable in Preview / local-atomic mode.'
+    );
+  }
+
+  async finalizeAccountDeletion(
+    _uid: string,
+    _leaseId: string,
+    _nowMs?: number
+  ): Promise<AccountDeletionStatusRecord> {
+    throw new AccountDeletionUnavailableError(
+      'Account deletion requires full server-side Firebase Admin access and is unavailable in Preview / local-atomic mode.'
+    );
+  }
+
+  async deleteUserAccountData(
+    _uid: string,
+    _leaseId: string,
+    _options?: { nowMs?: number; maxBatchSize?: number }
+  ): Promise<AccountDeletionExecutionSummary> {
+    throw new AccountDeletionUnavailableError(
+      'Account deletion requires full server-side Firebase Admin access and is unavailable in Preview / local-atomic mode.'
+    );
+  }
+
+  async verifyUserAccountDataDeleted(_uid: string): Promise<AccountDeletionVerificationResult> {
+    throw new AccountDeletionUnavailableError(
+      'Account deletion requires full server-side Firebase Admin access and is unavailable in Preview / local-atomic mode.'
+    );
+  }
+
   async flush(): Promise<void> {
     this.persistSessions();
     this.persistCampaignSessions();
@@ -6654,6 +6791,64 @@ export async function createPersistenceStore(
   const globalDocId = crypto.createHash('sha256').update(GLOBAL_GEMINI_KEY).digest('hex');
   const globalFeedbackDocId = crypto.createHash('sha256').update(GLOBAL_FEEDBACK_KEY).digest('hex');
 
+  const extractUidFromSubjectKey = (subjectKey: string): string | null => {
+    if (subjectKey.startsWith('tutor:user:')) {
+      const uid = subjectKey.slice('tutor:user:'.length).trim();
+      return uid || null;
+    }
+    if (subjectKey.startsWith('user:')) {
+      const uid = subjectKey.slice('user:'.length).trim();
+      return uid || null;
+    }
+    return null;
+  };
+
+  const isDeletionDocBlocking = (
+    data: Partial<AccountDeletionStatusRecord> | undefined,
+    nowMs: number
+  ): boolean => {
+    if (!data || typeof data.status !== 'string') return false;
+    if (typeof data.expiresAtMs === 'number' && data.expiresAtMs <= nowMs) {
+      return false;
+    }
+    return (
+      data.status === 'in_progress' ||
+      data.status === 'failed' ||
+      data.status === 'completed'
+    );
+  };
+
+  const assertAccountWritable = async (uid: string, nowMs = Date.now()): Promise<void> => {
+    if (!uid) return;
+    const delSnap = await db.collection('accountDeletions').doc(uid).get();
+    if (!delSnap.exists) return;
+    const data = delSnap.data() as Partial<AccountDeletionStatusRecord> | undefined;
+    if (isDeletionDocBlocking(data, nowMs)) {
+      throw new AccountDeletionBlockedError();
+    }
+  };
+
+  const assertSubjectWritable = async (subjectKey: string, nowMs = Date.now()): Promise<void> => {
+    const uid = extractUidFromSubjectKey(subjectKey);
+    if (uid) {
+      await assertAccountWritable(uid, nowMs);
+    }
+  };
+
+  const txAssertAccountWritable = async (
+    tx: FirebaseFirestore.Transaction,
+    uid: string,
+    nowMs = Date.now()
+  ): Promise<void> => {
+    if (!uid) return;
+    const delSnap = await tx.get(db.collection('accountDeletions').doc(uid));
+    if (!delSnap.exists) return;
+    const data = delSnap.data() as Partial<AccountDeletionStatusRecord> | undefined;
+    if (isDeletionDocBlocking(data, nowMs)) {
+      throw new AccountDeletionBlockedError();
+    }
+  };
+
   const firestoreStore: PersistenceStore = {
     mode: 'firestore-admin',
     async healthCheck() {
@@ -6727,6 +6922,7 @@ export async function createPersistenceStore(
       };
     },
     async reserveGenerationQuota(subjectKey, dailyLimit, monthlyLimit, options) {
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const maxDailyFailed = options?.maxDailyFailed ?? config.maxDailyFailedGenerations;
       const leaseTtlMs = Math.max(
         1_000,
@@ -6736,6 +6932,9 @@ export async function createPersistenceStore(
       const ref = db.collection('usageQuotas').doc(docId);
       return db.runTransaction(async (tx) => {
         const now = options?.nowMs ?? Date.now();
+        if (targetUid) {
+          await txAssertAccountWritable(tx, targetUid, now);
+        }
         const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
@@ -6824,10 +7023,14 @@ export async function createPersistenceStore(
       });
     },
     async commitGenerationQuota(subjectKey, reservationId, nowMs) {
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       return db.runTransaction(async (tx) => {
         const now = nowMs ?? Date.now();
+        if (targetUid) {
+          await txAssertAccountWritable(tx, targetUid, now);
+        }
         const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
@@ -6882,11 +7085,15 @@ export async function createPersistenceStore(
       });
     },
     async releaseGenerationQuota(subjectKey, reservationId, options = {}) {
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const countAsFailure = options.countAsFailure === true;
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       return db.runTransaction(async (tx) => {
         const now = options.nowMs ?? Date.now();
+        if (targetUid) {
+          await txAssertAccountWritable(tx, targetUid, now);
+        }
         const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         if (!snap.exists) return false;
@@ -6929,10 +7136,14 @@ export async function createPersistenceStore(
       monthlyLimit,
       maxDailyFailed = config.maxDailyFailedGenerations
     ) {
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       return db.runTransaction(async (tx) => {
         const now = Date.now();
+        if (targetUid) {
+          await txAssertAccountWritable(tx, targetUid, now);
+        }
         const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
@@ -7003,11 +7214,15 @@ export async function createPersistenceStore(
       });
     },
     async refundGenerationQuota(subjectKey, options = {}) {
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const countAsFailure = options.countAsFailure !== false;
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       await db.runTransaction(async (tx) => {
         const now = Date.now();
+        if (targetUid) {
+          await txAssertAccountWritable(tx, targetUid, now);
+        }
         const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         if (!snap.exists) return;
@@ -7033,11 +7248,15 @@ export async function createPersistenceStore(
     },
     async recordTokenUsage(subjectKey, tokens) {
       if (!Number.isFinite(tokens) || tokens <= 0) return;
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const rounded = Math.round(tokens);
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       await db.runTransaction(async (tx) => {
         const now = Date.now();
+        if (targetUid) {
+          await txAssertAccountWritable(tx, targetUid, now);
+        }
         const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
@@ -7103,11 +7322,15 @@ export async function createPersistenceStore(
       );
     },
     async checkAndConsumeTutorQuota(subjectKey, dailyLimit, monthlyLimit) {
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const tutorKey = buildTutorQuotaKey(subjectKey);
       const docId = crypto.createHash('sha256').update(tutorKey).digest('hex');
       const ref = db.collection('usageQuotas').doc(docId);
       return db.runTransaction(async (tx) => {
         const now = Date.now();
+        if (targetUid) {
+          await txAssertAccountWritable(tx, targetUid, now);
+        }
         const { dailyDate, monthlyDate } = getDateKeys(new Date(now));
         const snap = await tx.get(ref);
         const prev = snap.data() as Partial<UsageQuotaRecord> | undefined;
@@ -7483,6 +7706,7 @@ export async function createPersistenceStore(
     },
     async createDynamicSession(session) {
       if (session.ownerType === 'user') {
+        await assertAccountWritable(session.ownerId);
         const linkedCid = getSessionLinkedChallengeId(
           session as unknown as Record<string, unknown>
         );
@@ -7608,11 +7832,16 @@ export async function createPersistenceStore(
       }
     },
     async markScenarioCompleted(subjectKey, difficulty, title) {
+      await assertSubjectWritable(subjectKey);
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const key = normalizeScenarioKey(difficulty, title);
       const ref = db.collection('completedDynamicScenarios').doc(docId);
       try {
         await db.runTransaction(async (tx) => {
+          if (targetUid) {
+            await txAssertAccountWritable(tx, targetUid);
+          }
           const snap = await tx.get(ref);
           const existing = snap.exists && Array.isArray(snap.data()?.keys)
             ? (snap.data()?.keys as string[])
@@ -7623,7 +7852,8 @@ export async function createPersistenceStore(
             updatedAt: new Date().toISOString(),
           });
         });
-      } catch {
+      } catch (err) {
+        if (err instanceof AccountDeletionBlockedError) throw err;
         // Non-fatal
       }
     },
@@ -7641,11 +7871,16 @@ export async function createPersistenceStore(
       }
     },
     async markScenarioEncountered(subjectKey, difficulty, title) {
+      await assertSubjectWritable(subjectKey);
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const docId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const key = normalizeScenarioKey(difficulty, title);
       const ref = db.collection('encounteredDynamicScenarios').doc(docId);
       try {
         await db.runTransaction(async (tx) => {
+          if (targetUid) {
+            await txAssertAccountWritable(tx, targetUid);
+          }
           const snap = await tx.get(ref);
           const existing = snap.exists && Array.isArray(snap.data()?.keys)
             ? (snap.data()?.keys as string[])
@@ -7660,7 +7895,8 @@ export async function createPersistenceStore(
             { merge: true }
           );
         });
-      } catch {
+      } catch (err) {
+        if (err instanceof AccountDeletionBlockedError) throw err;
         // Non-fatal
       }
     },
@@ -7720,6 +7956,8 @@ export async function createPersistenceStore(
       return mergeEncounterSignatures([], collected, MAX_ENCOUNTER_HISTORY_ENTRIES);
     },
     async recordEncounterScenarioSignatures(subjectKey, signatures) {
+      await assertSubjectWritable(subjectKey);
+      const targetUid = extractUidFromSubjectKey(subjectKey);
       const valid = signatures
         .map((s) => sanitizeEncounterSignature(s))
         .filter((s): s is EncounterScenarioSignature => Boolean(s));
@@ -7728,6 +7966,9 @@ export async function createPersistenceStore(
       try {
         let mergedResult: EncounterScenarioSignature[] = valid;
         await db.runTransaction(async (tx) => {
+          if (targetUid) {
+            await txAssertAccountWritable(tx, targetUid);
+          }
           const snap = await tx.get(ref);
           const data = (snap.exists ? snap.data() : {}) as {
             keys?: unknown;
@@ -7771,13 +8012,20 @@ export async function createPersistenceStore(
           );
         });
         return mergedResult;
-      } catch {
+      } catch (err) {
+        if (err instanceof AccountDeletionBlockedError) throw err;
         return valid;
       }
     },
     async revealDynamicHint(sessionId, ownerType, ownerId) {
+      if (ownerType === 'user') {
+        await assertAccountWritable(ownerId);
+      }
       const ref = db.collection('dynamicSessions').doc(sessionId);
       return db.runTransaction(async (tx) => {
+        if (ownerType === 'user') {
+          await txAssertAccountWritable(tx, ownerId);
+        }
         const snap = await tx.get(ref);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as DynamicChallengeSession;
@@ -7836,8 +8084,14 @@ export async function createPersistenceStore(
       lockTtlMs = config.gradingLockTtlMs,
       nowMs = Date.now()
     ) {
+      if (ownerType === 'user') {
+        await assertAccountWritable(ownerId, nowMs);
+      }
       const ref = db.collection('dynamicSessions').doc(sessionId);
       return db.runTransaction(async (tx) => {
+        if (ownerType === 'user') {
+          await txAssertAccountWritable(tx, ownerId, nowMs);
+        }
         const snap = await tx.get(ref);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as DynamicChallengeSession;
@@ -7921,11 +8175,17 @@ export async function createPersistenceStore(
       });
     },
     async completeSessionGrading(sessionId, ownerType, ownerId, lockId, evaluation) {
+      if (ownerType === 'user') {
+        await assertAccountWritable(ownerId);
+      }
       const ref = db.collection('dynamicSessions').doc(sessionId);
       const subjectKey = `${ownerType}:${ownerId}`;
       const statsDocId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const statsRef = db.collection('dynamicStats').doc(statsDocId);
       return db.runTransaction(async (tx) => {
+        if (ownerType === 'user') {
+          await txAssertAccountWritable(tx, ownerId);
+        }
         const [snap, statsSnap] = await Promise.all([tx.get(ref), tx.get(statsRef)]);
         if (!snap.exists) return false;
         const session = snap.data() as DynamicChallengeSession;
@@ -8037,8 +8297,14 @@ export async function createPersistenceStore(
       });
     },
     async failSessionGrading(sessionId, ownerType, ownerId, lockId, options) {
+      if (ownerType === 'user') {
+        await assertAccountWritable(ownerId);
+      }
       const ref = db.collection('dynamicSessions').doc(sessionId);
       return db.runTransaction(async (tx) => {
+        if (ownerType === 'user') {
+          await txAssertAccountWritable(tx, ownerId);
+        }
         const snap = await tx.get(ref);
         if (!snap.exists) return false;
         const session = snap.data() as DynamicChallengeSession;
@@ -8062,11 +8328,17 @@ export async function createPersistenceStore(
       });
     },
     async giveUpDynamicSession(sessionId, ownerType, ownerId, nowMs = Date.now()) {
+      if (ownerType === 'user') {
+        await assertAccountWritable(ownerId, nowMs);
+      }
       const ref = db.collection('dynamicSessions').doc(sessionId);
       const subjectKey = `${ownerType}:${ownerId}`;
       const statsDocId = crypto.createHash('sha256').update(subjectKey).digest('hex');
       const statsRef = db.collection('dynamicStats').doc(statsDocId);
       return db.runTransaction(async (tx) => {
+        if (ownerType === 'user') {
+          await txAssertAccountWritable(tx, ownerId, nowMs);
+        }
         const [snap, statsSnap] = await Promise.all([tx.get(ref), tx.get(statsRef)]);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as DynamicChallengeSession;
@@ -8178,6 +8450,7 @@ export async function createPersistenceStore(
       maxSavedPerUser,
       initialSessionId,
     }) {
+      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, scenario.challengeId);
       const [existingSnap, deletedSnap, targetTombSnap] = await Promise.all([
         db.collection('userSavedChallenges').where('uid', '==', uid).get(),
@@ -8372,12 +8645,14 @@ export async function createPersistenceStore(
       };
     },
     async saveChallengeDraft(uid, challengeId, draft, options) {
+      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
       const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
       const scenarioRef = db.collection('savedScenarios').doc(challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
 
       return db.runTransaction<SaveChallengeDraftResult>(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
         const [tombSnap, scenarioSnap, entrySnap] = await Promise.all([
           tx.get(tombRef),
           tx.get(scenarioRef),
@@ -8442,6 +8717,7 @@ export async function createPersistenceStore(
       });
     },
     async setChallengeFavorite(uid, challengeId, favorite) {
+      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
       const [tombSnap, scenarioSnap] = await Promise.all([
         db.collection('deletedDynamicChallenges').doc(entryId).get(),
@@ -8462,6 +8738,7 @@ export async function createPersistenceStore(
       return { status: 'ok', entry: updated };
     },
     async deleteSavedChallenge(uid, challengeId) {
+      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
       const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
       const scenarioRef = db.collection('savedScenarios').doc(challengeId);
@@ -8657,6 +8934,7 @@ export async function createPersistenceStore(
       return 'ok';
     },
     async recordSavedChallengeHintReveal(uid, challengeId, hintsRevealed) {
+      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
       const [tombSnap, scenarioSnap] = await Promise.all([
         db.collection('deletedDynamicChallenges').doc(entryId).get(),
@@ -8667,6 +8945,7 @@ export async function createPersistenceStore(
       if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
       await db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
         const [txTomb, snap] = await Promise.all([
           tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
           tx.get(entryRef),
@@ -8681,6 +8960,7 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeAttempt(params) {
+      await assertAccountWritable(params.uid);
       const entryId = buildUserEntryId(params.uid, params.challengeId);
       const [tombSnap, scenarioSnap] = await Promise.all([
         db.collection('deletedDynamicChallenges').doc(entryId).get(),
@@ -8694,6 +8974,7 @@ export async function createPersistenceStore(
       const attemptRef = db.collection('dynamicChallengeAttempts').doc(attemptId);
       const nowIso = new Date().toISOString();
       await db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, params.uid);
         const [txTomb, snap] = await Promise.all([
           tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
           tx.get(entryRef),
@@ -8759,6 +9040,7 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeReplayStart(uid, challengeId, sessionId, options) {
+      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
       const [tombSnap, scenarioSnap] = await Promise.all([
         db.collection('deletedDynamicChallenges').doc(entryId).get(),
@@ -8769,6 +9051,7 @@ export async function createPersistenceStore(
       if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
       await db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
         const [txTomb, snap] = await Promise.all([
           tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
           tx.get(entryRef),
@@ -8789,6 +9072,7 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeSessionLink(uid, challengeId, sessionId) {
+      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
       const [tombSnap, scenarioSnap] = await Promise.all([
         db.collection('deletedDynamicChallenges').doc(entryId).get(),
@@ -8810,6 +9094,7 @@ export async function createPersistenceStore(
         .catch(() => undefined);
     },
     async upsertRehydratedSavedChallenge(params) {
+      await assertAccountWritable(params.uid);
       const entryId = buildUserEntryId(params.uid, params.scenario.challengeId);
       if (
         params.scenario.ownerUid !== params.uid ||
@@ -8834,6 +9119,7 @@ export async function createPersistenceStore(
         entry: UserSavedChallengeEntry;
         createdFresh: boolean;
       }>(async (tx) => {
+        await txAssertAccountWritable(tx, params.uid);
         const [tombSnap, scenarioSnap, entrySnap] = await Promise.all([
           tx.get(tombRef),
           tx.get(scenarioRef),
@@ -9006,6 +9292,7 @@ export async function createPersistenceStore(
       sessionTtlMs = config.campaignSessionTtlMs,
       nowMs = Date.now(),
     }) {
+      await assertAccountWritable(uid, nowMs);
       if (!CAMPAIGN_ROOM_SPECS[roomId]) {
         return { status: 'invalid_room' };
       }
@@ -9056,9 +9343,11 @@ export async function createPersistenceStore(
       };
     },
     async revealCampaignHint(sessionId, uid, nowMs = Date.now(), targetHintsRevealed) {
+      await assertAccountWritable(uid, nowMs);
       const ref = db.collection('campaignSessions').doc(sessionId);
       const userRef = db.collection('userCampaignProgress').doc(uid);
       return db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid, nowMs);
         const [snap, userSnap] = await Promise.all([tx.get(ref), tx.get(userRef)]);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as CampaignSession;
@@ -9125,11 +9414,13 @@ export async function createPersistenceStore(
       });
     },
     async recordCampaignMistake(sessionId, uid, nowMs = Date.now()) {
+      await assertAccountWritable(uid, nowMs);
       const ref = db.collection('campaignSessions').doc(sessionId);
       const userRef = db.collection('userCampaignProgress').doc(uid);
       const lbRef = db.collection('leaderboard').doc(uid);
 
       const txResult = await db.runTransaction(async (tx): Promise<CampaignMistakeResult> => {
+        await txAssertAccountWritable(tx, uid, nowMs);
         const [snap, userSnap] = await Promise.all([tx.get(ref), tx.get(userRef)]);
         if (!snap.exists) return { status: 'not_found' };
         const session = snap.data() as CampaignSession;
@@ -9278,6 +9569,7 @@ export async function createPersistenceStore(
       callsign,
       nowMs = Date.now(),
     }) {
+      await assertAccountWritable(uid, nowMs);
       if (!CAMPAIGN_ROOM_SPECS[roomId]) {
         return { status: 'invalid_room' };
       }
@@ -9286,6 +9578,7 @@ export async function createPersistenceStore(
       const sessionRef = sessionId ? db.collection('campaignSessions').doc(sessionId) : null;
 
       const txResult = await db.runTransaction(async (tx): Promise<ForfeitCampaignRoomResult> => {
+        await txAssertAccountWritable(tx, uid, nowMs);
         const [userSnap, sessionSnap] = await Promise.all([
           tx.get(userRef),
           sessionRef ? tx.get(sessionRef) : Promise.resolve(null),
@@ -9406,11 +9699,13 @@ export async function createPersistenceStore(
       solutionValid,
       nowMs = Date.now(),
     }) {
+      await assertAccountWritable(uid, nowMs);
       const sessionRef = db.collection('campaignSessions').doc(sessionId);
       const userRef = db.collection('userCampaignProgress').doc(uid);
       const lbRef = db.collection('leaderboard').doc(uid);
 
       const txResult = await db.runTransaction(async (tx): Promise<CompleteVerifiedCampaignResult> => {
+        await txAssertAccountWritable(tx, uid, nowMs);
         const [sessionSnap, userSnap] = await Promise.all([tx.get(sessionRef), tx.get(userRef)]);
         if (!sessionSnap.exists) return { status: 'not_found' };
         const session = sessionSnap.data() as CampaignSession;
@@ -9669,11 +9964,14 @@ export async function createPersistenceStore(
       return snap.exists ? normalizeHistoricalServerProgress(snap.data() as UserServerProgress) : null;
     },
     async saveCampaignRoomDraft(params) {
+      const draftNow = params.nowMs ?? Date.now();
+      await assertAccountWritable(params.uid, draftNow);
       if (!CAMPAIGN_ROOM_SPECS[params.roomId]) {
         return { status: 'invalid_room', drafts: buildEmptyDraftSlots(params.roomId) };
       }
       const ref = db.collection('userCampaignProgress').doc(params.uid);
       return db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, params.uid, draftNow);
         const snap = await tx.get(ref);
         const profile: UserServerProgress = snap.exists
           ? (snap.data() as UserServerProgress)
@@ -9700,8 +9998,10 @@ export async function createPersistenceStore(
       });
     },
     async markIntelRead(uid, intelId) {
+      await assertAccountWritable(uid);
       const ref = db.collection('userCampaignProgress').doc(uid);
       return db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
         const snap = await tx.get(ref);
         const profile: UserServerProgress = snap.exists
           ? (snap.data() as UserServerProgress)
@@ -9729,12 +10029,14 @@ export async function createPersistenceStore(
       });
     },
     async migrateLocalProgress(params) {
+      await assertAccountWritable(params.uid);
       const userRef = db.collection('userCampaignProgress').doc(params.uid);
       const lbRef = db.collection('leaderboard').doc(params.uid);
       const snapshotId = params.guestSnapshotId?.trim() || undefined;
       const claimRef = snapshotId ? db.collection('claimedGuestSnapshots').doc(snapshotId) : null;
 
       return db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, params.uid);
         const [snap, claimSnap] = await Promise.all([
           tx.get(userRef),
           claimRef ? tx.get(claimRef) : Promise.resolve(null),
@@ -10028,9 +10330,11 @@ export async function createPersistenceStore(
       };
     },
     async updateCallsignAndPublish(uid, callsign) {
+      await assertAccountWritable(uid);
       const userRef = db.collection('userCampaignProgress').doc(uid);
       const lbRef = db.collection('leaderboard').doc(uid);
       const txOutcome = await db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
         const snap = await tx.get(userRef);
         const current: UserServerProgress = snap.exists
           ? (snap.data() as UserServerProgress)
@@ -10077,9 +10381,11 @@ export async function createPersistenceStore(
       };
     },
     async withdrawFromLeaderboard(uid) {
+      await assertAccountWritable(uid);
       const userRef = db.collection('userCampaignProgress').doc(uid);
       const lbRef = db.collection('leaderboard').doc(uid);
       const profile = await db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
         const snap = await tx.get(userRef);
         const current: UserServerProgress = snap.exists
           ? (snap.data() as UserServerProgress)
@@ -10159,6 +10465,7 @@ export async function createPersistenceStore(
     async saveUserLegalAcceptance(
       record: UserLegalAcceptanceRecord
     ): Promise<UserLegalAcceptanceRecord> {
+      await assertAccountWritable(record.uid);
       const ref = db
         .collection('users')
         .doc(record.uid)
@@ -10647,6 +10954,586 @@ export async function createPersistenceStore(
         aiAssistantQuota,
       };
     },
+    async verifyAccountDeletionStorageCapability(uid: string): Promise<{ available: true }> {
+      try {
+        await Promise.all([
+          db.collection('systemHealth').doc('ping').get(),
+          db.collection('accountDeletions').doc(uid).get(),
+        ]);
+        return { available: true };
+      } catch (err) {
+        throw new AccountDeletionUnavailableError(
+          'Account deletion is unavailable because server Firestore storage permissions are not configured or temporarily unreachable.',
+          { retryable: !isFirebasePermissionOrConfigError(err), cause: err }
+        );
+      }
+    },
+    async isAccountDeletionBlocked(uid: string, nowMs = Date.now()): Promise<boolean> {
+      if (!uid) return false;
+      const snap = await db.collection('accountDeletions').doc(uid).get();
+      if (!snap.exists) return false;
+      const data = snap.data() as Partial<AccountDeletionStatusRecord> | undefined;
+      return isDeletionDocBlocking(data, nowMs);
+    },
+    async getAccountDeletionStatus(uid: string): Promise<AccountDeletionStatusRecord | null> {
+      if (!uid) return null;
+      const snap = await db.collection('accountDeletions').doc(uid).get();
+      if (!snap.exists) return null;
+      const data = snap.data() as Partial<AccountDeletionStatusRecord> | undefined;
+      if (!data || typeof data.status !== 'string') return null;
+      return {
+        status:
+          data.status === 'completed' || data.status === 'failed' ? data.status : 'in_progress',
+        leaseId: typeof data.leaseId === 'string' ? data.leaseId : null,
+        leaseExpiresAtMs: typeof data.leaseExpiresAtMs === 'number' ? data.leaseExpiresAtMs : 0,
+        attemptCount: typeof data.attemptCount === 'number' ? data.attemptCount : 1,
+        lastStage: typeof data.lastStage === 'string' ? data.lastStage : 'unknown',
+        startedAt: typeof data.startedAt === 'string' ? data.startedAt : new Date(0).toISOString(),
+        updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date(0).toISOString(),
+        completedAt: typeof data.completedAt === 'string' ? data.completedAt : null,
+        expiresAtMs: typeof data.expiresAtMs === 'number' ? data.expiresAtMs : 0,
+      };
+    },
+    async acquireAccountDeletionLease(
+      uid: string,
+      nowMs = Date.now()
+    ): Promise<AccountDeletionLeaseAcquisition> {
+      const ref = db.collection('accountDeletions').doc(uid);
+      const leaseId = crypto.randomUUID();
+      return db.runTransaction<AccountDeletionLeaseAcquisition>(async (tx) => {
+        const snap = await tx.get(ref);
+        const existing = snap.exists
+          ? (snap.data() as Partial<AccountDeletionStatusRecord> | undefined)
+          : undefined;
+        const isExpiredDoc =
+          existing && typeof existing.expiresAtMs === 'number' && existing.expiresAtMs <= nowMs;
+
+        if (existing && !isExpiredDoc) {
+          if (existing.status === 'completed') {
+            const completedRecord: AccountDeletionStatusRecord = {
+              status: 'completed',
+              leaseId: null,
+              leaseExpiresAtMs: 0,
+              attemptCount: typeof existing.attemptCount === 'number' ? existing.attemptCount : 1,
+              lastStage: 'completed',
+              startedAt:
+                typeof existing.startedAt === 'string'
+                  ? existing.startedAt
+                  : new Date(nowMs).toISOString(),
+              updatedAt:
+                typeof existing.updatedAt === 'string'
+                  ? existing.updatedAt
+                  : new Date(nowMs).toISOString(),
+              completedAt:
+                typeof existing.completedAt === 'string'
+                  ? existing.completedAt
+                  : new Date(nowMs).toISOString(),
+              expiresAtMs:
+                typeof existing.expiresAtMs === 'number'
+                  ? existing.expiresAtMs
+                  : nowMs + ACCOUNT_DELETION_COMPLETED_TTL_MS,
+            };
+            return {
+              status: 'already_completed',
+              record: completedRecord,
+            };
+          }
+
+          const leaseExpiresAtMs =
+            typeof existing.leaseExpiresAtMs === 'number' ? existing.leaseExpiresAtMs : 0;
+          if (existing.status === 'in_progress' && leaseExpiresAtMs > nowMs) {
+            const retryAfterSeconds = Math.max(1, Math.ceil((leaseExpiresAtMs - nowMs) / 1000));
+            const activeRecord: AccountDeletionStatusRecord = {
+              status: 'in_progress',
+              leaseId: typeof existing.leaseId === 'string' ? existing.leaseId : null,
+              leaseExpiresAtMs,
+              attemptCount: typeof existing.attemptCount === 'number' ? existing.attemptCount : 1,
+              lastStage:
+                typeof existing.lastStage === 'string' ? existing.lastStage : 'in_progress',
+              startedAt:
+                typeof existing.startedAt === 'string'
+                  ? existing.startedAt
+                  : new Date(nowMs).toISOString(),
+              updatedAt:
+                typeof existing.updatedAt === 'string'
+                  ? existing.updatedAt
+                  : new Date(nowMs).toISOString(),
+              completedAt: null,
+              expiresAtMs:
+                typeof existing.expiresAtMs === 'number'
+                  ? existing.expiresAtMs
+                  : nowMs + ACCOUNT_DELETION_INCOMPLETE_TTL_MS,
+            };
+            return {
+              status: 'in_progress',
+              retryAfterSeconds,
+              record: activeRecord,
+            };
+          }
+        }
+
+        const nowIso = new Date(nowMs).toISOString();
+        const nextAttempt =
+          existing && !isExpiredDoc && typeof existing.attemptCount === 'number'
+            ? existing.attemptCount + 1
+            : 1;
+        const startedAt =
+          existing && !isExpiredDoc && typeof existing.startedAt === 'string' && existing.startedAt
+            ? existing.startedAt
+            : nowIso;
+        const expiresAtMs = nowMs + ACCOUNT_DELETION_INCOMPLETE_TTL_MS;
+        const record: AccountDeletionStatusRecord = {
+          status: 'in_progress',
+          leaseId,
+          leaseExpiresAtMs: nowMs + ACCOUNT_DELETION_LEASE_TTL_MS,
+          attemptCount: nextAttempt,
+          lastStage: 'lease_acquired',
+          startedAt,
+          updatedAt: nowIso,
+          completedAt: null,
+          expiresAtMs,
+        };
+        txSetSafe(ref.firestore ? tx : tx, ref, {
+          ...record,
+          expiresAtTimestamp: new Date(expiresAtMs),
+        });
+        return {
+          status: 'acquired',
+          leaseId,
+          record,
+        };
+      });
+    },
+    async updateAccountDeletionStage(
+      uid: string,
+      leaseId: string,
+      stage: string,
+      nowMs = Date.now()
+    ): Promise<void> {
+      const ref = db.collection('accountDeletions').doc(uid);
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return;
+        const existing = snap.data() as Partial<AccountDeletionStatusRecord> | undefined;
+        if (!existing || existing.leaseId !== leaseId || existing.status !== 'in_progress') return;
+        const expiresAtMs = nowMs + ACCOUNT_DELETION_INCOMPLETE_TTL_MS;
+        txUpdateSafe(tx, ref, {
+          lastStage: stage.slice(0, 64),
+          leaseExpiresAtMs: nowMs + ACCOUNT_DELETION_LEASE_TTL_MS,
+          updatedAt: new Date(nowMs).toISOString(),
+          expiresAtMs,
+          expiresAtTimestamp: new Date(expiresAtMs),
+        });
+      });
+    },
+    async markAccountDeletionFailed(
+      uid: string,
+      leaseId: string,
+      stage: string,
+      nowMs = Date.now()
+    ): Promise<void> {
+      const ref = db.collection('accountDeletions').doc(uid);
+      await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return;
+        const existing = snap.data() as Partial<AccountDeletionStatusRecord> | undefined;
+        if (!existing || existing.leaseId !== leaseId || existing.status === 'completed') return;
+        const expiresAtMs = nowMs + ACCOUNT_DELETION_INCOMPLETE_TTL_MS;
+        txUpdateSafe(tx, ref, {
+          status: 'failed',
+          leaseId: null,
+          leaseExpiresAtMs: 0,
+          lastStage: stage.slice(0, 64),
+          updatedAt: new Date(nowMs).toISOString(),
+          expiresAtMs,
+          expiresAtTimestamp: new Date(expiresAtMs),
+        });
+      });
+    },
+    async finalizeAccountDeletion(
+      uid: string,
+      leaseId: string,
+      nowMs = Date.now()
+    ): Promise<AccountDeletionStatusRecord> {
+      const ref = db.collection('accountDeletions').doc(uid);
+      const nowIso = new Date(nowMs).toISOString();
+      const expiresAtMs = nowMs + ACCOUNT_DELETION_COMPLETED_TTL_MS;
+      return db.runTransaction<AccountDeletionStatusRecord>(async (tx) => {
+        const snap = await tx.get(ref);
+        const existing = snap.exists
+          ? (snap.data() as Partial<AccountDeletionStatusRecord> | undefined)
+          : undefined;
+        if (existing && existing.leaseId && existing.leaseId !== leaseId && existing.status !== 'completed') {
+          throw new Error('Account deletion lease ownership changed before finalization.');
+        }
+        const finalized: AccountDeletionStatusRecord = {
+          status: 'completed',
+          leaseId: null,
+          leaseExpiresAtMs: 0,
+          attemptCount: typeof existing?.attemptCount === 'number' ? existing.attemptCount : 1,
+          lastStage: 'completed',
+          startedAt: typeof existing?.startedAt === 'string' ? existing.startedAt : nowIso,
+          updatedAt: nowIso,
+          completedAt: nowIso,
+          expiresAtMs,
+        };
+        txSetSafe(tx, ref, {
+          ...finalized,
+          expiresAtTimestamp: new Date(expiresAtMs),
+        });
+        return finalized;
+      });
+    },
+    async deleteUserAccountData(
+      uid: string,
+      leaseId: string,
+      options?: { nowMs?: number; maxBatchSize?: number }
+    ): Promise<AccountDeletionExecutionSummary> {
+      const nowMs = options?.nowMs ?? Date.now();
+      const chunkCap = Math.min(
+        FIRESTORE_DELETE_BATCH_SIZE,
+        Math.max(1, options?.maxBatchSize ?? FIRESTORE_DELETE_BATCH_SIZE)
+      );
+      let deletedDocumentsCount = 0;
+      let anonymizedGuestSnapshotsCount = 0;
+      let batchesCommitted = 0;
+
+      const renewStage = async (stage: string) => {
+        await firestoreStore.updateAccountDeletionStage(uid, leaseId, stage, Date.now());
+      };
+
+      const commitDeleteRefsChunked = async (
+        refs: FirebaseFirestore.DocumentReference[]
+      ): Promise<void> => {
+        if (refs.length === 0) return;
+        const uniqueByPath = new Map<string, FirebaseFirestore.DocumentReference>();
+        for (const ref of refs) {
+          uniqueByPath.set(ref.path, ref);
+        }
+        const deduped = Array.from(uniqueByPath.values());
+        for (let i = 0; i < deduped.length; i += chunkCap) {
+          const slice = deduped.slice(i, i + chunkCap);
+          const batch = db.batch();
+          for (const ref of slice) {
+            batch.delete(ref);
+          }
+          await batch.commit();
+          batchesCommitted += 1;
+          deletedDocumentsCount += slice.length;
+        }
+      };
+
+      const drainQueryDeletes = async (
+        buildQuery: () => FirebaseFirestore.Query,
+        predicate?: (data: Record<string, unknown>) => boolean
+      ): Promise<void> => {
+        for (let pass = 0; pass < 250; pass += 1) {
+          const snap = await buildQuery().limit(chunkCap).get();
+          if (snap.empty) break;
+          const matchingRefs: FirebaseFirestore.DocumentReference[] = [];
+          for (const doc of snap.docs) {
+            if (!predicate || predicate((doc.data() as Record<string, unknown>) ?? {})) {
+              matchingRefs.push(doc.ref);
+            }
+          }
+          if (matchingRefs.length === 0) break;
+          await commitDeleteRefsChunked(matchingRefs);
+          if (snap.docs.length < chunkCap) break;
+        }
+      };
+
+      const drainSubcollectionDeletes = async (
+        subCol: FirebaseFirestore.CollectionReference
+      ): Promise<void> => {
+        for (let pass = 0; pass < 250; pass += 1) {
+          const snap = await subCol.limit(chunkCap).get();
+          if (snap.empty) break;
+          await commitDeleteRefsChunked(snap.docs.map((d) => d.ref));
+          if (snap.docs.length < chunkCap) break;
+        }
+      };
+
+      // Step 5: Delete active sessions (dynamicSessions & campaignSessions)
+      await renewStage('deleting_active_sessions');
+      await drainQueryDeletes(
+        () => db.collection('dynamicSessions').where('ownerId', '==', uid),
+        (data) => !data.ownerType || data.ownerType === 'user'
+      );
+      await drainQueryDeletes(() => db.collection('campaignSessions').where('uid', '==', uid));
+
+      // Step 6: Delete nested subcollections bottom-up before parent documents
+      await renewStage('deleting_subcollections');
+      const userDocRef = db.collection('users').doc(uid);
+
+      // 6a. /users/{uid}/tutorThreads/{threadId}/messages/* bottom-up, then thread parent doc
+      for (let pass = 0; pass < 250; pass += 1) {
+        const threadsSnap = await userDocRef.collection('tutorThreads').limit(chunkCap).get();
+        if (threadsSnap.empty) break;
+        for (const threadDoc of threadsSnap.docs) {
+          await drainSubcollectionDeletes(threadDoc.ref.collection('messages'));
+        }
+        await commitDeleteRefsChunked(threadsSnap.docs.map((d) => d.ref));
+        if (threadsSnap.docs.length < chunkCap) break;
+      }
+
+      // 6b. Remaining user subcollections (/savedChallenges, /academyProgress, /rooms, /progress)
+      await drainSubcollectionDeletes(userDocRef.collection('savedChallenges'));
+      await drainSubcollectionDeletes(userDocRef.collection('academyProgress'));
+      await drainSubcollectionDeletes(userDocRef.collection('rooms'));
+      await drainSubcollectionDeletes(userDocRef.collection('progress'));
+
+      // 6c. /users/{uid}/private/info and /users/{uid}/private/encounterHistory first
+      // (keeping deletedChallenges & legalAcceptance until Step 7 completes)
+      const earlyPrivateRefs: FirebaseFirestore.DocumentReference[] = [];
+      const [privateInfoSnap, encounterSnap] = await Promise.all([
+        userDocRef.collection('private').doc('info').get(),
+        userDocRef.collection('private').doc('encounterHistory').get(),
+      ]);
+      if (privateInfoSnap.exists) earlyPrivateRefs.push(userDocRef.collection('private').doc('info'));
+      if (encounterSnap.exists) {
+        earlyPrivateRefs.push(userDocRef.collection('private').doc('encounterHistory'));
+      }
+      await commitDeleteRefsChunked(earlyPrivateRefs);
+
+      // Step 7: Delete remaining user-owned records, hashed subjectKey docs, tombstones, & parent profile
+      await renewStage('deleting_owned_records');
+
+      // 7a. Dynamic Challenge attempts, userSavedChallenges, and savedScenarios owned by uid
+      await drainQueryDeletes(() =>
+        db.collection('dynamicChallengeAttempts').where('uid', '==', uid)
+      );
+
+      // Collect any scenario challengeIds referenced in userSavedChallenges so owned scenarios are never orphaned
+      const referencedChallengeIds = new Set<string>();
+      for (let pass = 0; pass < 250; pass += 1) {
+        const savedEntriesSnap = await db
+          .collection('userSavedChallenges')
+          .where('uid', '==', uid)
+          .limit(chunkCap)
+          .get();
+        if (savedEntriesSnap.empty) break;
+        for (const doc of savedEntriesSnap.docs) {
+          const cid = (doc.data() as { challengeId?: unknown } | undefined)?.challengeId;
+          if (typeof cid === 'string' && cid.trim()) {
+            referencedChallengeIds.add(cid.trim());
+          }
+        }
+        await commitDeleteRefsChunked(savedEntriesSnap.docs.map((d) => d.ref));
+        if (savedEntriesSnap.docs.length < chunkCap) break;
+      }
+
+      await drainQueryDeletes(() =>
+        db.collection('savedScenarios').where('ownerUid', '==', uid)
+      );
+
+      if (referencedChallengeIds.size > 0) {
+        const extraScenarioRefs: FirebaseFirestore.DocumentReference[] = [];
+        const cids = Array.from(referencedChallengeIds);
+        const scSnaps = await Promise.all(
+          cids.map((cid) => db.collection('savedScenarios').doc(cid).get())
+        );
+        for (let i = 0; i < cids.length; i += 1) {
+          const scSnap = scSnaps[i];
+          if (!scSnap.exists) continue;
+          const scData = scSnap.data() as Partial<SavedScenarioRecord> | undefined;
+          if (scData?.ownerUid === uid) {
+            extraScenarioRefs.push(db.collection('savedScenarios').doc(cids[i]));
+          }
+        }
+        await commitDeleteRefsChunked(extraScenarioRefs);
+      }
+
+      // 7b. SHA-256 subjectKey records & UID-keyed top-level records (strictly protecting global budget docs)
+      const subjectKey = `user:${uid}`;
+      const tutorSubjectKey = buildTutorQuotaKey(subjectKey);
+      const userSubjectHash = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const tutorSubjectHash = crypto.createHash('sha256').update(tutorSubjectKey).digest('hex');
+
+      const directDocCandidates: FirebaseFirestore.DocumentReference[] = [
+        db.collection('dynamicStats').doc(userSubjectHash),
+        db.collection('completedDynamicScenarios').doc(userSubjectHash),
+        db.collection('encounteredDynamicScenarios').doc(userSubjectHash),
+        db.collection('leaderboard').doc(uid),
+        db.collection('userCampaignProgress').doc(uid),
+        db.collection('entitlements').doc(uid),
+      ];
+      if (userSubjectHash !== globalDocId && userSubjectHash !== globalFeedbackDocId) {
+        directDocCandidates.push(db.collection('usageQuotas').doc(userSubjectHash));
+      }
+      if (tutorSubjectHash !== globalDocId && tutorSubjectHash !== globalFeedbackDocId) {
+        directDocCandidates.push(db.collection('usageQuotas').doc(tutorSubjectHash));
+      }
+
+      for (const bucketKey of buildUserRateLimitBucketKeys(uid)) {
+        const rlHash = crypto.createHash('sha256').update(bucketKey).digest('hex');
+        directDocCandidates.push(db.collection('rateLimits').doc(rlHash));
+      }
+
+      const existingDirectRefs: FirebaseFirestore.DocumentReference[] = [];
+      const directSnaps = await Promise.all(directDocCandidates.map((ref) => ref.get()));
+      for (let i = 0; i < directDocCandidates.length; i += 1) {
+        if (directSnaps[i].exists) {
+          existingDirectRefs.push(directDocCandidates[i]);
+        }
+      }
+      await commitDeleteRefsChunked(existingDirectRefs);
+
+      // 7c. Anonymize /claimedGuestSnapshots where claimedByUid == uid so UID linkage is removed
+      // without allowing duplicate re-import of already-claimed guest snapshots.
+      const nowIso = new Date(nowMs).toISOString();
+      for (let pass = 0; pass < 250; pass += 1) {
+        const claimedSnap = await db
+          .collection('claimedGuestSnapshots')
+          .where('claimedByUid', '==', uid)
+          .limit(chunkCap)
+          .get();
+        if (claimedSnap.empty) break;
+        const batch = db.batch();
+        for (const doc of claimedSnap.docs) {
+          const prev = (doc.data() as Partial<ClaimedGuestSnapshotRecord> | undefined) ?? {};
+          batchSetSafe(batch, doc.ref, {
+            snapshotId:
+              typeof prev.snapshotId === 'string' && prev.snapshotId ? prev.snapshotId : doc.id,
+            claimedByUid: 'deleted',
+            claimedAt:
+              typeof prev.claimedAt === 'string' && prev.claimedAt ? prev.claimedAt : nowIso,
+          });
+        }
+        await batch.commit();
+        batchesCommitted += 1;
+        anonymizedGuestSnapshotsCount += claimedSnap.docs.length;
+        if (claimedSnap.docs.length < chunkCap) break;
+      }
+
+      // 7d. Delete server challenge tombstones, remaining /users/{uid}/private/* docs, and /users/{uid}
+      await drainQueryDeletes(() =>
+        db.collection('deletedDynamicChallenges').where('uid', '==', uid)
+      );
+      await drainSubcollectionDeletes(userDocRef.collection('private'));
+
+      const userRootSnap = await userDocRef.get();
+      if (userRootSnap.exists) {
+        await commitDeleteRefsChunked([userDocRef]);
+      }
+
+      await renewStage('storage_deleted');
+      return {
+        deletedDocumentsCount,
+        anonymizedGuestSnapshotsCount,
+        batchesCommitted,
+      };
+    },
+    async verifyUserAccountDataDeleted(uid: string): Promise<AccountDeletionVerificationResult> {
+      const subjectKey = `user:${uid}`;
+      const tutorSubjectKey = buildTutorQuotaKey(subjectKey);
+      const userSubjectHash = crypto.createHash('sha256').update(subjectKey).digest('hex');
+      const tutorSubjectHash = crypto.createHash('sha256').update(tutorSubjectKey).digest('hex');
+      const userDocRef = db.collection('users').doc(uid);
+
+      const remainingLocations: string[] = [];
+
+      const [
+        userRootSnap,
+        userPrivateSnap,
+        userProgressSnap,
+        userRoomsSnap,
+        userSavedChallengesSubSnap,
+        userAcademySnap,
+        userTutorThreadsSnap,
+        campaignProgressSnap,
+        leaderboardSnap,
+        entitlementSnap,
+        campaignSessionsSnap,
+        dynamicSessionsSnap,
+        savedScenariosSnap,
+        userSavedChallengesTopSnap,
+        dynamicAttemptsSnap,
+        deletedChallengesTopSnap,
+        dynamicStatsSnap,
+        completedScenariosSnap,
+        encounteredScenariosSnap,
+        genQuotaSnap,
+        tutorQuotaSnap,
+        claimedSnapshotsSnap,
+      ] = await Promise.all([
+        userDocRef.get(),
+        userDocRef.collection('private').limit(1).get(),
+        userDocRef.collection('progress').limit(1).get(),
+        userDocRef.collection('rooms').limit(1).get(),
+        userDocRef.collection('savedChallenges').limit(1).get(),
+        userDocRef.collection('academyProgress').limit(1).get(),
+        userDocRef.collection('tutorThreads').limit(1).get(),
+        db.collection('userCampaignProgress').doc(uid).get(),
+        db.collection('leaderboard').doc(uid).get(),
+        db.collection('entitlements').doc(uid).get(),
+        db.collection('campaignSessions').where('uid', '==', uid).limit(1).get(),
+        db.collection('dynamicSessions').where('ownerId', '==', uid).limit(20).get(),
+        db.collection('savedScenarios').where('ownerUid', '==', uid).limit(1).get(),
+        db.collection('userSavedChallenges').where('uid', '==', uid).limit(1).get(),
+        db.collection('dynamicChallengeAttempts').where('uid', '==', uid).limit(1).get(),
+        db.collection('deletedDynamicChallenges').where('uid', '==', uid).limit(1).get(),
+        db.collection('dynamicStats').doc(userSubjectHash).get(),
+        db.collection('completedDynamicScenarios').doc(userSubjectHash).get(),
+        db.collection('encounteredDynamicScenarios').doc(userSubjectHash).get(),
+        db.collection('usageQuotas').doc(userSubjectHash).get(),
+        db.collection('usageQuotas').doc(tutorSubjectHash).get(),
+        db.collection('claimedGuestSnapshots').where('claimedByUid', '==', uid).limit(1).get(),
+      ]);
+
+      if (userRootSnap.exists) remainingLocations.push('users');
+      if (!userPrivateSnap.empty) remainingLocations.push('users.private');
+      if (!userProgressSnap.empty) remainingLocations.push('users.progress');
+      if (!userRoomsSnap.empty) remainingLocations.push('users.rooms');
+      if (!userSavedChallengesSubSnap.empty) remainingLocations.push('users.savedChallenges');
+      if (!userAcademySnap.empty) remainingLocations.push('users.academyProgress');
+      if (!userTutorThreadsSnap.empty) remainingLocations.push('users.tutorThreads');
+      if (campaignProgressSnap.exists) remainingLocations.push('userCampaignProgress');
+      if (leaderboardSnap.exists) remainingLocations.push('leaderboard');
+      if (entitlementSnap.exists) remainingLocations.push('entitlements');
+      if (!campaignSessionsSnap.empty) remainingLocations.push('campaignSessions');
+      const hasUserDynamicSession = dynamicSessionsSnap.docs.some((d) => {
+        const ownerType = (d.data() as { ownerType?: unknown } | undefined)?.ownerType;
+        return !ownerType || ownerType === 'user';
+      });
+      if (hasUserDynamicSession) remainingLocations.push('dynamicSessions');
+      if (!savedScenariosSnap.empty) remainingLocations.push('savedScenarios');
+      if (!userSavedChallengesTopSnap.empty) remainingLocations.push('userSavedChallenges');
+      if (!dynamicAttemptsSnap.empty) remainingLocations.push('dynamicChallengeAttempts');
+      if (!deletedChallengesTopSnap.empty) remainingLocations.push('deletedDynamicChallenges');
+      if (dynamicStatsSnap.exists) remainingLocations.push('dynamicStats');
+      if (completedScenariosSnap.exists) remainingLocations.push('completedDynamicScenarios');
+      if (encounteredScenariosSnap.exists) remainingLocations.push('encounteredDynamicScenarios');
+      if (
+        userSubjectHash !== globalDocId &&
+        userSubjectHash !== globalFeedbackDocId &&
+        genQuotaSnap.exists
+      ) {
+        remainingLocations.push('usageQuotas.generation');
+      }
+      if (
+        tutorSubjectHash !== globalDocId &&
+        tutorSubjectHash !== globalFeedbackDocId &&
+        tutorQuotaSnap.exists
+      ) {
+        remainingLocations.push('usageQuotas.tutor');
+      }
+      if (!claimedSnapshotsSnap.empty) remainingLocations.push('claimedGuestSnapshots');
+
+      const rlSnaps = await Promise.all(
+        buildUserRateLimitBucketKeys(uid).map((bucketKey) => {
+          const rlHash = crypto.createHash('sha256').update(bucketKey).digest('hex');
+          return db.collection('rateLimits').doc(rlHash).get();
+        })
+      );
+      if (rlSnaps.some((s) => s.exists)) {
+        remainingLocations.push('rateLimits');
+      }
+
+      return {
+        verified: remainingLocations.length === 0,
+        remainingLocations,
+      };
+    },
     async cleanupExpiredRecords(options = {}) {
       const now = options.nowMs ?? Date.now();
       const maxBatch = Math.min(500, Math.max(1, options.maxBatch ?? 200));
@@ -10656,6 +11543,7 @@ export async function createPersistenceStore(
         deletedRateLimits,
         deletedUsageQuotas,
         deletedGuestEligibility,
+        deletedAccountDeletionStatuses,
       ] = await Promise.all([
         deleteByQuery(db.collection('dynamicSessions').where('expiresAt', '<=', now), maxBatch),
         deleteByQuery(db.collection('campaignSessions').where('expiresAt', '<=', now), maxBatch),
@@ -10669,6 +11557,10 @@ export async function createPersistenceStore(
           db.collection('guestEligibilityTokens').where('expiresAtMs', '<=', now),
           maxBatch
         ),
+        deleteByQuery(
+          db.collection('accountDeletions').where('expiresAtMs', '<=', now),
+          maxBatch
+        ),
       ]);
       return {
         deletedDynamicSessions,
@@ -10676,6 +11568,7 @@ export async function createPersistenceStore(
         deletedRateLimits,
         deletedUsageQuotas,
         deletedGuestEligibility,
+        deletedAccountDeletionStatuses,
       };
     },
     async flush() {

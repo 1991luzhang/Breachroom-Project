@@ -74,6 +74,12 @@ service cloud.firestore {
         && get(acceptancePath).data.privacyVersion == '2026-12-21-v1';
     }
 
+    // Phase 1.11: Server-authoritative anti-resurrection guard (written only by Admin SDK).
+    // Blocks direct client creates and updates under /users/{userId} while account deletion is active.
+    function isAccountDeletionActive(userId) {
+      return exists(/databases/$(database)/documents/accountDeletions/$(userId));
+    }
+
     // -------------------------------------------------------------------------
     // Entity Validation Blueprints
     // -------------------------------------------------------------------------
@@ -432,12 +438,14 @@ service cloud.firestore {
       allow create: if isValidId(userId)
         && isOwner(userId)
         && isVerifiedUser()
+        && !isAccountDeletionActive(userId)
         && isValidPublicUser(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(userId)
         && isOwner(userId)
         && isVerifiedUser()
+        && !isAccountDeletionActive(userId)
         && isValidPublicUser(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
@@ -462,6 +470,7 @@ service cloud.firestore {
           && docId != 'legalAcceptance'
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time
           && (
@@ -474,6 +483,7 @@ service cloud.firestore {
           && docId != 'legalAcceptance'
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && incoming().uid == existing().uid
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
@@ -502,6 +512,7 @@ service cloud.firestore {
           && progressId == 'campaign'
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidCampaignProgress(incoming(), userId)
           && incoming().updatedAt == request.time;
@@ -510,6 +521,7 @@ service cloud.firestore {
           && progressId == 'campaign'
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidCampaignProgress(incoming(), userId)
           && incoming().uid == existing().uid
@@ -525,6 +537,7 @@ service cloud.firestore {
           && isValidId(roomId)
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidRoomCompletion(incoming(), userId, roomId)
           && incoming().completedAt == request.time;
@@ -540,6 +553,7 @@ service cloud.firestore {
           && isValidId(threadId)
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidTutorThread(incoming(), userId, threadId)
           && incoming().createdAt == request.time
@@ -548,6 +562,7 @@ service cloud.firestore {
           && isValidId(threadId)
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidTutorThread(incoming(), userId, threadId)
           && incoming().uid == existing().uid
@@ -566,6 +581,7 @@ service cloud.firestore {
             && isValidId(messageId)
             && isOwner(userId)
             && isVerifiedUser()
+            && !isAccountDeletionActive(userId)
             && hasCurrentLegalAcceptance(userId)
             && isValidTutorMessage(incoming(), userId, threadId)
             && incoming().createdAt == request.time
@@ -582,6 +598,7 @@ service cloud.firestore {
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().keys().hasAll([
@@ -598,6 +615,7 @@ service cloud.firestore {
         allow update: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
@@ -649,6 +667,7 @@ service cloud.firestore {
           && isValidId(challengeId)
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidAcademyProgress(incoming(), userId, challengeId)
           && incoming().createdAt == request.time
@@ -657,6 +676,7 @@ service cloud.firestore {
           && isValidId(challengeId)
           && isOwner(userId)
           && isVerifiedUser()
+          && !isAccountDeletionActive(userId)
           && hasCurrentLegalAcceptance(userId)
           && isValidAcademyProgress(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
@@ -770,6 +790,10 @@ service cloud.firestore {
     }
 
     match /guestEligibilityTokens/{tokenHash} {
+      allow read, write: if false;
+    }
+
+    match /accountDeletions/{userId} {
       allow read, write: if false;
     }
 

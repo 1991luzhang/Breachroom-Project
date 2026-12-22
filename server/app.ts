@@ -4,6 +4,14 @@ import fs from 'fs';
 import path from 'path';
 import { createAuthMiddleware, createFirebaseTokenVerifier, type TokenVerifier } from './auth';
 import {
+  type AccountDeletionAuthAdmin,
+  AccountDeletionAuthFailureError,
+  AccountDeletionBlockedError,
+  AccountDeletionUnavailableError,
+  createFirebaseAccountDeletionAuthAdmin,
+  validateAccountDeletionRequest,
+} from './accountDeletion';
+import {
   buildAccountExportFilename,
   buildPersonalDataExportPayload,
 } from './accountExport';
@@ -461,6 +469,7 @@ export interface AppDependencies {
   logger?: StructuredLogger;
   metrics?: MetricsRegistry;
   feedbackMailer?: FeedbackMailer;
+  accountDeletionAuthAdmin?: AccountDeletionAuthAdmin;
   enableFrontendMiddleware?: boolean;
   nowFn?: () => number;
 }
@@ -472,6 +481,8 @@ export async function createApp(deps: AppDependencies = {}) {
   const store = deps.store ?? new LocalAtomicStore(config);
   const nowFn = deps.nowFn ?? (() => Date.now());
   const feedbackMailer = deps.feedbackMailer ?? createFeedbackMailer(config);
+  const accountDeletionAuthAdmin =
+    deps.accountDeletionAuthAdmin ?? createFirebaseAccountDeletionAuthAdmin(config);
   const feedbackDuplicateGuard = new FeedbackDuplicateGuard();
   const budgetGuard: GlobalBudgetGuard = {
     reserveAttempt: (reserveTokens, stage) => {
@@ -505,8 +516,106 @@ export async function createApp(deps: AppDependencies = {}) {
   const gemini = deps.gemini ?? createGeminiGateway(config, logger, metrics, undefined, budgetGuard);
   const tokenVerifier = deps.tokenVerifier ?? createFirebaseTokenVerifier(config);
   const authMw = createAuthMiddleware(tokenVerifier, logger);
-  const optionalAuth = asyncHandler(authMw.optionalAuth);
-  const requireAuth = asyncHandler(authMw.requireAuth);
+  const inFlightGenerations = new Map<string, { requestId: string; aborted: boolean }>();
+  const inFlightPoolClaimsByActor = new Map<string, Set<string>>();
+  const inFlightResumeSessions = new Map<string, Promise<DynamicChallengeSession>>();
+  const inFlightUserMutations = new Map<string, number>();
+  const accountDeleteBurstBuckets = new Map<string, { count: number; resetAtMs: number }>();
+  const idempotency = new IdempotencyStore({ ttlMs: 15 * 60_000, maxEntries: 2000 });
+
+  const consumeAccountDeleteBurstLimit = (
+    uidHash: string,
+    currentNowMs: number
+  ): { allowed: boolean; retryAfterSeconds: number } => {
+    if (accountDeleteBurstBuckets.size > 2000) {
+      for (const [k, v] of accountDeleteBurstBuckets.entries()) {
+        if (v.resetAtMs <= currentNowMs) {
+          accountDeleteBurstBuckets.delete(k);
+        }
+      }
+    }
+    const existing = accountDeleteBurstBuckets.get(uidHash);
+    if (!existing || existing.resetAtMs <= currentNowMs) {
+      accountDeleteBurstBuckets.set(uidHash, {
+        count: 1,
+        resetAtMs: currentNowMs + 60_000,
+      });
+      return { allowed: true, retryAfterSeconds: 0 };
+    }
+    if (existing.count >= 5) {
+      return {
+        allowed: false,
+        retryAfterSeconds: Math.max(1, Math.ceil((existing.resetAtMs - currentNowMs) / 1000)),
+      };
+    }
+    existing.count += 1;
+    return { allowed: true, retryAfterSeconds: 0 };
+  };
+
+  const enforceAccountNotDeleting = async (
+    req: Request,
+    res: Response,
+    next: NextFunction
+  ): Promise<void> => {
+    const uid = req.authUser?.uid;
+    if (!uid) {
+      next();
+      return;
+    }
+    if (
+      store.mode === 'firestore-admin' &&
+      typeof store.isAccountDeletionBlocked === 'function' &&
+      (await store.isAccountDeletionBlocked(uid, nowFn()))
+    ) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(409).json({
+        error:
+          'This account is currently being deleted or has been deleted. Mutations are disabled.',
+        errorCode: 'account_deletion_in_progress',
+        retryable: false,
+      });
+      return;
+    }
+
+    const isReadOnlyMethod =
+      req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS';
+    if (!isReadOnlyMethod) {
+      inFlightUserMutations.set(uid, (inFlightUserMutations.get(uid) ?? 0) + 1);
+      let released = false;
+      const release = () => {
+        if (released) return;
+        released = true;
+        const cur = inFlightUserMutations.get(uid) ?? 0;
+        if (cur <= 1) {
+          inFlightUserMutations.delete(uid);
+        } else {
+          inFlightUserMutations.set(uid, cur - 1);
+        }
+      };
+      res.on('finish', release);
+      res.on('close', release);
+    }
+
+    next();
+  };
+
+  const requireAuthAllowDeleting = asyncHandler(authMw.requireAuth);
+  const optionalAuth = asyncHandler(async (req, res, next) => {
+    let advanced = false;
+    await authMw.optionalAuth(req, res, () => {
+      advanced = true;
+    });
+    if (!advanced) return;
+    await enforceAccountNotDeleting(req, res, next);
+  });
+  const requireAuth = asyncHandler(async (req, res, next) => {
+    let advanced = false;
+    await authMw.requireAuth(req, res, () => {
+      advanced = true;
+    });
+    if (!advanced) return;
+    await enforceAccountNotDeleting(req, res, next);
+  });
   const requireEligibility = createRequireEligibilityMiddleware({
     store,
     nowFn,
@@ -526,9 +635,6 @@ export async function createApp(deps: AppDependencies = {}) {
       });
     },
   });
-  const inFlightGenerations = new Map<string, { requestId: string; aborted: boolean }>();
-  const inFlightPoolClaimsByActor = new Map<string, Set<string>>();
-  const idempotency = new IdempotencyStore({ ttlMs: 15 * 60_000, maxEntries: 2000 });
   const guestCampaignStates = new Map<
     string,
     {
@@ -830,6 +936,14 @@ export async function createApp(deps: AppDependencies = {}) {
           guestToken,
         });
       } catch (err) {
+        if (err instanceof AccountDeletionBlockedError) {
+          res.status(409).json({
+            error: err.message,
+            errorCode: err.errorCode,
+            retryable: false,
+          });
+          return;
+        }
         logger.error('eligibility_accept_failed', {
           requestId: req.requestId,
           error: err instanceof Error ? err.message : String(err),
@@ -1406,6 +1520,14 @@ export async function createApp(deps: AppDependencies = {}) {
         res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
         res.status(200).send(`${JSON.stringify(payload, null, 2)}\n`);
       } catch (err) {
+        if (err instanceof AccountDeletionBlockedError) {
+          res.status(409).json({
+            error: err.message,
+            errorCode: err.errorCode,
+            retryable: false,
+          });
+          return;
+        }
         logger.error('account_export_failed', {
           requestId: req.requestId,
           errorName: err instanceof Error ? err.name : 'ExportError',
@@ -1413,6 +1535,261 @@ export async function createApp(deps: AppDependencies = {}) {
         res.status(503).json({
           error: 'Unable to prepare your personal data export right now. Please try again.',
           errorCode: 'account_export_unavailable',
+          retryable: true,
+        });
+      }
+    })
+  );
+
+  const purgeInMemoryAccountState = (uid: string): void => {
+    const subjectKey = `user:${uid}`;
+    const activeGen = inFlightGenerations.get(subjectKey);
+    if (activeGen) {
+      activeGen.aborted = true;
+      inFlightGenerations.delete(subjectKey);
+    }
+    inFlightPoolClaimsByActor.delete(subjectKey);
+    for (const resumeKey of Array.from(inFlightResumeSessions.keys())) {
+      if (resumeKey.startsWith(`${uid}:`)) {
+        inFlightResumeSessions.delete(resumeKey);
+      }
+    }
+    for (const guestKey of Array.from(guestCampaignStates.keys())) {
+      if (guestKey.startsWith(`${subjectKey}:`)) {
+        guestCampaignStates.delete(guestKey);
+      }
+    }
+    idempotency.evictForSubjectKey(subjectKey);
+    idempotency.evictForSubjectKey(uid);
+    feedbackDuplicateGuard.evictForActorKey(subjectKey);
+  };
+
+  // Phase 1.11: Secure Self-Service Account Deletion Backend
+  // - Derives target UID exclusively from verified Firebase ID token (never client-supplied UID)
+  // - Exempt from requireEligibility so users with missing/outdated Terms or Privacy versions can delete their account
+  // - Fails safely (503 account_deletion_unavailable) before deleting any data when full Firebase Admin access is unavailable
+  app.post(
+    '/api/account/delete',
+    (_req, res, next) => {
+      res.setHeader('Cache-Control', 'no-store');
+      next();
+    },
+    requireAuthAllowDeleting,
+    asyncHandler(async (req, res) => {
+      const routeStartMs = Date.now();
+      const nowMs = nowFn();
+
+      const validation = validateAccountDeletionRequest(req, req.authUser, nowMs);
+      if (!validation.ok) {
+        res.status(validation.statusCode).json({
+          error: validation.error,
+          errorCode: validation.errorCode,
+          retryable: false,
+          ...(validation.extra ?? {}),
+        });
+        return;
+      }
+
+      const uid = validation.uid;
+      const uidHash = crypto.createHash('sha256').update(uid).digest('hex');
+
+      const burstRl = consumeAccountDeleteBurstLimit(uidHash, nowMs);
+      if (!burstRl.allowed) {
+        metrics.rateLimitBlocked += 1;
+        res.setHeader('Retry-After', String(burstRl.retryAfterSeconds));
+        res.status(429).json({
+          error: 'Too many account deletion attempts. Please wait a moment before trying again.',
+          errorCode: 'rate_limit_exceeded',
+          retryable: true,
+          retryAfterSeconds: burstRl.retryAfterSeconds,
+        });
+        return;
+      }
+
+      if (!config.firestoreAdminEnabled || store.mode !== 'firestore-admin') {
+        logger.warn('account_deletion_unavailable_environment', {
+          requestId: req.requestId,
+          databaseMode: store.mode,
+          firestoreAdminEnabled: config.firestoreAdminEnabled,
+        });
+        res.status(503).json({
+          error:
+            'Account deletion is unavailable in Preview or local storage mode because full server-side Firebase Admin access is not enabled. No account data was modified.',
+          errorCode: 'account_deletion_unavailable',
+          retryable: false,
+        });
+        return;
+      }
+
+      try {
+        // Step 1: Verify full server-side Firestore + Firebase Auth Admin deletion capability upfront
+        // BEFORE mutating any user data or creating rate-limit residue.
+        await Promise.all([
+          store.verifyAccountDeletionStorageCapability(uid),
+          accountDeletionAuthAdmin.verifyCapability(uid),
+        ]);
+
+        const priorStatus = await store.getAccountDeletionStatus(uid);
+        const alreadyCompleted =
+          priorStatus?.status === 'completed' && priorStatus.expiresAtMs > nowMs;
+        if (!alreadyCompleted) {
+          const distributedRl = await store.consumeRateLimit(
+            `account-delete:user:${uid}`,
+            5,
+            60_000
+          );
+          if (!distributedRl.allowed) {
+            metrics.rateLimitBlocked += 1;
+            res.setHeader('Retry-After', String(distributedRl.retryAfterSeconds));
+            res.status(429).json({
+              error:
+                'Too many account deletion attempts. Please wait a moment before trying again.',
+              errorCode: 'rate_limit_exceeded',
+              retryable: true,
+              retryAfterSeconds: distributedRl.retryAfterSeconds,
+            });
+            return;
+          }
+        }
+
+        // Step 2: Atomically acquire persistent deletion lease / anti-resurrection guard
+        const leaseResult = await store.acquireAccountDeletionLease(uid, nowMs);
+        if (leaseResult.status === 'already_completed') {
+          purgeInMemoryAccountState(uid);
+          await accountDeletionAuthAdmin.deleteUser(uid);
+          res.status(200).json({
+            deleted: true,
+            alreadyDeleted: true,
+            status: 'completed',
+            completedAt: leaseResult.record.completedAt ?? leaseResult.record.updatedAt,
+          });
+          return;
+        }
+        if (leaseResult.status === 'in_progress') {
+          res.setHeader('Retry-After', String(leaseResult.retryAfterSeconds));
+          res.status(409).json({
+            error:
+              'Account deletion is already in progress for this account. Please wait and retry if needed.',
+            errorCode: 'account_deletion_in_progress',
+            retryable: true,
+            retryAfterSeconds: leaseResult.retryAfterSeconds,
+          });
+          return;
+        }
+
+        const { leaseId } = leaseResult;
+
+        // Step 3 & Step 4: Drain any already-started in-flight mutations on this instance and purge in-memory caches
+        purgeInMemoryAccountState(uid);
+        const drainDeadlineMs = Date.now() + 2_500;
+        while ((inFlightUserMutations.get(uid) ?? 0) > 0 && Date.now() < drainDeadlineMs) {
+          await new Promise((resolve) => setTimeout(resolve, 25));
+        }
+        await store.updateAccountDeletionStage(uid, leaseId, 'purging_caches', nowFn());
+        purgeInMemoryAccountState(uid);
+
+        // Steps 5–7: Ordered bottom-up subcollection + top-level Firestore user data deletion
+        let summary: Awaited<ReturnType<typeof store.deleteUserAccountData>>;
+        try {
+          summary = await store.deleteUserAccountData(uid, leaseId, { nowMs: nowFn() });
+        } catch (storageErr) {
+          await store
+            .markAccountDeletionFailed(uid, leaseId, 'storage_delete_failed', nowFn())
+            .catch(() => {});
+          throw storageErr;
+        }
+
+        // Step 8: Verify post-delete emptiness across all user-owned collections BEFORE deleting Firebase Auth user
+        const verification = await store.verifyUserAccountDataDeleted(uid);
+        if (!verification.verified) {
+          await store
+            .markAccountDeletionFailed(uid, leaseId, 'verification_failed', nowFn())
+            .catch(() => {});
+          logger.error('account_deletion_verification_incomplete', {
+            requestId: req.requestId,
+            remainingCategories: verification.remainingLocations,
+            remainingCount: verification.remainingLocations.length,
+          });
+          res.status(503).json({
+            error:
+              'Account data removal could not be fully verified yet. Your sign-in remains active so you can safely retry account deletion.',
+            errorCode: 'account_deletion_incomplete',
+            retryable: true,
+          });
+          return;
+        }
+
+        // Step 9: Delete Firebase Authentication user record (idempotent if already deleted)
+        await store.updateAccountDeletionStage(uid, leaseId, 'deleting_auth_user', nowFn());
+        try {
+          await accountDeletionAuthAdmin.deleteUser(uid);
+        } catch (authErr) {
+          await store
+            .markAccountDeletionFailed(uid, leaseId, 'auth_delete_failed', nowFn())
+            .catch(() => {});
+          throw authErr;
+        }
+
+        // Step 10: Finalize persistent anti-resurrection guard, purge memory caches, and emit zero-PII completion log
+        purgeInMemoryAccountState(uid);
+        const finalized = await store.finalizeAccountDeletion(uid, leaseId, nowFn());
+        logger.info('account_deletion_completed', {
+          requestId: req.requestId,
+          status: 'completed',
+          deletedDocumentsCount: summary.deletedDocumentsCount,
+          anonymizedGuestSnapshotsCount: summary.anonymizedGuestSnapshotsCount,
+          batchesCommitted: summary.batchesCommitted,
+          durationMs: Math.max(0, Date.now() - routeStartMs),
+        });
+        res.status(200).json({
+          deleted: true,
+          status: 'completed',
+          completedAt: finalized.completedAt ?? finalized.updatedAt,
+        });
+      } catch (err) {
+        if (err instanceof AccountDeletionUnavailableError) {
+          logger.warn('account_deletion_unavailable', {
+            requestId: req.requestId,
+            databaseMode: store.mode,
+            retryable: err.retryable,
+            errorName: err.name,
+          });
+          res.status(503).json({
+            error: err.message,
+            errorCode: err.errorCode,
+            retryable: err.retryable,
+          });
+          return;
+        }
+        if (err instanceof AccountDeletionAuthFailureError) {
+          logger.error('account_deletion_auth_failed', {
+            requestId: req.requestId,
+            retryable: err.retryable,
+            errorName: err.name,
+          });
+          res.status(503).json({
+            error: err.message,
+            errorCode: err.errorCode,
+            retryable: true,
+          });
+          return;
+        }
+        if (err instanceof AccountDeletionBlockedError) {
+          res.status(409).json({
+            error: err.message,
+            errorCode: err.errorCode,
+            retryable: true,
+          });
+          return;
+        }
+        logger.error('account_deletion_failed', {
+          requestId: req.requestId,
+          databaseMode: store.mode,
+          errorName: err instanceof Error ? err.name : 'AccountDeletionError',
+        });
+        res.status(503).json({
+          error: 'Unable to complete account deletion right now. Please try again.',
+          errorCode: 'account_deletion_failed',
           retryable: true,
         });
       }
@@ -3842,6 +4219,15 @@ export async function createApp(deps: AppDependencies = {}) {
         });
       }
     } catch (unexpectedErr) {
+      if (unexpectedErr instanceof AccountDeletionBlockedError) {
+        sendJsonOrSseError(409, {
+          error: unexpectedErr.message,
+          errorCode: unexpectedErr.errorCode,
+          retryable: false,
+          fallbackAvailable: false,
+        });
+        return;
+      }
       let safeReason =
         unexpectedErr instanceof Error
           ? unexpectedErr.message
@@ -4127,8 +4513,6 @@ export async function createApp(deps: AppDependencies = {}) {
       isProduction: config.isProduction,
     });
   };
-
-  const inFlightResumeSessions = new Map<string, Promise<DynamicChallengeSession>>();
 
   const sendChallengeDeletedResponse = (res: Response) => {
     res.status(410).json({
@@ -5590,6 +5974,15 @@ export async function createApp(deps: AppDependencies = {}) {
         })
         .catch(() => {});
 
+      if (err instanceof AccountDeletionBlockedError) {
+        res.status(409).json({
+          error: err.message,
+          errorCode: err.errorCode,
+          retryable: false,
+        });
+        return;
+      }
+
       logger.error('dynamic_submit_route_error', {
         requestId: req.requestId,
         sessionId,
@@ -6785,6 +7178,27 @@ export async function createApp(deps: AppDependencies = {}) {
             });
         }
 
+        if (err instanceof AccountDeletionBlockedError) {
+          await releaseTutorReservationIfUncommitted().catch(() => {});
+          if (wantsStream && streamHeadersSent) {
+            sendSseEvent('error', {
+              error: err.message,
+              errorCode: err.errorCode,
+              retryable: false,
+            });
+            if (!res.writableEnded) {
+              res.end();
+            }
+            return;
+          }
+          res.status(409).json({
+            error: err.message,
+            errorCode: err.errorCode,
+            retryable: false,
+          });
+          return;
+        }
+
         if (err instanceof TutorAbortedError) {
           // Commit quota if substantive usable output was already streamed; refund otherwise.
           if (deliveredUsableChars >= MIN_USABLE_STREAM_CHARS) {
@@ -6966,6 +7380,15 @@ export async function createApp(deps: AppDependencies = {}) {
     }
     if (err instanceof SyntaxError && 'body' in err) {
       res.status(400).json({ error: 'Malformed JSON request body.' });
+      return;
+    }
+    if (err instanceof AccountDeletionBlockedError) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(409).json({
+        error: err.message,
+        errorCode: err.errorCode,
+        retryable: false,
+      });
       return;
     }
     const errObj = err && typeof err === 'object' ? (err as Record<string, unknown>) : {};

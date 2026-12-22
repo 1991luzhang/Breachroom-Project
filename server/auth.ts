@@ -9,6 +9,8 @@ export interface AuthenticatedUser {
   email: string | null;
   emailVerified: boolean;
   name: string | null;
+  authTimeSeconds?: number | null;
+  signInProvider?: string | null;
 }
 
 export type TokenVerifier = (idToken: string) => Promise<AuthenticatedUser>;
@@ -46,11 +48,20 @@ export function createFirebaseTokenVerifier(config: ServerConfig): TokenVerifier
     // verifyIdToken without checkRevoked=true verifies cryptographic signature & expiry
     // using Google public keys and needs no GCP IAM role.
     const decoded = await auth.verifyIdToken(idToken);
+    const rawAuthTime = (decoded as { auth_time?: unknown }).auth_time;
+    const authTimeSeconds =
+      typeof rawAuthTime === 'number' && Number.isFinite(rawAuthTime) ? rawAuthTime : null;
+    const signInProvider =
+      typeof decoded.firebase?.sign_in_provider === 'string'
+        ? decoded.firebase.sign_in_provider
+        : null;
     return {
       uid: decoded.uid,
       email: typeof decoded.email === 'string' ? decoded.email : null,
       emailVerified: Boolean(decoded.email_verified),
       name: typeof decoded.name === 'string' ? decoded.name : null,
+      authTimeSeconds,
+      signInProvider,
     };
   };
 }
