@@ -36,6 +36,11 @@ import type {
   UnifiedSolutionAnalysis,
 } from '../types/game';
 import { isSolvedRoomCompletion } from '../utils/achievements';
+import {
+  isUidStorageWriteAllowed,
+  registerPendingSyncWarningProvider,
+  subscribeAccountSignOut,
+} from '../utils/accountSessionCleanup';
 import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import { generateIdempotencyKey, isTimeoutError } from '../utils/fetchWithTimeout';
 import {
@@ -545,13 +550,67 @@ export function RoomWorkspace({
     }, 600);
   }, [persistCampaignDraft]);
 
+  const suppressUnmountFlushRef = useRef(false);
+
+  useEffect(() => {
+    return subscribeAccountSignOut((event) => {
+      if (event.outgoingUid && uidScopeRef.current && event.outgoingUid !== uidScopeRef.current) {
+        return;
+      }
+      suppressUnmountFlushRef.current = true;
+      authEpochRef.current += 1;
+      forfeitOpIdRef.current += 1;
+      verifyOpIdRef.current += 1;
+      hintOpIdRef.current += 1;
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+      if (hintCooldownTimerRef.current !== null) {
+        window.clearTimeout(hintCooldownTimerRef.current);
+        hintCooldownTimerRef.current = null;
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const uid = uidScopeRef.current;
+    if (!uid) return;
+    return registerPendingSyncWarningProvider('campaign-workspace', () => {
+      if (
+        notesSyncState === 'saved_local_pending_cloud' ||
+        notesSyncState === 'failed' ||
+        Boolean(saveError)
+      ) {
+        return {
+          source: 'campaign',
+          detail: 'Your latest Campaign room answers or notes failed to sync to your cloud account.',
+          failed: true,
+        };
+      }
+      if (notesSyncState === 'saving' || autoSaveTimerRef.current !== null) {
+        return {
+          source: 'campaign',
+          detail: 'Campaign room answers or notes are still saving to your cloud account.',
+          failed: false,
+        };
+      }
+      return null;
+    });
+  }, [notesSyncState, saveError, user?.uid]);
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       if (autoSaveTimerRef.current !== null) {
         window.clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
-        if (hasUserEditedSinceMountRef.current && !finalizedGuardRef.current) {
+        if (
+          !suppressUnmountFlushRef.current &&
+          isUidStorageWriteAllowed(uidScopeRef.current) &&
+          hasUserEditedSinceMountRef.current &&
+          !finalizedGuardRef.current
+        ) {
           persistCampaignDraft({ completed: false, syncToServer: true });
         }
       }

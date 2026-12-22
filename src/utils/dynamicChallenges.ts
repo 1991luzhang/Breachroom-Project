@@ -20,6 +20,7 @@ import type {
   SavedInvestigationDraft,
   SubmitDynamicChallengeRequest,
 } from '../types/game';
+import { isUidStorageWriteAllowed } from './accountSessionCleanup';
 import {
   fetchJsonWithTimeout,
   isAbortError,
@@ -433,7 +434,7 @@ export function recordLocalDeletedChallengeIds(
   if (!cleanUid || cleanIds.length === 0) return [];
   const existing = loadLocalDeletedChallengeIds(cleanUid);
   const merged = Array.from(new Set([...existing, ...cleanIds]));
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && isUidStorageWriteAllowed(cleanUid)) {
     try {
       window.localStorage.setItem(getDynamicDeletedIdsStorageKey(cleanUid), JSON.stringify(merged));
     } catch {
@@ -469,6 +470,7 @@ export function purgeLegacyLocalDynamicState(
 
   const idSet = new Set(cleanIds);
   const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  if (cleanUid && !isUidStorageWriteAllowed(cleanUid)) return;
   const scopeSegment = cleanUid ? `user:${cleanUid}` : 'guest';
   const tutorScope = cleanUid ?? 'guest';
 
@@ -565,7 +567,7 @@ export function reconcileLocalDynamicStatsFromValidChallenges(
       bestScore,
     };
   }
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && isUidStorageWriteAllowed(uid)) {
     try {
       window.localStorage.removeItem('breachroom_dynamic_ledger_v1');
       window.localStorage.setItem(getDynamicLedgerStorageKey(uid), JSON.stringify(nextLedger));
@@ -602,7 +604,7 @@ export function recordLocalDynamicStats(
     bestScore: Math.max(prev.bestScore, typeof evaluation.score === 'number' ? evaluation.score : 0),
   };
   ledger[evaluation.sessionId] = next;
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && isUidStorageWriteAllowed(uid)) {
     try {
       window.localStorage.setItem(getDynamicLedgerStorageKey(uid), JSON.stringify(ledger));
     } catch {

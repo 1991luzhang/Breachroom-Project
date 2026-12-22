@@ -20,6 +20,7 @@ import type {
   TutorQuotaSummary,
   TutorSelectedEvidence,
 } from '../types/game';
+import { subscribeAccountSignOut } from '../utils/accountSessionCleanup';
 import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import { soundFX } from '../utils/sound';
 import { GLOBAL_ASSISTANT_THREAD_KEY } from '../utils/tutorStorage';
@@ -76,6 +77,7 @@ interface ChallengeRegistration {
 }
 
 interface HostReactiveState {
+  scopeKey: string;
   open: boolean;
   hasOpened: boolean;
   selectedEvidence: TutorSelectedEvidence | null;
@@ -212,15 +214,37 @@ export function AiAssistantProvider({
   const userRef = useRef(user);
   userRef.current = user;
 
-  // Clear evidence chip & reset entitlement cache on account switch
+  // Reset AI Assistant drawer, cached panel instance, evidence chip, and quota on sign-out or account switch
   const lastScopeRef = useRef(scopeUid);
   useEffect(() => {
     if (lastScopeRef.current !== scopeUid) {
       lastScopeRef.current = scopeUid;
+      setOpenState(false);
+      setHasOpened(false);
       setSelectedEvidence(null);
       setQuota(null);
+      setChallengeReg(null);
+      setHintReg(null);
+      citeEvidenceRef.current = undefined;
+      revealHintRef.current = undefined;
+      hintOpenChangeRef.current = undefined;
     }
   }, [scopeUid]);
+
+  // Synchronously close & clear host UI state on centralized sign-out signal
+  useEffect(() => {
+    return subscribeAccountSignOut(() => {
+      setOpenState(false);
+      setHasOpened(false);
+      setSelectedEvidence(null);
+      setQuota(null);
+      setChallengeReg(null);
+      setHintReg(null);
+      citeEvidenceRef.current = undefined;
+      revealHintRef.current = undefined;
+      hintOpenChangeRef.current = undefined;
+    });
+  }, []);
 
   // Clear selected evidence chip when switching challenges
   const contextIdentity = challengeReg?.context.contextIdentity ?? 'general';
@@ -381,8 +405,11 @@ export function AiAssistantProvider({
     []
   );
 
+  const scopeKey = scopeUid ?? 'guest';
+
   const hostState = useMemo<HostReactiveState>(
     () => ({
+      scopeKey,
       open,
       hasOpened,
       selectedEvidence,
@@ -390,7 +417,7 @@ export function AiAssistantProvider({
       challengeReg,
       hintReg,
     }),
-    [open, hasOpened, selectedEvidence, quota, challengeReg, hintReg]
+    [scopeKey, open, hasOpened, selectedEvidence, quota, challengeReg, hintReg]
   );
 
   return (
@@ -462,6 +489,7 @@ function AiAssistantHostUI() {
       {(hasOpened || open) && (
         <Suspense fallback={null}>
           <AskGeminiPanel
+            key={hostState.scopeKey}
             open={open}
             presentation="drawer"
             challengeType={activeChallenge ? activeChallenge.challengeType : 'general'}

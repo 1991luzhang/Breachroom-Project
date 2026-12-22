@@ -36,6 +36,14 @@ import {
   loadAccountDisplayNameFromFirestore,
   saveAccountDisplayNameToFirestore,
 } from '../utils/firestoreSync';
+import {
+  beginAuthenticatedSession,
+  beginSignOutCleanup,
+  cleanupAccountBrowserStorage,
+  isFatalAuthSessionError,
+  isUidStorageWriteAllowed,
+  subscribeCrossTabSignOut,
+} from '../utils/accountSessionCleanup';
 
 export interface AuthContextValue {
   authReady: boolean;
@@ -132,6 +140,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const authEpochRef = useRef(0);
   const profileOpRef = useRef(0);
   const activeMountedRef = useRef(true);
+  const lastAuthenticatedUidRef = useRef<string | null>(null);
 
   useEffect(() => {
     activeMountedRef.current = true;
@@ -142,13 +151,43 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const isEpochCurrent = useCallback((epoch: number, expectedUid?: string): boolean => {
     if (!activeMountedRef.current || authEpochRef.current !== epoch) return false;
-    if (expectedUid && auth.currentUser && auth.currentUser.uid !== expectedUid) return false;
+    if (expectedUid) {
+      if (!isUidStorageWriteAllowed(expectedUid)) return false;
+      if (auth.currentUser && auth.currentUser.uid !== expectedUid) return false;
+    }
     return true;
   }, []);
 
   const clearAccountProfileState = useCallback(() => {
     setAccountProfile(null);
   }, []);
+
+  const performLocalSessionExit = useCallback(
+    (
+      outgoingUid: string | null | undefined,
+      reason: 'user_sign_out' | 'auth_state_cleared' | 'account_switch' | 'cross_tab_sign_out' | 'auth_expired',
+      options?: { nextUid?: string | null; broadcast?: boolean }
+    ) => {
+      const resolvedOutgoingUid =
+        (typeof outgoingUid === 'string' && outgoingUid.trim() ? outgoingUid.trim() : null) ??
+        lastAuthenticatedUidRef.current;
+      if (!options?.nextUid) {
+        lastAuthenticatedUidRef.current = null;
+      }
+      const cleanup = beginSignOutCleanup(resolvedOutgoingUid, {
+        reason,
+        nextUid: options?.nextUid ?? null,
+        broadcast: options?.broadcast,
+      });
+      if (!options?.nextUid) {
+        setUser(null);
+        setIdToken(null);
+        clearAccountProfileState();
+      }
+      return cleanup;
+    },
+    [clearAccountProfileState]
+  );
 
   /**
    * Refreshes the authenticated Firebase user profile (reload), resolves UID-scoped
@@ -162,6 +201,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       options?: { oauthProfileName?: unknown; forceTokenRefresh?: boolean }
     ): Promise<void> => {
       const targetUid = targetUser.uid;
+      const previousUid = lastAuthenticatedUidRef.current;
+      if (previousUid && previousUid !== targetUid) {
+        performLocalSessionExit(previousUid, 'account_switch', {
+          nextUid: targetUid,
+          broadcast: false,
+        });
+      }
+      lastAuthenticatedUidRef.current = targetUid;
+      beginAuthenticatedSession(targetUid);
 
       // Immediately isolate in-memory profile state to this UID (never retain previous account's name)
       const localCached = loadStoredAccountProfile(targetUid);
@@ -209,11 +257,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
         }
         token = await activeUser.getIdToken(shouldForceRefresh);
-      } catch {
+      } catch (tokenErr) {
         if (!isEpochCurrent(epoch)) return;
-        setUser(null);
-        setIdToken(null);
-        clearAccountProfileState();
+        performLocalSessionExit(
+          targetUid,
+          isFatalAuthSessionError(tokenErr) ? 'auth_expired' : 'auth_state_cleared',
+          { broadcast: isFatalAuthSessionError(tokenErr) }
+        );
+        if (isFatalAuthSessionError(tokenErr)) {
+          await signOut(auth).catch(() => {});
+          cleanupAccountBrowserStorage(targetUid);
+        }
         setAuthReady(true);
         return;
       }
@@ -291,28 +345,60 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [clearAccountProfileState, isEpochCurrent]
+    [isEpochCurrent, performLocalSessionExit]
   );
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, (nextUser) => {
       const currentEpoch = ++authEpochRef.current;
       profileOpRef.current += 1;
+      const previousUid = lastAuthenticatedUidRef.current;
 
       if (nextUser) {
+        if (previousUid && previousUid !== nextUser.uid) {
+          performLocalSessionExit(previousUid, 'account_switch', {
+            nextUid: nextUser.uid,
+            broadcast: false,
+          });
+        }
         void syncAuthenticatedUserSession(nextUser, currentEpoch);
       } else {
         if (!isEpochCurrent(currentEpoch)) return;
-        setUser(null);
-        setIdToken(null);
-        clearAccountProfileState();
+        if (previousUid) {
+          performLocalSessionExit(previousUid, 'auth_state_cleared', { broadcast: false });
+        } else {
+          setUser(null);
+          setIdToken(null);
+          clearAccountProfileState();
+        }
         setAuthReady(true);
       }
     });
     return () => {
       unsubscribe();
     };
-  }, [clearAccountProfileState, isEpochCurrent, syncAuthenticatedUserSession]);
+  }, [clearAccountProfileState, isEpochCurrent, performLocalSessionExit, syncAuthenticatedUserSession]);
+
+  useEffect(() => {
+    const unsubscribeCrossTab = subscribeCrossTabSignOut(() => {
+      const outgoingUid = auth.currentUser?.uid ?? lastAuthenticatedUidRef.current;
+      authEpochRef.current += 1;
+      profileOpRef.current += 1;
+      performLocalSessionExit(outgoingUid, 'cross_tab_sign_out', { broadcast: false });
+      if (auth.currentUser) {
+        void signOut(auth)
+          .catch(() => {})
+          .finally(() => {
+            if (outgoingUid) {
+              cleanupAccountBrowserStorage(outgoingUid);
+            }
+          });
+      }
+    });
+    return () => {
+      unsubscribeCrossTab();
+    };
+  }, [performLocalSessionExit]);
 
   const signInWithGoogle = useCallback(async () => {
     try {
@@ -380,13 +466,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const signOutUser = useCallback(async () => {
+    const outgoingUid =
+      auth.currentUser?.uid ?? user?.uid ?? lastAuthenticatedUidRef.current;
     authEpochRef.current += 1;
     profileOpRef.current += 1;
-    setUser(null);
-    setIdToken(null);
-    clearAccountProfileState();
-    await signOut(auth);
-  }, [clearAccountProfileState]);
+    const cleanupResult = performLocalSessionExit(outgoingUid, 'user_sign_out', {
+      broadcast: true,
+    });
+    let signOutErr: unknown = null;
+    try {
+      await signOut(auth);
+    } catch (err) {
+      signOutErr = err;
+    } finally {
+      // Secondary targeted sweep after Firebase Auth teardown and React unmount effects
+      if (outgoingUid) {
+        cleanupAccountBrowserStorage(outgoingUid);
+        queueMicrotask(() => {
+          if (!isUidStorageWriteAllowed(outgoingUid)) {
+            cleanupAccountBrowserStorage(outgoingUid);
+          }
+        });
+      }
+    }
+    if (signOutErr) {
+      throw signOutErr instanceof Error
+        ? signOutErr
+        : new Error('Sign-out did not complete cleanly. Local browser caches were cleared.');
+    }
+    if (!cleanupResult.ok) {
+      throw new Error(
+        'Signed out, but some browser storage entries could not be cleared automatically. Clear site data if you are on a shared device.'
+      );
+    }
+  }, [performLocalSessionExit, user?.uid]);
 
   const getFreshToken = useCallback(async (forceRefresh = false): Promise<string | null> => {
     const activeUser = auth.currentUser;
@@ -398,7 +511,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (shouldForceRefresh) {
         try {
           await reload(activeUser);
-        } catch {
+        } catch (reloadErr) {
+          if (isFatalAuthSessionError(reloadErr)) {
+            throw reloadErr;
+          }
           // Proceed with forced token refresh even if reload fails transiently
         }
         if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
@@ -417,7 +533,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (cachedResult?.claims?.email_verified !== true) {
             shouldForceRefresh = true;
           }
-        } catch {
+        } catch (resultErr) {
+          if (isFatalAuthSessionError(resultErr)) {
+            throw resultErr;
+          }
           // Ignore and continue with normal token fetch
         }
       }
@@ -430,10 +549,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       }
       setIdToken(token);
       return token;
-    } catch {
+    } catch (err) {
+      if (isFatalAuthSessionError(err)) {
+        authEpochRef.current += 1;
+        profileOpRef.current += 1;
+        performLocalSessionExit(targetUid, 'auth_expired', { broadcast: true });
+        await signOut(auth).catch(() => {});
+        cleanupAccountBrowserStorage(targetUid);
+      }
       return null;
     }
-  }, []);
+  }, [performLocalSessionExit]);
 
   const updateAccountDisplayName = useCallback(
     async (rawDisplayName: string): Promise<string> => {

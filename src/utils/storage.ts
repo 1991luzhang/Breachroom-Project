@@ -13,6 +13,7 @@ import type {
   UnifiedSolutionAnalysis,
 } from '../types/game';
 import { isFirstAttemptRoomSolve, isSolvedRoomCompletion } from './achievements';
+import { isUidStorageWriteAllowed } from './accountSessionCleanup';
 import { fetchJsonWithTimeout, isTimeoutError } from './fetchWithTimeout';
 
 const LEGACY_STORAGE_KEY = 'breachroom_progress_v1';
@@ -312,6 +313,7 @@ export function loadProgress(uid?: string | null): PlayerProgress {
 export function saveProgress(progress: PlayerProgress, uid?: string | null): boolean {
   if (typeof window === 'undefined' || !window.localStorage) return false;
   const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
+  if (cleanUid && !isUidStorageWriteAllowed(cleanUid)) return false;
   const scopedKey = getProgressStorageKey(cleanUid);
   try {
     window.localStorage.setItem(scopedKey, JSON.stringify(progress));
@@ -340,6 +342,7 @@ export function clearUserProgressCache(uid: string): void {
     window.localStorage.removeItem(getProgressStorageKey(uid));
     window.localStorage.removeItem(getActiveCampaignStorageKey(uid));
     window.localStorage.removeItem(getCampaignRoomDraftsStorageKey(uid));
+    window.localStorage.removeItem(getCampaignRoomDraftsV2StorageKey(uid));
   } catch {
     // Ignore storage errors cleanly
   }
@@ -488,7 +491,7 @@ export function saveLocalActiveCampaignRoomState(
     updatedAt: new Date().toISOString(),
   };
   all[roomId] = next;
-  if (typeof window !== 'undefined') {
+  if (typeof window !== 'undefined' && isUidStorageWriteAllowed(uid)) {
     try {
       window.localStorage.setItem(getActiveCampaignStorageKey(uid), JSON.stringify(all));
     } catch {
@@ -499,6 +502,7 @@ export function saveLocalActiveCampaignRoomState(
 }
 
 export function clearLocalActiveCampaignRoomState(roomId: number, uid?: string | null): void {
+  if (!isUidStorageWriteAllowed(uid)) return;
   const all = loadAllLocalActiveRoomStates(uid);
   if (!(roomId in all)) return;
   delete all[roomId];
@@ -621,6 +625,9 @@ function writeAllCampaignRoomDraftSlots(
 ): { ok: boolean; error?: string } {
   if (typeof window === 'undefined' || !window.localStorage) {
     return { ok: false, error: 'Local storage is unavailable.' };
+  }
+  if (!isUidStorageWriteAllowed(uid)) {
+    return { ok: false, error: 'Session is no longer active.' };
   }
   try {
     window.localStorage.setItem(getCampaignRoomDraftsV2StorageKey(uid), JSON.stringify(all));
@@ -885,6 +892,7 @@ export function clearCampaignRoomDraft(
   uid?: string | null,
   options?: { slot?: 'official' | 'replay' | 'all' }
 ): void {
+  if (!isUidStorageWriteAllowed(uid)) return;
   const slot = options?.slot ?? 'all';
   const all = loadAllCampaignRoomDraftSlots(uid);
   const current = all[roomId];

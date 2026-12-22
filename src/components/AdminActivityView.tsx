@@ -12,6 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { subscribeAccountSignOut } from '../utils/accountSessionCleanup';
 import { isAdminUser } from '../utils/admin';
 import {
   type ActivityMode,
@@ -115,6 +116,24 @@ export function AdminActivityView({ onBackHome, onRequestSignIn }: AdminActivity
       }
     }
   }, [isAdmin]);
+
+  useEffect(() => {
+    return subscribeAccountSignOut(() => {
+      activeRequestRef.current += 1;
+      activeDetailRef.current += 1;
+      setSnapshot(null);
+      setLoading(false);
+      setError(null);
+      setSelectedUser(null);
+      setDetail(null);
+      setDetailLoading(false);
+      setDetailError(null);
+      setExpandedThreadId(null);
+      setThreadMessages({});
+      setLoadingThreadId(null);
+      setThreadErrors({});
+    });
+  }, []);
 
   useEffect(() => {
     if (!authReady || !isAdmin) return;

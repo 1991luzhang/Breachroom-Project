@@ -27,6 +27,10 @@ import {
 } from '../../shared/guestEntitlements';
 import { useAuth } from '../contexts/AuthContext';
 import type { CloudSyncStatus, Difficulty } from '../types/game';
+import {
+  isUidStorageWriteAllowed,
+  subscribeAccountSignOut,
+} from '../utils/accountSessionCleanup';
 import { fetchAcademyCatalog } from '../utils/academyClient';
 import {
   loadLocalAcademyProgressMap,
@@ -258,6 +262,7 @@ export function AcademyHubView({
             }
           }
         }
+        if (!isUidStorageWriteAllowed(targetUid)) return;
         progressMapRef.current = merged;
         setProgressMap(merged);
         saveLocalAcademyProgressMap(merged, targetUid);
@@ -304,6 +309,21 @@ export function AcademyHubView({
     },
     [authReady, user, getFreshToken]
   );
+
+  useEffect(() => {
+    return subscribeAccountSignOut((event) => {
+      if (event.outgoingUid && scopeUidRef.current && event.outgoingUid !== scopeUidRef.current) {
+        return;
+      }
+      syncEpochRef.current += 1;
+      remoteProgressRef.current = {};
+      progressMapRef.current = {};
+      setActiveChallengeId(null);
+      setProgressMap({});
+      setCloudSyncStatus('idle');
+      setCloudSyncError(null);
+    });
+  }, []);
 
   useEffect(() => {
     setActiveChallengeId(null);

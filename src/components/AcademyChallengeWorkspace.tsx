@@ -28,6 +28,11 @@ import type {
   TutorQuotaSummary,
   TutorSelectedEvidence,
 } from '../types/game';
+import {
+  isUidStorageWriteAllowed,
+  registerPendingSyncWarningProvider,
+  subscribeAccountSignOut,
+} from '../utils/accountSessionCleanup';
 import { fetchAccountEntitlements } from '../utils/dynamicChallenges';
 import {
   fetchAcademyChallenge,
@@ -617,8 +622,50 @@ export function AcademyChallengeWorkspace({
   const draftSnapshotRef = useRef({ answers, notes, bookmarkedEvidenceIds, markedLines });
   draftSnapshotRef.current = { answers, notes, bookmarkedEvidenceIds, markedLines };
   const initialMountRef = useRef(true);
+  const suppressUnmountFlushRef = useRef(false);
+  const currentUidRef = useRef<string | null>(user?.uid ?? null);
+  currentUidRef.current = user?.uid ?? null;
+
+  useEffect(() => {
+    return subscribeAccountSignOut((event) => {
+      if (event.outgoingUid && currentUidRef.current && event.outgoingUid !== currentUidRef.current) {
+        return;
+      }
+      suppressUnmountFlushRef.current = true;
+      hasPendingDraftRef.current = false;
+      cancelPendingDraftFlush();
+    });
+  }, [cancelPendingDraftFlush]);
+
+  useEffect(() => {
+    const uid = user?.uid ?? null;
+    if (!uid) return;
+    return registerPendingSyncWarningProvider('academy-workspace', () => {
+      if (
+        draftSyncState === 'saved_local_pending_cloud' ||
+        draftSyncState === 'failed' ||
+        saveButtonState === 'saved_local_pending_cloud' ||
+        saveButtonState === 'failed'
+      ) {
+        return {
+          source: 'academy',
+          detail: 'Your latest Training Academy changes have not finished saving to your cloud account.',
+          failed: true,
+        };
+      }
+      if (draftSyncState === 'saving' || saveButtonState === 'saving' || hasPendingDraftRef.current) {
+        return {
+          source: 'academy',
+          detail: 'Training Academy changes are currently saving to your cloud account.',
+          failed: false,
+        };
+      }
+      return null;
+    });
+  }, [draftSyncState, saveButtonState, user?.uid]);
 
   const flushPendingDraftNow = useCallback(() => {
+    if (suppressUnmountFlushRef.current || !isUidStorageWriteAllowed(currentUidRef.current)) return;
     if (!hasPendingDraftRef.current) return;
     cancelPendingDraftFlush();
     const snap = draftSnapshotRef.current;

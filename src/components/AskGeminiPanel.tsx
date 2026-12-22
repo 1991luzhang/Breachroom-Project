@@ -17,6 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import {
+  isUidStorageWriteAllowed,
+  registerPendingSyncWarningProvider,
+  subscribeAccountSignOut,
+} from '../utils/accountSessionCleanup';
 import type {
   ClientRehydrationSnapshot,
   CloudSyncStatus,
@@ -248,10 +253,55 @@ export function AskGeminiPanel({
     []
   );
 
+  // Immediately abort streams and clear in-memory conversation state on centralized sign-out
+  useEffect(() => {
+    return subscribeAccountSignOut((event) => {
+      if (event.outgoingUid && scopeUid && event.outgoingUid !== scopeUid) return;
+      tutorOpIdRef.current += 1;
+      cloudLoadOpIdRef.current += 1;
+      streamingRef.current = false;
+      activeAbortRef.current?.abort();
+      activeAbortRef.current = null;
+      pendingCloudRetryRef.current = [];
+      setMessages([]);
+      setInput('');
+      setStreaming(false);
+      setStreamingText('');
+      setError(null);
+      setErrorCode(null);
+      setRetryable(false);
+      setErrorStatus(null);
+      setLastSubmittedQuestion(null);
+      setLocalQuota(null);
+      setCloudSyncStatus('idle');
+      setCloudSyncError(null);
+    });
+  }, [scopeUid]);
+
+  // Warn user on sign-out if AI Assistant cloud sync failed or is still in flight
+  useEffect(() => {
+    if (!scopeUid || !isVerifiedAccount) return;
+    return registerPendingSyncWarningProvider('ai-assistant', () => {
+      if (cloudSyncStatus === 'error' || pendingCloudRetryRef.current.length > 0) {
+        return {
+          source: 'assistant',
+          detail: 'Recent AI Assistant messages failed to sync to your cloud account.',
+          failed: true,
+        };
+      }
+      if (cloudSyncStatus === 'syncing') {
+        return {
+          source: 'assistant',
+          detail: 'An AI Assistant conversation update is still syncing to your cloud account.',
+          failed: false,
+        };
+      }
+      return null;
+    });
+  }, [cloudSyncStatus, isVerifiedAccount, scopeUid]);
+
   // Load persisted thread when threadKey, user, or open state changes
   useEffect(() => {
-    if (isDrawer && !open) return;
-
     tutorOpIdRef.current += 1;
     cloudLoadOpIdRef.current += 1;
     activeAbortRef.current?.abort();
@@ -267,6 +317,13 @@ export function AskGeminiPanel({
     setLastSubmittedQuestion(null);
     setCloudSyncStatus('idle');
     setCloudSyncError(null);
+
+    if (isDrawer && !open) {
+      // Never retain a previous account's messages or draft input in memory while closed
+      setMessages([]);
+      setInput('');
+      return;
+    }
 
     const localInitial = loadLocalTutorThread(threadKey, scopeUid);
     setMessages(localInitial);
@@ -438,7 +495,8 @@ export function AskGeminiPanel({
     const isCurrentTutorOp = () =>
       isMountedRef.current &&
       tutorOpIdRef.current === opId &&
-      activeScopeKeyRef.current === scopeAtStart;
+      activeScopeKeyRef.current === scopeAtStart &&
+      isUidStorageWriteAllowed(opScopeUid);
 
     const evidenceSnapshot = !isGeneralMode && selectedEvidence ? { ...selectedEvidence } : null;
     const historySnapshot = messagesRef.current.slice(-12).map((m) => ({

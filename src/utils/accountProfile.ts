@@ -1,4 +1,5 @@
 import type { User } from 'firebase/auth';
+import { isUidStorageWriteAllowed } from './accountSessionCleanup';
 
 export type AccountDisplayNameSource = 'provider' | 'custom';
 
@@ -174,6 +175,7 @@ export function saveStoredAccountProfile(
   const cleanUid = typeof uid === 'string' ? uid.trim() : '';
   const cleanName = normalizeProviderDisplayName(displayName);
   if (!cleanUid || !cleanName) return null;
+  if (!isUidStorageWriteAllowed(cleanUid)) return null;
 
   const record: StoredAccountProfile = {
     uid: cleanUid,
@@ -191,4 +193,14 @@ export function saveStoredAccountProfile(
   }
 
   return record;
+}
+
+export function clearStoredAccountProfile(uid: string | null | undefined): void {
+  const cleanUid = typeof uid === 'string' ? uid.trim() : '';
+  if (!cleanUid || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(getProfileStorageKey(cleanUid));
+  } catch {
+    // Ignore storage removal errors
+  }
 }

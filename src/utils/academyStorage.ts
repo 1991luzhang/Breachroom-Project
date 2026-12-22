@@ -8,6 +8,7 @@ import {
   type AcademySubmitResponse,
   type AcademyTopicSlug,
 } from '../../shared/academy';
+import { isUidStorageWriteAllowed } from './accountSessionCleanup';
 
 const STORAGE_KEY_PREFIX = 'breachroom_academy_progress_v1';
 
@@ -292,11 +293,21 @@ export function saveLocalAcademyProgressMap(
   scopeUid?: string | null
 ): boolean {
   if (typeof window === 'undefined' || !window.localStorage) return false;
+  if (!isUidStorageWriteAllowed(scopeUid)) return false;
   try {
     window.localStorage.setItem(getStorageKey(scopeUid), JSON.stringify(progressMap));
     return true;
   } catch {
     return false;
+  }
+}
+
+export function clearLocalAcademyProgressMap(scopeUid?: string | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(getStorageKey(scopeUid));
+  } catch {
+    // Ignore storage removal errors
   }
 }
 

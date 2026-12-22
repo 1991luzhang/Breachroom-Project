@@ -46,6 +46,7 @@ import {
   isFirestorePermissionError,
   OperationType,
 } from './firebase';
+import { isUidStorageWriteAllowed } from './accountSessionCleanup';
 import {
   buildScenarioSignature,
   MAX_ENCOUNTER_HISTORY_ENTRIES,
@@ -220,7 +221,8 @@ function isActiveAuthenticatedUser(user: User | null | undefined): user is User 
     user &&
       user.emailVerified &&
       auth.currentUser &&
-      auth.currentUser.uid === user.uid
+      auth.currentUser.uid === user.uid &&
+      isUidStorageWriteAllowed(user.uid)
   );
 }
 

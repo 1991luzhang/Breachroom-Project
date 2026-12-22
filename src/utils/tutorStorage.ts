@@ -1,4 +1,5 @@
 import type { TutorMessageRecord } from '../types/game';
+import { isUidStorageWriteAllowed } from './accountSessionCleanup';
 
 const STORAGE_KEY_PREFIX = 'breachroom_tutor_threads_v1';
 const MAX_MESSAGES_PER_THREAD = 40;
@@ -46,6 +47,7 @@ function writeAllThreads(
   threads: Record<string, StoredThreadEntry>
 ): void {
   if (typeof window === 'undefined' || !window.localStorage) return;
+  if (!isUidStorageWriteAllowed(scopeUid)) return;
   try {
     const entries = Object.entries(threads)
       .sort((a, b) => (b[1]?.updatedAt || '').localeCompare(a[1]?.updatedAt || ''))
@@ -91,9 +93,19 @@ export function saveLocalTutorThread(
 }
 
 export function clearLocalTutorThread(threadKey: string, scopeUid?: string | null): void {
+  if (!isUidStorageWriteAllowed(scopeUid)) return;
   const all = readAllThreads(scopeUid);
   if (threadKey in all) {
     delete all[threadKey];
     writeAllThreads(scopeUid, all);
+  }
+}
+
+export function clearAllLocalTutorThreads(scopeUid?: string | null): void {
+  if (typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    window.localStorage.removeItem(getStorageKey(scopeUid));
+  } catch {
+    // Ignore storage removal errors
   }
 }

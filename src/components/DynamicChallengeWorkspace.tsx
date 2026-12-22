@@ -143,6 +143,11 @@ import {
   selectNewestCommittedDraft,
 } from '../utils/dynamicDraftReconciliation';
 import {
+  isUidStorageWriteAllowed,
+  registerPendingSyncWarningProvider,
+  subscribeAccountSignOut,
+} from '../utils/accountSessionCleanup';
+import {
   resolveSaveProgressState,
   type SaveProgressState,
 } from '../utils/saveStatus';
@@ -237,6 +242,7 @@ export function DynamicChallengeWorkspace({
   uidScopeRef.current = uidScope;
   const prevUidScopeRef = useRef<string | null>(uidScope);
   const authEpochRef = useRef(0);
+  const suppressUnmountFlushRef = useRef(false);
   const genAbortRef = useRef<AbortController | null>(null);
   const metadataAbortRef = useRef<AbortController | null>(null);
   const libraryAbortRef = useRef<AbortController | null>(null);
@@ -2050,8 +2056,60 @@ export function DynamicChallengeWorkspace({
   };
 
   useEffect(() => {
+    return subscribeAccountSignOut((event) => {
+      if (event.outgoingUid && uidScopeRef.current && event.outgoingUid !== uidScopeRef.current) {
+        return;
+      }
+      suppressUnmountFlushRef.current = true;
+      authEpochRef.current += 1;
+      genAbortRef.current?.abort();
+      genAbortRef.current = null;
+      metadataAbortRef.current?.abort();
+      metadataAbortRef.current = null;
+      libraryAbortRef.current?.abort();
+      libraryAbortRef.current = null;
+      pendingRetryOpsRef.current = [];
+      hydrationCacheRef.current.clear();
+      deletedIdsRef.current.clear();
+      draftRevisionByChallengeRef.current.clear();
+      computedOrderByChallengeRef.current = {};
+      encounterHistoryRef.current = { uid: null, loaded: false, entries: [] };
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!uidScope) return;
+    return registerPendingSyncWarningProvider('dynamic-workspace', () => {
+      const hasUnsavedSyncFailure =
+        draftSyncState === 'saved_local_pending_cloud' ||
+        draftSyncState === 'failed' ||
+        saveButtonState === 'saved_local_pending_cloud' ||
+        saveButtonState === 'failed' ||
+        pendingRetryOpsRef.current.length > 0;
+      if (hasUnsavedSyncFailure) {
+        return {
+          source: 'dynamic',
+          detail: 'Your latest Dynamic Challenge changes have not finished saving to your cloud account.',
+          failed: true,
+        };
+      }
+      if (draftSyncState === 'saving' || saveButtonState === 'saving') {
+        return {
+          source: 'dynamic',
+          detail: 'Dynamic Challenge changes are currently saving to your cloud account.',
+          failed: false,
+        };
+      }
+      return null;
+    });
+  }, [draftSyncState, saveButtonState, uidScope]);
+
+  useEffect(() => {
     const flushLocalDraftNow = () => {
       const st = latestFlushStateRef.current;
+      if (suppressUnmountFlushRef.current || !isUidStorageWriteAllowed(st.uidScope)) {
+        return;
+      }
       if (prevUidScopeRef.current !== st.uidScope) {
         return;
       }

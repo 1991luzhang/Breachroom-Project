@@ -54,6 +54,12 @@ import {
   reconcilePlayerAchievements,
 } from './utils/achievements';
 import { resolveAccountNavDisplayName } from './utils/accountProfile';
+import {
+  getPendingSignOutWarnings,
+  isUidStorageWriteAllowed,
+  subscribeAccountSignOut,
+  type PendingSyncWarning,
+} from './utils/accountSessionCleanup';
 import { isAdminUser } from './utils/admin';
 import {
   syncCampaignSummaryToFirestore,
@@ -297,6 +303,11 @@ export default function App() {
     uid: string;
     progress: PlayerProgress;
   } | null>(null);
+  const [pendingSignOutWarnings, setPendingSignOutWarnings] = useState<PendingSyncWarning[] | null>(
+    null
+  );
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
 
   const activeEligibility =
     !authReady || eligibilityState.scope !== activeScope
@@ -739,7 +750,8 @@ export default function App() {
     const epoch = ++authEpochRef.current;
     const targetUid = user?.uid ?? null;
     const targetScope = getStorageScope(targetUid);
-    const scopeChanged = lastScopeRef.current !== targetScope;
+    const previousScope = lastScopeRef.current;
+    const scopeChanged = previousScope !== targetScope;
     lastScopeRef.current = targetScope;
 
     if (scopeChanged) {
@@ -754,6 +766,16 @@ export default function App() {
       setMigrationNotice(null);
       setPendingGuestMigration(null);
       setMigratingGuest(false);
+      setPendingFirestoreMirror(null);
+      if (!targetUid || previousScope.startsWith('user:')) {
+        setPendingSignOutWarnings(null);
+      }
+      if (targetUid) {
+        setSignOutError(null);
+      }
+      if (!isAdmin) {
+        setActiveView((prev) => (prev === 'admin' ? 'home' : prev));
+      }
     }
 
     if (!user || !targetUid) {
@@ -1021,6 +1043,55 @@ export default function App() {
     });
   }, []);
 
+  // Synchronously abort in-flight account syncs and clear transient workspace state on sign-out
+  useEffect(() => {
+    return subscribeAccountSignOut(() => {
+      authEpochRef.current += 1;
+      syncAbortRef.current?.abort();
+      syncAbortRef.current = null;
+      setPendingFirestoreMirror(null);
+      setPendingSignOutWarnings(null);
+      setActiveRoomId(null);
+      setActiveAcademyChallenge(null);
+      setAccountModalUid(null);
+      setDynamicDraft(INITIAL_DYNAMIC_DRAFT);
+      setDynamicLibraryQuery(INITIAL_LIBRARY_QUERY);
+      setAcademyFilters(INITIAL_ACADEMY_HUB_FILTERS);
+      setMigrationError(null);
+      setMigrationNotice(null);
+      setPendingGuestMigration(null);
+      setMigratingGuest(false);
+      setActiveView((prev) => (prev === 'admin' ? 'home' : prev));
+    });
+  }, []);
+
+  const executeSignOut = async () => {
+    if (signingOut) return;
+    setSigningOut(true);
+    setSignOutError(null);
+    setPendingSignOutWarnings(null);
+    try {
+      await signOutUser();
+    } catch (err) {
+      setSignOutError(
+        err instanceof Error
+          ? err.message
+          : 'Sign-out did not complete cleanly. Please try again or clear browser site data on shared devices.'
+      );
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
+  const handleRequestSignOut = async () => {
+    const warnings = getPendingSignOutWarnings(user?.uid ?? null);
+    if (warnings.length > 0) {
+      setPendingSignOutWarnings(warnings);
+      return;
+    }
+    await executeSignOut();
+  };
+
   // Phase 1.6: Flush deferred Firestore gameplay mirror writes ONLY after server-confirmed acceptance.
   useEffect(() => {
     if (!eligibilityAcknowledged || !user || !user.emailVerified || !pendingFirestoreMirror) {
@@ -1033,14 +1104,14 @@ export default function App() {
     setPendingFirestoreMirror(null);
 
     void (async () => {
-      if (userUidRef.current !== mirrorUid) return;
+      if (userUidRef.current !== mirrorUid || !isUidStorageWriteAllowed(mirrorUid)) return;
       await syncCampaignSummaryToFirestore(user, {
         readIntelIds: toMirror.readIntelIds,
         unlockedAchievements: toMirror.unlockedAchievements,
         muted: toMirror.muted,
       }).catch(() => {});
       for (const rec of Object.values(toMirror.completedRooms)) {
-        if (userUidRef.current !== mirrorUid) return;
+        if (userUidRef.current !== mirrorUid || !isUidStorageWriteAllowed(mirrorUid)) return;
         if (rec.verified === true) {
           await syncRoomCompletionToFirestore(user, rec).catch(() => {});
         }
@@ -1639,13 +1710,14 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  disabled={signingOut}
                   onClick={() => {
                     soundFX.click();
-                    void signOutUser();
+                    void handleRequestSignOut();
                   }}
                   aria-label="Sign out"
                   title="Sign out"
-                  className="inline-flex items-center justify-center p-2 min-h-[38px] min-w-[38px] text-xs font-medium bg-slate-100 dark:bg-slate-900/90 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white rounded-lg transition-colors shrink-0"
+                  className="inline-flex items-center justify-center p-2 min-h-[38px] min-w-[38px] text-xs font-medium bg-slate-100 dark:bg-slate-900/90 hover:bg-slate-200 dark:hover:bg-slate-800 border border-slate-300 dark:border-slate-700/80 text-slate-600 dark:text-slate-300 hover:text-slate-950 dark:hover:text-white rounded-lg transition-colors shrink-0 disabled:opacity-60"
                 >
                   <LogOut className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
                 </button>
@@ -1668,6 +1740,24 @@ export default function App() {
       </header>
 
       <main ref={mainRef} className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
+        {signOutError && (
+          <StatusBanner
+            tone="error"
+            role="alert"
+            className="mb-4"
+            actions={
+              <button
+                type="button"
+                onClick={() => setSignOutError(null)}
+                className="text-rose-800 dark:text-rose-200 hover:underline font-semibold shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            }
+          >
+            <span data-testid="signout-error-banner">{signOutError}</span>
+          </StatusBanner>
+        )}
         {activeLegalPage === 'privacy' && (
           <Suspense fallback={<LoadingStateCard title="Loading Privacy Policy..." />}>
             <PrivacyPolicyView onBack={closeLegalPage} returnLabel={legalReturnLabel} />
@@ -2035,9 +2125,64 @@ export default function App() {
                 ? () => navigateToMode({ view: 'admin' }, { playSound: false })
                 : undefined
             }
-            onSignOut={signOutUser}
+            onSignOut={handleRequestSignOut}
           />
         </Suspense>
+      )}
+      {pendingSignOutWarnings && pendingSignOutWarnings.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="signout-unsynced-dialog-title"
+          data-testid="signout-unsynced-warning-dialog"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 space-y-4 shadow-2xl">
+            <h2
+              id="signout-unsynced-dialog-title"
+              className="text-lg font-bold text-slate-900 dark:text-slate-100"
+            >
+              Unsynchronized Changes Detected
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Some recent edits have not been confirmed as saved to your cloud account:
+            </p>
+            <ul className="list-disc pl-5 space-y-1.5 text-sm text-amber-800 dark:text-amber-300">
+              {pendingSignOutWarnings.map((warning) => (
+                <li key={`${warning.source}:${warning.detail}`}>{warning.detail}</li>
+              ))}
+            </ul>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Your previously saved cloud progress will not be deleted. Signing out now clears this
+              account&apos;s local browser data, so unsynchronized local edits may be lost.
+            </p>
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+              <button
+                type="button"
+                data-testid="signout-warning-cancel-btn"
+                onClick={() => {
+                  soundFX.click();
+                  setPendingSignOutWarnings(null);
+                }}
+                className="min-h-[42px] px-4 py-2 text-sm font-semibold rounded-lg border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              >
+                Stay Signed In
+              </button>
+              <button
+                type="button"
+                data-testid="signout-warning-confirm-btn"
+                disabled={signingOut}
+                onClick={() => {
+                  soundFX.click();
+                  void executeSignOut();
+                }}
+                className="min-h-[42px] px-4 py-2 text-sm font-semibold rounded-lg bg-rose-600 hover:bg-rose-500 text-white transition-colors cursor-pointer disabled:opacity-60"
+              >
+                Sign Out &amp; Clear Local Data
+              </button>
+            </div>
+          </div>
+        </div>
       )}
       {feedbackModalKind !== null && (
         <Suspense fallback={null}>

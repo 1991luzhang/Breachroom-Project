@@ -8,6 +8,7 @@ import type {
   SavedInvestigationDraft,
 } from '../types/game';
 import { resolveSavedBestScorePercent } from './dynamicChallenges';
+import { isUidStorageWriteAllowed } from './accountSessionCleanup';
 
 import {
   GUEST_DYNAMIC_SAMPLE_CHALLENGE_ID,
@@ -796,7 +797,7 @@ function readLocalDynamicDraftMap(uid?: string | null): Record<string, LocalDyna
           : {}),
       };
     }
-    if (mutated) {
+    if (mutated && isUidStorageWriteAllowed(uid)) {
       try {
         storage.setItem(storageKey, JSON.stringify(out));
       } catch {
@@ -816,6 +817,9 @@ function writeLocalDynamicDraftMap(
   const storage = getLocalStorage();
   if (!storage) {
     return { ok: false, error: 'Local storage is unavailable.' };
+  }
+  if (!isUidStorageWriteAllowed(uid)) {
+    return { ok: false, error: 'Session is no longer active.' };
   }
   try {
     storage.setItem(getDynamicSavedDraftsStorageKey(uid), JSON.stringify(map));
