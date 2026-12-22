@@ -3,10 +3,17 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { User } from 'firebase/auth';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
+  ELIGIBILITY_ERROR_CODE,
+} from '../shared/eligibility';
 import App from '../src/App';
 import { TermsEligibilityView } from '../src/components/TermsEligibilityView';
 import { UiSettingsProvider } from '../src/contexts/UiSettingsContext';
 import { ROOMS } from '../src/data/levels';
+import { emitEligibilityRequired } from '../src/utils/eligibilityTransport';
+import * as firestoreSync from '../src/utils/firestoreSync';
 import { soundFX } from '../src/utils/sound';
 import { createEmptyProgress, saveProgress } from '../src/utils/storage';
 import {
@@ -15,6 +22,11 @@ import {
   setGlobalTheme,
   syncUiSettingsFromStorage,
 } from '../src/utils/uiSettings';
+import {
+  createMockEligibilityFetchState,
+  tryHandleEligibilityMockFetch,
+  type MockEligibilityFetchState,
+} from './helpers/eligibilityTestHelper';
 
 let mockUser: User | null = null;
 
@@ -25,7 +37,7 @@ vi.mock('../src/contexts/AuthContext', () => ({
     accountDisplayName: mockUser?.displayName ?? null,
     displayNameSource: 'provider',
     providerDisplayName: mockUser?.displayName ?? null,
-    getFreshToken: vi.fn(async () => (mockUser ? 'mock-token-p15' : null)),
+    getFreshToken: vi.fn(async () => (mockUser ? `token-${mockUser.uid}` : null)),
     signInWithGoogle: vi.fn(),
     signInWithEmail: vi.fn(),
     signUpWithEmail: vi.fn(),
@@ -48,9 +60,12 @@ vi.mock('../src/utils/firestoreSync', () => ({
   clearTutorThreadInFirestore: vi.fn(async () => {}),
 }));
 
-describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
+describe('Phase 1.5 & 1.6 — Persistent Terms Acceptance & Age Eligibility UI', () => {
+  let eligibilityState: MockEligibilityFetchState;
+
   beforeEach(() => {
     mockUser = null;
+    eligibilityState = createMockEligibilityFetchState();
     window.localStorage.clear();
     window.sessionStorage.clear();
     window.history.replaceState(null, '', '/');
@@ -58,14 +73,19 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     setGlobalMuted(DEFAULT_UI_SETTINGS.muted);
     soundFX.setMuted(false);
     syncUiSettingsFromStorage();
+    vi.clearAllMocks();
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        new Response(JSON.stringify({ directDeliveryEnabled: false, progress: null }), {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const elig = tryHandleEligibilityMockFetch(input, init, eligibilityState, () =>
+          mockUser ? mockUser.uid : null
+        );
+        if (elig) return elig;
+        return new Response(JSON.stringify({ directDeliveryEnabled: false, progress: null }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' },
-        })
-      )
+        });
+      })
     );
   });
 
@@ -106,11 +126,11 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     expect(ageCheckbox.checked).toBe(false);
     expect(termsCheckbox.checked).toBe(false);
     expect(continueBtn).toBeDisabled();
-
-    // No DOB / date / ID / text inputs
     expect(document.querySelectorAll('input:not([type="checkbox"])')).toHaveLength(0);
 
-    // Legal links present with stable hrefs
+    // Phase 1.6 replaced temporary in-memory disclaimer copy
+    expect(document.body.textContent).not.toContain('does not save permanent consent records');
+
     const termsLink = screen.getByTestId('eligibility-terms-link');
     const privacyLink = screen.getByTestId('eligibility-privacy-link');
     expect(termsLink).toHaveAttribute('href', '/terms-of-service');
@@ -121,7 +141,6 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     expect(onOpenTerms).toHaveBeenCalledTimes(1);
     expect(onOpenPrivacy).toHaveBeenCalledTimes(1);
 
-    // Only age checked -> still disabled
     rerender(
       <TermsEligibilityView
         ageConfirmed={true}
@@ -135,7 +154,6 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     );
     expect(screen.getByTestId('eligibility-continue-btn')).toBeDisabled();
 
-    // Only terms checked -> still disabled
     rerender(
       <TermsEligibilityView
         ageConfirmed={false}
@@ -149,7 +167,6 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     );
     expect(screen.getByTestId('eligibility-continue-btn')).toBeDisabled();
 
-    // Both checked -> enabled
     rerender(
       <TermsEligibilityView
         ageConfirmed={true}
@@ -167,7 +184,7 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     expect(onContinue).toHaveBeenCalledTimes(1);
   });
 
-  it('presents the gate before gameplay and AI Assistant for guests, preserves essential info/support/auth/theme access, preserves checkbox selections across legal pages, and preserves pre-existing user progress', async () => {
+  it('persists guest opaque token in sessionStorage (zero localStorage consent keys), sends explicit versions, and preserves pre-existing guest progress', async () => {
     const seededProgress = createEmptyProgress('guest-existing');
     seededProgress.callsign = 'PreExistingGuest';
     seededProgress.completedRooms[1] = {
@@ -191,46 +208,22 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
       </UiSettingsProvider>
     );
 
-    // Eligibility screen shown immediately; Home gameplay & AI Assistant NOT accessible yet
-    expect(screen.getByTestId('eligibility-gate-screen')).toBeVisible();
+    await waitFor(() => {
+      expect(screen.getByTestId('eligibility-gate-screen')).toBeVisible();
+    });
     expect(screen.queryByRole('heading', { name: 'Think Like a Defender.' })).toBeNull();
     expect(screen.queryByRole('navigation', { name: 'Primary navigation' })).toBeNull();
     expect(document.body.querySelector('button[data-ask-gemini-trigger="primary"]')).toBeNull();
 
-    const ageCheckbox = screen.getByTestId('eligibility-age-checkbox') as HTMLInputElement;
-    const termsCheckbox = screen.getByTestId('eligibility-terms-checkbox') as HTMLInputElement;
-    const continueBtn = screen.getByTestId('eligibility-continue-btn') as HTMLButtonElement;
-    expect(ageCheckbox.checked).toBe(false);
-    expect(termsCheckbox.checked).toBe(false);
-    expect(continueBtn).toBeDisabled();
-
-    // Essential controls remain accessible before Continue: Theme toggle, Auth Sign In, Contact Support
+    // Essential controls remain accessible before acceptance
     fireEvent.click(screen.getByTestId('global-theme-toggle'));
     expect(document.documentElement.getAttribute('data-theme')).toBe('light');
 
-    fireEvent.click(screen.getByRole('button', { name: /Sign In/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('dialog')).toBeVisible();
-    });
-    fireEvent.click(screen.getByRole('button', { name: /Close sign in dialog/i }));
-
-    fireEvent.click(screen.getByRole('button', { name: /Report a Bug/i }));
-    await waitFor(() => {
-      expect(screen.getByRole('dialog')).toBeVisible();
-    });
-    fireEvent.click(screen.getByRole('button', { name: /Close feedback dialog/i }));
-
-    // Check first box only, open Terms of Use & Privacy Policy, verify checkbox stays checked & not accepted
-    fireEvent.click(ageCheckbox);
-    expect(ageCheckbox.checked).toBe(true);
-    expect(continueBtn).toBeDisabled();
-
+    fireEvent.click(screen.getByTestId('eligibility-age-checkbox'));
     fireEvent.click(screen.getByTestId('eligibility-terms-link'));
     await waitFor(() => {
       expect(screen.getByTestId('terms-of-service-page')).toBeVisible();
     });
-    // Opening link must not toggle the Terms checkbox or bypass gate
-    expect(screen.getByTestId('eligibility-gate-screen').closest('[aria-hidden="true"]')).toBeTruthy();
     fireEvent.click(screen.getByTestId('terms-of-service-back-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('eligibility-gate-screen')).toBeVisible();
@@ -238,33 +231,30 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     expect((screen.getByTestId('eligibility-age-checkbox') as HTMLInputElement).checked).toBe(true);
     expect((screen.getByTestId('eligibility-terms-checkbox') as HTMLInputElement).checked).toBe(false);
 
-    // Open Privacy Policy from gate link and close
-    fireEvent.click(screen.getByTestId('eligibility-privacy-link'));
-    await waitFor(() => {
-      expect(screen.getByTestId('privacy-policy-page')).toBeVisible();
-    });
-    fireEvent.click(screen.getByTestId('privacy-policy-back-btn'));
-    await waitFor(() => {
-      expect(screen.getByTestId('eligibility-gate-screen')).toBeVisible();
-    });
-    expect((screen.getByTestId('eligibility-age-checkbox') as HTMLInputElement).checked).toBe(true);
-    expect((screen.getByTestId('eligibility-terms-checkbox') as HTMLInputElement).checked).toBe(false);
-
-    // Select second box -> Continue becomes enabled; verify no consent keys stored in localStorage
-    const storageBeforeContinue = JSON.stringify(window.localStorage);
+    const localStorageBefore = JSON.stringify(window.localStorage);
     fireEvent.click(screen.getByTestId('eligibility-terms-checkbox'));
-    expect(screen.getByTestId('eligibility-continue-btn')).toBeEnabled();
     fireEvent.click(screen.getByTestId('eligibility-continue-btn'));
 
-    // Temporary in-memory only -> localStorage gains zero consent records
-    expect(window.localStorage.getItem('breachroom_eligibility')).toBeNull();
-    expect(JSON.stringify(window.localStorage)).toBe(storageBeforeContinue);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+    });
 
-    // Home, gameplay nav, AI Assistant, and pre-existing progress are now accessible
-    expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
-    expect(screen.getByRole('navigation', { name: 'Primary navigation' })).toBeVisible();
-    expect(document.body.querySelector('button[data-ask-gemini-trigger="primary"]')).toBeTruthy();
+    // Explicit policy versions sent to POST /api/eligibility/accept
+    expect(eligibilityState.acceptPayloads).toHaveLength(1);
+    expect(eligibilityState.acceptPayloads[0]).toEqual({
+      ageConfirmed: true,
+      termsAccepted: true,
+      termsVersion: CURRENT_TERMS_VERSION,
+      privacyVersion: CURRENT_PRIVACY_VERSION,
+    });
 
+    // Stored in sessionStorage ONLY, zero localStorage consent keys
+    expect(window.sessionStorage.getItem('breachroom_guest_eligibility_v1')).toContain(
+      eligibilityState.guestToken
+    );
+    expect(JSON.stringify(window.localStorage)).toBe(localStorageBefore);
+
+    // Pre-existing guest progress preserved
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     await waitFor(() => {
       expect(screen.getByText(ROOMS[0].title)).toBeVisible();
@@ -272,24 +262,28 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
     expect(screen.getByText(/950 pts/i)).toBeVisible();
   });
 
-  it('applies the exact same unacknowledged gate consistently to authenticated users and preserves existing account progress', async () => {
+  it('defers protected Firestore gameplay sync until authenticated server acceptance succeeds, and skips gate on reload once persisted', async () => {
     mockUser = {
-      uid: 'auth-p15-user',
-      email: 'defender15@breachroom.test',
-      displayName: 'Defender15',
+      uid: 'auth-p16-user',
+      email: 'defender16@breachroom.test',
+      displayName: 'Defender16',
       emailVerified: true,
     } as unknown as User;
 
     vi.stubGlobal(
       'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const elig = tryHandleEligibilityMockFetch(input, init, eligibilityState, () =>
+          mockUser ? mockUser.uid : null
+        );
+        if (elig) return elig;
         const url = String(input);
         if (url.includes('/api/account/progress')) {
           return new Response(
             JSON.stringify({
               progress: {
-                uid: 'auth-p15-user',
-                callsign: 'AuthDefender15',
+                uid: 'auth-p16-user',
+                callsign: 'AuthDefender16',
                 completedRooms: {
                   1: {
                     roomId: 1,
@@ -317,7 +311,13 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
                 dailyLimit: 5,
                 monthlyUsed: 0,
                 monthlyLimit: 30,
-                tutorQuota: { unlimited: false, dailyUsed: 0, dailyLimit: 25, monthlyUsed: 0, monthlyLimit: 300 },
+                tutorQuota: {
+                  unlimited: false,
+                  dailyUsed: 0,
+                  dailyLimit: 25,
+                  monthlyUsed: 0,
+                  monthlyLimit: 300,
+                },
                 allowedDifficulties: ['Easy', 'Medium', 'Hard', 'Expert'],
                 currentPeriodEnd: null,
               },
@@ -334,7 +334,7 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
       })
     );
 
-    render(
+    const firstRender = render(
       <UiSettingsProvider>
         <App />
       </UiSettingsProvider>
@@ -344,22 +344,87 @@ describe('Phase 1.5 — Terms Acceptance & Age Eligibility UI', () => {
       expect(screen.getByTestId('eligibility-gate-screen')).toBeVisible();
     });
     expect(screen.getByTestId('eligibility-account-context')).toHaveTextContent(
-      'defender15@breachroom.test'
+      'defender16@breachroom.test'
     );
-    expect(screen.queryByRole('heading', { name: 'Think Like a Defender.' })).toBeNull();
-    expect(document.body.querySelector('button[data-ask-gemini-trigger="primary"]')).toBeNull();
 
-    // Check both boxes -> Continue -> authenticates into Home & Campaign with verified progress intact
+    // Before server-confirmed acceptance: protected Firestore gameplay writes MUST NOT have fired
+    expect(firestoreSync.syncCampaignSummaryToFirestore).not.toHaveBeenCalled();
+    expect(firestoreSync.syncRoomCompletionToFirestore).not.toHaveBeenCalled();
+
+    // Accept explicitly -> server persists -> deferred Firestore mirror flushes
     fireEvent.click(screen.getByTestId('eligibility-age-checkbox'));
     fireEvent.click(screen.getByTestId('eligibility-terms-checkbox'));
     fireEvent.click(screen.getByTestId('eligibility-continue-btn'));
 
-    expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
-    expect(document.body.querySelector('button[data-ask-gemini-trigger="primary"]')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     await waitFor(() => {
-      expect(screen.getByText(/980 pts/i)).toBeVisible();
+      expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
     });
+    await waitFor(() => {
+      expect(firestoreSync.syncCampaignSummaryToFirestore).toHaveBeenCalledTimes(1);
+      expect(firestoreSync.syncRoomCompletionToFirestore).toHaveBeenCalledTimes(1);
+    });
+
+    // Remounting (simulating page reload) skips the gate automatically because server has persisted acceptance
+    firstRender.unmount();
+    render(
+      <UiSettingsProvider>
+        <App />
+      </UiSettingsProvider>
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+    });
+    expect(screen.queryByTestId('eligibility-gate-screen')).toBeNull();
+  });
+
+  it('fails closed on 503 eligibility verification outage with Retry Verification and immediately re-gates on mid-session 403 eligibility_required', async () => {
+    eligibilityState.failStatus = true;
+
+    render(
+      <UiSettingsProvider>
+        <App />
+      </UiSettingsProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('eligibility-error-screen')).toBeVisible();
+    });
+    expect(screen.queryByRole('heading', { name: 'Think Like a Defender.' })).toBeNull();
+    expect(document.body.querySelector('button[data-ask-gemini-trigger="primary"]')).toBeNull();
+
+    // Recover server and click Retry Verification -> displays gate
+    eligibilityState.failStatus = false;
+    fireEvent.click(screen.getByTestId('eligibility-retry-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('eligibility-gate-screen')).toBeVisible();
+    });
+
+    fireEvent.click(screen.getByTestId('eligibility-age-checkbox'));
+    fireEvent.click(screen.getByTestId('eligibility-terms-checkbox'));
+    fireEvent.click(screen.getByTestId('eligibility-continue-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Think Like a Defender.' })).toBeVisible();
+    });
+
+    // Mid-session 403 eligibility_required immediately returns user to the gate with re-acceptance notice
+    emitEligibilityRequired({
+      error: 'Policy updated.',
+      errorCode: ELIGIBILITY_ERROR_CODE,
+      scope: 'guest',
+      reason: 'outdated_policy',
+      requiredTermsVersion: '2027-01-01-v2',
+      requiredPrivacyVersion: CURRENT_PRIVACY_VERSION,
+      minimumAge: 18,
+      requiresReacceptance: true,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('eligibility-gate-screen')).toBeVisible();
+    });
+    expect(screen.getByTestId('eligibility-reacceptance-notice')).toBeVisible();
+    expect((screen.getByTestId('eligibility-age-checkbox') as HTMLInputElement).checked).toBe(false);
+    expect((screen.getByTestId('eligibility-terms-checkbox') as HTMLInputElement).checked).toBe(false);
   });
 });

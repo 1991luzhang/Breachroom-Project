@@ -1,5 +1,6 @@
 import { expect, test } from './helpers/testFixtures';
 import {
+  acquireLocalGuestEligibilityHeaders,
   assertDomAndLayoutIntegrity,
   completeEligibilityGate,
   installMockFirebaseAuth,
@@ -144,8 +145,9 @@ test.describe('Phase 1.1 — Standalone Privacy Policy & Footer Integration', ()
       });
     });
 
+    const guestEligHeaders = await acquireLocalGuestEligibilityHeaders(page.request);
     await page.route('**/api/academy/challenges/**', async (route) => {
-      const headers = { ...route.request().headers() };
+      const headers = { ...route.request().headers(), ...guestEligHeaders };
       delete headers.authorization;
       await route.continue({ headers });
     });

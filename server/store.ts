@@ -2,6 +2,10 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { readFirebaseConfigFallback, type ServerConfig } from './config';
+import type {
+  GuestEligibilityRecord,
+  UserLegalAcceptanceRecord,
+} from '../shared/eligibility';
 import {
   CAMPAIGN_ROOM_SPECS,
   type CampaignRoomOutcome,
@@ -734,6 +738,7 @@ export interface CleanupResult {
   deletedCampaignSessions: number;
   deletedRateLimits: number;
   deletedUsageQuotas: number;
+  deletedGuestEligibility?: number;
 }
 
 export interface ClaimedGuestSnapshotRecord {
@@ -1110,6 +1115,10 @@ export interface PersistenceStore {
   }>;
   getLeaderboard(limit?: number): Promise<VerifiedLeaderboardEntry[]>;
   getLeaderboardRank(uid: string): Promise<{ rank: number | null; totalRankedPlayers: number }>;
+  getUserLegalAcceptance(uid: string): Promise<UserLegalAcceptanceRecord | null>;
+  saveUserLegalAcceptance(record: UserLegalAcceptanceRecord): Promise<UserLegalAcceptanceRecord>;
+  getGuestEligibilityByHash(tokenHash: string): Promise<GuestEligibilityRecord | null>;
+  saveGuestEligibility(record: GuestEligibilityRecord): Promise<GuestEligibilityRecord>;
   cleanupExpiredRecords(options?: { nowMs?: number; quotaRetentionDays?: number; maxBatch?: number }): Promise<CleanupResult>;
   flush(): Promise<void>;
 }
@@ -2351,6 +2360,8 @@ export class LocalAtomicStore implements PersistenceStore {
   private readonly userSavedChallenges = new Map<string, UserSavedChallengeEntry>();
   private readonly challengeAttempts = new Map<string, SavedChallengeAttemptRecord[]>();
   private readonly deletedChallenges = new Map<string, DeletedChallengeTombstoneRecord>();
+  private readonly legalAcceptances = new Map<string, UserLegalAcceptanceRecord>();
+  private readonly guestEligibility = new Map<string, GuestEligibilityRecord>();
   private tombstoneReadError: Error | null = null;
 
   private readonly files: {
@@ -2370,6 +2381,8 @@ export class LocalAtomicStore implements PersistenceStore {
     userSavedChallenges: string;
     challengeAttempts: string;
     deletedChallenges: string;
+    legalAcceptances: string;
+    guestEligibility: string;
   };
 
   constructor(private readonly config: ServerConfig) {
@@ -2390,6 +2403,8 @@ export class LocalAtomicStore implements PersistenceStore {
       userSavedChallenges: path.join(config.dataDir, 'user-saved-challenges.json'),
       challengeAttempts: path.join(config.dataDir, 'dynamic-attempts.json'),
       deletedChallenges: path.join(config.dataDir, 'deleted-dynamic-challenges.json'),
+      legalAcceptances: path.join(config.dataDir, 'legal-acceptances.json'),
+      guestEligibility: path.join(config.dataDir, 'guest-eligibility-tokens.json'),
     };
     this.ensureDir();
     this.hydrateFromDisk();
@@ -2562,6 +2577,35 @@ export class LocalAtomicStore implements PersistenceStore {
         typeof claim.claimedByUid === 'string'
       ) {
         this.claimedGuestSnapshots.set(claim.snapshotId, claim);
+      }
+    }
+
+    const rawLegalAcceptances = this.readJsonFile<UserLegalAcceptanceRecord[]>(
+      this.files.legalAcceptances,
+      []
+    );
+    if (Array.isArray(rawLegalAcceptances)) {
+      for (const rec of rawLegalAcceptances) {
+        if (rec && typeof rec.uid === 'string' && typeof rec.termsVersion === 'string') {
+          this.legalAcceptances.set(rec.uid, rec);
+        }
+      }
+    }
+
+    const rawGuestEligibility = this.readJsonFile<GuestEligibilityRecord[]>(
+      this.files.guestEligibility,
+      []
+    );
+    if (Array.isArray(rawGuestEligibility)) {
+      for (const rec of rawGuestEligibility) {
+        if (
+          rec &&
+          typeof rec.tokenHash === 'string' &&
+          typeof rec.expiresAtMs === 'number' &&
+          rec.expiresAtMs > now
+        ) {
+          this.guestEligibility.set(rec.tokenHash, rec);
+        }
       }
     }
 
@@ -2839,6 +2883,20 @@ export class LocalAtomicStore implements PersistenceStore {
     this.writeJsonAtomic(
       this.files.claimedGuestSnapshots,
       Array.from(this.claimedGuestSnapshots.values())
+    );
+  }
+
+  private persistLegalAcceptances(): void {
+    this.writeJsonAtomic(
+      this.files.legalAcceptances,
+      Array.from(this.legalAcceptances.values())
+    );
+  }
+
+  private persistGuestEligibility(): void {
+    this.writeJsonAtomic(
+      this.files.guestEligibility,
+      Array.from(this.guestEligibility.values())
     );
   }
 
@@ -6265,6 +6323,7 @@ export class LocalAtomicStore implements PersistenceStore {
     let deletedCampaignSessions = 0;
     let deletedRateLimits = 0;
     let deletedUsageQuotas = 0;
+    let deletedGuestEligibility = 0;
 
     await this.runWithLock('sessions:global', () => {
       for (const [id, session] of this.sessions.entries()) {
@@ -6312,12 +6371,75 @@ export class LocalAtomicStore implements PersistenceStore {
       if (deletedUsageQuotas > 0) this.persistQuotas();
     });
 
+    await this.runWithLock('guestEligibility:cleanup', () => {
+      for (const [tokenHash, rec] of this.guestEligibility.entries()) {
+        if (!Number.isFinite(rec.expiresAtMs) || rec.expiresAtMs <= now) {
+          this.guestEligibility.delete(tokenHash);
+          deletedGuestEligibility += 1;
+        }
+      }
+      if (deletedGuestEligibility > 0) this.persistGuestEligibility();
+    });
+
     return {
       deletedDynamicSessions,
       deletedCampaignSessions,
       deletedRateLimits,
       deletedUsageQuotas,
+      deletedGuestEligibility,
     };
+  }
+
+  async getUserLegalAcceptance(uid: string): Promise<UserLegalAcceptanceRecord | null> {
+    const rec = this.legalAcceptances.get(uid);
+    return rec ? { ...rec } : null;
+  }
+
+  async saveUserLegalAcceptance(
+    record: UserLegalAcceptanceRecord
+  ): Promise<UserLegalAcceptanceRecord> {
+    return this.runWithLock(`legalAcceptance:${record.uid}`, () => {
+      const existing = this.legalAcceptances.get(record.uid);
+      const saved: UserLegalAcceptanceRecord = {
+        uid: record.uid,
+        minimumAge: record.minimumAge,
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAcknowledged: true,
+        termsVersion: record.termsVersion,
+        privacyVersion: record.privacyVersion,
+        acceptedAt: record.acceptedAt || existing?.acceptedAt || new Date().toISOString(),
+        updatedAt: record.updatedAt || new Date().toISOString(),
+      };
+      this.legalAcceptances.set(record.uid, saved);
+      this.persistLegalAcceptances();
+      return { ...saved };
+    });
+  }
+
+  async getGuestEligibilityByHash(tokenHash: string): Promise<GuestEligibilityRecord | null> {
+    const rec = this.guestEligibility.get(tokenHash);
+    return rec ? { ...rec } : null;
+  }
+
+  async saveGuestEligibility(record: GuestEligibilityRecord): Promise<GuestEligibilityRecord> {
+    return this.runWithLock('guestEligibility:write', () => {
+      const saved: GuestEligibilityRecord = {
+        tokenHash: record.tokenHash,
+        minimumAge: record.minimumAge,
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAcknowledged: true,
+        termsVersion: record.termsVersion,
+        privacyVersion: record.privacyVersion,
+        acceptedAt: record.acceptedAt,
+        expiresAt: record.expiresAt,
+        expiresAtMs: record.expiresAtMs,
+      };
+      this.guestEligibility.set(record.tokenHash, saved);
+      this.persistGuestEligibility();
+      return { ...saved };
+    });
   }
 
   async flush(): Promise<void> {
@@ -6328,6 +6450,8 @@ export class LocalAtomicStore implements PersistenceStore {
     this.persistUsers();
     this.persistLeaderboard();
     this.persistClaimedGuestSnapshots();
+    this.persistLegalAcceptances();
+    this.persistGuestEligibility();
     this.persistValidatedPool();
     this.persistCompletedScenarios();
     this.persistSavedScenarios();
@@ -9945,25 +10069,156 @@ export async function createPersistenceStore(
         totalRankedPlayers: entries.length,
       };
     },
+    async getUserLegalAcceptance(uid: string): Promise<UserLegalAcceptanceRecord | null> {
+      const ref = db.collection('users').doc(uid).collection('private').doc('legalAcceptance');
+      const snap = await ref.get();
+      if (!snap.exists) return null;
+      const data = snap.data() as Record<string, unknown> | undefined;
+      if (!data || typeof data.termsVersion !== 'string' || typeof data.privacyVersion !== 'string') {
+        return null;
+      }
+      return {
+        uid: typeof data.uid === 'string' ? data.uid : uid,
+        minimumAge: typeof data.minimumAge === 'number' ? data.minimumAge : 18,
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAcknowledged: true,
+        termsVersion: data.termsVersion,
+        privacyVersion: data.privacyVersion,
+        acceptedAt:
+          typeof data.acceptedAt === 'string' ? data.acceptedAt : new Date().toISOString(),
+        updatedAt:
+          typeof data.updatedAt === 'string' ? data.updatedAt : new Date().toISOString(),
+      };
+    },
+    async saveUserLegalAcceptance(
+      record: UserLegalAcceptanceRecord
+    ): Promise<UserLegalAcceptanceRecord> {
+      const ref = db
+        .collection('users')
+        .doc(record.uid)
+        .collection('private')
+        .doc('legalAcceptance');
+      const existingSnap = await ref.get();
+      const existingData = existingSnap.exists
+        ? (existingSnap.data() as Record<string, unknown> | undefined)
+        : undefined;
+      const nowIso = record.updatedAt || new Date().toISOString();
+      const createdAt =
+        typeof existingData?.createdAt === 'string' ? existingData.createdAt : nowIso;
+      const payload = {
+        uid: record.uid,
+        minimumAge: record.minimumAge,
+        ageConfirmed: true as const,
+        termsAccepted: true as const,
+        privacyAcknowledged: true as const,
+        termsVersion: record.termsVersion,
+        privacyVersion: record.privacyVersion,
+        acceptedAt: record.acceptedAt || nowIso,
+        updatedAt: nowIso,
+        createdAt,
+      };
+      await ref.set(payload);
+      return {
+        uid: payload.uid,
+        minimumAge: payload.minimumAge,
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAcknowledged: true,
+        termsVersion: payload.termsVersion,
+        privacyVersion: payload.privacyVersion,
+        acceptedAt: payload.acceptedAt,
+        updatedAt: payload.updatedAt,
+      };
+    },
+    async getGuestEligibilityByHash(tokenHash: string): Promise<GuestEligibilityRecord | null> {
+      const ref = db.collection('guestEligibilityTokens').doc(tokenHash);
+      const snap = await ref.get();
+      if (!snap.exists) return null;
+      const data = snap.data() as Record<string, unknown> | undefined;
+      if (
+        !data ||
+        typeof data.termsVersion !== 'string' ||
+        typeof data.privacyVersion !== 'string' ||
+        typeof data.expiresAtMs !== 'number'
+      ) {
+        return null;
+      }
+      return {
+        tokenHash: typeof data.tokenHash === 'string' ? data.tokenHash : tokenHash,
+        minimumAge: typeof data.minimumAge === 'number' ? data.minimumAge : 18,
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAcknowledged: true,
+        termsVersion: data.termsVersion,
+        privacyVersion: data.privacyVersion,
+        acceptedAt:
+          typeof data.acceptedAt === 'string' ? data.acceptedAt : new Date().toISOString(),
+        expiresAt:
+          typeof data.expiresAt === 'string'
+            ? data.expiresAt
+            : new Date(data.expiresAtMs).toISOString(),
+        expiresAtMs: data.expiresAtMs,
+      };
+    },
+    async saveGuestEligibility(record: GuestEligibilityRecord): Promise<GuestEligibilityRecord> {
+      const ref = db.collection('guestEligibilityTokens').doc(record.tokenHash);
+      const payload = {
+        tokenHash: record.tokenHash,
+        minimumAge: record.minimumAge,
+        ageConfirmed: true as const,
+        termsAccepted: true as const,
+        privacyAcknowledged: true as const,
+        termsVersion: record.termsVersion,
+        privacyVersion: record.privacyVersion,
+        acceptedAt: record.acceptedAt,
+        expiresAt: record.expiresAt,
+        expiresAtMs: record.expiresAtMs,
+        expiresAtTimestamp: new Date(record.expiresAtMs),
+      };
+      await ref.set(payload);
+      return {
+        tokenHash: payload.tokenHash,
+        minimumAge: payload.minimumAge,
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAcknowledged: true,
+        termsVersion: payload.termsVersion,
+        privacyVersion: payload.privacyVersion,
+        acceptedAt: payload.acceptedAt,
+        expiresAt: payload.expiresAt,
+        expiresAtMs: payload.expiresAtMs,
+      };
+    },
     async cleanupExpiredRecords(options = {}) {
       const now = options.nowMs ?? Date.now();
       const maxBatch = Math.min(500, Math.max(1, options.maxBatch ?? 200));
-      const [deletedDynamicSessions, deletedCampaignSessions, deletedRateLimits, deletedUsageQuotas] =
-        await Promise.all([
-          deleteByQuery(db.collection('dynamicSessions').where('expiresAt', '<=', now), maxBatch),
-          deleteByQuery(db.collection('campaignSessions').where('expiresAt', '<=', now), maxBatch),
-          deleteByQuery(db.collection('rateLimits').where('expiresAtMs', '<=', now), maxBatch),
-          deleteByQuery(
-            db.collection('usageQuotas').where('expiresAt', '<=', now),
-            maxBatch,
-            new Set([globalDocId, globalFeedbackDocId])
-          ),
-        ]);
+      const [
+        deletedDynamicSessions,
+        deletedCampaignSessions,
+        deletedRateLimits,
+        deletedUsageQuotas,
+        deletedGuestEligibility,
+      ] = await Promise.all([
+        deleteByQuery(db.collection('dynamicSessions').where('expiresAt', '<=', now), maxBatch),
+        deleteByQuery(db.collection('campaignSessions').where('expiresAt', '<=', now), maxBatch),
+        deleteByQuery(db.collection('rateLimits').where('expiresAtMs', '<=', now), maxBatch),
+        deleteByQuery(
+          db.collection('usageQuotas').where('expiresAt', '<=', now),
+          maxBatch,
+          new Set([globalDocId, globalFeedbackDocId])
+        ),
+        deleteByQuery(
+          db.collection('guestEligibilityTokens').where('expiresAtMs', '<=', now),
+          maxBatch
+        ),
+      ]);
       return {
         deletedDynamicSessions,
         deletedCampaignSessions,
         deletedRateLimits,
         deletedUsageQuotas,
+        deletedGuestEligibility,
       };
     },
     async flush() {

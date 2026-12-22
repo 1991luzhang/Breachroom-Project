@@ -26,6 +26,7 @@ type MiddlewareFn = (req: Request, res: Response, next: NextFunction) => void;
 export interface AcademyRouterDeps {
   asyncHandler: AsyncHandler;
   optionalAuth?: MiddlewareFn;
+  requireEligibility?: MiddlewareFn;
   resolveActor?: (req: Request) => { subjectKey: string };
   store?: Pick<PersistenceStore, 'consumeRateLimit'>;
   config?: Pick<ServerConfig, 'rateLimitAcademyReadPerMin' | 'rateLimitAcademyActionPerMin'>;
@@ -37,7 +38,8 @@ const VALID_ACADEMY_CHALLENGE_ID_RE = /^[a-z0-9-]{2,64}$/;
 export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterDeps): Router {
   const deps: AcademyRouterDeps =
     typeof depsOrHandler === 'function' ? { asyncHandler: depsOrHandler } : depsOrHandler;
-  const { asyncHandler, optionalAuth, resolveActor, store, config, metrics } = deps;
+  const { asyncHandler, optionalAuth, requireEligibility, resolveActor, store, config, metrics } = deps;
+  const eligibilityGuard: MiddlewareFn = requireEligibility ?? ((_req, _res, next) => next());
 
   const router = createRouter();
   if (optionalAuth) {
@@ -89,6 +91,7 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
   // (never includes canonical answers, grading rules, unrevealed hints, or solution)
   router.get(
     '/challenges/:challengeId',
+    eligibilityGuard,
     asyncHandler(async (req, res) => {
       if (!(await enforceBurstLimit(req, res, 'read'))) return;
       const challengeId = String(req.params.challengeId ?? '').trim();
@@ -119,6 +122,7 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
   // Reveal progressive hint by 0-based index (0, 1, or 2) with ZERO penalties or Gemini calls
   router.post(
     '/challenges/:challengeId/hints',
+    eligibilityGuard,
     asyncHandler(async (req, res) => {
       if (!(await enforceBurstLimit(req, res, 'action'))) return;
       const challengeId = String(req.params.challengeId ?? '').trim();
@@ -159,6 +163,7 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
   // Deterministic server-side grading — unlimited daily retries, zero Gemini usage, zero leaderboard impact
   router.post(
     '/challenges/:challengeId/submit',
+    eligibilityGuard,
     asyncHandler(async (req, res) => {
       if (!(await enforceBurstLimit(req, res, 'action'))) return;
       const challengeId = String(req.params.challengeId ?? '').trim();
@@ -218,6 +223,7 @@ export function createAcademyRouter(depsOrHandler: AsyncHandler | AcademyRouterD
   // Voluntary solution reveal (no score/quota penalty; marks challenge completed on client)
   router.post(
     '/challenges/:challengeId/reveal-solution',
+    eligibilityGuard,
     asyncHandler(async (req, res) => {
       if (!(await enforceBurstLimit(req, res, 'action'))) return;
       const challengeId = String(req.params.challengeId ?? '').trim();

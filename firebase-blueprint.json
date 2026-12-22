@@ -618,6 +618,69 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "LegalAcceptanceRecord": {
+      "title": "LegalAcceptanceRecord",
+      "description": "Server-authoritative authenticated Terms of Use, Privacy Policy, and 18+ age eligibility confirmation stored under users/{userId}/private/legalAcceptance (Admin SDK write-only; owner/admin readable).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "minimumAge": { "type": "integer" },
+        "ageConfirmed": { "type": "boolean" },
+        "termsAccepted": { "type": "boolean" },
+        "privacyAcknowledged": { "type": "boolean" },
+        "termsVersion": { "type": "string", "maxLength": 64 },
+        "privacyVersion": { "type": "string", "maxLength": 64 },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "uid",
+        "minimumAge",
+        "ageConfirmed",
+        "termsAccepted",
+        "privacyAcknowledged",
+        "termsVersion",
+        "privacyVersion",
+        "acceptedAt",
+        "updatedAt"
+      ]
+    },
+    "GuestEligibilityToken": {
+      "title": "GuestEligibilityToken",
+      "description": "Server-only SHA-256 hashed guest opaque eligibility token record with bounded <= 24h TTL and zero PII (no client access).",
+      "type": "object",
+      "properties": {
+        "tokenHash": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "minimumAge": { "type": "integer" },
+        "ageConfirmed": { "type": "boolean" },
+        "termsAccepted": { "type": "boolean" },
+        "privacyAcknowledged": { "type": "boolean" },
+        "termsVersion": { "type": "string", "maxLength": 64 },
+        "privacyVersion": { "type": "string", "maxLength": 64 },
+        "acceptedAt": { "type": "string", "format": "date-time" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "expiresAtMs": { "type": "integer" },
+        "expiresAtTimestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "tokenHash",
+        "minimumAge",
+        "ageConfirmed",
+        "termsAccepted",
+        "privacyAcknowledged",
+        "termsVersion",
+        "privacyVersion",
+        "acceptedAt",
+        "expiresAt",
+        "expiresAtMs"
+      ]
     }
   },
   "firestore": {
@@ -627,7 +690,7 @@
     },
     "/users/{userId}/private/{docId}": {
       "schema": { "$ref": "#/entities/UserPrivateInfo" },
-      "description": "Isolated owner-only private documents ('info' for PII metadata, 'deletedChallenges' for deletion tombstones, and 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints)."
+      "description": "Isolated owner-only private documents ('info' for PII metadata, 'legalAcceptance' for server-written Terms/Privacy/18+ eligibility records, 'deletedChallenges' for deletion tombstones, and 'encounterHistory' for persistent Dynamic Challenge scenario fingerprints)."
     },
     "/users/{userId}/progress/{progressId}": {
       "schema": { "$ref": "#/entities/CampaignProgressSummary" },
@@ -696,6 +759,10 @@
     "/claimedGuestSnapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/ClaimedGuestSnapshot" },
       "description": "Server-only guest progress snapshot claim ledger preventing duplicate imports across multiple accounts."
+    },
+    "/guestEligibilityTokens/{tokenHash}": {
+      "schema": { "$ref": "#/entities/GuestEligibilityToken" },
+      "description": "Server-only SHA-256 hashed guest opaque eligibility token records with <= 24h TTL and zero PII (no client access)."
     }
   }
 }

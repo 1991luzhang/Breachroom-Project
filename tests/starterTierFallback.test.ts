@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { loadServerConfig } from '../server/config';
 import type { TokenVerifier } from '../server/auth';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import { createPersistenceStore } from '../server/store';
 
 vi.mock('firebase-admin/app', () => ({

@@ -5,7 +5,7 @@ import path from 'path';
 import { fireEvent, render, screen } from '@testing-library/react';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import type { TokenVerifier } from '../server/auth';
 import { loadServerConfig } from '../server/config';
 import {

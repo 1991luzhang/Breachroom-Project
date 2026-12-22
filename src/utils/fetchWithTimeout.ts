@@ -1,3 +1,11 @@
+import {
+  clearGuestEligibilitySession,
+  emitEligibilityRequired,
+  inspectEligibilityRequiredResponse,
+  isEligibilityRequiredPayload,
+  withGuestEligibilityHeaders,
+} from './eligibilityTransport';
+
 export class TimeoutError extends Error {
   public readonly timeoutMs: number;
   public readonly phase: 'headers' | 'body' | 'stream_inactivity' | 'stream_total';
@@ -17,6 +25,35 @@ export class TimeoutError extends Error {
 export interface FetchWithTimeoutInit extends RequestInit {
   timeoutMs?: number;
   timeoutMessage?: string;
+  skipGuestEligibilityHeader?: boolean;
+}
+
+function isApiRequestTarget(input: RequestInfo | URL): boolean {
+  const raw =
+    typeof input === 'string'
+      ? input
+      : input instanceof URL
+        ? input.pathname
+        : typeof Request !== 'undefined' && input instanceof Request
+          ? input.url
+          : '';
+  return raw.startsWith('/api/') || raw.includes('/api/');
+}
+
+function prepareRequestHeaders(
+  input: RequestInfo | URL,
+  headers: HeadersInit | undefined,
+  skipGuestEligibilityHeader?: boolean
+): HeadersInit | undefined {
+  if (skipGuestEligibilityHeader || !isApiRequestTarget(input)) {
+    return headers;
+  }
+  const merged = withGuestEligibilityHeaders(headers);
+  // Preserve plain object when no guest token was added to avoid disturbing existing unit test header assertions
+  if (!merged.has('x-eligibility-token')) {
+    return headers;
+  }
+  return merged;
 }
 
 export interface FetchJsonWithTimeoutResult<T> {
@@ -117,16 +154,23 @@ export async function fetchWithTimeout(
     timeoutMs = 20_000,
     timeoutMessage = 'The request timed out. Please try again.',
     signal: externalSignal,
+    skipGuestEligibilityHeader,
+    headers,
     ...rest
   } = init;
 
   const handle = createManagedTimeoutController(timeoutMs, externalSignal);
 
   try {
-    return await fetch(input, {
+    const response = await fetch(input, {
       ...rest,
+      headers: prepareRequestHeaders(input, headers, skipGuestEligibilityHeader),
       signal: handle.signal,
     });
+    if (response.status === 403 && !skipGuestEligibilityHeader && isApiRequestTarget(input)) {
+      await inspectEligibilityRequiredResponse(response);
+    }
+    return response;
   } catch (err) {
     if (handle.didTimeout()) {
       throw new TimeoutError(timeoutMessage, timeoutMs, 'headers');
@@ -151,6 +195,8 @@ export async function fetchTextWithTimeout(
     timeoutMs = 20_000,
     timeoutMessage = 'The request timed out while reading the server response. Please try again.',
     signal: externalSignal,
+    skipGuestEligibilityHeader,
+    headers,
     ...rest
   } = init;
 
@@ -160,6 +206,7 @@ export async function fetchTextWithTimeout(
   try {
     response = await fetch(input, {
       ...rest,
+      headers: prepareRequestHeaders(input, headers, skipGuestEligibilityHeader),
       signal: handle.signal,
     });
 
@@ -169,6 +216,17 @@ export async function fetchTextWithTimeout(
     // aborting fetch does not immediately reject res.text(), the promise settles
     // promptly and cancels the underlying stream reader.
     const text = await readResponseTextBound(response, handle.signal);
+    if (response.status === 403 && !skipGuestEligibilityHeader && isApiRequestTarget(input)) {
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (isEligibilityRequiredPayload(parsed)) {
+          if (parsed.scope === 'guest') clearGuestEligibilitySession();
+          emitEligibilityRequired(parsed);
+        }
+      } catch {
+        // Not JSON
+      }
+    }
     return { response, text };
   } catch (err) {
     if (response?.body && !response.bodyUsed && typeof response.body.cancel === 'function') {
@@ -279,6 +337,8 @@ export async function fetchJsonWithTimeout<T = Record<string, unknown>>(
     timeoutMs = 20_000,
     timeoutMessage = 'The request timed out while reading the server response. Please try again.',
     signal: externalSignal,
+    skipGuestEligibilityHeader,
+    headers,
     ...rest
   } = init;
 
@@ -288,6 +348,7 @@ export async function fetchJsonWithTimeout<T = Record<string, unknown>>(
   try {
     response = await fetch(input, {
       ...rest,
+      headers: prepareRequestHeaders(input, headers, skipGuestEligibilityHeader),
       signal: handle.signal,
     });
 
@@ -301,6 +362,15 @@ export async function fetchJsonWithTimeout<T = Record<string, unknown>>(
     ) {
       try {
         const parsed = (await raceWithAbort(response.json(), handle.signal)) as T;
+        if (
+          response.status === 403 &&
+          !skipGuestEligibilityHeader &&
+          isApiRequestTarget(input) &&
+          isEligibilityRequiredPayload(parsed)
+        ) {
+          if (parsed.scope === 'guest') clearGuestEligibilitySession();
+          emitEligibilityRequired(parsed);
+        }
         return {
           response,
           data: parsed ?? null,
@@ -329,6 +399,15 @@ export async function fetchJsonWithTimeout<T = Record<string, unknown>>(
     }
     try {
       const parsed = JSON.parse(text) as T;
+      if (
+        response.status === 403 &&
+        !skipGuestEligibilityHeader &&
+        isApiRequestTarget(input) &&
+        isEligibilityRequiredPayload(parsed)
+      ) {
+        if (parsed.scope === 'guest') clearGuestEligibilitySession();
+        emitEligibilityRequired(parsed);
+      }
       return { response, data: parsed, rawText: text, parseError: null };
     } catch (err) {
       return {
@@ -480,8 +559,12 @@ export async function openManagedStream(
   try {
     response = await fetch(input, {
       ...init,
+      headers: prepareRequestHeaders(input, init.headers, false),
       signal: controller.signal,
     });
+    if (response.status === 403 && isApiRequestTarget(input)) {
+      await inspectEligibilityRequiredResponse(response);
+    }
   } catch (err) {
     cleanup();
     const tr = getTimeoutReason();

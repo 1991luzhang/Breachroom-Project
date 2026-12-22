@@ -8,7 +8,11 @@ import { LeaderboardView } from '../src/components/LeaderboardView';
 import { AuthProvider } from '../src/contexts/AuthContext';
 import type { PlayerProgress } from '../src/types/game';
 import { SAMPLE_DYNAMIC_SELECTION_FIELDS } from './helpers/dynamicSelectionFixture';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  createMockEligibilityFetchState,
+  tryHandleEligibilityMockFetch,
+} from './helpers/eligibilityTestHelper';
 
 const authOverride = vi.hoisted(() => ({
   enabled: false,
@@ -333,9 +337,12 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
     authOverride.enabled = true;
     const savedDynamicItems: Array<Record<string, unknown>> = [];
     let savedDynamicDraft: Record<string, unknown> | null = null;
+    const eligibilityState = createMockEligibilityFetchState();
     vi.stubGlobal(
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const eligRes = tryHandleEligibilityMockFetch(input, init, eligibilityState);
+        if (eligRes) return eligRes;
         const url = String(input);
         if (url.includes('/api/account/progress')) {
           return {
@@ -503,7 +510,7 @@ describe('Phase 4.6 & 4.7 — Investigation Workspace, Topology, Rubric UI & Uni
         <App />
       </AuthProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // Landing page presents the 3 primary modes (Training Academy, Dynamic Challenge Mode, Campaign Mode)
     const modesSection = await screen.findByRole('region', { name: 'Game Modes' });

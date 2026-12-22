@@ -11,7 +11,7 @@ import {
   FEEDBACK_DAILY_LIMIT_MESSAGE,
   GENERAL_FEEDBACK_SUBJECT_PREFIX,
 } from '../shared/feedback';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import type { TokenVerifier } from '../server/auth';
 import { loadServerConfig, validateStartupConfig } from '../server/config';
 import {

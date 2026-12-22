@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import type { TokenVerifier } from '../server/auth';
 import { loadServerConfig, validateStartupConfig } from '../server/config';
 import { isVerifiedDeveloperUser, resolveEffectiveEntitlement } from '../server/entitlements';

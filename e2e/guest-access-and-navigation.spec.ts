@@ -5,6 +5,7 @@ import {
 } from '../shared/guestEntitlements';
 import { GUEST_SAMPLE_CHALLENGE_METADATA } from '../shared/guestSamplePublic';
 import {
+  acquireLocalGuestEligibilityHeaders,
   assertDomAndLayoutIntegrity,
   assertFloatingControlsDoNotObstruct,
   completeEligibilityGate,
@@ -266,8 +267,10 @@ test.describe('Homepage Navigation, Theme/Audio Controls & Guest Access Enforcem
     });
     expect([401, 403]).toContain(genStreamRes.status());
 
-    // 5. Guest sample endpoint works without auth and exposes only public selection fields
+    // 5. Guest sample endpoint works with valid guest eligibility token and exposes only public selection fields
+    const guestHeaders = await acquireLocalGuestEligibilityHeaders(request);
     const sampleRes = await request.post('/api/dynamic-challenges/guest-sample/session', {
+      headers: guestHeaders,
       data: {},
     });
     expect(sampleRes.status()).toBe(200);

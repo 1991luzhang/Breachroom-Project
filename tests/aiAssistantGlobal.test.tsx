@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import { UiSettingsProvider } from '../src/contexts/UiSettingsContext';
 import { buildAcademyCatalogResponse, getAcademyChallengeById } from '../server/academy';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import { CAMPAIGN_TUTOR_SPECS } from '../server/campaignSpecs';
 import { loadServerConfig } from '../server/config';
 import {
@@ -28,7 +28,11 @@ import {
   SAMPLE_DYNAMIC_SELECTION_FIELDS,
   SAMPLE_DYNAMIC_SELECTION_RULES,
 } from './helpers/dynamicSelectionFixture';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  createMockEligibilityFetchState,
+  tryHandleEligibilityMockFetch,
+} from './helpers/eligibilityTestHelper';
 
 const getFreshTokenStable = vi.fn(async () => null as string | null);
 const stableAuthState = {
@@ -451,7 +455,10 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
     const firstAcademyPublic = getAcademyChallengeById(firstAcademy.challengeId)!;
     const chatPayloads: Array<Record<string, unknown>> = [];
 
+    const eligibilityState = createMockEligibilityFetchState();
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const eligRes = tryHandleEligibilityMockFetch(input, init, eligibilityState);
+      if (eligRes) return eligRes;
       const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes('/api/account/entitlements')) {
         return new Response(
@@ -544,7 +551,7 @@ describe('Global Context-Aware AI Assistant Verification Suite', () => {
         <App />
       </UiSettingsProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // 1. Home page has AI Assistant trigger (no active challenge context)
     const homeTrigger = document.body.querySelector('button[data-ask-gemini-trigger="primary"]') as HTMLButtonElement;

@@ -5,7 +5,7 @@ import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getAllAcademyChallenges } from '../server/academy';
 import { gradeAcademySubmission } from '../server/academy/grader';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import { loadServerConfig } from '../server/config';
 import {
   gradeDynamicSelectionSubmission,

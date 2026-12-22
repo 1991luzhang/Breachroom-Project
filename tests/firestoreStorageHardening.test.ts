@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import type { TokenVerifier } from '../server/auth';
 import { loadServerConfig } from '../server/config';
 import type { GeneratedScenarioData } from '../server/gemini';
@@ -112,51 +112,57 @@ function makeStrictFakeFirestore() {
       fakeDbState.settingsCalls.push(opts);
     },
     collection(colName: string) {
-      const colMap = getCollectionMap(colName);
-      return {
-        doc(docId: string) {
-          return {
-            id: docId,
-            __colName: colName,
-            async get() {
-              const data = colMap.get(docId);
-              return {
-                id: docId,
-                exists: data !== undefined,
-                data: () => (data ? { ...data } : undefined),
-              };
-            },
-            async set(data: Record<string, unknown>, opts?: { merge?: boolean }) {
-              if (colName === 'systemHealth' && docId === 'ping' && fakeDbState.pingSetError) {
-                throw fakeDbState.pingSetError;
-              }
-              assertNoUndefinedForFirestore(data, `${colName}/${docId}`);
-              const existing = opts?.merge ? colMap.get(docId) ?? {} : {};
-              colMap.set(docId, { ...existing, ...data });
-            },
-            async update(patch: Record<string, unknown>) {
-              assertNoUndefinedForFirestore(patch, `${colName}/${docId}`);
-              const existing = colMap.get(docId) ?? {};
-              colMap.set(docId, { ...existing, ...patch });
-            },
-            async delete() {
-              colMap.delete(docId);
-            },
-          };
-        },
-        where(field: string, op: string, value: unknown) {
-          return buildQueryObj(colMap).where(field, op, value);
-        },
-        orderBy(field: string, dir: 'asc' | 'desc' = 'asc') {
-          return buildQueryObj(colMap).orderBy(field, dir);
-        },
-        limit(n: number) {
-          return buildQueryObj(colMap).limit(n);
-        },
-        async get() {
-          return buildQueryObj(colMap).get();
-        },
+      const makeCol = (fullColName: string) => {
+        const colMap = getCollectionMap(fullColName);
+        return {
+          doc(docId: string) {
+            return {
+              id: docId,
+              __colName: fullColName,
+              collection(subColName: string) {
+                return makeCol(`${fullColName}/${docId}/${subColName}`);
+              },
+              async get() {
+                const data = colMap.get(docId);
+                return {
+                  id: docId,
+                  exists: data !== undefined,
+                  data: () => (data ? { ...data } : undefined),
+                };
+              },
+              async set(data: Record<string, unknown>, opts?: { merge?: boolean }) {
+                if (fullColName === 'systemHealth' && docId === 'ping' && fakeDbState.pingSetError) {
+                  throw fakeDbState.pingSetError;
+                }
+                assertNoUndefinedForFirestore(data, `${fullColName}/${docId}`);
+                const existing = opts?.merge ? colMap.get(docId) ?? {} : {};
+                colMap.set(docId, { ...existing, ...data });
+              },
+              async update(patch: Record<string, unknown>) {
+                assertNoUndefinedForFirestore(patch, `${fullColName}/${docId}`);
+                const existing = colMap.get(docId) ?? {};
+                colMap.set(docId, { ...existing, ...patch });
+              },
+              async delete() {
+                colMap.delete(docId);
+              },
+            };
+          },
+          where(field: string, op: string, value: unknown) {
+            return buildQueryObj(colMap).where(field, op, value);
+          },
+          orderBy(field: string, dir: 'asc' | 'desc' = 'asc') {
+            return buildQueryObj(colMap).orderBy(field, dir);
+          },
+          limit(n: number) {
+            return buildQueryObj(colMap).limit(n);
+          },
+          async get() {
+            return buildQueryObj(colMap).get();
+          },
+        };
       };
+      return makeCol(colName);
     },
     batch() {
       const ops: Array<() => void> = [];

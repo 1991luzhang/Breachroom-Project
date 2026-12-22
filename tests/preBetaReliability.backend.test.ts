@@ -221,7 +221,7 @@ vi.mock('firebase-admin/firestore', () => ({
   },
 }));
 
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import {
   createPersistenceStore,
   LocalAtomicStore,

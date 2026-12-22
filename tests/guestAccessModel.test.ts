@@ -4,7 +4,7 @@ import path from 'node:path';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getAllAcademyChallenges } from '../server/academy';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import type { TokenVerifier } from '../server/auth';
 import { loadServerConfig } from '../server/config';
 import { resolveEffectiveEntitlement } from '../server/entitlements';

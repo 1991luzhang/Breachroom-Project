@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import { loadServerConfig } from '../server/config';
 import type { GeminiGateway, GeneratedScenarioData } from '../server/gemini';
 import { SEED_FALLBACK_POOL_SCENARIOS } from '../server/fallbackPool';

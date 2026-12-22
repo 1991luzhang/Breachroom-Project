@@ -46,7 +46,11 @@ vi.mock('../src/utils/sound', () => ({
 
 import App from '../src/App';
 import { saveProgress } from '../src/utils/storage';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  createMockEligibilityFetchState,
+  tryHandleEligibilityMockFetch,
+} from './helpers/eligibilityTestHelper';
 
 function makeUser(uid: string, email: string, displayName: string): User {
   return {
@@ -183,7 +187,13 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
       },
     };
 
+    const eligibilityState = createMockEligibilityFetchState({
+      guestAccepted: true,
+      acceptedUids: ['token-uid-bob', 'token-uid-carol'],
+    });
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const eligRes = tryHandleEligibilityMockFetch(input, init, eligibilityState);
+      if (eligRes) return eligRes;
       const url = typeof input === 'string' ? input : input.toString();
       const headers = new Headers(init?.headers);
       const authHeader = headers.get('Authorization') || '';
@@ -219,7 +229,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // Account navigation shows Firebase display name ("Alice"), not Campaign callsign ("AliceSec")
     await waitFor(() => {
@@ -296,7 +306,12 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
       resolveAliceProgress = resolve;
     });
 
+    const eligibilityState = createMockEligibilityFetchState({
+      acceptedUids: ['token-uid-bob'],
+    });
     globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const eligRes = tryHandleEligibilityMockFetch(input, init, eligibilityState);
+      if (eligRes) return Promise.resolve(eligRes);
       const url = typeof input === 'string' ? input : input.toString();
       const token = new Headers(init?.headers).get('Authorization') || '';
 
@@ -341,7 +356,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // Loading state shows while Alice's sync is in-flight
     expect(screen.getByText('Initializing account workspace...')).toBeInTheDocument();
@@ -427,7 +442,12 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
 
     const migrateBodies: Array<{ guestSnapshotId?: string; rooms: string[] }> = [];
 
+    const eligibilityState = createMockEligibilityFetchState({
+      acceptedUids: ['token-uid-bob'],
+    });
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const eligRes = tryHandleEligibilityMockFetch(input, init, eligibilityState);
+      if (eligRes) return eligRes;
       const url = typeof input === 'string' ? input : input.toString();
       const token = new Headers(init?.headers).get('Authorization') || '';
 
@@ -493,7 +513,7 @@ describe('UI Account Data Isolation Across 3 Accounts, Race Protection & Opt-In 
     mockAuthState.user = aliceUser;
     mockAuthState.idToken = 'token-uid-alice';
     const { rerender } = render(<App />);
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     await waitFor(() => {
       expect(screen.getByRole('region', { name: 'Guest Progress Import Option' })).toBeInTheDocument();

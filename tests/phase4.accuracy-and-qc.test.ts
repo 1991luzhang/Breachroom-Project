@@ -3,7 +3,7 @@ import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import { ROOM6_TRUSTED_SHA256, verifyCampaignRoomSolution } from '../server/campaignSpecs';
 import { loadServerConfig } from '../server/config';
 import { createGeminiGateway, GeminiValidationError } from '../server/gemini';

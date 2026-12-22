@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import request from 'supertest';
 import { afterAll, describe, expect, it } from 'vitest';
-import { createApp } from '../../server/app';
+import { createEligibleTestApp as createApp } from '../helpers/eligibilityTestHelper';
 import { loadServerConfig } from '../../server/config';
 import type { ChallengeDifficulty } from '../../server/entitlements';
 import { LocalAtomicStore, type DynamicChallengeSession } from '../../server/store';

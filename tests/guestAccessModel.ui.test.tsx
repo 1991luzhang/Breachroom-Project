@@ -16,7 +16,11 @@ import { DynamicChallengeWorkspace, INITIAL_DYNAMIC_DRAFT } from '../src/compone
 import { RoomWorkspace } from '../src/components/RoomWorkspace';
 import { ROOMS } from '../src/data/levels';
 import type { PlayerProgress } from '../src/types/game';
-import { completeEligibilityInTest } from './helpers/eligibilityTestHelper';
+import {
+  completeEligibilityInTest,
+  createMockEligibilityFetchState,
+  tryHandleEligibilityMockFetch,
+} from './helpers/eligibilityTestHelper';
 
 const reactiveAuthState = vi.hoisted(() => ({
   user: null as User | null,
@@ -147,8 +151,18 @@ function createStandardFetchMock(options?: {
 }) {
   const catalog = buildAcademyCatalogResponse();
   let sampleSessionCounter = 0;
+  const eligibilityState = createMockEligibilityFetchState({
+    acceptedUids: [SIGNED_IN_ALICE.uid],
+  });
 
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const eligRes = tryHandleEligibilityMockFetch(
+      input,
+      init,
+      eligibilityState,
+      () => reactiveAuthState.user?.uid ?? null
+    );
+    if (eligRes) return eligRes;
     const url = typeof input === 'string' ? input : input.toString();
 
     if (url.includes('/api/account/entitlements')) {
@@ -350,6 +364,7 @@ describe('Consistent Guest Access Model — Frontend UI & Live Auth Transitions'
   beforeEach(() => {
     reactiveAuthState.setUser(null);
     window.localStorage.clear();
+    window.sessionStorage.clear();
   });
 
   afterEach(() => {
@@ -358,6 +373,7 @@ describe('Consistent Guest Access Model — Frontend UI & Live Auth Transitions'
     vi.unstubAllGlobals();
     reactiveAuthState.setUser(null);
     window.localStorage.clear();
+    window.sessionStorage.clear();
     document.documentElement.classList.remove('light', 'dark');
   });
 
@@ -551,7 +567,7 @@ describe('Consistent Guest Access Model — Frontend UI & Live Auth Transitions'
   it('removes guest restrictions immediately on sign-in without page reload, and restores guest locks while clearing account data on sign-out', async () => {
     vi.stubGlobal('fetch', createStandardFetchMock());
     render(<App />);
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     // Enter Campaign as guest: 8 rooms locked with "Sign up to unlock"
     const modesSection = await screen.findByRole('region', { name: 'Game Modes' });

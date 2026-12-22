@@ -59,6 +59,21 @@ service cloud.firestore {
       return resource.data;
     }
 
+    // Phase 1.6: Server-authoritative legal acceptance check (written only by Admin SDK).
+    // Keep policy version strings synchronized with shared/eligibility.ts.
+    function hasCurrentLegalAcceptance(userId) {
+      let acceptancePath = /databases/$(database)/documents/users/$(userId)/private/legalAcceptance;
+      return exists(acceptancePath)
+        && get(acceptancePath).data.uid == userId
+        && get(acceptancePath).data.ageConfirmed == true
+        && get(acceptancePath).data.termsAccepted == true
+        && get(acceptancePath).data.privacyAcknowledged == true
+        && get(acceptancePath).data.minimumAge is int
+        && get(acceptancePath).data.minimumAge >= 18
+        && get(acceptancePath).data.termsVersion == '2026-12-21-v1'
+        && get(acceptancePath).data.privacyVersion == '2026-12-21-v1';
+    }
+
     // -------------------------------------------------------------------------
     // Entity Validation Blueprints
     // -------------------------------------------------------------------------
@@ -436,13 +451,15 @@ service cloud.firestore {
           && (
             (isOwner(userId) && (
               docId == 'info' ||
+              docId == 'legalAcceptance' ||
               ((docId == 'deletedChallenges' || docId == 'encounterHistory') && isVerifiedUser())
             )) ||
-            (isAdmin() && docId == 'info')
+            (isAdmin() && (docId == 'info' || docId == 'legalAcceptance'))
           );
         allow list: if false;
         allow create: if isValidId(userId)
           && isValidId(docId)
+          && docId != 'legalAcceptance'
           && isOwner(userId)
           && isVerifiedUser()
           && incoming().createdAt == request.time
@@ -450,10 +467,11 @@ service cloud.firestore {
           && (
             (docId == 'info' && isValidPrivateUser(incoming(), userId)) ||
             (docId == 'deletedChallenges' && isValidDeletedChallenges(incoming(), userId)) ||
-            (docId == 'encounterHistory' && isValidEncounterHistory(incoming(), userId))
+            (docId == 'encounterHistory' && hasCurrentLegalAcceptance(userId) && isValidEncounterHistory(incoming(), userId))
           );
         allow update: if isValidId(userId)
           && isValidId(docId)
+          && docId != 'legalAcceptance'
           && isOwner(userId)
           && isVerifiedUser()
           && incoming().uid == existing().uid
@@ -468,6 +486,7 @@ service cloud.firestore {
               && (incoming().deletedIds.hasAll(existing().deletedIds) || incoming().deletedIds.size() == 250)
               && incoming().diff(existing()).affectedKeys().hasOnly(['deletedIds', 'updatedAt'])) ||
             (docId == 'encounterHistory'
+              && hasCurrentLegalAcceptance(userId)
               && isValidEncounterHistory(incoming(), userId)
               && (incoming().entries.size() >= existing().entries.size() || incoming().entries.size() == 300)
               && incoming().diff(existing()).affectedKeys().hasOnly(['entries', 'updatedAt']))
@@ -483,6 +502,7 @@ service cloud.firestore {
           && progressId == 'campaign'
           && isOwner(userId)
           && isVerifiedUser()
+          && hasCurrentLegalAcceptance(userId)
           && isValidCampaignProgress(incoming(), userId)
           && incoming().updatedAt == request.time;
         allow update: if isValidId(userId)
@@ -490,6 +510,7 @@ service cloud.firestore {
           && progressId == 'campaign'
           && isOwner(userId)
           && isVerifiedUser()
+          && hasCurrentLegalAcceptance(userId)
           && isValidCampaignProgress(incoming(), userId)
           && incoming().uid == existing().uid
           && incoming().updatedAt == request.time
@@ -504,6 +525,7 @@ service cloud.firestore {
           && isValidId(roomId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasCurrentLegalAcceptance(userId)
           && isValidRoomCompletion(incoming(), userId, roomId)
           && incoming().completedAt == request.time;
         // Terminal State Locking: finalized competitive room outcomes are immutable once created
@@ -518,6 +540,7 @@ service cloud.firestore {
           && isValidId(threadId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasCurrentLegalAcceptance(userId)
           && isValidTutorThread(incoming(), userId, threadId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -525,6 +548,7 @@ service cloud.firestore {
           && isValidId(threadId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasCurrentLegalAcceptance(userId)
           && isValidTutorThread(incoming(), userId, threadId)
           && incoming().uid == existing().uid
           && incoming().threadKey == existing().threadKey
@@ -542,6 +566,7 @@ service cloud.firestore {
             && isValidId(messageId)
             && isOwner(userId)
             && isVerifiedUser()
+            && hasCurrentLegalAcceptance(userId)
             && isValidTutorMessage(incoming(), userId, threadId)
             && incoming().createdAt == request.time
             && existsAfter(/databases/$(database)/documents/users/$(userId)/tutorThreads/$(threadId))
@@ -557,6 +582,7 @@ service cloud.firestore {
         allow create: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
+          && hasCurrentLegalAcceptance(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().keys().hasAll([
             'incidentId', 'severity', 'environment', 'maxScore', 'source', 'gaveUp',
@@ -572,6 +598,7 @@ service cloud.firestore {
         allow update: if isValidId(userId)
           && isValidId(challengeId)
           && isVerifiedOwner(userId)
+          && hasCurrentLegalAcceptance(userId)
           && isValidSavedChallenge(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
           && incoming().challengeId == existing().challengeId
@@ -622,6 +649,7 @@ service cloud.firestore {
           && isValidId(challengeId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasCurrentLegalAcceptance(userId)
           && isValidAcademyProgress(incoming(), userId, challengeId)
           && incoming().createdAt == request.time
           && incoming().updatedAt == request.time;
@@ -629,6 +657,7 @@ service cloud.firestore {
           && isValidId(challengeId)
           && isOwner(userId)
           && isVerifiedUser()
+          && hasCurrentLegalAcceptance(userId)
           && isValidAcademyProgress(incoming(), userId, challengeId)
           && incoming().uid == existing().uid
           && incoming().challengeId == existing().challengeId
@@ -737,6 +766,10 @@ service cloud.firestore {
     }
 
     match /systemHealth/{docId} {
+      allow read, write: if false;
+    }
+
+    match /guestEligibilityTokens/{tokenHash} {
       allow read, write: if false;
     }
 

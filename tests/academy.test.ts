@@ -21,7 +21,7 @@ import {
   isCriticalInvestigationField,
 } from '../server/academy/grader';
 import { validateAcademyChallenges } from '../server/academy/validator';
-import { createApp } from '../server/app';
+import { createEligibleTestApp as createApp } from './helpers/eligibilityTestHelper';
 import { loadServerConfig } from '../server/config';
 import type { GeminiGateway, TutorQuestionParams } from '../server/gemini';
 import { MetricsRegistry, StructuredLogger } from '../server/logger';

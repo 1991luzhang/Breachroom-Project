@@ -1,5 +1,6 @@
 import { expect, test } from './helpers/testFixtures';
 import {
+  acquireLocalGuestEligibilityHeaders,
   assertDomAndLayoutIntegrity,
   closeFloatingHints,
   completeEligibilityGate,
@@ -62,9 +63,10 @@ test.describe('Training Academy Selection Workflow, Navigation Combos & Multi-Vi
       });
     });
 
-    // Strip fake E2E Bearer token on Module 01 #1 Academy API calls so the local server grades deterministically without requiring real Firebase tokens
+    // Strip fake E2E Bearer token on Module 01 #1 Academy API calls and attach a real guest eligibility header
+    const guestEligHeaders = await acquireLocalGuestEligibilityHeaders(page.request);
     await page.route('**/api/academy/challenges/**', async (route) => {
-      const headers = { ...route.request().headers() };
+      const headers = { ...route.request().headers(), ...guestEligHeaders };
       delete headers.authorization;
       await route.continue({ headers });
     });

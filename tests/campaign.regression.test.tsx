@@ -53,6 +53,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
   beforeEach(() => {
     dynAuthOverride.enabled = false;
     window.localStorage.clear();
+    window.sessionStorage.clear();
     const campaignMock = createCampaignFetchHandler();
     vi.stubGlobal(
       'fetch',
@@ -423,7 +424,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
         <App />
       </AuthProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     expect(screen.getByText('Think Like a Defender.')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
@@ -525,13 +526,13 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
     expect(screen.getByText(/Max 1,000 pts/)).toBeInTheDocument();
   });
 
-  it('renders the redesigned Landing Page with Campaign, Training Academy, and Dynamic Challenge Mode options', () => {
+  it('renders the redesigned Landing Page with Campaign, Training Academy, and Dynamic Challenge Mode options', async () => {
     render(
       <AuthProvider>
         <App />
       </AuthProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     expect(screen.getByText('Think Like a Defender.')).toBeInTheDocument();
     expect(screen.getByText('Campaign Mode')).toBeInTheDocument();
@@ -548,7 +549,7 @@ describe('Campaign Mode Regression Suite (All 10 Original Rooms & Workspace)', (
         <App />
       </AuthProvider>
     );
-    completeEligibilityInTest();
+    await completeEligibilityInTest();
 
     fireEvent.click(screen.getByRole('button', { name: 'Enter Campaign' }));
     expect(await screen.findByText('0 / 10')).toBeInTheDocument();

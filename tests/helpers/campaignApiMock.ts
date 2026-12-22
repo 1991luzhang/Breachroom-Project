@@ -9,6 +9,11 @@ import {
 } from '../../server/campaignSpecs';
 import { canAccessCampaignRoom, SIGN_UP_TO_UNLOCK_LABEL } from '../../shared/guestEntitlements';
 import type { PuzzleSolvePayload, PuzzleVerifyResult } from '../../src/types/game';
+import {
+  createMockEligibilityFetchState,
+  tryHandleEligibilityMockFetch,
+  type MockEligibilityFetchState,
+} from './eligibilityTestHelper';
 
 export function createServerBackedPuzzleVerifier(
   roomId: number,
@@ -45,11 +50,14 @@ export interface CampaignFetchMockState {
 
 export function createCampaignFetchHandler(options?: {
   callsign?: string;
+  eligibility?: MockEligibilityFetchState;
 }): {
   state: CampaignFetchMockState;
+  eligibility: MockEligibilityFetchState;
   handle: (input: RequestInfo | URL, init?: RequestInit) => Promise<Response | null>;
 } {
   const callsign = options?.callsign ?? 'Operator';
+  const eligibility = options?.eligibility ?? createMockEligibilityFetchState();
   const state: CampaignFetchMockState = {
     guestAttempts: {},
     guestHints: {},
@@ -76,6 +84,9 @@ export function createCampaignFetchHandler(options?: {
   };
 
   const handle = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response | null> => {
+    const eligRes = tryHandleEligibilityMockFetch(input, init, eligibility);
+    if (eligRes) return eligRes;
+
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
     const body = parseBody(init);
 
@@ -389,5 +400,5 @@ export function createCampaignFetchHandler(options?: {
     return null;
   };
 
-  return { state, handle };
+  return { state, eligibility, handle };
 }

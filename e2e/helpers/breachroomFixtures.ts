@@ -1,4 +1,10 @@
-import { expect, type Page, type Route } from '@playwright/test';
+import { expect, type APIRequestContext, type Page, type Route } from '@playwright/test';
+import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
+  ELIGIBILITY_TOKEN_HEADER,
+  MINIMUM_AGE_REQUIREMENT,
+} from '../../shared/eligibility';
 import { installMockFirestore, type MockFirestoreController } from './mockFirestore';
 
 export interface MockAuthAccount {
@@ -61,6 +67,10 @@ export async function installMockFirebaseAuth(
     accounts?: MockAuthAccount[];
     firestoreStatus?: number;
     initialFirestoreDocs?: Record<string, Record<string, unknown>>;
+    preAcceptAccounts?: boolean;
+    acceptedUids?: string[];
+    requiredTermsVersion?: string;
+    requiredPrivacyVersion?: string;
   }
 ) {
   const accounts = new Map<string, MockAuthAccount>();
@@ -236,6 +246,193 @@ export async function installMockFirebaseAuth(
     initialDocs: options?.initialFirestoreDocs,
   });
 
+  // Intercept /api/eligibility/** ONLY for mock-JWT authenticated requests (`.e2e-signature`).
+  // Guest requests ALWAYS fall through to the real Express server.
+  let requiredTermsVersion = options?.requiredTermsVersion ?? CURRENT_TERMS_VERSION;
+  let requiredPrivacyVersion = options?.requiredPrivacyVersion ?? CURRENT_PRIVACY_VERSION;
+  let failEligibilityStatus = false;
+  let failEligibilityAccept = false;
+  const acceptPayloads: Array<Record<string, unknown>> = [];
+  const acceptedRecords = new Map<
+    string,
+    { termsVersion: string; privacyVersion: string; acceptedAt: string }
+  >();
+
+  const preAccept = options?.preAcceptAccounts !== false;
+  if (preAccept) {
+    for (const acc of accounts.values()) {
+      acceptedRecords.set(acc.uid, {
+        termsVersion: requiredTermsVersion,
+        privacyVersion: requiredPrivacyVersion,
+        acceptedAt: '2026-12-21T12:00:00.000Z',
+      });
+    }
+  }
+  for (const uid of options?.acceptedUids ?? []) {
+    acceptedRecords.set(uid, {
+      termsVersion: requiredTermsVersion,
+      privacyVersion: requiredPrivacyVersion,
+      acceptedAt: '2026-12-21T12:00:00.000Z',
+    });
+  }
+
+  await page.route('**/api/eligibility/**', async (route: Route) => {
+    const authHeader = route.request().headers()['authorization'] ?? '';
+    const token = authHeader.toLowerCase().startsWith('bearer ')
+      ? authHeader.slice(7).trim()
+      : '';
+    if (!token.endsWith('.e2e-signature')) {
+      await route.fallback();
+      return;
+    }
+
+    let uid: string | null = null;
+    try {
+      const decoded = JSON.parse(
+        Buffer.from(token.split('.')[1], 'base64url').toString('utf8')
+      ) as { user_id?: string; sub?: string };
+      uid = decoded.user_id || decoded.sub || null;
+    } catch {
+      uid = null;
+    }
+    if (!uid) {
+      await route.fulfill({
+        status: 401,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Invalid authentication token.' }),
+      });
+      return;
+    }
+
+    const url = route.request().url();
+    if (url.includes('/api/eligibility/status')) {
+      if (failEligibilityStatus) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'Unable to verify eligibility status right now. Please try again.',
+            errorCode: 'eligibility_verification_unavailable',
+            retryable: true,
+          }),
+        });
+        return;
+      }
+      const rec = acceptedRecords.get(uid) ?? null;
+      const eligible = Boolean(
+        rec &&
+          rec.termsVersion === requiredTermsVersion &&
+          rec.privacyVersion === requiredPrivacyVersion
+      );
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          eligible,
+          scope: 'user',
+          requiredTermsVersion,
+          requiredPrivacyVersion,
+          minimumAge: MINIMUM_AGE_REQUIREMENT,
+          acceptedTermsVersion: rec?.termsVersion ?? null,
+          acceptedPrivacyVersion: rec?.privacyVersion ?? null,
+          acceptedAt: rec?.acceptedAt ?? null,
+          expiresAt: null,
+          requiresReacceptance: Boolean(rec && !eligible),
+          ...(eligible ? {} : { reason: rec ? 'outdated_policy' : 'missing' }),
+        }),
+      });
+      return;
+    }
+
+    if (url.includes('/api/eligibility/accept')) {
+      let body: Record<string, unknown> = {};
+      try {
+        body = JSON.parse(route.request().postData() || '{}') as Record<string, unknown>;
+      } catch {
+        body = {};
+      }
+      acceptPayloads.push(body);
+      if (failEligibilityAccept) {
+        await route.fulfill({
+          status: 503,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'Unable to save your eligibility confirmation right now. Please try again.',
+            errorCode: 'eligibility_persistence_unavailable',
+            retryable: true,
+          }),
+        });
+        return;
+      }
+      if (body.ageConfirmed !== true || body.termsAccepted !== true) {
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'You must confirm age eligibility and accept the Terms of Use and Privacy Policy.',
+            errorCode: 'eligibility_validation_failed',
+          }),
+        });
+        return;
+      }
+      if (
+        typeof body.termsVersion !== 'string' ||
+        !body.termsVersion.trim() ||
+        typeof body.privacyVersion !== 'string' ||
+        !body.privacyVersion.trim()
+      ) {
+        await route.fulfill({
+          status: 400,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'Explicit termsVersion and privacyVersion are required.',
+            errorCode: 'eligibility_version_required',
+          }),
+        });
+        return;
+      }
+      if (
+        body.termsVersion !== requiredTermsVersion ||
+        body.privacyVersion !== requiredPrivacyVersion
+      ) {
+        await route.fulfill({
+          status: 409,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            error: 'The Terms of Use or Privacy Policy has been updated. Please review and accept the latest version.',
+            errorCode: 'eligibility_version_mismatch',
+            requiredTermsVersion,
+            requiredPrivacyVersion,
+          }),
+        });
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      acceptedRecords.set(uid, {
+        termsVersion: requiredTermsVersion,
+        privacyVersion: requiredPrivacyVersion,
+        acceptedAt: nowIso,
+      });
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          eligible: true,
+          scope: 'user',
+          termsVersion: requiredTermsVersion,
+          privacyVersion: requiredPrivacyVersion,
+          minimumAge: MINIMUM_AGE_REQUIREMENT,
+          acceptedAt: nowIso,
+          expiresAt: null,
+        }),
+      });
+      return;
+    }
+
+    await route.fallback();
+  });
+
   return {
     setExpiredTokens(val: boolean) {
       expiredTokens = val;
@@ -247,7 +444,58 @@ export async function installMockFirebaseAuth(
       activeAccount = acc;
     },
     firestore,
+    eligibility: {
+      setAccepted(
+        uid: string,
+        record: { termsVersion: string; privacyVersion: string; acceptedAt?: string } | null
+      ) {
+        if (!record) {
+          acceptedRecords.delete(uid);
+        } else {
+          acceptedRecords.set(uid, {
+            termsVersion: record.termsVersion,
+            privacyVersion: record.privacyVersion,
+            acceptedAt: record.acceptedAt ?? new Date().toISOString(),
+          });
+        }
+      },
+      setRequiredVersions(termsVersion: string, privacyVersion: string) {
+        requiredTermsVersion = termsVersion;
+        requiredPrivacyVersion = privacyVersion;
+      },
+      setFailStatus(val: boolean) {
+        failEligibilityStatus = val;
+      },
+      setFailAccept(val: boolean) {
+        failEligibilityAccept = val;
+      },
+      getAcceptPayloads() {
+        return [...acceptPayloads];
+      },
+    },
   };
+}
+
+/**
+ * Acquires a real server-issued opaque guest eligibility header via `POST /api/eligibility/accept`
+ * for direct API checks or auth-stripped E2E test routes.
+ */
+export async function acquireLocalGuestEligibilityHeaders(
+  request: APIRequestContext
+): Promise<Record<string, string>> {
+  const res = await request.post('/api/eligibility/accept', {
+    data: {
+      ageConfirmed: true,
+      termsAccepted: true,
+      termsVersion: CURRENT_TERMS_VERSION,
+      privacyVersion: CURRENT_PRIVACY_VERSION,
+    },
+  });
+  expect(res.status(), 'Guest eligibility accept should succeed').toBe(200);
+  const body = (await res.json()) as { guestToken?: string };
+  expect(typeof body.guestToken).toBe('string');
+  expect(body.guestToken!.length).toBeGreaterThanOrEqual(32);
+  return { [ELIGIBILITY_TOKEN_HEADER]: body.guestToken! };
 }
 
 export async function signInViaAuthModal(page: Page, account: MockAuthAccount) {
@@ -280,20 +528,29 @@ export async function signOutFromHeader(page: Page) {
 }
 
 export async function completeEligibilityGate(page: Page) {
+  const checking = page.getByTestId('eligibility-checking-screen');
+  await expect(checking).toBeHidden({ timeout: 15_000 });
+
   const gate = page.getByTestId('eligibility-gate-screen');
-  await expect(gate).toBeVisible({ timeout: 15_000 });
-  const ageCheckbox = page.getByTestId('eligibility-age-checkbox');
-  const termsCheckbox = page.getByTestId('eligibility-terms-checkbox');
-  const continueBtn = page.getByTestId('eligibility-continue-btn');
-  if (!(await ageCheckbox.isChecked())) {
-    await ageCheckbox.click();
+  const homeHeading = page.getByRole('heading', { name: 'Think Like a Defender.' });
+  const nav = page.getByRole('navigation', { name: 'Primary navigation' });
+
+  await expect(gate.or(homeHeading).or(nav).first()).toBeVisible({ timeout: 15_000 });
+
+  if (await gate.isVisible()) {
+    const ageCheckbox = page.getByTestId('eligibility-age-checkbox');
+    const termsCheckbox = page.getByTestId('eligibility-terms-checkbox');
+    const continueBtn = page.getByTestId('eligibility-continue-btn');
+    if (!(await ageCheckbox.isChecked())) {
+      await ageCheckbox.click();
+    }
+    if (!(await termsCheckbox.isChecked())) {
+      await termsCheckbox.click();
+    }
+    await expect(continueBtn).toBeEnabled();
+    await continueBtn.click();
+    await expect(gate).toBeHidden({ timeout: 15_000 });
   }
-  if (!(await termsCheckbox.isChecked())) {
-    await termsCheckbox.click();
-  }
-  await expect(continueBtn).toBeEnabled();
-  await continueBtn.click();
-  await expect(gate).toBeHidden({ timeout: 10_000 });
 }
 
 export function createSelectionDynamicScenario(overrides?: {

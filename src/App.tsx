@@ -11,6 +11,10 @@ import {
   VolumeX,
 } from 'lucide-react';
 import type { AcademyChallengeSummary } from '../shared/academy';
+import {
+  CURRENT_PRIVACY_VERSION,
+  CURRENT_TERMS_VERSION,
+} from '../shared/eligibility';
 import type { FeedbackKind } from '../shared/feedback';
 import {
   canAccessCampaignRoom,
@@ -56,6 +60,12 @@ import {
   syncRoomCompletionToFirestore,
   syncUserProfileToFirestore,
 } from './utils/firestoreSync';
+import {
+  acceptServerEligibility,
+  EligibilityVerificationError,
+  fetchServerEligibilityStatus,
+} from './utils/eligibilityClient';
+import { onEligibilityRequired } from './utils/eligibilityTransport';
 import { isAbortError, isTimeoutError } from './utils/fetchWithTimeout';
 import { scrollToPageTopImmediate } from './utils/scrollNavigation';
 import { soundFX } from './utils/sound';
@@ -263,9 +273,45 @@ export default function App() {
   const [accountModalUid, setAccountModalUid] = useState<string | null>(null);
   const accountModalOpen = Boolean(user && accountModalUid === user.uid);
   const [feedbackModalKind, setFeedbackModalKind] = useState<FeedbackKind | null>(null);
-  const [eligibilityAcknowledged, setEligibilityAcknowledged] = useState(false);
+  const [eligibilityState, setEligibilityState] = useState<{
+    scope: string;
+    status: 'checking' | 'required' | 'accepted' | 'error';
+    error: string | null;
+    reacceptanceNotice: string | null;
+    requiredTermsVersion: string;
+    requiredPrivacyVersion: string;
+  }>({
+    scope: '',
+    status: 'checking',
+    error: null,
+    reacceptanceNotice: null,
+    requiredTermsVersion: CURRENT_TERMS_VERSION,
+    requiredPrivacyVersion: CURRENT_PRIVACY_VERSION,
+  });
+  const [eligibilityCheckNonce, setEligibilityCheckNonce] = useState(0);
+  const [eligibilitySubmitting, setEligibilitySubmitting] = useState(false);
+  const [eligibilitySubmitError, setEligibilitySubmitError] = useState<string | null>(null);
   const [ageConfirmed, setAgeConfirmed] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
+  const [pendingFirestoreMirror, setPendingFirestoreMirror] = useState<{
+    uid: string;
+    progress: PlayerProgress;
+  } | null>(null);
+
+  const activeEligibility =
+    !authReady || eligibilityState.scope !== activeScope
+      ? {
+          scope: activeScope,
+          status: 'checking' as const,
+          error: null,
+          reacceptanceNotice: null,
+          requiredTermsVersion: CURRENT_TERMS_VERSION,
+          requiredPrivacyVersion: CURRENT_PRIVACY_VERSION,
+        }
+      : eligibilityState;
+  const eligibilityAcknowledged = activeEligibility.status === 'accepted';
+  const eligibilityAcknowledgedRef = useRef(eligibilityAcknowledged);
+  eligibilityAcknowledgedRef.current = eligibilityAcknowledged;
   const initialDirectLegalPage =
     typeof window !== 'undefined' ? getLegalPageFromLocation(window.location) : null;
   const [activeLegalPage, setActiveLegalPage] = useState<LegalPage | null>(
@@ -406,11 +452,69 @@ export default function App() {
     }
   };
 
-  const handleContinueEligibility = () => {
-    if (!ageConfirmed || !termsAccepted) return;
+  const handleContinueEligibility = async () => {
+    if (!ageConfirmed || !termsAccepted || eligibilitySubmitting) return;
     soundFX.click();
-    setEligibilityAcknowledged(true);
-    setNavigationScrollNonce((n) => n + 1);
+    const targetScope = activeScope;
+    const targetUid = user?.uid ?? null;
+    const targetTermsVersion = activeEligibility.requiredTermsVersion || CURRENT_TERMS_VERSION;
+    const targetPrivacyVersion =
+      activeEligibility.requiredPrivacyVersion || CURRENT_PRIVACY_VERSION;
+
+    setEligibilitySubmitting(true);
+    setEligibilitySubmitError(null);
+    try {
+      let idToken: string | null = null;
+      if (targetUid) {
+        idToken = await getFreshTokenRef.current();
+        if (activeScopeRef.current !== targetScope) return;
+        if (!idToken) {
+          throw new Error('Authentication session unavailable. Please sign in again.');
+        }
+      }
+
+      const accepted = await acceptServerEligibility({
+        idToken,
+        termsVersion: targetTermsVersion,
+        privacyVersion: targetPrivacyVersion,
+      });
+      if (activeScopeRef.current !== targetScope) return;
+
+      setEligibilityState({
+        scope: targetScope,
+        status: 'accepted',
+        error: null,
+        reacceptanceNotice: null,
+        requiredTermsVersion: accepted.termsVersion,
+        requiredPrivacyVersion: accepted.privacyVersion,
+      });
+      setNavigationScrollNonce((n) => n + 1);
+    } catch (err) {
+      if (activeScopeRef.current !== targetScope) return;
+      if (err instanceof EligibilityVerificationError && err.status === 409) {
+        setAgeConfirmed(false);
+        setTermsAccepted(false);
+        setEligibilityState((prev) => ({
+          ...prev,
+          scope: targetScope,
+          status: 'required',
+          error: null,
+          reacceptanceNotice: err.message,
+          requiredTermsVersion: err.requiredTermsVersion || prev.requiredTermsVersion,
+          requiredPrivacyVersion: err.requiredPrivacyVersion || prev.requiredPrivacyVersion,
+        }));
+      } else {
+        setEligibilitySubmitError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to save your confirmation right now. Please try again.'
+        );
+      }
+    } finally {
+      if (activeScopeRef.current === targetScope) {
+        setEligibilitySubmitting(false);
+      }
+    }
   };
 
   const navigateToMode = (
@@ -729,20 +833,29 @@ export default function App() {
           setPendingGuestMigration(candidate);
         }
 
-        // Mirror verified server progress downward to Firestore client documents
+        // Mirror verified server progress downward to Firestore client documents.
+        // Profile info is safe before acceptance; gameplay progress writes are deferred
+        // until server-confirmed legal acceptance satisfies Firestore rules.
         if (user.emailVerified) {
           await syncUserProfileToFirestore(user, authoritative.callsign).catch(() => {});
           if (controller.signal.aborted || authEpochRef.current !== epoch) return;
-          await syncCampaignSummaryToFirestore(user, {
-            readIntelIds: authoritative.readIntelIds,
-            unlockedAchievements: authoritative.unlockedAchievements,
-            muted: authoritative.muted,
-          }).catch(() => {});
-          for (const rec of Object.values(authoritative.completedRooms)) {
-            if (controller.signal.aborted || authEpochRef.current !== epoch) return;
-            if (rec.verified === true) {
-              await syncRoomCompletionToFirestore(user, rec).catch(() => {});
+          if (eligibilityAcknowledgedRef.current) {
+            await syncCampaignSummaryToFirestore(user, {
+              readIntelIds: authoritative.readIntelIds,
+              unlockedAchievements: authoritative.unlockedAchievements,
+              muted: authoritative.muted,
+            }).catch(() => {});
+            for (const rec of Object.values(authoritative.completedRooms)) {
+              if (controller.signal.aborted || authEpochRef.current !== epoch) return;
+              if (rec.verified === true) {
+                await syncRoomCompletionToFirestore(user, rec).catch(() => {});
+              }
             }
+          } else {
+            setPendingFirestoreMirror({
+              uid: targetUid,
+              progress: authoritative,
+            });
           }
         }
       } catch (err) {
@@ -796,6 +909,144 @@ export default function App() {
     window.addEventListener('online', handleOnline);
     return () => window.removeEventListener('online', handleOnline);
   }, [authReady, user?.uid]);
+
+  // Phase 1.6: Verify server-authoritative Terms & 18+ eligibility on startup and auth scope changes.
+  useEffect(() => {
+    if (!authReady) return;
+    const targetUid = user?.uid ?? null;
+    const targetScope = getStorageScope(targetUid);
+    const controller = new AbortController();
+
+    setAgeConfirmed(false);
+    setTermsAccepted(false);
+    setEligibilitySubmitting(false);
+    setEligibilitySubmitError(null);
+    if (!targetUid) {
+      setPendingFirestoreMirror(null);
+    }
+    setEligibilityState({
+      scope: targetScope,
+      status: 'checking',
+      error: null,
+      reacceptanceNotice: null,
+      requiredTermsVersion: CURRENT_TERMS_VERSION,
+      requiredPrivacyVersion: CURRENT_PRIVACY_VERSION,
+    });
+
+    const verifyEligibility = async () => {
+      try {
+        let idToken: string | null = null;
+        if (targetUid) {
+          idToken = await getFreshTokenRef.current();
+          if (controller.signal.aborted || activeScopeRef.current !== targetScope) return;
+          if (!idToken) {
+            throw new Error('Authentication session unavailable. Please retry or sign in again.');
+          }
+        }
+
+        const status = await fetchServerEligibilityStatus(idToken, controller.signal);
+        if (controller.signal.aborted || activeScopeRef.current !== targetScope) return;
+
+        if (status.eligible) {
+          setEligibilityState({
+            scope: targetScope,
+            status: 'accepted',
+            error: null,
+            reacceptanceNotice: null,
+            requiredTermsVersion: status.requiredTermsVersion,
+            requiredPrivacyVersion: status.requiredPrivacyVersion,
+          });
+          return;
+        }
+
+        const notice =
+          status.reason === 'outdated_policy' || status.requiresReacceptance
+            ? 'Our Terms of Use or Privacy Policy has been updated. Please review and confirm the latest version to continue.'
+            : status.reason === 'expired_guest_token'
+              ? 'Your previous guest session confirmation has expired. Please confirm again to continue.'
+              : null;
+
+        setEligibilityState({
+          scope: targetScope,
+          status: 'required',
+          error: null,
+          reacceptanceNotice: notice,
+          requiredTermsVersion: status.requiredTermsVersion,
+          requiredPrivacyVersion: status.requiredPrivacyVersion,
+        });
+      } catch (err) {
+        if (controller.signal.aborted || activeScopeRef.current !== targetScope) return;
+        if (isAbortError(err) && !isTimeoutError(err)) return;
+        setEligibilityState({
+          scope: targetScope,
+          status: 'error',
+          error:
+            err instanceof Error
+              ? err.message
+              : 'Unable to verify Terms and age eligibility right now. Please try again.',
+          reacceptanceNotice: null,
+          requiredTermsVersion: CURRENT_TERMS_VERSION,
+          requiredPrivacyVersion: CURRENT_PRIVACY_VERSION,
+        });
+      }
+    };
+
+    void verifyEligibility();
+    return () => {
+      controller.abort();
+    };
+  }, [authReady, user?.uid, eligibilityCheckNonce]);
+
+  // Phase 1.6: Immediately enforce the eligibility screen if any protected API returns 403 eligibility_required mid-session.
+  useEffect(() => {
+    return onEligibilityRequired((payload) => {
+      const targetScope = activeScopeRef.current;
+      setAgeConfirmed(false);
+      setTermsAccepted(false);
+      setEligibilitySubmitting(false);
+      setEligibilitySubmitError(null);
+      setEligibilityState({
+        scope: targetScope,
+        status: 'required',
+        error: null,
+        reacceptanceNotice:
+          payload.reason === 'outdated_policy' || payload.requiresReacceptance
+            ? 'Our Terms of Use or Privacy Policy has been updated. Please review and confirm the latest version to continue.'
+            : payload.reason === 'expired_guest_token'
+              ? 'Your guest session confirmation expired. Please confirm again to continue.'
+              : payload.error,
+        requiredTermsVersion: payload.requiredTermsVersion || CURRENT_TERMS_VERSION,
+        requiredPrivacyVersion: payload.requiredPrivacyVersion || CURRENT_PRIVACY_VERSION,
+      });
+    });
+  }, []);
+
+  // Phase 1.6: Flush deferred Firestore gameplay mirror writes ONLY after server-confirmed acceptance.
+  useEffect(() => {
+    if (!eligibilityAcknowledged || !user || !user.emailVerified || !pendingFirestoreMirror) {
+      return;
+    }
+    if (pendingFirestoreMirror.uid !== user.uid) return;
+
+    const toMirror = pendingFirestoreMirror.progress;
+    const mirrorUid = user.uid;
+    setPendingFirestoreMirror(null);
+
+    void (async () => {
+      if (userUidRef.current !== mirrorUid) return;
+      await syncCampaignSummaryToFirestore(user, {
+        readIntelIds: toMirror.readIntelIds,
+        unlockedAchievements: toMirror.unlockedAchievements,
+        muted: toMirror.muted,
+      }).catch(() => {});
+      for (const rec of Object.values(toMirror.completedRooms)) {
+        if (userUidRef.current !== mirrorUid) return;
+        if (rec.verified === true) {
+          await syncRoomCompletionToFirestore(user, rec).catch(() => {});
+        }
+      }
+    })();
+  }, [eligibilityAcknowledged, user, pendingFirestoreMirror]);
 
   const handleApproveGuestMigration = async () => {
     if (!user || !pendingGuestMigration || migratingGuest) return;
@@ -1435,16 +1686,53 @@ export default function App() {
           className={activeLegalPage !== null ? 'hidden' : undefined}
           aria-hidden={activeLegalPage !== null || undefined}
         >
-        {!eligibilityAcknowledged ? (
+        {activeEligibility.status === 'checking' ? (
+          <div data-testid="eligibility-checking-screen" className="max-w-xl mx-auto py-4 sm:py-10">
+            <LoadingStateCard
+              title="Verifying eligibility status..."
+              description="Checking your Terms of Use and Privacy Policy confirmation before opening Breachroom."
+            />
+          </div>
+        ) : activeEligibility.status === 'error' ? (
+          <section
+            role="alert"
+            data-testid="eligibility-error-screen"
+            className="max-w-xl mx-auto my-8 rounded-xl border border-rose-300 dark:border-rose-800/70 bg-white dark:bg-slate-900/80 p-6 text-center space-y-4"
+          >
+            <h1 className="text-lg font-bold text-slate-900 dark:text-slate-100">
+              Unable to Verify Eligibility
+            </h1>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              {activeEligibility.error ||
+                'Unable to verify your Terms of Use and age eligibility status right now. Please try again.'}
+            </p>
+            <div className="flex items-center justify-center gap-3">
+              <button
+                type="button"
+                data-testid="eligibility-retry-btn"
+                onClick={() => {
+                  soundFX.click();
+                  setEligibilityCheckNonce((n) => n + 1);
+                }}
+                className="min-h-[44px] px-5 py-2 text-sm font-semibold rounded-lg bg-sky-600 hover:bg-sky-500 dark:bg-sky-500 dark:hover:bg-sky-400 text-white dark:text-slate-950 transition-colors cursor-pointer"
+              >
+                Retry Verification
+              </button>
+            </div>
+          </section>
+        ) : !eligibilityAcknowledged ? (
           <TermsEligibilityView
             ageConfirmed={ageConfirmed}
             onAgeConfirmedChange={setAgeConfirmed}
             termsAccepted={termsAccepted}
             onTermsAcceptedChange={setTermsAccepted}
-            onContinue={handleContinueEligibility}
+            onContinue={() => void handleContinueEligibility()}
             onOpenTermsOfService={openTermsOfService}
             onOpenPrivacyPolicy={openPrivacyPolicy}
             accountEmail={user?.email ?? null}
+            isSubmitting={eligibilitySubmitting}
+            errorMessage={eligibilitySubmitError}
+            reacceptanceNotice={activeEligibility.reacceptanceNotice}
           />
         ) : (
         <>

@@ -1,6 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
+import { CURRENT_PRIVACY_VERSION, CURRENT_TERMS_VERSION } from '../shared/eligibility';
 
 const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
 const blueprintPath = path.resolve(process.cwd(), 'firebase-blueprint.json');
@@ -165,5 +166,50 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     expect(savedMatch).toContain("(!('revision' in incoming().draftState) || (incoming().draftState.revision is int && incoming().draftState.revision >= 0))");
     expect(savedMatch).toContain('incoming().draftState.revision >= existing().draftState.revision');
     expect(savedMatch).toContain("!('draftState' in incoming().diff(existing()).affectedKeys())");
+  });
+
+  it('enforces Phase 1.6 server-written legalAcceptance, guestEligibilityTokens deny-all, version parity, and TTL index while preserving personal reads and deletes', () => {
+    // Policy version parity between firestore.rules and shared/eligibility.ts
+    expect(rulesContent).toContain(`termsVersion == '${CURRENT_TERMS_VERSION}'`);
+    expect(rulesContent).toContain(`privacyVersion == '${CURRENT_PRIVACY_VERSION}'`);
+    expect(rulesContent).toContain('function hasCurrentLegalAcceptance(userId)');
+    expect(rulesContent).toContain('minimumAge >= 18');
+
+    // private/legalAcceptance is readable by owner/admin but strictly server-written (client writes denied)
+    expect(rulesContent).toContain("docId == 'legalAcceptance'");
+    expect(rulesContent).toContain("docId != 'legalAcceptance'");
+
+    // guestEligibilityTokens collection is completely server-only
+    expect(rulesContent).toMatch(
+      /match \/guestEligibilityTokens\/\{tokenHash\}\s*\{\s*allow read, write: if false;\s*\}/
+    );
+
+    // Gameplay writes require hasCurrentLegalAcceptance while personal data reads & deletes do NOT
+    expect(rulesContent).toMatch(
+      /match \/progress\/\{progressId\}[\s\S]*?allow get:[\s\S]*?allow create:[\s\S]*?hasCurrentLegalAcceptance\(userId\)/
+    );
+    expect(rulesContent).toMatch(
+      /match \/rooms\/\{roomId\}[\s\S]*?allow create:[\s\S]*?hasCurrentLegalAcceptance\(userId\)/
+    );
+    expect(rulesContent).toMatch(
+      /match \/savedChallenges\/\{challengeId\}[\s\S]*?allow delete: if isValidId\(userId\) && isValidId\(challengeId\) && isVerifiedOwner\(userId\);/
+    );
+
+    // Blueprint and TTL index updated cleanly
+    expect(Object.keys(blueprint.firestore)).toEqual(
+      expect.arrayContaining(['/guestEligibilityTokens/{tokenHash}', '/users/{userId}/private/{docId}'])
+    );
+    const indexesPath = path.resolve(process.cwd(), 'firestore.indexes.json');
+    const indexesJson = JSON.parse(fs.readFileSync(indexesPath, 'utf-8')) as {
+      fieldOverrides: { collectionGroup: string; fieldPath: string; ttl?: boolean }[];
+    };
+    expect(
+      indexesJson.fieldOverrides.some(
+        (f) =>
+          f.collectionGroup === 'guestEligibilityTokens' &&
+          f.fieldPath === 'expiresAtTimestamp' &&
+          f.ttl === true
+      )
+    ).toBe(true);
   });
 });

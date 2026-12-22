@@ -4,7 +4,11 @@ import {
   SIGN_UP_TO_UNLOCK_LABEL,
 } from '../shared/guestEntitlements';
 import { GUEST_SAMPLE_CHALLENGE_METADATA } from '../shared/guestSamplePublic';
-import { assertDomAndLayoutIntegrity, completeEligibilityGate } from './helpers/breachroomFixtures';
+import {
+  acquireLocalGuestEligibilityHeaders,
+  assertDomAndLayoutIntegrity,
+  completeEligibilityGate,
+} from './helpers/breachroomFixtures';
 
 const SMOKE_EMAIL = process.env.BREACHROOM_TEST_EMAIL?.trim() || '';
 const SMOKE_PASSWORD = process.env.BREACHROOM_TEST_PASSWORD || '';
@@ -105,7 +109,9 @@ test.describe('Production Smoke Suite (Non-Destructive — https://breachroom.ai
     });
     expect([401, 403]).toContain(lockedDynamicGenRes.status());
 
+    const guestHeaders = await acquireLocalGuestEligibilityHeaders(request);
     const sampleRes = await request.post('/api/dynamic-challenges/guest-sample/session', {
+      headers: guestHeaders,
       data: {},
     });
     expect(sampleRes.status()).toBe(200);
