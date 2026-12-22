@@ -16,7 +16,8 @@ export type AccountSignOutReason =
   | 'auth_state_cleared'
   | 'account_switch'
   | 'cross_tab_sign_out'
-  | 'auth_expired';
+  | 'auth_expired'
+  | 'account_deleted';
 
 export interface AccountSignOutEvent {
   outgoingUid: string | null;

@@ -54,6 +54,7 @@ import {
   reconcilePlayerAchievements,
 } from './utils/achievements';
 import { resolveAccountNavDisplayName } from './utils/accountProfile';
+import { ACCOUNT_DELETION_COMPLETED_MESSAGE } from './utils/accountDeletionClient';
 import {
   getPendingSignOutWarnings,
   isUidStorageWriteAllowed,
@@ -243,6 +244,10 @@ export default function App() {
     displayNameSource,
     providerDisplayName,
     getFreshToken,
+    getAuthSessionEpoch,
+    reauthenticateWithGoogle,
+    reauthenticateWithPassword,
+    completeDeletedAccountSignOut,
     signOutUser,
     updateAccountDisplayName,
     resetAccountDisplayNameToProvider,
@@ -307,6 +312,7 @@ export default function App() {
     null
   );
   const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [accountDeletedNotice, setAccountDeletedNotice] = useState<string | null>(null);
   const [signingOut, setSigningOut] = useState(false);
 
   const activeEligibility =
@@ -1043,9 +1049,16 @@ export default function App() {
     });
   }, []);
 
+  // Clear post-deletion confirmation banner once the user signs into a new account
+  useEffect(() => {
+    if (user) {
+      setAccountDeletedNotice(null);
+    }
+  }, [user]);
+
   // Synchronously abort in-flight account syncs and clear transient workspace state on sign-out
   useEffect(() => {
-    return subscribeAccountSignOut(() => {
+    return subscribeAccountSignOut((event) => {
       authEpochRef.current += 1;
       syncAbortRef.current?.abort();
       syncAbortRef.current = null;
@@ -1061,9 +1074,40 @@ export default function App() {
       setMigrationNotice(null);
       setPendingGuestMigration(null);
       setMigratingGuest(false);
-      setActiveView((prev) => (prev === 'admin' ? 'home' : prev));
+      setActiveView((prev) =>
+        event.reason === 'account_deleted' || prev === 'admin' ? 'home' : prev
+      );
     });
   }, []);
+
+  const handleAccountDeleted = async (deletedUid: string, epochAtStart?: number) => {
+    const result = completeDeletedAccountSignOut
+      ? await completeDeletedAccountSignOut(deletedUid, epochAtStart)
+      : { skippedStale: false, signOutOk: true, localCleanupOk: true };
+
+    if (result.skippedStale) {
+      return;
+    }
+
+    setAccountModalUid(null);
+    setAuthModalOpen(false);
+    setFeedbackModalKind(null);
+    setActiveLegalPage(null);
+    setActiveRoomId(null);
+    setActiveAcademyChallenge(null);
+    setPendingGuestMigration(null);
+    setActiveView('home');
+    setAccountDeletedNotice(ACCOUNT_DELETION_COMPLETED_MESSAGE);
+    if (!result.signOutOk || !result.localCleanupOk) {
+      setSignOutError(
+        result.warning ??
+          'Your account was permanently deleted on our servers, but local browser cleanup did not finish cleanly. Refresh or clear site data if you are on a shared device.'
+      );
+    } else {
+      setSignOutError(null);
+    }
+    scrollToPageTopImmediate();
+  };
 
   const executeSignOut = async () => {
     if (signingOut) return;
@@ -1740,6 +1784,24 @@ export default function App() {
       </header>
 
       <main ref={mainRef} className="flex-1 max-w-[1440px] w-full mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-7">
+        {accountDeletedNotice && (
+          <StatusBanner
+            tone="success"
+            role="status"
+            className="mb-4"
+            actions={
+              <button
+                type="button"
+                onClick={() => setAccountDeletedNotice(null)}
+                className="text-emerald-800 dark:text-emerald-200 hover:underline font-semibold shrink-0 cursor-pointer"
+              >
+                Dismiss
+              </button>
+            }
+          >
+            <span data-testid="account-deleted-confirmation-banner">{accountDeletedNotice}</span>
+          </StatusBanner>
+        )}
         {signOutError && (
           <StatusBanner
             tone="error"
@@ -2119,6 +2181,7 @@ export default function App() {
             providerDisplayName={providerDisplayName ?? null}
             campaignCallsign={progress.callsign}
             getIdToken={getFreshToken}
+            getAuthSessionEpoch={getAuthSessionEpoch}
             onSaveDisplayName={updateAccountDisplayName}
             onResetToProvider={resetAccountDisplayNameToProvider}
             onOpenAdminActivity={
@@ -2126,6 +2189,10 @@ export default function App() {
                 ? () => navigateToMode({ view: 'admin' }, { playSound: false })
                 : undefined
             }
+            onOpenPrivacyPolicy={openPrivacyPolicy}
+            reauthenticateWithGoogle={reauthenticateWithGoogle}
+            reauthenticateWithPassword={reauthenticateWithPassword}
+            onAccountDeleted={handleAccountDeleted}
             onSignOut={handleRequestSignOut}
           />
         </Suspense>

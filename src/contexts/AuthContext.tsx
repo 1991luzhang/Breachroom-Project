@@ -10,9 +10,12 @@ import {
 } from 'react';
 import {
   createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAdditionalUserInfo,
   GoogleAuthProvider,
   onAuthStateChanged,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
   reload,
   sendEmailVerification,
   sendPasswordResetEmail,
@@ -43,7 +46,12 @@ import {
   isFatalAuthSessionError,
   isUidStorageWriteAllowed,
   subscribeCrossTabSignOut,
+  type AccountSignOutReason,
 } from '../utils/accountSessionCleanup';
+import {
+  ReauthenticationError,
+  type DeletedAccountExitResult,
+} from '../utils/accountDeletionClient';
 
 export interface AuthContextValue {
   authReady: boolean;
@@ -58,6 +66,13 @@ export interface AuthContextValue {
   requestPasswordReset?: (email: string) => Promise<void>;
   signOutUser: () => Promise<void>;
   getFreshToken: (forceRefresh?: boolean) => Promise<string | null>;
+  getAuthSessionEpoch?: () => number;
+  reauthenticateWithGoogle?: () => Promise<string>;
+  reauthenticateWithPassword?: (password: string) => Promise<string>;
+  completeDeletedAccountSignOut?: (
+    deletedUid: string,
+    expectedEpoch?: number
+  ) => Promise<DeletedAccountExitResult>;
   updateAccountDisplayName?: (nextDisplayName: string) => Promise<string>;
   resetAccountDisplayNameToProvider?: () => Promise<string>;
 }
@@ -165,7 +180,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const performLocalSessionExit = useCallback(
     (
       outgoingUid: string | null | undefined,
-      reason: 'user_sign_out' | 'auth_state_cleared' | 'account_switch' | 'cross_tab_sign_out' | 'auth_expired',
+      reason: AccountSignOutReason,
       options?: { nextUid?: string | null; broadcast?: boolean }
     ) => {
       const resolvedOutgoingUid =
@@ -510,6 +525,262 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, [performLocalSessionExit, user?.uid]);
 
+  const getAuthSessionEpoch = useCallback(() => authEpochRef.current, []);
+
+  const mapReauthenticationError = useCallback(
+    (err: unknown, mode: 'google' | 'password'): ReauthenticationError => {
+      if (err instanceof ReauthenticationError) {
+        return err;
+      }
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code: unknown }).code)
+          : '';
+      switch (code) {
+        case 'auth/popup-closed-by-user':
+        case 'auth/cancelled-popup-request':
+          return new ReauthenticationError(
+            'cancelled',
+            'Verification was cancelled. No account data was deleted.'
+          );
+        case 'auth/popup-blocked':
+          return new ReauthenticationError(
+            'popup_blocked',
+            'Your browser blocked the Google verification popup. Allow popups for Breachroom and try again.'
+          );
+        case 'auth/wrong-password':
+        case 'auth/invalid-credential':
+        case 'auth/invalid-login-credentials':
+          return new ReauthenticationError(
+            'invalid_credential',
+            mode === 'password'
+              ? 'Incorrect password. Please try again.'
+              : 'Google verification could not be confirmed. Please try again.'
+          );
+        case 'auth/user-mismatch':
+          return new ReauthenticationError(
+            'user_mismatch',
+            mode === 'google'
+              ? 'You selected a different Google account. Verify using the currently signed-in account.'
+              : 'The credentials entered do not match the currently signed-in account.'
+          );
+        case 'auth/network-request-failed':
+          return new ReauthenticationError(
+            'network',
+            'Network error during identity verification. Check your connection and try again.'
+          );
+        case 'auth/too-many-requests':
+          return new ReauthenticationError(
+            'too_many_requests',
+            'Too many verification attempts. Please wait a moment and try again.'
+          );
+        case 'auth/user-token-expired':
+        case 'auth/id-token-revoked':
+        case 'auth/invalid-user-token':
+        case 'auth/user-disabled':
+        case 'auth/user-not-found':
+          return new ReauthenticationError(
+            'session_expired',
+            'Your sign-in session is no longer valid. Please sign in again.'
+          );
+        default: {
+          const msg = err instanceof Error ? err.message : '';
+          if (/network|failed to fetch|offline/i.test(msg)) {
+            return new ReauthenticationError(
+              'network',
+              'Network error during identity verification. Check your connection and try again.'
+            );
+          }
+          return new ReauthenticationError(
+            'unknown',
+            mode === 'google'
+              ? 'Unable to verify your Google account right now. Please try again.'
+              : 'Unable to verify your password right now. Please try again.'
+          );
+        }
+      }
+    },
+    []
+  );
+
+  const reauthenticateWithGoogle = useCallback(async (): Promise<string> => {
+    const activeUser = auth.currentUser;
+    if (!activeUser) {
+      throw new ReauthenticationError(
+        'session_expired',
+        'Your sign-in session has expired. Sign in again to continue.'
+      );
+    }
+    const targetUid = activeUser.uid;
+    const epochAtStart = authEpochRef.current;
+
+    const provider = new GoogleAuthProvider();
+    const customParams: Record<string, string> = { prompt: 'select_account' };
+    if (activeUser.email) {
+      customParams.login_hint = activeUser.email;
+    }
+    provider.setCustomParameters(customParams);
+
+    try {
+      await reauthenticateWithPopup(activeUser, provider);
+      if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+        throw new ReauthenticationError(
+          'stale_session',
+          'Your active account session changed before verification completed.'
+        );
+      }
+      const currentUser =
+        auth.currentUser && auth.currentUser.uid === targetUid ? auth.currentUser : activeUser;
+      const freshToken = await currentUser.getIdToken(true);
+      if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+        throw new ReauthenticationError(
+          'stale_session',
+          'Your active account session changed before verification completed.'
+        );
+      }
+      setUser(currentUser);
+      setIdToken(freshToken);
+      return freshToken;
+    } catch (err) {
+      throw mapReauthenticationError(err, 'google');
+    }
+  }, [mapReauthenticationError]);
+
+  const reauthenticateWithPassword = useCallback(
+    async (password: string): Promise<string> => {
+      const activeUser = auth.currentUser;
+      if (!activeUser) {
+        throw new ReauthenticationError(
+          'session_expired',
+          'Your sign-in session has expired. Sign in again to continue.'
+        );
+      }
+      if (!activeUser.email) {
+        throw new ReauthenticationError(
+          'unsupported_provider',
+          'Password verification is not available for this account.'
+        );
+      }
+      if (!password) {
+        throw new ReauthenticationError(
+          'invalid_credential',
+          'Enter your current password to verify your identity.'
+        );
+      }
+
+      const targetUid = activeUser.uid;
+      const epochAtStart = authEpochRef.current;
+
+      try {
+        const credential = EmailAuthProvider.credential(activeUser.email, password);
+        await reauthenticateWithCredential(activeUser, credential);
+        if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+          throw new ReauthenticationError(
+            'stale_session',
+            'Your active account session changed before verification completed.'
+          );
+        }
+        const currentUser =
+          auth.currentUser && auth.currentUser.uid === targetUid ? auth.currentUser : activeUser;
+        const freshToken = await currentUser.getIdToken(true);
+        if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+          throw new ReauthenticationError(
+            'stale_session',
+            'Your active account session changed before verification completed.'
+          );
+        }
+        setUser(currentUser);
+        setIdToken(freshToken);
+        return freshToken;
+      } catch (err) {
+        throw mapReauthenticationError(err, 'password');
+      }
+    },
+    [mapReauthenticationError]
+  );
+
+  const completeDeletedAccountSignOut = useCallback(
+    async (
+      deletedUid: string,
+      expectedEpoch?: number
+    ): Promise<DeletedAccountExitResult> => {
+      const cleanDeletedUid = typeof deletedUid === 'string' ? deletedUid.trim() : '';
+      const currentActiveUid =
+        auth.currentUser?.uid ?? user?.uid ?? lastAuthenticatedUidRef.current;
+
+      const epochChanged =
+        typeof expectedEpoch === 'number' && authEpochRef.current !== expectedEpoch;
+      const differentUserActive = Boolean(
+        currentActiveUid && cleanDeletedUid && currentActiveUid !== cleanDeletedUid
+      );
+
+      if (epochChanged || differentUserActive) {
+        // Never sign out or clear a newer authenticated session when a stale deletion finishes.
+        if (cleanDeletedUid && cleanDeletedUid !== currentActiveUid) {
+          cleanupAccountBrowserStorage(cleanDeletedUid);
+        }
+        return {
+          skippedStale: true,
+          signOutOk: true,
+          localCleanupOk: true,
+        };
+      }
+
+      const targetUid = cleanDeletedUid || currentActiveUid;
+      authEpochRef.current += 1;
+      profileOpRef.current += 1;
+
+      const cleanupResult = performLocalSessionExit(targetUid, 'account_deleted', {
+        broadcast: true,
+      });
+
+      let signOutOk = true;
+      let postSignOutCleanupOk = true;
+      try {
+        await signOut(auth);
+      } catch (err) {
+        // After server-side Firebase Auth deletion, user-not-found / token-expired indicates
+        // the account is already invalidated; only unexpected local sign-out failures warn.
+        if (!isFatalAuthSessionError(err)) {
+          signOutOk = false;
+        }
+      } finally {
+        if (targetUid) {
+          const secondaryResult = cleanupAccountBrowserStorage(targetUid);
+          if (!secondaryResult.ok) {
+            postSignOutCleanupOk = false;
+          }
+          queueMicrotask(() => {
+            if (!isUidStorageWriteAllowed(targetUid)) {
+              cleanupAccountBrowserStorage(targetUid);
+            }
+          });
+        }
+      }
+
+      const localCleanupOk = cleanupResult.ok && postSignOutCleanupOk;
+      let warning: string | undefined;
+      if (!signOutOk && !localCleanupOk) {
+        warning =
+          'Your account was permanently deleted on our servers, but local sign-out and browser cache cleanup did not finish cleanly. Refresh or clear site data if you are on a shared device.';
+      } else if (!signOutOk) {
+        warning =
+          'Your account was permanently deleted on our servers, and local browser caches were cleared, but local session sign-out reported an error. Please refresh the page.';
+      } else if (!localCleanupOk) {
+        warning =
+          'Your account was permanently deleted on our servers, but some browser storage entries could not be cleared automatically. Clear site data if you are on a shared device.';
+      }
+
+      return {
+        skippedStale: false,
+        signOutOk,
+        localCleanupOk,
+        warning,
+      };
+    },
+    [performLocalSessionExit, user?.uid]
+  );
+
   const getFreshToken = useCallback(async (forceRefresh = false): Promise<string | null> => {
     const activeUser = auth.currentUser;
     if (!activeUser) return null;
@@ -703,6 +974,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       requestPasswordReset,
       signOutUser,
       getFreshToken,
+      getAuthSessionEpoch,
+      reauthenticateWithGoogle,
+      reauthenticateWithPassword,
+      completeDeletedAccountSignOut,
       updateAccountDisplayName,
       resetAccountDisplayNameToProvider,
     }),
@@ -719,6 +994,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       requestPasswordReset,
       signOutUser,
       getFreshToken,
+      getAuthSessionEpoch,
+      reauthenticateWithGoogle,
+      reauthenticateWithPassword,
+      completeDeletedAccountSignOut,
       updateAccountDisplayName,
       resetAccountDisplayNameToProvider,
     ]

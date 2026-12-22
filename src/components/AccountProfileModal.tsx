@@ -8,9 +8,11 @@ import {
   LogOut,
   RotateCcw,
   Shield,
+  Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
+import { DeleteAccountDialog } from './DeleteAccountDialog';
 import { downloadPersonalDataExport } from '../utils/accountDataExport';
 import {
   ACCOUNT_DISPLAY_NAME_MAX_LENGTH,
@@ -29,10 +31,15 @@ interface AccountProfileModalProps {
   displayNameSource: AccountDisplayNameSource;
   providerDisplayName: string | null;
   campaignCallsign: string;
-  getIdToken?: () => Promise<string | null>;
+  getIdToken?: (forceRefresh?: boolean) => Promise<string | null>;
+  getAuthSessionEpoch?: () => number;
   onSaveDisplayName?: (nextDisplayName: string) => Promise<string>;
   onResetToProvider?: () => Promise<string>;
   onOpenAdminActivity?: () => void;
+  onOpenPrivacyPolicy?: () => void;
+  reauthenticateWithGoogle?: () => Promise<string>;
+  reauthenticateWithPassword?: (password: string) => Promise<string>;
+  onAccountDeleted?: (deletedUid: string, epochAtStart?: number) => Promise<void>;
   onSignOut: () => Promise<void>;
 }
 
@@ -45,9 +52,14 @@ export function AccountProfileModal({
   providerDisplayName,
   campaignCallsign,
   getIdToken,
+  getAuthSessionEpoch,
   onSaveDisplayName,
   onResetToProvider,
   onOpenAdminActivity,
+  onOpenPrivacyPolicy,
+  reauthenticateWithGoogle,
+  reauthenticateWithPassword,
+  onAccountDeleted,
   onSignOut,
 }: AccountProfileModalProps) {
   const [draftName, setDraftName] = useState(resolvedDisplayName);
@@ -56,10 +68,12 @@ export function AccountProfileModal({
   const [notice, setNotice] = useState<string | null>(null);
   const [exportBusy, setExportBusy] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
 
   const opIdRef = useRef(0);
   const exportInFlightRef = useRef(false);
   const exportAbortRef = useRef<AbortController | null>(null);
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
   const activeUidRef = useRef<string | null>(user?.uid ?? null);
   activeUidRef.current = user?.uid ?? null;
 
@@ -77,6 +91,7 @@ export function AccountProfileModal({
     setNotice(null);
     setExportBusy(false);
     setExportError(null);
+    setDeleteDialogOpen(false);
   }, [open, user?.uid]);
 
   useEffect(() => {
@@ -98,7 +113,7 @@ export function AccountProfileModal({
   const anyOperationBusy = busy || exportBusy;
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || deleteDialogOpen) return;
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !anyOperationBusy) {
         onClose();
@@ -106,7 +121,7 @@ export function AccountProfileModal({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [open, anyOperationBusy, onClose]);
+  }, [open, deleteDialogOpen, anyOperationBusy, onClose]);
 
   if (!open || !user) return null;
 
@@ -235,13 +250,17 @@ export function AccountProfileModal({
   };
 
   return (
+    <>
     <div
-      className="fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+      className={`fixed inset-0 z-50 bg-slate-900/50 dark:bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4${
+        deleteDialogOpen ? ' pointer-events-none invisible' : ''
+      }`}
       role="dialog"
       aria-modal="true"
       aria-labelledby="account-profile-modal-title"
+      aria-hidden={deleteDialogOpen || undefined}
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !anyOperationBusy) {
+        if (event.target === event.currentTarget && !anyOperationBusy && !deleteDialogOpen) {
           onClose();
         }
       }}
@@ -420,6 +439,35 @@ export function AccountProfileModal({
           </button>
         </div>
 
+        <div
+          data-testid="account-delete-section"
+          className="rounded-lg bg-rose-50/50 dark:bg-rose-950/20 border border-rose-200/80 dark:border-rose-900/60 px-3.5 py-3 space-y-2.5"
+        >
+          <div className="space-y-1">
+            <h3 className="text-xs font-semibold text-rose-900 dark:text-rose-200">
+              Delete Account
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              Permanently delete your Breachroom account and associated data. This action cannot be
+              undone.
+            </p>
+          </div>
+          <button
+            ref={deleteTriggerRef}
+            type="button"
+            data-testid="open-delete-account-btn"
+            disabled={anyOperationBusy}
+            onClick={() => {
+              soundFX.click();
+              setDeleteDialogOpen(true);
+            }}
+            className="w-full min-h-[40px] inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-semibold text-rose-700 dark:text-rose-200 bg-white dark:bg-slate-900 hover:bg-rose-50 dark:hover:bg-rose-950/60 disabled:opacity-50 disabled:cursor-not-allowed border border-rose-300 dark:border-rose-800/80 rounded-lg transition-colors"
+          >
+            <Trash2 className="w-3.5 h-3.5 text-rose-600 dark:text-rose-400" />
+            <span>Delete Account</span>
+          </button>
+        </div>
+
         {onOpenAdminActivity && (
           <button
             type="button"
@@ -459,6 +507,42 @@ export function AccountProfileModal({
         </div>
       </div>
     </div>
+
+    <DeleteAccountDialog
+      open={deleteDialogOpen}
+      user={user}
+      getIdToken={getIdToken}
+      getAuthSessionEpoch={getAuthSessionEpoch}
+      exportBusy={exportBusy}
+      exportError={exportError}
+      onDownloadMyData={handleDownloadPersonalData}
+      onOpenPrivacyPolicy={
+        onOpenPrivacyPolicy
+          ? () => {
+              setDeleteDialogOpen(false);
+              onClose();
+              onOpenPrivacyPolicy();
+            }
+          : undefined
+      }
+      reauthenticateWithGoogle={reauthenticateWithGoogle}
+      reauthenticateWithPassword={reauthenticateWithPassword}
+      onAccountDeleted={
+        onAccountDeleted
+          ? async (deletedUid, epochAtStart) => {
+              setDeleteDialogOpen(false);
+              await onAccountDeleted(deletedUid, epochAtStart);
+            }
+          : undefined
+      }
+      onClose={() => {
+        setDeleteDialogOpen(false);
+        window.setTimeout(() => {
+          deleteTriggerRef.current?.focus();
+        }, 0);
+      }}
+    />
+    </>
   );
 }
 
