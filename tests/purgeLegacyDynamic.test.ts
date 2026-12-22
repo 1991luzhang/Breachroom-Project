@@ -58,6 +58,7 @@ const {
     docs: new Map<string, Record<string, unknown>>(),
     deletedPaths: [] as string[],
     batchSets: [] as Array<{ path: string; data: Record<string, unknown> }>,
+    committedBatchOpCounts: [] as number[],
     txCalls: 0,
   },
 }));
@@ -152,6 +153,10 @@ vi.mock('firebase/firestore', async (importOriginal) => {
           });
         }),
         commit: vi.fn(async () => {
+          if (pending.length > 500) {
+            throw new Error(`Firestore WriteBatch exceeded 500-operation limit (${pending.length} ops)`);
+          }
+          clientFirestoreState.committedBatchOpCounts.push(pending.length);
           for (const op of pending) op();
         }),
       };
@@ -362,6 +367,7 @@ describe('Permanent Removal of Legacy Free-Text Dynamic Challenges', () => {
     clientFirestoreState.docs.clear();
     clientFirestoreState.deletedPaths.length = 0;
     clientFirestoreState.batchSets.length = 0;
+    clientFirestoreState.committedBatchOpCounts.length = 0;
     clientFirestoreState.txCalls = 0;
   });
 
@@ -1044,6 +1050,63 @@ describe('Permanent Removal of Legacy Free-Text Dynamic Challenges', () => {
     );
     expect(blockedGuestSave.saved).toBe(false);
     deleteGuestChallenge(guestValidId);
+  });
+
+  it('keeps legacy Firestore cleanup batches strictly under Firestore 500-operation limit when >500 total deletes and tombstones are queued', async () => {
+    const uid = 'uid-legacy-batch-limit';
+    const user = makeVerifiedFirebaseUser(uid);
+    clientAuthState.currentUser = user;
+
+    // 100 legacy docs where docId !== challengeId generates:
+    // - 200 safePurgedDocIds -> 400 deletes (savedChallenges + dynamicActivity)
+    // - 100 safePurgedIds -> 100 tutorThread deletes
+    // - 1 tombstone set -> 501 total operations (previously exceeded Firestore's 500-op cap in one batch)
+    for (let idx = 0; idx < 100; idx += 1) {
+      const docId = `legacy_doc_${idx}`;
+      const challengeId = `legacy_chal_${idx}`;
+      clientFirestoreState.docs.set(`users/${uid}/savedChallenges/${docId}`, {
+        uid,
+        challengeId,
+        title: `Legacy Challenge ${idx}`,
+        isLegacyFreeText: true,
+      });
+      clientFirestoreState.docs.set(`users/${uid}/dynamicActivity/${docId}`, {
+        uid,
+        challengeId: docId,
+      });
+      clientFirestoreState.docs.set(`users/${uid}/tutorThreads/dynamic_${challengeId}`, {
+        uid,
+        challengeType: 'dynamic',
+        threadKey: `dynamic:${challengeId}`,
+      });
+    }
+
+    const result = await loadAllSavedChallengesWithTombstonesFromFirestore(user);
+    expect(result).not.toBeNull();
+    expect(result!.purgedLegacyIds).toHaveLength(100);
+
+    // Wait for background cleanup microtasks to commit all batches
+    await vi.waitFor(() => {
+      expect(
+        clientFirestoreState.batchSets.some(
+          (entry) => entry.path === `users/${uid}/private/deletedChallenges`
+        )
+      ).toBe(true);
+    });
+
+    expect(clientFirestoreState.committedBatchOpCounts.length).toBeGreaterThanOrEqual(2);
+    for (const opCount of clientFirestoreState.committedBatchOpCounts) {
+      expect(opCount).toBeLessThanOrEqual(500);
+      expect(opCount).toBeLessThanOrEqual(401);
+    }
+    expect(
+      clientFirestoreState.committedBatchOpCounts.reduce((sum, n) => sum + n, 0)
+    ).toBe(501);
+    expect(clientFirestoreState.docs.has(`users/${uid}/savedChallenges/legacy_doc_99`)).toBe(false);
+    expect(clientFirestoreState.docs.has(`users/${uid}/dynamicActivity/legacy_doc_99`)).toBe(false);
+    expect(clientFirestoreState.docs.has(`users/${uid}/tutorThreads/dynamic_legacy_chal_99`)).toBe(
+      false
+    );
   });
 
   it('enforces selection-based deterministic grading across generate, seal/unseal, and submit endpoints', async () => {

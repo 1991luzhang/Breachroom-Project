@@ -2934,33 +2934,30 @@ export async function loadAllSavedChallengesWithTombstonesFromFirestore(
           const mergedTombstones = Array.from(new Set([...deletedIds, ...safePurgedIds])).slice(
             -MAX_DELETED_TOMBSTONE_IDS
           );
-          const deleteTargets: Array<{ kind: 'challenge' | 'thread'; id: string }> = [];
-          for (const docId of safePurgedDocIds) {
-            deleteTargets.push({ kind: 'challenge', id: docId });
-          }
-          for (const legacyId of safePurgedIds) {
-            deleteTargets.push({ kind: 'thread', id: legacyId });
-          }
-          const CHUNK_SIZE = 400;
-          for (let i = 0; i < deleteTargets.length; i += CHUNK_SIZE) {
+          const deleteRefs = [
+            ...safePurgedDocIds.flatMap((docId) => [
+              doc(db, 'users', user.uid, 'savedChallenges', docId),
+              doc(db, 'users', user.uid, 'dynamicActivity', docId),
+            ]),
+            ...safePurgedIds.map((legacyId) =>
+              doc(
+                db,
+                'users',
+                user.uid,
+                'tutorThreads',
+                toFirestoreThreadDocId(`dynamic:${legacyId}`)
+              )
+            ),
+          ];
+          // Firestore WriteBatch hard cap is 500 operations. Chunk by actual delete ops
+          // (max 400 deletes + 1 tombstone write on the final batch = 401 ops <= 500).
+          const MAX_DELETE_OPS_PER_BATCH = 400;
+          for (let i = 0; i < deleteRefs.length; i += MAX_DELETE_OPS_PER_BATCH) {
             const batch = writeBatch(db);
-            for (const target of deleteTargets.slice(i, i + CHUNK_SIZE)) {
-              if (target.kind === 'challenge') {
-                batch.delete(doc(db, 'users', user.uid, 'savedChallenges', target.id));
-                batch.delete(doc(db, 'users', user.uid, 'dynamicActivity', target.id));
-              } else {
-                batch.delete(
-                  doc(
-                    db,
-                    'users',
-                    user.uid,
-                    'tutorThreads',
-                    toFirestoreThreadDocId(`dynamic:${target.id}`)
-                  )
-                );
-              }
+            for (const ref of deleteRefs.slice(i, i + MAX_DELETE_OPS_PER_BATCH)) {
+              batch.delete(ref);
             }
-            if (i + CHUNK_SIZE >= deleteTargets.length) {
+            if (i + MAX_DELETE_OPS_PER_BATCH >= deleteRefs.length) {
               batch.set(
                 tombstoneRef,
                 {
