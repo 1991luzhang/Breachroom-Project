@@ -556,6 +556,7 @@ export async function openManagedStream(
   };
 
   let response: Response;
+  let eligibilityNotified = false;
   try {
     response = await fetch(input, {
       ...init,
@@ -563,7 +564,7 @@ export async function openManagedStream(
       signal: controller.signal,
     });
     if (response.status === 403 && isApiRequestTarget(input)) {
-      await inspectEligibilityRequiredResponse(response);
+      eligibilityNotified = Boolean(await inspectEligibilityRequiredResponse(response));
     }
   } catch (err) {
     cleanup();
@@ -635,6 +636,20 @@ export async function openManagedStream(
     try {
       const text = await readResponseTextBound(response, controller.signal);
       clearInactivityTimer();
+      if (!eligibilityNotified && response.status === 403 && isApiRequestTarget(input)) {
+        try {
+          const parsed = JSON.parse(text) as unknown;
+          if (isEligibilityRequiredPayload(parsed)) {
+            if (parsed.scope === 'guest') {
+              clearGuestEligibilitySession();
+            }
+            eligibilityNotified = true;
+            emitEligibilityRequired(parsed);
+          }
+        } catch {
+          // Non-JSON error body
+        }
+      }
       return text;
     } catch (err) {
       clearInactivityTimer();

@@ -12,9 +12,16 @@ import App from '../src/App';
 import { TermsEligibilityView } from '../src/components/TermsEligibilityView';
 import { UiSettingsProvider } from '../src/contexts/UiSettingsContext';
 import { ROOMS } from '../src/data/levels';
-import { emitEligibilityRequired } from '../src/utils/eligibilityTransport';
+import { generateDynamicChallengeStream } from '../src/utils/dynamicChallenges';
+import {
+  emitEligibilityRequired,
+  onEligibilityRequired,
+  readGuestEligibilitySession,
+  writeGuestEligibilitySession,
+} from '../src/utils/eligibilityTransport';
 import * as firestoreSync from '../src/utils/firestoreSync';
 import { soundFX } from '../src/utils/sound';
+import { streamTutorQuestion } from '../src/utils/tutorClient';
 import { createEmptyProgress, saveProgress } from '../src/utils/storage';
 import {
   DEFAULT_UI_SETTINGS,
@@ -426,5 +433,124 @@ describe('Phase 1.5 & 1.6 — Persistent Terms Acceptance & Age Eligibility UI',
     expect(screen.getByTestId('eligibility-reacceptance-notice')).toBeVisible();
     expect((screen.getByTestId('eligibility-age-checkbox') as HTMLInputElement).checked).toBe(false);
     expect((screen.getByTestId('eligibility-terms-checkbox') as HTMLInputElement).checked).toBe(false);
+  });
+
+  it('emits canonical EligibilityRequiredErrorPayload exactly once (no duplicates) on 403 expired eligibility in AI Assistant & Dynamic Challenge streams and preserves normal streaming', async () => {
+    const received: Array<Record<string, unknown>> = [];
+    const unsubscribe = onEligibilityRequired((payload) => {
+      received.push(payload as unknown as Record<string, unknown>);
+    });
+
+    try {
+      // Seed expired guest token in sessionStorage
+      writeGuestEligibilitySession({
+        token: 'expired-guest-token-abcdefghijklmnopqrstuvwxyz',
+        termsVersion: CURRENT_TERMS_VERSION,
+        privacyVersion: CURRENT_PRIVACY_VERSION,
+        acceptedAt: '2026-12-20T00:00:00.000Z',
+        expiresAt: '2026-12-21T00:00:00.000Z',
+      });
+
+      const expiredGuestPayload = {
+        error: 'Your guest eligibility confirmation has expired. Please confirm again to continue.',
+        errorCode: ELIGIBILITY_ERROR_CODE,
+        scope: 'guest' as const,
+        reason: 'invalid_or_expired_guest_token' as const,
+        requiredTermsVersion: CURRENT_TERMS_VERSION,
+        requiredPrivacyVersion: CURRENT_PRIVACY_VERSION,
+        minimumAge: 18,
+        requiresReacceptance: false,
+      };
+
+      // 1. AI Assistant stream receives HTTP 403 expired guest eligibility -> emits ONCE and clears guest sessionStorage
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(JSON.stringify(expiredGuestPayload), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+      );
+
+      await expect(
+        streamTutorQuestion({
+          challengeType: 'general',
+          question: 'Explain DNSSEC',
+          history: [],
+        })
+      ).rejects.toMatchObject({ status: 403, errorCode: ELIGIBILITY_ERROR_CODE });
+
+      expect(received).toHaveLength(1);
+      expect(received[0]).toEqual(expiredGuestPayload);
+      expect(readGuestEligibilitySession()).toBeNull();
+
+      // 2. Dynamic Challenge stream receives HTTP 403 outdated authenticated policy -> emits ONCE (total 2)
+      const outdatedUserPayload = {
+        error: 'Terms of Use have been updated. Please confirm to continue.',
+        errorCode: ELIGIBILITY_ERROR_CODE,
+        scope: 'user' as const,
+        reason: 'outdated_policy' as const,
+        requiredTermsVersion: '2027-01-01-v2',
+        requiredPrivacyVersion: CURRENT_PRIVACY_VERSION,
+        minimumAge: 18,
+        requiresReacceptance: true,
+      };
+
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(JSON.stringify(outdatedUserPayload), {
+            status: 403,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        )
+      );
+
+      await expect(
+        generateDynamicChallengeStream({ difficulty: 'Easy', domain: 'Any Domain' }, 'mock-token')
+      ).rejects.toMatchObject({ status: 403, errorCode: ELIGIBILITY_ERROR_CODE });
+
+      expect(received).toHaveLength(2);
+      expect(received[1]).toEqual(outdatedUserPayload);
+
+      // 3. Normal HTTP 200 SSE streaming continues working cleanly for AI Assistant without emitting eligibility errors
+      const encoder = new TextEncoder();
+      const sseBody = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `event: delta\ndata: ${JSON.stringify({ text: 'DNSSEC adds cryptographic signatures.' })}\n\n` +
+                `event: done\ndata: ${JSON.stringify({ reply: 'DNSSEC adds cryptographic signatures.', mode: 'active_learning' })}\n\n`
+            )
+          );
+          controller.close();
+        },
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () =>
+          new Response(sseBody, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          })
+        )
+      );
+
+      const deltas: string[] = [];
+      const tutorRes = await streamTutorQuestion(
+        {
+          challengeType: 'general',
+          question: 'Explain DNSSEC',
+          history: [],
+        },
+        { callbacks: { onDelta: (d) => deltas.push(d) } }
+      );
+      expect(tutorRes.reply).toBe('DNSSEC adds cryptographic signatures.');
+      expect(deltas).toEqual(['DNSSEC adds cryptographic signatures.']);
+      expect(received).toHaveLength(2);
+    } finally {
+      unsubscribe();
+    }
   });
 });
