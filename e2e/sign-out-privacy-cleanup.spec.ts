@@ -549,4 +549,91 @@ test.describe('Phase 1.7 — Sign-Out Privacy and Cache Cleanup', () => {
     );
     expect(remainingKeys).toEqual([]);
   });
+
+  test('completes sign-out without crashing or rendering a blank screen when browser storage throws SecurityError or removeItem fails', async ({
+    page,
+  }) => {
+    await installMockFirebaseAuth(page, {
+      accounts: [TEST_ACCOUNT_A],
+      preAcceptAccounts: true,
+    });
+
+    await page.route('**/api/account/progress', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          progress: buildAccountAProgress(),
+          entitlement: {
+            authenticated: true,
+            emailVerified: true,
+            tier: 'free',
+            dailyLimit: 5,
+            monthlyLimit: 30,
+            dailyUsed: 0,
+            monthlyUsed: 0,
+            dailyRemaining: 5,
+            monthlyRemaining: 30,
+            unlimited: false,
+          },
+          leaderboardRank: null,
+          totalRankedPlayers: 0,
+        }),
+      });
+    });
+
+    await page.goto('/');
+    await completeEligibilityGate(page);
+    await signInViaAuthModal(page, TEST_ACCOUNT_A);
+    await expect(
+      page.getByRole('banner').getByRole('button', { name: new RegExp(TEST_ACCOUNT_A.displayName, 'i') })
+    ).toBeVisible({ timeout: 10_000 });
+
+    // 1. Simulate removeItem throwing an exception during sign-out
+    await page.evaluate(() => {
+      const origRemoveItem = Storage.prototype.removeItem;
+      (window as unknown as { __restoreRemoveItem?: () => void }).__restoreRemoveItem = () => {
+        Storage.prototype.removeItem = origRemoveItem;
+      };
+      Storage.prototype.removeItem = function (key: string) {
+        if (key.startsWith('breachroom_')) {
+          throw new DOMException('Storage mutation blocked by browser policy', 'SecurityError');
+        }
+        return origRemoveItem.call(this, key);
+      };
+    });
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByTestId('signout-error-banner')).toContainText(
+      'could not be cleared automatically'
+    );
+    await expect(page.getByRole('button', { name: 'Sign In' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Breachroom' })).toBeVisible();
+
+    // Restore removeItem, sign back in, then simulate SecurityError when accessing window.localStorage getter
+    await page.evaluate(() => {
+      (window as unknown as { __restoreRemoveItem?: () => void }).__restoreRemoveItem?.();
+    });
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+
+    await signInViaAuthModal(page, TEST_ACCOUNT_A);
+    await expect(
+      page.getByRole('banner').getByRole('button', { name: new RegExp(TEST_ACCOUNT_A.displayName, 'i') })
+    ).toBeVisible({ timeout: 10_000 });
+
+    await page.evaluate(() => {
+      Object.defineProperty(window, 'localStorage', {
+        configurable: true,
+        get() {
+          throw new DOMException('The operation is insecure.', 'SecurityError');
+        },
+      });
+    });
+
+    await page.getByRole('button', { name: 'Sign out' }).click();
+    await expect(page.getByTestId('signout-error-banner')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Sign In' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Breachroom' })).toBeVisible();
+  });
 });
+

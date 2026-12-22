@@ -97,16 +97,20 @@ function generateSnapshotId(): string {
 }
 
 export function getGuestCampaignClientId(): string {
-  if (typeof window === 'undefined' || !window.localStorage) {
+  if (typeof window === 'undefined') {
     return 'guest_ssr';
   }
   try {
-    const existing = window.localStorage.getItem(GUEST_CAMPAIGN_CLIENT_ID_KEY);
+    const storage = window.localStorage;
+    if (!storage) {
+      return 'guest_ssr';
+    }
+    const existing = storage.getItem(GUEST_CAMPAIGN_CLIENT_ID_KEY);
     if (existing && /^[a-zA-Z0-9_-]{4,64}$/.test(existing)) {
       return existing;
     }
     const fresh = generateSnapshotId().replace(/^gs_/, 'gc_');
-    window.localStorage.setItem(GUEST_CAMPAIGN_CLIENT_ID_KEY, fresh);
+    storage.setItem(GUEST_CAMPAIGN_CLIENT_ID_KEY, fresh);
     return fresh;
   } catch {
     return 'guest_default';
@@ -114,9 +118,11 @@ export function getGuestCampaignClientId(): string {
 }
 
 export function clearGuestCampaignClientId(): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(GUEST_CAMPAIGN_CLIENT_ID_KEY);
+    const storage = window.localStorage;
+    if (!storage) return;
+    storage.removeItem(GUEST_CAMPAIGN_CLIENT_ID_KEY);
   } catch {
     // Ignore storage errors cleanly
   }
@@ -247,12 +253,14 @@ export function hasMeaningfulCampaignProgress(
  */
 export function loadCachedProgress(uid: string): PlayerProgress | null {
   const cleanUid = typeof uid === 'string' ? uid.trim() : '';
-  if (!cleanUid || typeof window === 'undefined' || !window.localStorage) {
+  if (!cleanUid || typeof window === 'undefined') {
     return null;
   }
   try {
+    const storage = window.localStorage;
+    if (!storage) return null;
     const scopedKey = getProgressStorageKey(cleanUid);
-    const raw = window.localStorage.getItem(scopedKey);
+    const raw = storage.getItem(scopedKey);
     if (!raw) return null;
     const fallback = createEmptyProgress(cleanUid);
     return parseStoredProgress(raw, fallback);
@@ -311,12 +319,14 @@ export function loadProgress(uid?: string | null): PlayerProgress {
 }
 
 export function saveProgress(progress: PlayerProgress, uid?: string | null): boolean {
-  if (typeof window === 'undefined' || !window.localStorage) return false;
+  if (typeof window === 'undefined') return false;
   const cleanUid = typeof uid === 'string' && uid.trim() ? uid.trim() : null;
   if (cleanUid && !isUidStorageWriteAllowed(cleanUid)) return false;
   const scopedKey = getProgressStorageKey(cleanUid);
   try {
-    window.localStorage.setItem(scopedKey, JSON.stringify(progress));
+    const storage = window.localStorage;
+    if (!storage) return false;
+    storage.setItem(scopedKey, JSON.stringify(progress));
     // If a new genuine guest session saves progress after an earlier guest snapshot was claimed,
     // rotate a fresh unclaimed guest snapshot ID for future explicit opt-in checks.
     if (!cleanUid && hasProgressRecords(progress)) {
@@ -562,12 +572,19 @@ function sanitizeCampaignRoomSavedDraft(
 function loadAllCampaignRoomDraftSlots(
   uid?: string | null
 ): Record<number, CampaignRoomDraftSlots> {
-  if (typeof window === 'undefined' || !window.localStorage) return {};
+  if (typeof window === 'undefined') return {};
+  let storage: Storage | null = null;
+  try {
+    storage = window.localStorage ?? null;
+  } catch {
+    return {};
+  }
+  if (!storage) return {};
   const out: Record<number, CampaignRoomDraftSlots> = {};
 
   // Read legacy v1 format first so upgrades preserve existing single-slot drafts.
   try {
-    const legacyRaw = window.localStorage.getItem(getCampaignRoomDraftsStorageKey(uid));
+    const legacyRaw = storage.getItem(getCampaignRoomDraftsStorageKey(uid));
     if (legacyRaw) {
       const parsed = JSON.parse(legacyRaw) as unknown;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -589,7 +606,7 @@ function loadAllCampaignRoomDraftSlots(
   }
 
   try {
-    const raw = window.localStorage.getItem(getCampaignRoomDraftsV2StorageKey(uid));
+    const raw = storage.getItem(getCampaignRoomDraftsV2StorageKey(uid));
     if (!raw) return out;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return out;
@@ -623,14 +640,18 @@ function writeAllCampaignRoomDraftSlots(
   all: Record<number, CampaignRoomDraftSlots>,
   uid?: string | null
 ): { ok: boolean; error?: string } {
-  if (typeof window === 'undefined' || !window.localStorage) {
+  if (typeof window === 'undefined') {
     return { ok: false, error: 'Local storage is unavailable.' };
   }
   if (!isUidStorageWriteAllowed(uid)) {
     return { ok: false, error: 'Session is no longer active.' };
   }
   try {
-    window.localStorage.setItem(getCampaignRoomDraftsV2StorageKey(uid), JSON.stringify(all));
+    const storage = window.localStorage;
+    if (!storage) {
+      return { ok: false, error: 'Local storage is unavailable.' };
+    }
+    storage.setItem(getCampaignRoomDraftsV2StorageKey(uid), JSON.stringify(all));
     return { ok: true };
   } catch (err) {
     return {
@@ -897,14 +918,15 @@ export function clearCampaignRoomDraft(
   const all = loadAllCampaignRoomDraftSlots(uid);
   const current = all[roomId];
   if (!current) {
-    if (slot === 'all' && typeof window !== 'undefined' && window.localStorage) {
+    if (slot === 'all' && typeof window !== 'undefined') {
       try {
-        const legacyRaw = window.localStorage.getItem(getCampaignRoomDraftsStorageKey(uid));
-        if (legacyRaw) {
+        const storage = window.localStorage;
+        const legacyRaw = storage?.getItem(getCampaignRoomDraftsStorageKey(uid));
+        if (storage && legacyRaw) {
           const parsed = JSON.parse(legacyRaw) as Record<string, unknown>;
           if (roomId in parsed) {
             delete parsed[roomId];
-            window.localStorage.setItem(getCampaignRoomDraftsStorageKey(uid), JSON.stringify(parsed));
+            storage.setItem(getCampaignRoomDraftsStorageKey(uid), JSON.stringify(parsed));
           }
         }
       } catch {
@@ -930,14 +952,15 @@ export function clearCampaignRoomDraft(
     }
   }
   writeAllCampaignRoomDraftSlots(all, uid);
-  if (typeof window !== 'undefined' && window.localStorage && slot === 'all') {
+  if (typeof window !== 'undefined' && slot === 'all') {
     try {
-      const legacyRaw = window.localStorage.getItem(getCampaignRoomDraftsStorageKey(uid));
-      if (legacyRaw) {
+      const storage = window.localStorage;
+      const legacyRaw = storage?.getItem(getCampaignRoomDraftsStorageKey(uid));
+      if (storage && legacyRaw) {
         const parsed = JSON.parse(legacyRaw) as Record<string, unknown>;
         if (roomId in parsed) {
           delete parsed[roomId];
-          window.localStorage.setItem(getCampaignRoomDraftsStorageKey(uid), JSON.stringify(parsed));
+          storage.setItem(getCampaignRoomDraftsStorageKey(uid), JSON.stringify(parsed));
         }
       }
     } catch {
@@ -947,10 +970,12 @@ export function clearCampaignRoomDraft(
 }
 
 export function clearAllCampaignRoomDrafts(uid?: string | null): void {
-  if (typeof window === 'undefined' || !window.localStorage) return;
+  if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(getCampaignRoomDraftsStorageKey(uid));
-    window.localStorage.removeItem(getCampaignRoomDraftsV2StorageKey(uid));
+    const storage = window.localStorage;
+    if (!storage) return;
+    storage.removeItem(getCampaignRoomDraftsStorageKey(uid));
+    storage.removeItem(getCampaignRoomDraftsV2StorageKey(uid));
   } catch {
     // Ignore storage errors
   }

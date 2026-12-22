@@ -474,6 +474,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       broadcast: true,
     });
     let signOutErr: unknown = null;
+    let postSignOutCleanupOk = true;
     try {
       await signOut(auth);
     } catch (err) {
@@ -481,7 +482,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } finally {
       // Secondary targeted sweep after Firebase Auth teardown and React unmount effects
       if (outgoingUid) {
-        cleanupAccountBrowserStorage(outgoingUid);
+        const secondaryResult = cleanupAccountBrowserStorage(outgoingUid);
+        if (!secondaryResult.ok) {
+          postSignOutCleanupOk = false;
+        }
         queueMicrotask(() => {
           if (!isUidStorageWriteAllowed(outgoingUid)) {
             cleanupAccountBrowserStorage(outgoingUid);
@@ -489,12 +493,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         });
       }
     }
+    const allCleanupsSucceeded = cleanupResult.ok && postSignOutCleanupOk;
     if (signOutErr) {
       throw signOutErr instanceof Error
         ? signOutErr
-        : new Error('Sign-out did not complete cleanly. Local browser caches were cleared.');
+        : new Error(
+            allCleanupsSucceeded
+              ? 'Sign-out did not complete cleanly. Local browser caches were cleared.'
+              : 'Sign-out did not complete cleanly, and some browser storage entries could not be cleared automatically.'
+          );
     }
-    if (!cleanupResult.ok) {
+    if (!allCleanupsSucceeded) {
       throw new Error(
         'Signed out, but some browser storage entries could not be cleared automatically. Clear site data if you are on a shared device.'
       );
@@ -506,6 +515,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (!activeUser) return null;
     const targetUid = activeUser.uid;
     const epochAtStart = authEpochRef.current;
+    const isStaleTokenOp = (): boolean =>
+      authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid;
+
     try {
       let shouldForceRefresh = Boolean(forceRefresh);
       if (shouldForceRefresh) {
@@ -517,7 +529,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           // Proceed with forced token refresh even if reload fails transiently
         }
-        if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+        if (isStaleTokenOp()) {
           return null;
         }
       }
@@ -539,9 +551,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           }
           // Ignore and continue with normal token fetch
         }
+        if (isStaleTokenOp()) {
+          return null;
+        }
       }
       const token = await currentUser.getIdToken(shouldForceRefresh);
-      if (authEpochRef.current !== epochAtStart || auth.currentUser?.uid !== targetUid) {
+      if (isStaleTokenOp()) {
         return null;
       }
       if (shouldForceRefresh) {
@@ -550,12 +565,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setIdToken(token);
       return token;
     } catch (err) {
+      if (isStaleTokenOp()) {
+        return null;
+      }
       if (isFatalAuthSessionError(err)) {
-        authEpochRef.current += 1;
+        const expiredEpoch = ++authEpochRef.current;
         profileOpRef.current += 1;
         performLocalSessionExit(targetUid, 'auth_expired', { broadcast: true });
-        await signOut(auth).catch(() => {});
-        cleanupAccountBrowserStorage(targetUid);
+        if (auth.currentUser?.uid === targetUid) {
+          await signOut(auth).catch(() => {});
+        }
+        if (authEpochRef.current === expiredEpoch || !isUidStorageWriteAllowed(targetUid)) {
+          cleanupAccountBrowserStorage(targetUid);
+        }
       }
       return null;
     }

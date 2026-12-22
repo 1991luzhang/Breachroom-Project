@@ -123,6 +123,23 @@ export function isUidStorageWriteAllowed(uid?: string | null): boolean {
   return true;
 }
 
+function tryGetLocalStorage():
+  | { available: true; storage: Storage }
+  | { available: false; isServer: boolean } {
+  if (typeof window === 'undefined') {
+    return { available: false, isServer: true };
+  }
+  try {
+    const storage = window.localStorage;
+    if (!storage) {
+      return { available: false, isServer: false };
+    }
+    return { available: true, storage };
+  } catch {
+    return { available: false, isServer: false };
+  }
+}
+
 /**
  * Removes ONLY the explicit account-scoped localStorage keys for `uid`.
  * Never clears guest data, global settings, or Firebase SDK-managed storage.
@@ -138,14 +155,24 @@ export function cleanupAccountBrowserStorage(uid?: string | null): {
   if (!cleanUid) {
     return { removedKeys, failedKeys, ok: true };
   }
-  if (typeof window === 'undefined' || !window.localStorage) {
-    return { removedKeys, failedKeys, ok: true };
-  }
 
   const keys = getAccountScopedStorageKeys(cleanUid);
+  const storageLookup = tryGetLocalStorage();
+  if (!storageLookup.available) {
+    if (storageLookup.isServer) {
+      return { removedKeys, failedKeys, ok: true };
+    }
+    return {
+      removedKeys,
+      failedKeys: [...keys],
+      ok: false,
+    };
+  }
+
+  const { storage } = storageLookup;
   for (const key of keys) {
     try {
-      window.localStorage.removeItem(key);
+      storage.removeItem(key);
       removedKeys.push(key);
     } catch {
       failedKeys.push(key);
@@ -182,13 +209,14 @@ export function broadcastCrossTabSignOut(): void {
     // Fallback to storage event below
   }
 
-  try {
-    if (window.localStorage) {
-      window.localStorage.setItem(CROSS_TAB_STORAGE_EVENT_KEY, JSON.stringify(payload));
-      window.localStorage.removeItem(CROSS_TAB_STORAGE_EVENT_KEY);
+  const storageLookup = tryGetLocalStorage();
+  if (storageLookup.available) {
+    try {
+      storageLookup.storage.setItem(CROSS_TAB_STORAGE_EVENT_KEY, JSON.stringify(payload));
+      storageLookup.storage.removeItem(CROSS_TAB_STORAGE_EVENT_KEY);
+    } catch {
+      // Ignore restricted storage errors
     }
-  } catch {
-    // Ignore restricted storage errors
   }
 }
 
@@ -337,9 +365,10 @@ export function registerPendingSyncWarningProvider(
 }
 
 function hasStoredUnsyncedDynamicDrafts(uid: string): boolean {
-  if (typeof window === 'undefined' || !window.localStorage) return false;
+  const storageLookup = tryGetLocalStorage();
+  if (!storageLookup.available) return false;
   try {
-    const raw = window.localStorage.getItem(`${DYNAMIC_SAVED_DRAFTS_PREFIX}${uid}`);
+    const raw = storageLookup.storage.getItem(`${DYNAMIC_SAVED_DRAFTS_PREFIX}${uid}`);
     if (!raw) return false;
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false;

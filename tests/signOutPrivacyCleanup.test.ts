@@ -700,4 +700,81 @@ describe('Phase 1.7: Centralized Sign-Out Privacy & Targeted Cache Cleanup', () 
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it('handles SecurityError when accessing window.localStorage and removeItem exceptions without crashing or claiming false success', () => {
+    beginAuthenticatedSession(UID_A);
+    seedAllAccountCaches(UID_A, 'Restricted');
+    const expectedKeys = getAccountScopedStorageKeys(UID_A);
+    const localStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+
+    // 1. Simulate browser privacy / restricted iframe throwing SecurityError on window.localStorage getter
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('The operation is insecure.', 'SecurityError');
+      },
+    });
+
+    try {
+      expect(() => getPendingSignOutWarnings(UID_A)).not.toThrow();
+      expect(getPendingSignOutWarnings(UID_A)).toEqual([]);
+
+      const directResult = cleanupAccountBrowserStorage(UID_A);
+      expect(directResult.ok).toBe(false);
+      expect(directResult.removedKeys).toEqual([]);
+      expect(directResult.failedKeys).toEqual(expectedKeys);
+
+      const signOutEvents: string[] = [];
+      const unsub = subscribeAccountSignOut((ev) => {
+        signOutEvents.push(`${ev.reason}:${ev.outgoingUid}`);
+      });
+      const cleanupResult = beginSignOutCleanup(UID_A, {
+        reason: 'user_sign_out',
+        broadcast: true,
+      });
+      unsub();
+
+      expect(cleanupResult.ok).toBe(false);
+      expect(cleanupResult.removedKeys).toEqual([]);
+      expect(cleanupResult.failedKeys).toEqual(expectedKeys);
+      expect(signOutEvents).toEqual([`user_sign_out:${UID_A}`]);
+      expect(isUidStorageWriteAllowed(UID_A)).toBe(false);
+    } finally {
+      if (localStorageDescriptor) {
+        Object.defineProperty(window, 'localStorage', localStorageDescriptor);
+      }
+    }
+
+    // 2. Simulate removeItem() throwing an exception on specific keys without ever calling .clear()
+    beginAuthenticatedSession(UID_A);
+    seedAllAccountCaches(UID_A, 'RemoveThrow');
+    const clearSpy = vi.spyOn(Storage.prototype, 'clear');
+    const removeSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation((key: string) => {
+      if (key.includes('tutor_threads') || key.includes('dynamic_saved_drafts')) {
+        throw new DOMException('Storage write blocked', 'SecurityError');
+      }
+    });
+
+    const partialResult = cleanupAccountBrowserStorage(UID_A);
+    expect(partialResult.ok).toBe(false);
+    expect(partialResult.failedKeys).toEqual([
+      `breachroom_dynamic_saved_drafts_v1:user:${UID_A}`,
+      `breachroom_tutor_threads_v1:${UID_A}`,
+    ]);
+    expect(partialResult.removedKeys).toHaveLength(expectedKeys.length - 2);
+    expect(clearSpy).not.toHaveBeenCalled();
+
+    removeSpy.mockRestore();
+    clearSpy.mockRestore();
+
+    // 3. Normal storage cleanup remains unchanged once storage access is normal
+    const normalResult = cleanupAccountBrowserStorage(UID_A);
+    expect(normalResult.ok).toBe(true);
+    expect(normalResult.failedKeys).toEqual([]);
+    expect(normalResult.removedKeys).toEqual(expectedKeys);
+    for (const key of expectedKeys) {
+      expect(window.localStorage.getItem(key)).toBeNull();
+    }
+  });
 });
+

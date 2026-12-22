@@ -657,4 +657,222 @@ describe('Phase 1.7 UI Integration: AuthProvider + App Sign-Out Privacy & Race G
       'StaleAlphaLeak'
     );
   });
+
+  it('ignores delayed fatal token errors from Account A after switching to Account B, while still cleaning up genuine fatal errors for the active account', async () => {
+    const pendingAlphaRejectors: Array<(err: unknown) => void> = [];
+    let alphaRefreshHold = false;
+
+    const userA = makeMockUser('uid-a', 'alpha@example.com', 'Alpha User', {
+      tokenImpl: async () => {
+        if (alphaRefreshHold) {
+          return new Promise<string>((_resolve, reject) => {
+            pendingAlphaRejectors.push(reject);
+          });
+        }
+        return 'token-uid-a';
+      },
+    });
+
+    let bravoShouldRevoke = false;
+    const userB = makeMockUser('uid-b', 'bravo@example.com', 'Bravo User', {
+      tokenImpl: async () => {
+        if (bravoShouldRevoke) {
+          throw { code: 'auth/id-token-revoked', message: 'Bravo token revoked' };
+        }
+        return 'token-uid-b';
+      },
+    });
+
+    firebaseAuthHarness.currentUser = userA;
+    seedAccountALocalCaches('uid-a');
+    installApiFetchMock();
+
+    let capturedGetFreshToken: ((force?: boolean) => Promise<string | null>) | null = null;
+    function TokenProbe() {
+      const { getFreshToken } = useAuth();
+      capturedGetFreshToken = getFreshToken;
+      return null;
+    }
+
+    const broadcastEvents: string[] = [];
+    const OriginalBroadcastChannel = globalThis.BroadcastChannel;
+    class SpyBroadcastChannel {
+      name: string;
+      onmessage: ((ev: MessageEvent) => void) | null = null;
+      constructor(name: string) {
+        this.name = name;
+      }
+      postMessage(data: unknown) {
+        broadcastEvents.push(JSON.stringify(data));
+      }
+      close() {}
+    }
+    globalThis.BroadcastChannel = SpyBroadcastChannel as unknown as typeof BroadcastChannel;
+
+    try {
+      render(
+        <UiSettingsProvider>
+          <AuthProvider>
+            <TokenProbe />
+            <App />
+          </AuthProvider>
+        </UiSettingsProvider>
+      );
+
+      // Wait until Account A's initial session + eligibility hydration have fully completed
+      await screen.findByRole('button', { name: 'Account profile: Alpha User' });
+      await screen.findByRole('button', { name: /AI Assistant/i });
+
+      // 1. Start an asynchronous token refresh as Account A that stays pending
+      alphaRefreshHold = true;
+      const staleAlphaPromise = capturedGetFreshToken!(true);
+      await waitFor(() => {
+        expect(pendingAlphaRejectors.length).toBeGreaterThan(0);
+      });
+
+      // 2. Switch to Account B before Account A's token request completes
+      act(() => {
+        firebaseAuthHarness.currentUser = userB;
+        firebaseAuthHarness.listener?.(userB);
+      });
+
+      await screen.findByRole('button', { name: 'Account profile: Bravo User' });
+      await screen.findByRole('button', { name: /AI Assistant/i });
+
+      // Seed all 10 browser cache keys for Account B and reset spy counters
+      seedAccountALocalCaches('uid-b');
+      firebaseAuthHarness.signOutMock.mockClear();
+      broadcastEvents.length = 0;
+
+      // 3. Reject Account A's delayed token request with a fatal authentication error
+      let staleResult: string | null = 'unset';
+      await act(async () => {
+        for (const rejectFn of pendingAlphaRejectors.splice(0)) {
+          rejectFn({
+            code: 'auth/id-token-revoked',
+            message: 'Delayed Account A token revocation',
+          });
+        }
+        staleResult = await staleAlphaPromise;
+      });
+      expect(staleResult).toBeNull();
+
+      // Account B must remain signed in, signOut must NOT be called, no cross-tab broadcast, and all 10 Account B caches remain intact
+      expect(firebaseAuthHarness.signOutMock).not.toHaveBeenCalled();
+      expect(broadcastEvents).toEqual([]);
+      expect(screen.getByRole('button', { name: 'Account profile: Bravo User' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Sign In' })).not.toBeInTheDocument();
+      for (const key of getAccountScopedStorageKeys('uid-b')) {
+        expect(window.localStorage.getItem(key)).not.toBeNull();
+      }
+
+      // 4. Genuine fatal error for currently active Account B still triggers full cleanup & sign-out
+      bravoShouldRevoke = true;
+      let activeResult: string | null = 'unset';
+      await act(async () => {
+        activeResult = await capturedGetFreshToken!(true);
+      });
+      expect(activeResult).toBeNull();
+
+      await waitFor(() => {
+        expect(screen.getByRole('button', { name: 'Sign In' })).toBeInTheDocument();
+      });
+      expect(firebaseAuthHarness.signOutMock).toHaveBeenCalledTimes(1);
+      expect(broadcastEvents.length).toBeGreaterThanOrEqual(1);
+      for (const key of getAccountScopedStorageKeys('uid-b')) {
+        expect(window.localStorage.getItem(key)).toBeNull();
+      }
+    } finally {
+      globalThis.BroadcastChannel = OriginalBroadcastChannel;
+    }
+  });
+
+  it('clears auth state, shows accurate cleanup failure feedback, and avoids crashes when window.localStorage throws SecurityError or removeItem throws', async () => {
+    const userA = makeMockUser('uid-a', 'alpha@example.com', 'Alpha User');
+    firebaseAuthHarness.currentUser = userA;
+    seedAccountALocalCaches('uid-a');
+    installApiFetchMock();
+
+    const localStorageDescriptor = Object.getOwnPropertyDescriptor(window, 'localStorage');
+
+    const { unmount } = render(
+      <UiSettingsProvider>
+        <AuthProvider>
+          <App />
+        </AuthProvider>
+      </UiSettingsProvider>
+    );
+
+    // Wait until Account A's initial session + eligibility hydration have completed
+    await screen.findByRole('button', { name: 'Account profile: Alpha User' });
+    await screen.findByRole('button', { name: /AI Assistant/i });
+
+    // Case A: Accessing window.localStorage itself throws SecurityError during sign-out
+    Object.defineProperty(window, 'localStorage', {
+      configurable: true,
+      get() {
+        throw new DOMException('The operation is insecure.', 'SecurityError');
+      },
+    });
+
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+      const errorBanner = await screen.findByTestId('signout-error-banner');
+      expect(errorBanner).toHaveTextContent(
+        'Signed out, but some browser storage entries could not be cleared automatically.'
+      );
+      expect(firebaseAuthHarness.signOutMock).toHaveBeenCalledTimes(1);
+      expect(
+        screen.queryByRole('button', { name: 'Account profile: Alpha User' })
+      ).not.toBeInTheDocument();
+      // Application shell remains interactive (no crash or blank screen)
+      expect(screen.getByRole('button', { name: 'Sign In' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Breachroom' })).toBeInTheDocument();
+    } finally {
+      if (localStorageDescriptor) {
+        Object.defineProperty(window, 'localStorage', localStorageDescriptor);
+      }
+      unmount();
+    }
+
+    // Case B: Storage.prototype.removeItem throws an exception during sign-out (and .clear() is never called)
+    resetAccountSessionFenceForTests();
+    firebaseAuthHarness.currentUser = userA;
+    firebaseAuthHarness.signOutMock.mockClear();
+    seedAccountALocalCaches('uid-a');
+
+    const clearSpy = vi.spyOn(Storage.prototype, 'clear');
+    const removeSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => {
+      throw new DOMException('Blocked removeItem', 'SecurityError');
+    });
+
+    try {
+      render(
+        <UiSettingsProvider>
+          <AuthProvider>
+            <App />
+          </AuthProvider>
+        </UiSettingsProvider>
+      );
+
+      await screen.findByRole('button', { name: 'Account profile: Alpha User' });
+      await screen.findByRole('button', { name: /AI Assistant/i });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sign out' }));
+
+      const errorBanner = await screen.findByTestId('signout-error-banner');
+      expect(errorBanner).toHaveTextContent(
+        'Signed out, but some browser storage entries could not be cleared automatically.'
+      );
+      expect(firebaseAuthHarness.signOutMock).toHaveBeenCalledTimes(1);
+      expect(clearSpy).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: 'Sign In' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Breachroom' })).toBeInTheDocument();
+    } finally {
+      removeSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
 });
+
