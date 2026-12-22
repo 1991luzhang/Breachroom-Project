@@ -5,11 +5,12 @@ import type { ServerConfig } from './config';
 export const RECENT_AUTH_MAX_AGE_SECONDS = 5 * 60;
 export const RECENT_AUTH_MAX_AGE_MS = RECENT_AUTH_MAX_AGE_SECONDS * 1000;
 export const ACCOUNT_DELETION_LEASE_TTL_MS = 90_000;
-export const ACCOUNT_DELETION_INCOMPLETE_TTL_MS = 24 * 60 * 60_000;
+// Firebase ID tokens remain valid for up to 1 hour after issuance; 2 hours safely covers
+// all outstanding ID tokens plus clock-skew headroom for completed deletion tombstones.
 export const ACCOUNT_DELETION_COMPLETED_TTL_MS = 2 * 60 * 60_000;
 export const FIRESTORE_DELETE_BATCH_SIZE = 400;
 
-const VALID_FIREBASE_UID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+export const VALID_FIREBASE_UID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 
 const TARGET_UID_SPOOF_FIELDS = [
   'uid',
@@ -17,6 +18,18 @@ const TARGET_UID_SPOOF_FIELDS = [
   'targetUid',
   'accountId',
   'deleteUid',
+] as const;
+
+const DIRECT_UID_RATE_LIMIT_PREFIXES = [
+  'migrate:',
+  'campaign-session:',
+  'campaign-draft:',
+  'campaign-hint:',
+  'campaign-mistake:',
+  'campaign:',
+  'campaign-sol:',
+  'leaderboard:',
+  'library:',
 ] as const;
 
 export type AccountDeletionLifecycleStatus = 'in_progress' | 'failed' | 'completed';
@@ -30,7 +43,9 @@ export interface AccountDeletionStatusRecord {
   startedAt: string;
   updatedAt: string;
   completedAt?: string | null;
-  expiresAtMs: number;
+  // Null for incomplete ('in_progress' | 'failed') records so write protection never expires
+  // until deletion completes; populated only when status === 'completed'.
+  expiresAtMs: number | null;
 }
 
 export class AccountDeletionUnavailableError extends Error {
@@ -51,13 +66,24 @@ export class AccountDeletionUnavailableError extends Error {
 export class AccountDeletionBlockedError extends Error {
   readonly statusCode = 409;
   readonly errorCode = 'account_deletion_in_progress';
-  readonly retryable = false;
+  readonly retryable: boolean;
 
   constructor(
-    message = 'This account is currently being deleted or has been deleted. Mutations are disabled.'
+    message = 'This account is currently being deleted or has been deleted. Mutations are disabled.',
+    options?: { retryable?: boolean }
   ) {
     super(message);
     this.name = 'AccountDeletionBlockedError';
+    this.retryable = options?.retryable ?? false;
+  }
+}
+
+export class AccountDeletionLeaseLostError extends AccountDeletionBlockedError {
+  constructor(
+    message = 'Account deletion processing lease expired or was acquired by another worker. Please retry if deletion is not yet complete.'
+  ) {
+    super(message, { retryable: true });
+    this.name = 'AccountDeletionLeaseLostError';
   }
 }
 
@@ -113,12 +139,18 @@ export function isFirebasePermissionOrConfigError(err: unknown): boolean {
 }
 
 export function createFirebaseAccountDeletionAuthAdmin(
-  config: Pick<ServerConfig, 'firestoreAdminEnabled' | 'firebaseProjectId'>
+  config: Pick<ServerConfig, 'firestoreAdminEnabled' | 'firebaseProjectId'> & {
+    accountDeletionEnabled?: boolean;
+  }
 ): AccountDeletionAuthAdmin {
   const getAdminAuth = async () => {
-    if (!config.firestoreAdminEnabled || !config.firebaseProjectId) {
+    if (
+      config.accountDeletionEnabled === false ||
+      !config.firestoreAdminEnabled ||
+      !config.firebaseProjectId
+    ) {
       throw new AccountDeletionUnavailableError(
-        'Account deletion requires full server-side Firebase Admin access and is unavailable in this environment.'
+        'Account deletion is not enabled or lacks full server-side Firebase Admin configuration in this environment.'
       );
     }
     const { getApp, getApps, initializeApp } = await import('firebase-admin/app');
@@ -133,17 +165,21 @@ export function createFirebaseAccountDeletionAuthAdmin(
     async verifyCapability(uid: string) {
       const auth = await getAdminAuth();
       try {
+        // Non-destructive reachability & firebaseauth.users.get preflight only.
+        // Note: getUser() does NOT prove firebaseauth.users.delete permission; operator
+        // confirmation of roles/firebaseauth.admin is gated by ACCOUNT_DELETION_ENABLED=true
+        // before destructive execution, and deleteUser() enforces firebaseauth.users.delete
+        // while preserving the persistent deletion guard on failure.
         await auth.getUser(uid);
         return { available: true as const, userExists: true };
       } catch (err) {
         const code = getFirebaseErrorCode(err);
         if (code === 'auth/user-not-found') {
-          // Proves roles/firebaseauth.admin IAM access works AND supports idempotent retries
-          // if a prior deletion attempt already completed Step 9 (deleteUser).
+          // Supports idempotent retries if a prior deletion attempt already removed the Auth user.
           return { available: true as const, userExists: false };
         }
         throw new AccountDeletionUnavailableError(
-          'Account deletion is unavailable because server authentication management permissions are not configured.',
+          'Account deletion is unavailable because server authentication management access is not configured or temporarily unreachable.',
           { retryable: !isFirebasePermissionOrConfigError(err), cause: err }
         );
       }
@@ -343,4 +379,27 @@ export function buildUserRateLimitBucketKeys(uid: string): string[] {
     `academy-read:${subjectKey}`,
     `academy-action:${subjectKey}`,
   ];
+}
+
+/**
+ * Extracts the authenticated user UID from a rate-limit bucket key (excluding
+ * `account-delete:*`, which must remain usable to rate-limit deletion retries
+ * when an incomplete deletion record exists).
+ */
+export function extractUidFromRateLimitBucketKey(bucketKey: string): string | null {
+  if (!bucketKey || bucketKey.startsWith('account-delete:')) {
+    return null;
+  }
+  const userMarkerIdx = bucketKey.indexOf(':user:');
+  if (userMarkerIdx > 0) {
+    const uid = bucketKey.slice(userMarkerIdx + ':user:'.length).trim();
+    return VALID_FIREBASE_UID_RE.test(uid) ? uid : null;
+  }
+  for (const prefix of DIRECT_UID_RATE_LIMIT_PREFIXES) {
+    if (bucketKey.startsWith(prefix)) {
+      const uid = bucketKey.slice(prefix.length).trim();
+      return VALID_FIREBASE_UID_RE.test(uid) ? uid : null;
+    }
+  }
+  return null;
 }

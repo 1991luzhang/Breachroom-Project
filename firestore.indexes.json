@@ -53,7 +53,7 @@
     },
     {
       "collectionGroup": "accountDeletions",
-      "fieldPath": "expiresAtTimestamp",
+      "fieldPath": "completedExpiresAtTimestamp",
       "ttl": true,
       "indexes": [
         { "order": "ASCENDING", "queryScope": "COLLECTION" }

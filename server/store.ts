@@ -4,13 +4,15 @@ import path from 'path';
 import { readFirebaseConfigFallback, type ServerConfig } from './config';
 import {
   ACCOUNT_DELETION_COMPLETED_TTL_MS,
-  ACCOUNT_DELETION_INCOMPLETE_TTL_MS,
   ACCOUNT_DELETION_LEASE_TTL_MS,
   AccountDeletionBlockedError,
+  AccountDeletionLeaseLostError,
   AccountDeletionUnavailableError,
   buildUserRateLimitBucketKeys,
+  extractUidFromRateLimitBucketKey,
   FIRESTORE_DELETE_BATCH_SIZE,
   isFirebasePermissionOrConfigError,
+  VALID_FIREBASE_UID_RE,
   type AccountDeletionStatusRecord,
 } from './accountDeletion';
 import type {
@@ -1192,7 +1194,7 @@ export interface PersistenceStore {
   deleteUserAccountData(
     uid: string,
     leaseId: string,
-    options?: { nowMs?: number; maxBatchSize?: number }
+    options?: { nowMs?: number; nowFn?: () => number; maxBatchSize?: number }
   ): Promise<AccountDeletionExecutionSummary>;
   verifyUserAccountDataDeleted(uid: string): Promise<AccountDeletionVerificationResult>;
   cleanupExpiredRecords(options?: { nowMs?: number; quotaRetentionDays?: number; maxBatch?: number }): Promise<CleanupResult>;
@@ -6639,7 +6641,7 @@ export class LocalAtomicStore implements PersistenceStore {
   async deleteUserAccountData(
     _uid: string,
     _leaseId: string,
-    _options?: { nowMs?: number; maxBatchSize?: number }
+    _options?: { nowMs?: number; nowFn?: () => number; maxBatchSize?: number }
   ): Promise<AccountDeletionExecutionSummary> {
     throw new AccountDeletionUnavailableError(
       'Account deletion requires full server-side Firebase Admin access and is unavailable in Preview / local-atomic mode.'
@@ -6808,14 +6810,15 @@ export async function createPersistenceStore(
     nowMs: number
   ): boolean => {
     if (!data || typeof data.status !== 'string') return false;
-    if (typeof data.expiresAtMs === 'number' && data.expiresAtMs <= nowMs) {
-      return false;
+    if (data.status === 'in_progress' || data.status === 'failed') {
+      // Incomplete and failed deletion states never expire until deletion succeeds,
+      // even if legacy expiresAtMs or expiresAtTimestamp fields exist on the document.
+      return true;
     }
-    return (
-      data.status === 'in_progress' ||
-      data.status === 'failed' ||
-      data.status === 'completed'
-    );
+    if (data.status === 'completed') {
+      return typeof data.expiresAtMs !== 'number' || data.expiresAtMs > nowMs;
+    }
+    return false;
   };
 
   const assertAccountWritable = async (uid: string, nowMs = Date.now()): Promise<void> => {
@@ -6866,9 +6869,13 @@ export async function createPersistenceStore(
       return { ok: true, mode: 'firestore-admin' };
     },
     async consumeRateLimit(bucketKey, limit, windowMs) {
+      const targetUid = extractUidFromRateLimitBucketKey(bucketKey);
       const ref = db.collection('rateLimits').doc(crypto.createHash('sha256').update(bucketKey).digest('hex'));
       return db.runTransaction(async (tx) => {
         const now = Date.now();
+        if (targetUid) {
+          await txAssertAccountWritable(tx, targetUid, now);
+        }
         const snap = await tx.get(ref);
         const data = snap.data() as { count?: number; windowStart?: number } | undefined;
         if (!data || !data.windowStart || now - data.windowStart >= windowMs) {
@@ -7705,27 +7712,80 @@ export async function createPersistenceStore(
       };
     },
     async createDynamicSession(session) {
+      const ref = db.collection('dynamicSessions').doc(session.sessionId);
+      const shouldRecordEncounter = !session.isReplay && session.runMode !== 'replay';
       if (session.ownerType === 'user') {
-        await assertAccountWritable(session.ownerId);
         const linkedCid = getSessionLinkedChallengeId(
           session as unknown as Record<string, unknown>
         );
-        if (linkedCid) {
-          const tombSnap = await db
-            .collection('deletedDynamicChallenges')
-            .doc(buildUserEntryId(session.ownerId, linkedCid))
-            .get();
-          if (tombSnap.exists) {
-            throw new ChallengeDeletedError(linkedCid);
+        const subjectKey = `user:${session.ownerId}`;
+        const encounterDocId = crypto.createHash('sha256').update(subjectKey).digest('hex');
+        const encounterRef = db.collection('encounteredDynamicScenarios').doc(encounterDocId);
+        const sig = shouldRecordEncounter
+          ? sanitizeEncounterSignature(buildSignatureFromServerScenario(session))
+          : null;
+
+        await db.runTransaction(async (tx) => {
+          await txAssertAccountWritable(tx, session.ownerId);
+          const [tombSnap, encSnap] = await Promise.all([
+            linkedCid
+              ? tx.get(
+                  db
+                    .collection('deletedDynamicChallenges')
+                    .doc(buildUserEntryId(session.ownerId, linkedCid))
+                )
+              : Promise.resolve(null),
+            sig ? tx.get(encounterRef) : Promise.resolve(null),
+          ]);
+          if (tombSnap && tombSnap.exists) {
+            throw new ChallengeDeletedError(linkedCid!);
           }
-        }
+          txSetSafe(tx, ref, {
+            ...session,
+            expiresAtTimestamp: new Date(session.expiresAt),
+          });
+          if (sig && encSnap) {
+            const encData = (encSnap.exists ? encSnap.data() : {}) as {
+              keys?: unknown;
+              signatures?: unknown;
+            };
+            const existingSigs = Array.isArray(encData.signatures)
+              ? encData.signatures
+                  .map((item) => sanitizeEncounterSignature(item))
+                  .filter((item): item is EncounterScenarioSignature => Boolean(item))
+              : [];
+            const existingKeys = Array.isArray(encData.keys)
+              ? encData.keys.filter((k): k is string => typeof k === 'string')
+              : [];
+            const mergedSigs = mergeEncounterSignatures(
+              existingSigs,
+              [sig],
+              MAX_ENCOUNTER_HISTORY_ENTRIES
+            );
+            const keySet = new Set(existingKeys);
+            for (const s of mergedSigs) {
+              keySet.add(normalizeScenarioKey(s.difficulty, s.titleKey));
+            }
+            const nextKeys = Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES);
+            txSetSafe(
+              tx,
+              encounterRef,
+              {
+                keys: nextKeys,
+                signatures: mergedSigs,
+                updatedAt: new Date().toISOString(),
+              },
+              { merge: true }
+            );
+          }
+        });
+        return;
       }
-      const ref = db.collection('dynamicSessions').doc(session.sessionId);
       await setDocSafe(ref, {
         ...session,
         expiresAtTimestamp: new Date(session.expiresAt),
       });
-      if (!session.isReplay && session.runMode !== 'replay') {
+      if (shouldRecordEncounter) {
         const subjectKey = `${session.ownerType}:${session.ownerId}`;
         await firestoreStore.recordEncounterScenarioSignatures(subjectKey, [
           buildSignatureFromServerScenario(session),
@@ -8450,12 +8510,10 @@ export async function createPersistenceStore(
       maxSavedPerUser,
       initialSessionId,
     }) {
-      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, scenario.challengeId);
-      const [existingSnap, deletedSnap, targetTombSnap] = await Promise.all([
+      const [existingSnap, deletedSnap] = await Promise.all([
         db.collection('userSavedChallenges').where('uid', '==', uid).get(),
         db.collection('deletedDynamicChallenges').where('uid', '==', uid).get(),
-        db.collection('deletedDynamicChallenges').doc(entryId).get(),
       ]);
       const deletedSet = new Set<string>(
         deletedSnap.docs
@@ -8463,7 +8521,6 @@ export async function createPersistenceStore(
           .filter((id): id is string => typeof id === 'string')
       );
       const rawEntries = existingSnap.docs.map((d) => d.data() as UserSavedChallengeEntry);
-      const validEntries: UserSavedChallengeEntry[] = [];
       const candidateEntries = rawEntries.filter(
         (e) =>
           e &&
@@ -8472,86 +8529,94 @@ export async function createPersistenceStore(
           !deletedSet.has(e.challengeId) &&
           !hasExplicitLegacyDynamicMarker(e)
       );
-      if (candidateEntries.length > 0) {
-        const scenarioSnaps = await Promise.all(
-          candidateEntries.map((e) => db.collection('savedScenarios').doc(e.challengeId).get())
-        );
+
+      return db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
+        const [targetTombSnap, targetScenarioSnap, ...scenarioSnaps] = await Promise.all([
+          tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
+          tx.get(db.collection('savedScenarios').doc(scenario.challengeId)),
+          ...candidateEntries.map((e) => tx.get(db.collection('savedScenarios').doc(e.challengeId))),
+        ]);
+        const validEntries: UserSavedChallengeEntry[] = [];
         for (let i = 0; i < candidateEntries.length; i += 1) {
           const scSnap = scenarioSnaps[i];
-          if (!scSnap.exists) continue;
+          if (!scSnap || !scSnap.exists) continue;
           const sc = scSnap.data() as SavedScenarioRecord;
           if (sc && sc.ownerUid === uid && hasSelectionGradingTasks(sc)) {
             validEntries.push(candidateEntries[i]);
           }
         }
-      }
-      if (targetTombSnap.exists || deletedSet.has(scenario.challengeId)) {
-        return {
-          saved: false,
-          deleted: true,
-          count: validEntries.length,
-          limit: maxSavedPerUser,
+        if (targetTombSnap.exists || deletedSet.has(scenario.challengeId)) {
+          return {
+            saved: false,
+            deleted: true,
+            count: validEntries.length,
+            limit: maxSavedPerUser,
+          };
+        }
+        if (
+          !hasSelectionGradingTasks(scenario) ||
+          (targetScenarioSnap.exists &&
+            (targetScenarioSnap.data() as Partial<SavedScenarioRecord> | undefined)?.ownerUid &&
+            (targetScenarioSnap.data() as Partial<SavedScenarioRecord>).ownerUid !== uid)
+        ) {
+          return {
+            saved: false,
+            count: validEntries.length,
+            limit: maxSavedPerUser,
+          };
+        }
+        const alreadyExists = validEntries.some((e) => e.entryId === entryId);
+        if (!alreadyExists && validEntries.length >= maxSavedPerUser) {
+          return {
+            saved: false,
+            libraryFull: true,
+            count: validEntries.length,
+            limit: maxSavedPerUser,
+          };
+        }
+        const nowIso = new Date().toISOString();
+        const entry: UserSavedChallengeEntry = {
+          entryId,
+          challengeId: scenario.challengeId,
+          uid,
+          incidentId: scenario.incidentId,
+          title: scenario.title,
+          domain: scenario.domain,
+          difficulty: scenario.difficulty,
+          severity: scenario.severity,
+          environment: scenario.environment,
+          maxScore: scenario.maxScore,
+          source: scenario.source,
+          version: scenario.version,
+          generatedAt: scenario.generatedAt,
+          status: 'unfinished',
+          solved: false,
+          gaveUp: false,
+          solutionUnlocked: false,
+          bestScore: 0,
+          bestScorePercent: 0,
+          attemptsCount: 0,
+          maxAttempts,
+          replayCount: 0,
+          hintsRevealed: 0,
+          favorite: false,
+          lastPlayedAt: nowIso,
+          completedAt: null,
+          activeSessionId: initialSessionId,
+          draftState: null,
+          latestEvaluation: null,
+          lastSubmittedAnswer: null,
         };
-      }
-      if (!hasSelectionGradingTasks(scenario)) {
+        txSetSafe(tx, db.collection('savedScenarios').doc(scenario.challengeId), scenario);
+        txSetSafe(tx, db.collection('userSavedChallenges').doc(entryId), entry);
         return {
-          saved: false,
-          count: validEntries.length,
+          saved: true,
+          count: alreadyExists ? validEntries.length : validEntries.length + 1,
           limit: maxSavedPerUser,
+          entry,
         };
-      }
-      const alreadyExists = validEntries.some((e) => e.entryId === entryId);
-      if (!alreadyExists && validEntries.length >= maxSavedPerUser) {
-        return {
-          saved: false,
-          libraryFull: true,
-          count: validEntries.length,
-          limit: maxSavedPerUser,
-        };
-      }
-      const nowIso = new Date().toISOString();
-      const entry: UserSavedChallengeEntry = {
-        entryId,
-        challengeId: scenario.challengeId,
-        uid,
-        incidentId: scenario.incidentId,
-        title: scenario.title,
-        domain: scenario.domain,
-        difficulty: scenario.difficulty,
-        severity: scenario.severity,
-        environment: scenario.environment,
-        maxScore: scenario.maxScore,
-        source: scenario.source,
-        version: scenario.version,
-        generatedAt: scenario.generatedAt,
-        status: 'unfinished',
-        solved: false,
-        gaveUp: false,
-        solutionUnlocked: false,
-        bestScore: 0,
-        bestScorePercent: 0,
-        attemptsCount: 0,
-        maxAttempts,
-        replayCount: 0,
-        hintsRevealed: 0,
-        favorite: false,
-        lastPlayedAt: nowIso,
-        completedAt: null,
-        activeSessionId: initialSessionId,
-        draftState: null,
-        latestEvaluation: null,
-        lastSubmittedAnswer: null,
-      };
-      const batch = db.batch();
-      batchSetSafe(batch, db.collection('savedScenarios').doc(scenario.challengeId), scenario);
-      batchSetSafe(batch, db.collection('userSavedChallenges').doc(entryId), entry);
-      await batch.commit();
-      return {
-        saved: true,
-        count: alreadyExists ? validEntries.length : validEntries.length + 1,
-        limit: maxSavedPerUser,
-        entry,
-      };
+      });
     },
     async isSavedChallengeDeleted(uid, challengeId) {
       const tombSnap = await db
@@ -8717,25 +8782,28 @@ export async function createPersistenceStore(
       });
     },
     async setChallengeFavorite(uid, challengeId, favorite) {
-      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
-      const [tombSnap, scenarioSnap] = await Promise.all([
-        db.collection('deletedDynamicChallenges').doc(entryId).get(),
-        db.collection('savedScenarios').doc(challengeId).get(),
-      ]);
-      if (tombSnap.exists) return { status: 'deleted' };
-      if (!scenarioSnap.exists) return { status: 'not_found' };
-      const scenario = scenarioSnap.data() as SavedScenarioRecord;
-      if (!hasSelectionGradingTasks(scenario)) return { status: 'not_found' };
-      if (scenario.ownerUid !== uid) return { status: 'forbidden' };
+      const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
+      const scenarioRef = db.collection('savedScenarios').doc(challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
-      const entrySnap = await entryRef.get();
-      if (!entrySnap.exists) return { status: 'not_found' };
-      const entry = entrySnap.data() as UserSavedChallengeEntry;
-      if (hasExplicitLegacyDynamicMarker(entry)) return { status: 'not_found' };
-      await entryRef.update({ favorite });
-      const updated = { ...entry, favorite };
-      return { status: 'ok', entry: updated };
+      return db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
+        const [tombSnap, scenarioSnap, entrySnap] = await Promise.all([
+          tx.get(tombRef),
+          tx.get(scenarioRef),
+          tx.get(entryRef),
+        ]);
+        if (tombSnap.exists) return { status: 'deleted' };
+        if (!scenarioSnap.exists) return { status: 'not_found' };
+        const scenario = scenarioSnap.data() as SavedScenarioRecord;
+        if (!hasSelectionGradingTasks(scenario)) return { status: 'not_found' };
+        if (scenario.ownerUid !== uid) return { status: 'forbidden' };
+        if (!entrySnap.exists) return { status: 'not_found' };
+        const entry = entrySnap.data() as UserSavedChallengeEntry;
+        if (hasExplicitLegacyDynamicMarker(entry)) return { status: 'not_found' };
+        tx.update(entryRef, { favorite });
+        return { status: 'ok', entry: { ...entry, favorite } };
+      });
     },
     async deleteSavedChallenge(uid, challengeId) {
       await assertAccountWritable(uid);
@@ -8829,9 +8897,9 @@ export async function createPersistenceStore(
         }
       }
 
-      // Even if no backend record existed (e.g. challenge existed only in client Firestore or local storage),
-      // persist a durable user-scoped tombstone once ownership is validated so stale copies never resurrect.
-      // Phase 1: Persist durable user-scoped deletion tombstone BEFORE removing any associated records
+      // Phase 1, 1b & 2: Transactionally fence tombstone persistence and encounter signature update
+      // against concurrent account deletion so deleting a challenge cannot recreate tombstones or
+      // private subcollection docs once account deletion has started.
       const nowIso = new Date().toISOString();
       const existingTomb = tombSnap.exists
         ? (tombSnap.data() as Partial<DeletedChallengeTombstoneRecord>)
@@ -8846,17 +8914,34 @@ export async function createPersistenceStore(
         cleanupComplete: false,
         updatedAt: nowIso,
       };
-      await setDocSafe(tombRef, tombstoneRecord);
+      const clientTombstoneRef =
+        typeof userDocRef.collection === 'function'
+          ? userDocRef.collection('private').doc('deletedChallenges')
+          : null;
+      const validPreservedSig = preservedSig ? sanitizeEncounterSignature(preservedSig) : null;
+      const encounterDocId = crypto.createHash('sha256').update(`user:${uid}`).digest('hex');
+      const encounterRef = db.collection('encounteredDynamicScenarios').doc(encounterDocId);
 
-      // Phase 1b: Also durably mirror the tombstone into the client-visible ledger
-      // (users/{uid}/private/deletedChallenges) on the server BEFORE deleting records so
-      // browser termination or network drop between backend DELETE and client cleanup can
-      // NEVER allow a stale client/device to recreate the deleted challenge in Firestore.
-      if (typeof userDocRef.collection === 'function') {
-        const clientTombstoneRef = userDocRef.collection('private').doc('deletedChallenges');
-        const nowDate = new Date();
-        await db.runTransaction(async (tx) => {
-          const clientTombSnap = await tx.get(clientTombstoneRef);
+      const ownershipOk = await db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
+        const [freshScenarioSnap, freshEntrySnap, clientTombSnap, encSnap] = await Promise.all([
+          tx.get(scenarioRef),
+          tx.get(entryRef),
+          clientTombstoneRef ? tx.get(clientTombstoneRef) : Promise.resolve(null),
+          validPreservedSig ? tx.get(encounterRef) : Promise.resolve(null),
+        ]);
+        if (freshScenarioSnap.exists) {
+          const sc = freshScenarioSnap.data() as SavedScenarioRecord;
+          if (sc.ownerUid !== uid) return false;
+        } else if (freshEntrySnap.exists) {
+          const en = freshEntrySnap.data() as UserSavedChallengeEntry;
+          if (en.uid !== uid) return false;
+        }
+
+        txSetSafe(tx, tombRef, tombstoneRecord);
+
+        if (clientTombstoneRef && clientTombSnap) {
+          const nowDate = new Date();
           const existingIds: string[] = [];
           if (clientTombSnap.exists) {
             const raw = (clientTombSnap.data() as { deletedIds?: unknown } | undefined)?.deletedIds;
@@ -8892,13 +8977,46 @@ export async function createPersistenceStore(
               });
             }
           }
-        });
-      }
+        }
 
-      // Phase 2: Preserve permanent encounter signature while scenario/entry metadata still exists
-      if (preservedSig) {
-        await firestoreStore.recordEncounterScenarioSignatures(`user:${uid}`, [preservedSig]);
-      }
+        if (validPreservedSig && encSnap) {
+          const encData = (encSnap.exists ? encSnap.data() : {}) as {
+            keys?: unknown;
+            signatures?: unknown;
+          };
+          const existingSigs = Array.isArray(encData.signatures)
+            ? encData.signatures
+                .map((item) => sanitizeEncounterSignature(item))
+                .filter((item): item is EncounterScenarioSignature => Boolean(item))
+            : [];
+          const existingKeys = Array.isArray(encData.keys)
+            ? encData.keys.filter((k): k is string => typeof k === 'string')
+            : [];
+          const mergedSigs = mergeEncounterSignatures(
+            existingSigs,
+            [validPreservedSig],
+            MAX_ENCOUNTER_HISTORY_ENTRIES
+          );
+          const keySet = new Set(existingKeys);
+          for (const s of mergedSigs) {
+            keySet.add(normalizeScenarioKey(s.difficulty, s.titleKey));
+          }
+          const nextKeys = Array.from(keySet).slice(-MAX_ENCOUNTER_HISTORY_ENTRIES);
+          txSetSafe(
+            tx,
+            encounterRef,
+            {
+              keys: nextKeys,
+              signatures: mergedSigs,
+              updatedAt: new Date().toISOString(),
+            },
+            { merge: true }
+          );
+        }
+        return true;
+      });
+
+      if (!ownershipOk) return 'forbidden';
 
       // Phase 3: Delete entry, scenario, attempts, linked sessions, client saved doc, and tutor threads/messages in safe <=400 batches
       const deleteRefs: FirebaseFirestore.DocumentReference[] = [];
@@ -8925,32 +9043,35 @@ export async function createPersistenceStore(
         await batch.commit();
       }
 
-      // Phase 4: Mark tombstone cleanup complete
-      await setDocSafe(tombRef, {
-        ...tombstoneRecord,
-        cleanupComplete: true,
-        updatedAt: new Date().toISOString(),
+      // Phase 4: Mark tombstone cleanup complete inside a transaction fenced against account deletion
+      await db.runTransaction(async (tx) => {
+        await txAssertAccountWritable(tx, uid);
+        const curTomb = await tx.get(tombRef);
+        if (curTomb.exists) {
+          txSetSafe(tx, tombRef, {
+            ...tombstoneRecord,
+            cleanupComplete: true,
+            updatedAt: new Date().toISOString(),
+          });
+        }
       });
       return 'ok';
     },
     async recordSavedChallengeHintReveal(uid, challengeId, hintsRevealed) {
-      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
-      const [tombSnap, scenarioSnap] = await Promise.all([
-        db.collection('deletedDynamicChallenges').doc(entryId).get(),
-        db.collection('savedScenarios').doc(challengeId).get(),
-      ]);
-      if (tombSnap.exists || !scenarioSnap.exists) return;
-      const scenario = scenarioSnap.data() as SavedScenarioRecord;
-      if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
+      const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
+      const scenarioRef = db.collection('savedScenarios').doc(challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
       await db.runTransaction(async (tx) => {
         await txAssertAccountWritable(tx, uid);
-        const [txTomb, snap] = await Promise.all([
-          tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
+        const [txTomb, scenarioSnap, snap] = await Promise.all([
+          tx.get(tombRef),
+          tx.get(scenarioRef),
           tx.get(entryRef),
         ]);
-        if (txTomb.exists || !snap.exists) return;
+        if (txTomb.exists || !scenarioSnap.exists || !snap.exists) return;
+        const scenario = scenarioSnap.data() as SavedScenarioRecord;
+        if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
         const entry = snap.data() as UserSavedChallengeEntry;
         if (entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
         tx.update(entryRef, {
@@ -8960,26 +9081,23 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeAttempt(params) {
-      await assertAccountWritable(params.uid);
       const entryId = buildUserEntryId(params.uid, params.challengeId);
-      const [tombSnap, scenarioSnap] = await Promise.all([
-        db.collection('deletedDynamicChallenges').doc(entryId).get(),
-        db.collection('savedScenarios').doc(params.challengeId).get(),
-      ]);
-      if (tombSnap.exists || !scenarioSnap.exists) return;
-      const scenario = scenarioSnap.data() as SavedScenarioRecord;
-      if (scenario.ownerUid !== params.uid || !hasSelectionGradingTasks(scenario)) return;
+      const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
+      const scenarioRef = db.collection('savedScenarios').doc(params.challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
       const attemptId = crypto.randomUUID();
       const attemptRef = db.collection('dynamicChallengeAttempts').doc(attemptId);
       const nowIso = new Date().toISOString();
       await db.runTransaction(async (tx) => {
         await txAssertAccountWritable(tx, params.uid);
-        const [txTomb, snap] = await Promise.all([
-          tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
+        const [txTomb, scenarioSnap, snap] = await Promise.all([
+          tx.get(tombRef),
+          tx.get(scenarioRef),
           tx.get(entryRef),
         ]);
-        if (txTomb.exists || !snap.exists) return;
+        if (txTomb.exists || !scenarioSnap.exists || !snap.exists) return;
+        const scenario = scenarioSnap.data() as SavedScenarioRecord;
+        if (scenario.ownerUid !== params.uid || !hasSelectionGradingTasks(scenario)) return;
         const entry = snap.data() as UserSavedChallengeEntry;
         if (entry.uid !== params.uid || hasExplicitLegacyDynamicMarker(entry)) return;
 
@@ -9040,23 +9158,20 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeReplayStart(uid, challengeId, sessionId, options) {
-      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
-      const [tombSnap, scenarioSnap] = await Promise.all([
-        db.collection('deletedDynamicChallenges').doc(entryId).get(),
-        db.collection('savedScenarios').doc(challengeId).get(),
-      ]);
-      if (tombSnap.exists || !scenarioSnap.exists) return;
-      const scenario = scenarioSnap.data() as SavedScenarioRecord;
-      if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
+      const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
+      const scenarioRef = db.collection('savedScenarios').doc(challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
       await db.runTransaction(async (tx) => {
         await txAssertAccountWritable(tx, uid);
-        const [txTomb, snap] = await Promise.all([
-          tx.get(db.collection('deletedDynamicChallenges').doc(entryId)),
+        const [txTomb, scenarioSnap, snap] = await Promise.all([
+          tx.get(tombRef),
+          tx.get(scenarioRef),
           tx.get(entryRef),
         ]);
-        if (txTomb.exists || !snap.exists) return;
+        if (txTomb.exists || !scenarioSnap.exists || !snap.exists) return;
+        const scenario = scenarioSnap.data() as SavedScenarioRecord;
+        if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
         const entry = snap.data() as UserSavedChallengeEntry;
         if (entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
         const nowIso = new Date().toISOString();
@@ -9072,26 +9187,31 @@ export async function createPersistenceStore(
       });
     },
     async recordSavedChallengeSessionLink(uid, challengeId, sessionId) {
-      await assertAccountWritable(uid);
       const entryId = buildUserEntryId(uid, challengeId);
-      const [tombSnap, scenarioSnap] = await Promise.all([
-        db.collection('deletedDynamicChallenges').doc(entryId).get(),
-        db.collection('savedScenarios').doc(challengeId).get(),
-      ]);
-      if (tombSnap.exists || !scenarioSnap.exists) return;
-      const scenario = scenarioSnap.data() as SavedScenarioRecord;
-      if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
+      const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
+      const scenarioRef = db.collection('savedScenarios').doc(challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
-      const entrySnap = await entryRef.get();
-      if (!entrySnap.exists) return;
-      const entry = entrySnap.data() as UserSavedChallengeEntry;
-      if (entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
-      await entryRef
-        .update({
-          activeSessionId: sessionId,
-          lastPlayedAt: new Date().toISOString(),
+      await db
+        .runTransaction(async (tx) => {
+          await txAssertAccountWritable(tx, uid);
+          const [tombSnap, scenarioSnap, entrySnap] = await Promise.all([
+            tx.get(tombRef),
+            tx.get(scenarioRef),
+            tx.get(entryRef),
+          ]);
+          if (tombSnap.exists || !scenarioSnap.exists || !entrySnap.exists) return;
+          const scenario = scenarioSnap.data() as SavedScenarioRecord;
+          if (scenario.ownerUid !== uid || !hasSelectionGradingTasks(scenario)) return;
+          const entry = entrySnap.data() as UserSavedChallengeEntry;
+          if (entry.uid !== uid || hasExplicitLegacyDynamicMarker(entry)) return;
+          tx.update(entryRef, {
+            activeSessionId: sessionId,
+            lastPlayedAt: new Date().toISOString(),
+          });
         })
-        .catch(() => undefined);
+        .catch((err) => {
+          if (err instanceof AccountDeletionBlockedError) throw err;
+        });
     },
     async upsertRehydratedSavedChallenge(params) {
       await assertAccountWritable(params.uid);
@@ -9112,6 +9232,9 @@ export async function createPersistenceStore(
       const tombRef = db.collection('deletedDynamicChallenges').doc(entryId);
       const scenarioRef = db.collection('savedScenarios').doc(params.scenario.challengeId);
       const entryRef = db.collection('userSavedChallenges').doc(entryId);
+      const storedAttempts = (params.attempts ?? [])
+        .map((a) => ({ ...a, uid: params.uid, challengeId: params.scenario.challengeId }))
+        .slice(-50);
 
       const txOutcome = await db.runTransaction<{
         status: 'ok' | 'forbidden' | 'deleted';
@@ -9235,6 +9358,9 @@ export async function createPersistenceStore(
         };
         txSetSafe(tx, scenarioRef, params.scenario);
         txSetSafe(tx, entryRef, storedEntry);
+        for (const att of storedAttempts) {
+          txSetSafe(tx, db.collection('dynamicChallengeAttempts').doc(att.attemptId), att);
+        }
         return {
           status: 'ok',
           scenario: params.scenario,
@@ -9253,16 +9379,6 @@ export async function createPersistenceStore(
       }
 
       if (txOutcome.createdFresh) {
-        const storedAttempts = (params.attempts ?? [])
-          .map((a) => ({ ...a, uid: params.uid, challengeId: params.scenario.challengeId }))
-          .slice(-50);
-        if (storedAttempts.length > 0) {
-          const batch = db.batch();
-          for (const att of storedAttempts) {
-            batchSetSafe(batch, db.collection('dynamicChallengeAttempts').doc(att.attemptId), att);
-          }
-          await batch.commit();
-        }
         return {
           status: 'ok',
           scenario: txOutcome.scenario,
@@ -9292,55 +9408,61 @@ export async function createPersistenceStore(
       sessionTtlMs = config.campaignSessionTtlMs,
       nowMs = Date.now(),
     }) {
-      await assertAccountWritable(uid, nowMs);
       if (!CAMPAIGN_ROOM_SPECS[roomId]) {
         return { status: 'invalid_room' };
       }
       const userRef = db.collection('userCampaignProgress').doc(uid);
-      const userSnap = await userRef.get();
-      const profile = userSnap.exists ? (userSnap.data() as UserServerProgress) : null;
-      const completed = profile?.completedRooms ?? {};
-      if (!isRoomUnlockedForProgress(completed, roomId)) {
-        return { status: 'locked' };
-      }
-      const existingRecord = completed[roomId];
-      const isReplay = Boolean(existingRecord && existingRecord.verified === true);
-      const activeState = !isReplay ? profile?.activeRoomStates?.[roomId] : undefined;
-      const session: CampaignSession = {
-        sessionId: crypto.randomUUID(),
-        uid,
-        roomId,
-        startedAt: activeState?.startedAt ?? nowMs,
-        expiresAt: nowMs + sessionTtlMs,
-        hintsRevealed: isReplay ? 0 : Math.min(3, Math.max(0, activeState?.hintsRevealed ?? 0)),
-        mistakes: isReplay
-          ? 0
-          : Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, Math.max(0, activeState?.attemptsUsed ?? 0)),
-        isReplay,
-        status: 'active',
-        completedAt: null,
-      };
-      await setDocSafe(db.collection('campaignSessions').doc(session.sessionId), {
-        ...session,
-        expiresAtTimestamp: new Date(session.expiresAt),
+      const sessionId = crypto.randomUUID();
+      const sessionRef = db.collection('campaignSessions').doc(sessionId);
+      return db.runTransaction<StartCampaignSessionResult>(async (tx) => {
+        await txAssertAccountWritable(tx, uid, nowMs);
+        const userSnap = await tx.get(userRef);
+        const profile = userSnap.exists ? (userSnap.data() as UserServerProgress) : null;
+        const completed = profile?.completedRooms ?? {};
+        if (!isRoomUnlockedForProgress(completed, roomId)) {
+          return { status: 'locked' };
+        }
+        const existingRecord = completed[roomId];
+        const isReplay = Boolean(existingRecord && existingRecord.verified === true);
+        const activeState = !isReplay ? profile?.activeRoomStates?.[roomId] : undefined;
+        const session: CampaignSession = {
+          sessionId,
+          uid,
+          roomId,
+          startedAt: activeState?.startedAt ?? nowMs,
+          expiresAt: nowMs + sessionTtlMs,
+          hintsRevealed: isReplay ? 0 : Math.min(3, Math.max(0, activeState?.hintsRevealed ?? 0)),
+          mistakes: isReplay
+            ? 0
+            : Math.min(MAX_CAMPAIGN_ROOM_ATTEMPTS, Math.max(0, activeState?.attemptsUsed ?? 0)),
+          isReplay,
+          status: 'active',
+          completedAt: null,
+        };
+        txSetSafe(tx, sessionRef, {
+          ...session,
+          expiresAtTimestamp: new Date(session.expiresAt),
+        });
+        const rawDraftSlots = profile?.roomDrafts?.[roomId];
+        const roomDrafts: CampaignRoomDraftSlots | null = rawDraftSlots
+          ? {
+              roomId,
+              officialDraft: sanitizeStoredCampaignDraft(roomId, rawDraftSlots.officialDraft, false),
+              replayDraft: sanitizeStoredCampaignDraft(roomId, rawDraftSlots.replayDraft, true),
+            }
+          : null;
+        return {
+          status: 'ok',
+          session,
+          isReplay,
+          finalizedRecord:
+            isReplay && profile
+              ? normalizeHistoricalServerProgress(profile).completedRooms[roomId]
+              : null,
+          maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
+          roomDrafts,
+        };
       });
-      const rawDraftSlots = profile?.roomDrafts?.[roomId];
-      const roomDrafts: CampaignRoomDraftSlots | null = rawDraftSlots
-        ? {
-            roomId,
-            officialDraft: sanitizeStoredCampaignDraft(roomId, rawDraftSlots.officialDraft, false),
-            replayDraft: sanitizeStoredCampaignDraft(roomId, rawDraftSlots.replayDraft, true),
-          }
-        : null;
-      return {
-        status: 'ok',
-        session,
-        isReplay,
-        finalizedRecord:
-          isReplay && profile ? normalizeHistoricalServerProgress(profile).completedRooms[roomId] : null,
-        maxAttempts: MAX_CAMPAIGN_ROOM_ATTEMPTS,
-        roomDrafts,
-      };
     },
     async revealCampaignHint(sessionId, uid, nowMs = Date.now(), targetHintsRevealed) {
       await assertAccountWritable(uid, nowMs);
@@ -10238,10 +10360,20 @@ export async function createPersistenceStore(
         const lbRef = db.collection('leaderboard').doc(uid);
 
         const txOutcome = await db.runTransaction(async (tx) => {
-          const [freshUserSnap, freshLbSnap] = await Promise.all([
+          const [delSnap, freshUserSnap, freshLbSnap] = await Promise.all([
+            tx.get(db.collection('accountDeletions').doc(uid)),
             tx.get(userRef),
             tx.get(lbRef),
           ]);
+          if (
+            delSnap.exists &&
+            isDeletionDocBlocking(
+              delSnap.data() as Partial<AccountDeletionStatusRecord> | undefined,
+              Date.now()
+            )
+          ) {
+            return null;
+          }
           if (!freshUserSnap.exists) return null;
           const profile = freshUserSnap.data() as UserServerProgress;
           const lbEntry = freshLbSnap.exists
@@ -10465,43 +10597,45 @@ export async function createPersistenceStore(
     async saveUserLegalAcceptance(
       record: UserLegalAcceptanceRecord
     ): Promise<UserLegalAcceptanceRecord> {
-      await assertAccountWritable(record.uid);
       const ref = db
         .collection('users')
         .doc(record.uid)
         .collection('private')
         .doc('legalAcceptance');
-      const existingSnap = await ref.get();
-      const existingData = existingSnap.exists
-        ? (existingSnap.data() as Record<string, unknown> | undefined)
-        : undefined;
-      const nowIso = record.updatedAt || new Date().toISOString();
-      const createdAt =
-        typeof existingData?.createdAt === 'string' ? existingData.createdAt : nowIso;
-      const payload = {
-        uid: record.uid,
-        minimumAge: record.minimumAge,
-        ageConfirmed: true as const,
-        termsAccepted: true as const,
-        privacyAcknowledged: true as const,
-        termsVersion: record.termsVersion,
-        privacyVersion: record.privacyVersion,
-        acceptedAt: record.acceptedAt || nowIso,
-        updatedAt: nowIso,
-        createdAt,
-      };
-      await ref.set(payload);
-      return {
-        uid: payload.uid,
-        minimumAge: payload.minimumAge,
-        ageConfirmed: true,
-        termsAccepted: true,
-        privacyAcknowledged: true,
-        termsVersion: payload.termsVersion,
-        privacyVersion: payload.privacyVersion,
-        acceptedAt: payload.acceptedAt,
-        updatedAt: payload.updatedAt,
-      };
+      return db.runTransaction<UserLegalAcceptanceRecord>(async (tx) => {
+        await txAssertAccountWritable(tx, record.uid);
+        const existingSnap = await tx.get(ref);
+        const existingData = existingSnap.exists
+          ? (existingSnap.data() as Record<string, unknown> | undefined)
+          : undefined;
+        const nowIso = record.updatedAt || new Date().toISOString();
+        const createdAt =
+          typeof existingData?.createdAt === 'string' ? existingData.createdAt : nowIso;
+        const payload = {
+          uid: record.uid,
+          minimumAge: record.minimumAge,
+          ageConfirmed: true as const,
+          termsAccepted: true as const,
+          privacyAcknowledged: true as const,
+          termsVersion: record.termsVersion,
+          privacyVersion: record.privacyVersion,
+          acceptedAt: record.acceptedAt || nowIso,
+          updatedAt: nowIso,
+          createdAt,
+        };
+        txSetSafe(tx, ref, payload);
+        return {
+          uid: payload.uid,
+          minimumAge: payload.minimumAge,
+          ageConfirmed: true,
+          termsAccepted: true,
+          privacyAcknowledged: true,
+          termsVersion: payload.termsVersion,
+          privacyVersion: payload.privacyVersion,
+          acceptedAt: payload.acceptedAt,
+          updatedAt: payload.updatedAt,
+        };
+      });
     },
     async getGuestEligibilityByHash(tokenHash: string): Promise<GuestEligibilityRecord | null> {
       const ref = db.collection('guestEligibilityTokens').doc(tokenHash);
@@ -10955,15 +11089,26 @@ export async function createPersistenceStore(
       };
     },
     async verifyAccountDeletionStorageCapability(uid: string): Promise<{ available: true }> {
+      const probeRef = db.collection('systemHealth').doc(`deletionProbe_${crypto.randomUUID()}`);
       try {
+        // 1. Verify server-side Firestore read access.
         await Promise.all([
           db.collection('systemHealth').doc('ping').get(),
           db.collection('accountDeletions').doc(uid).get(),
         ]);
+        // 2. Programmatically verify server-side Firestore write AND delete permissions
+        //    (datastore.entities.create / update / delete) on an isolated server-only
+        //    probe document without modifying any user record.
+        await setDocSafe(probeRef, {
+          probe: true,
+          checkedAt: new Date().toISOString(),
+        });
+        await probeRef.delete();
         return { available: true };
       } catch (err) {
+        await probeRef.delete().catch(() => undefined);
         throw new AccountDeletionUnavailableError(
-          'Account deletion is unavailable because server Firestore storage permissions are not configured or temporarily unreachable.',
+          'Account deletion is unavailable because server Firestore read, write, and delete permissions are not configured or temporarily unreachable.',
           { retryable: !isFirebasePermissionOrConfigError(err), cause: err }
         );
       }
@@ -10981,9 +11126,10 @@ export async function createPersistenceStore(
       if (!snap.exists) return null;
       const data = snap.data() as Partial<AccountDeletionStatusRecord> | undefined;
       if (!data || typeof data.status !== 'string') return null;
+      const status =
+        data.status === 'completed' || data.status === 'failed' ? data.status : 'in_progress';
       return {
-        status:
-          data.status === 'completed' || data.status === 'failed' ? data.status : 'in_progress',
+        status,
         leaseId: typeof data.leaseId === 'string' ? data.leaseId : null,
         leaseExpiresAtMs: typeof data.leaseExpiresAtMs === 'number' ? data.leaseExpiresAtMs : 0,
         attemptCount: typeof data.attemptCount === 'number' ? data.attemptCount : 1,
@@ -10991,7 +11137,8 @@ export async function createPersistenceStore(
         startedAt: typeof data.startedAt === 'string' ? data.startedAt : new Date(0).toISOString(),
         updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : new Date(0).toISOString(),
         completedAt: typeof data.completedAt === 'string' ? data.completedAt : null,
-        expiresAtMs: typeof data.expiresAtMs === 'number' ? data.expiresAtMs : 0,
+        expiresAtMs:
+          status === 'completed' && typeof data.expiresAtMs === 'number' ? data.expiresAtMs : null,
       };
     },
     async acquireAccountDeletionLease(
@@ -11005,10 +11152,14 @@ export async function createPersistenceStore(
         const existing = snap.exists
           ? (snap.data() as Partial<AccountDeletionStatusRecord> | undefined)
           : undefined;
-        const isExpiredDoc =
-          existing && typeof existing.expiresAtMs === 'number' && existing.expiresAtMs <= nowMs;
+        // Only completed deletion tombstones expire; incomplete ('in_progress' | 'failed')
+        // records remain active indefinitely even if legacy expiresAtMs / expiresAtTimestamp exist.
+        const isExpiredCompletedDoc =
+          existing?.status === 'completed' &&
+          typeof existing.expiresAtMs === 'number' &&
+          existing.expiresAtMs <= nowMs;
 
-        if (existing && !isExpiredDoc) {
+        if (existing && !isExpiredCompletedDoc) {
           if (existing.status === 'completed') {
             const completedRecord: AccountDeletionStatusRecord = {
               status: 'completed',
@@ -11059,10 +11210,7 @@ export async function createPersistenceStore(
                   ? existing.updatedAt
                   : new Date(nowMs).toISOString(),
               completedAt: null,
-              expiresAtMs:
-                typeof existing.expiresAtMs === 'number'
-                  ? existing.expiresAtMs
-                  : nowMs + ACCOUNT_DELETION_INCOMPLETE_TTL_MS,
+              expiresAtMs: null,
             };
             return {
               status: 'in_progress',
@@ -11074,14 +11222,16 @@ export async function createPersistenceStore(
 
         const nowIso = new Date(nowMs).toISOString();
         const nextAttempt =
-          existing && !isExpiredDoc && typeof existing.attemptCount === 'number'
+          existing && !isExpiredCompletedDoc && typeof existing.attemptCount === 'number'
             ? existing.attemptCount + 1
             : 1;
         const startedAt =
-          existing && !isExpiredDoc && typeof existing.startedAt === 'string' && existing.startedAt
+          existing &&
+          !isExpiredCompletedDoc &&
+          typeof existing.startedAt === 'string' &&
+          existing.startedAt
             ? existing.startedAt
             : nowIso;
-        const expiresAtMs = nowMs + ACCOUNT_DELETION_INCOMPLETE_TTL_MS;
         const record: AccountDeletionStatusRecord = {
           status: 'in_progress',
           leaseId,
@@ -11091,12 +11241,11 @@ export async function createPersistenceStore(
           startedAt,
           updatedAt: nowIso,
           completedAt: null,
-          expiresAtMs,
+          expiresAtMs: null,
         };
-        txSetSafe(ref.firestore ? tx : tx, ref, {
-          ...record,
-          expiresAtTimestamp: new Date(expiresAtMs),
-        });
+        // Full-document txSetSafe without TTL fields ensures incomplete records never receive
+        // automatic Firestore TTL timestamps and strips any legacy expiresAtTimestamp fields.
+        txSetSafe(tx, ref, record);
         return {
           status: 'acquired',
           leaseId,
@@ -11113,17 +11262,32 @@ export async function createPersistenceStore(
       const ref = db.collection('accountDeletions').doc(uid);
       await db.runTransaction(async (tx) => {
         const snap = await tx.get(ref);
-        if (!snap.exists) return;
+        if (!snap.exists) {
+          throw new AccountDeletionLeaseLostError();
+        }
         const existing = snap.data() as Partial<AccountDeletionStatusRecord> | undefined;
-        if (!existing || existing.leaseId !== leaseId || existing.status !== 'in_progress') return;
-        const expiresAtMs = nowMs + ACCOUNT_DELETION_INCOMPLETE_TTL_MS;
-        txUpdateSafe(tx, ref, {
-          lastStage: stage.slice(0, 64),
+        if (
+          !existing ||
+          existing.status !== 'in_progress' ||
+          existing.leaseId !== leaseId ||
+          typeof existing.leaseExpiresAtMs !== 'number' ||
+          existing.leaseExpiresAtMs <= nowMs
+        ) {
+          throw new AccountDeletionLeaseLostError();
+        }
+        const nowIso = new Date(nowMs).toISOString();
+        const renewedRecord: AccountDeletionStatusRecord = {
+          status: 'in_progress',
+          leaseId,
           leaseExpiresAtMs: nowMs + ACCOUNT_DELETION_LEASE_TTL_MS,
-          updatedAt: new Date(nowMs).toISOString(),
-          expiresAtMs,
-          expiresAtTimestamp: new Date(expiresAtMs),
-        });
+          attemptCount: typeof existing.attemptCount === 'number' ? existing.attemptCount : 1,
+          lastStage: stage.slice(0, 64),
+          startedAt: typeof existing.startedAt === 'string' ? existing.startedAt : nowIso,
+          updatedAt: nowIso,
+          completedAt: null,
+          expiresAtMs: null,
+        };
+        txSetSafe(tx, ref, renewedRecord);
       });
     },
     async markAccountDeletionFailed(
@@ -11137,17 +11301,20 @@ export async function createPersistenceStore(
         const snap = await tx.get(ref);
         if (!snap.exists) return;
         const existing = snap.data() as Partial<AccountDeletionStatusRecord> | undefined;
-        if (!existing || existing.leaseId !== leaseId || existing.status === 'completed') return;
-        const expiresAtMs = nowMs + ACCOUNT_DELETION_INCOMPLETE_TTL_MS;
-        txUpdateSafe(tx, ref, {
+        if (!existing || existing.leaseId !== leaseId || existing.status !== 'in_progress') return;
+        const nowIso = new Date(nowMs).toISOString();
+        const failedRecord: AccountDeletionStatusRecord = {
           status: 'failed',
           leaseId: null,
           leaseExpiresAtMs: 0,
+          attemptCount: typeof existing.attemptCount === 'number' ? existing.attemptCount : 1,
           lastStage: stage.slice(0, 64),
-          updatedAt: new Date(nowMs).toISOString(),
-          expiresAtMs,
-          expiresAtTimestamp: new Date(expiresAtMs),
-        });
+          startedAt: typeof existing.startedAt === 'string' ? existing.startedAt : nowIso,
+          updatedAt: nowIso,
+          completedAt: null,
+          expiresAtMs: null,
+        };
+        txSetSafe(tx, ref, failedRecord);
       });
     },
     async finalizeAccountDeletion(
@@ -11163,23 +11330,29 @@ export async function createPersistenceStore(
         const existing = snap.exists
           ? (snap.data() as Partial<AccountDeletionStatusRecord> | undefined)
           : undefined;
-        if (existing && existing.leaseId && existing.leaseId !== leaseId && existing.status !== 'completed') {
-          throw new Error('Account deletion lease ownership changed before finalization.');
+        if (
+          !existing ||
+          existing.status !== 'in_progress' ||
+          existing.leaseId !== leaseId ||
+          typeof existing.leaseExpiresAtMs !== 'number' ||
+          existing.leaseExpiresAtMs <= nowMs
+        ) {
+          throw new AccountDeletionLeaseLostError();
         }
         const finalized: AccountDeletionStatusRecord = {
           status: 'completed',
           leaseId: null,
           leaseExpiresAtMs: 0,
-          attemptCount: typeof existing?.attemptCount === 'number' ? existing.attemptCount : 1,
+          attemptCount: typeof existing.attemptCount === 'number' ? existing.attemptCount : 1,
           lastStage: 'completed',
-          startedAt: typeof existing?.startedAt === 'string' ? existing.startedAt : nowIso,
+          startedAt: typeof existing.startedAt === 'string' ? existing.startedAt : nowIso,
           updatedAt: nowIso,
           completedAt: nowIso,
           expiresAtMs,
         };
         txSetSafe(tx, ref, {
           ...finalized,
-          expiresAtTimestamp: new Date(expiresAtMs),
+          completedExpiresAtTimestamp: new Date(expiresAtMs),
         });
         return finalized;
       });
@@ -11187,19 +11360,62 @@ export async function createPersistenceStore(
     async deleteUserAccountData(
       uid: string,
       leaseId: string,
-      options?: { nowMs?: number; maxBatchSize?: number }
+      options?: { nowMs?: number; nowFn?: () => number; maxBatchSize?: number }
     ): Promise<AccountDeletionExecutionSummary> {
-      const nowMs = options?.nowMs ?? Date.now();
+      if (!VALID_FIREBASE_UID_RE.test(uid)) {
+        throw new Error('Invalid authenticated account UID.');
+      }
+      const getNowMs = options?.nowFn ?? (() => options?.nowMs ?? Date.now());
+      // Reserve 1 transaction write slot for atomic lease verification + renewal on /accountDeletions/{uid}
+      // so every destructive transaction stays <= FIRESTORE_DELETE_BATCH_SIZE (<= 400 ops, < 500 Firestore cap).
+      const maxMutationsPerTx = Math.max(1, FIRESTORE_DELETE_BATCH_SIZE - 1);
       const chunkCap = Math.min(
-        FIRESTORE_DELETE_BATCH_SIZE,
-        Math.max(1, options?.maxBatchSize ?? FIRESTORE_DELETE_BATCH_SIZE)
+        maxMutationsPerTx,
+        Math.max(1, options?.maxBatchSize ?? maxMutationsPerTx)
       );
       let deletedDocumentsCount = 0;
       let anonymizedGuestSnapshotsCount = 0;
       let batchesCommitted = 0;
+      let currentStage = 'deleting_account_data';
+      const leaseRef = db.collection('accountDeletions').doc(uid);
+
+      const txVerifyAndRenewLease = async (
+        tx: FirebaseFirestore.Transaction,
+        stage: string
+      ): Promise<void> => {
+        const currentNow = getNowMs();
+        const leaseSnap = await tx.get(leaseRef);
+        if (!leaseSnap.exists) {
+          throw new AccountDeletionLeaseLostError();
+        }
+        const existing = leaseSnap.data() as Partial<AccountDeletionStatusRecord> | undefined;
+        if (
+          !existing ||
+          existing.status !== 'in_progress' ||
+          existing.leaseId !== leaseId ||
+          typeof existing.leaseExpiresAtMs !== 'number' ||
+          existing.leaseExpiresAtMs <= currentNow
+        ) {
+          throw new AccountDeletionLeaseLostError();
+        }
+        const nowIso = new Date(currentNow).toISOString();
+        const renewed: AccountDeletionStatusRecord = {
+          status: 'in_progress',
+          leaseId,
+          leaseExpiresAtMs: currentNow + ACCOUNT_DELETION_LEASE_TTL_MS,
+          attemptCount: typeof existing.attemptCount === 'number' ? existing.attemptCount : 1,
+          lastStage: stage.slice(0, 64),
+          startedAt: typeof existing.startedAt === 'string' ? existing.startedAt : nowIso,
+          updatedAt: nowIso,
+          completedAt: null,
+          expiresAtMs: null,
+        };
+        txSetSafe(tx, leaseRef, renewed);
+      };
 
       const renewStage = async (stage: string) => {
-        await firestoreStore.updateAccountDeletionStage(uid, leaseId, stage, Date.now());
+        currentStage = stage.slice(0, 64);
+        await firestoreStore.updateAccountDeletionStage(uid, leaseId, currentStage, getNowMs());
       };
 
       const commitDeleteRefsChunked = async (
@@ -11213,11 +11429,12 @@ export async function createPersistenceStore(
         const deduped = Array.from(uniqueByPath.values());
         for (let i = 0; i < deduped.length; i += chunkCap) {
           const slice = deduped.slice(i, i + chunkCap);
-          const batch = db.batch();
-          for (const ref of slice) {
-            batch.delete(ref);
-          }
-          await batch.commit();
+          await db.runTransaction(async (tx) => {
+            await txVerifyAndRenewLease(tx, currentStage);
+            for (const ref of slice) {
+              tx.delete(ref);
+            }
+          });
           batchesCommitted += 1;
           deletedDocumentsCount += slice.length;
         }
@@ -11227,7 +11444,7 @@ export async function createPersistenceStore(
         buildQuery: () => FirebaseFirestore.Query,
         predicate?: (data: Record<string, unknown>) => boolean
       ): Promise<void> => {
-        for (let pass = 0; pass < 250; pass += 1) {
+        for (let pass = 0; pass < 500; pass += 1) {
           const snap = await buildQuery().limit(chunkCap).get();
           if (snap.empty) break;
           const matchingRefs: FirebaseFirestore.DocumentReference[] = [];
@@ -11245,7 +11462,7 @@ export async function createPersistenceStore(
       const drainSubcollectionDeletes = async (
         subCol: FirebaseFirestore.CollectionReference
       ): Promise<void> => {
-        for (let pass = 0; pass < 250; pass += 1) {
+        for (let pass = 0; pass < 500; pass += 1) {
           const snap = await subCol.limit(chunkCap).get();
           if (snap.empty) break;
           await commitDeleteRefsChunked(snap.docs.map((d) => d.ref));
@@ -11265,15 +11482,55 @@ export async function createPersistenceStore(
       await renewStage('deleting_subcollections');
       const userDocRef = db.collection('users').doc(uid);
 
-      // 6a. /users/{uid}/tutorThreads/{threadId}/messages/* bottom-up, then thread parent doc
-      for (let pass = 0; pass < 250; pass += 1) {
-        const threadsSnap = await userDocRef.collection('tutorThreads').limit(chunkCap).get();
-        if (threadsSnap.empty) break;
-        for (const threadDoc of threadsSnap.docs) {
-          await drainSubcollectionDeletes(threadDoc.ref.collection('messages'));
+      // 6a. Discover ALL /users/{uid}/tutorThreads/{threadId} refs — including missing-parent
+      //     thread documents and missing /users/{uid} root documents via listDocuments() —
+      //     delete nested messages/* in bounded fenced transactions, then delete existing thread docs.
+      const expectedThreadPrefix = `users/${uid}/tutorThreads/`;
+      const tutorThreadsCol = userDocRef.collection('tutorThreads') as FirebaseFirestore.CollectionReference & {
+        listDocuments?: () => Promise<FirebaseFirestore.DocumentReference[]>;
+      };
+      const discoveredThreadByPath = new Map<string, FirebaseFirestore.DocumentReference>();
+      if (typeof tutorThreadsCol.listDocuments === 'function') {
+        const listedRefs = await tutorThreadsCol.listDocuments();
+        for (const ref of listedRefs) {
+          if (
+            ref &&
+            typeof ref.path === 'string' &&
+            ref.path.startsWith(expectedThreadPrefix) &&
+            !ref.path.slice(expectedThreadPrefix.length).includes('/')
+          ) {
+            discoveredThreadByPath.set(ref.path, ref);
+          }
         }
-        await commitDeleteRefsChunked(threadsSnap.docs.map((d) => d.ref));
-        if (threadsSnap.docs.length < chunkCap) break;
+      }
+      for (let pass = 0; pass < 500; pass += 1) {
+        const threadsSnap = await tutorThreadsCol.limit(chunkCap).get();
+        if (threadsSnap.empty) break;
+        let addedAny = false;
+        for (const doc of threadsSnap.docs) {
+          if (
+            doc.ref.path.startsWith(expectedThreadPrefix) &&
+            !doc.ref.path.slice(expectedThreadPrefix.length).includes('/') &&
+            !discoveredThreadByPath.has(doc.ref.path)
+          ) {
+            discoveredThreadByPath.set(doc.ref.path, doc.ref);
+            addedAny = true;
+          }
+        }
+        if (!addedAny || threadsSnap.docs.length < chunkCap) break;
+      }
+
+      const allThreadRefs = Array.from(discoveredThreadByPath.values());
+      for (const threadRef of allThreadRefs) {
+        await drainSubcollectionDeletes(threadRef.collection('messages'));
+      }
+      for (let i = 0; i < allThreadRefs.length; i += chunkCap) {
+        const slice = allThreadRefs.slice(i, i + chunkCap);
+        const snaps = await Promise.all(slice.map((ref) => ref.get()));
+        const existingThreadRefs = snaps.filter((s) => s.exists).map((s) => s.ref);
+        if (existingThreadRefs.length > 0) {
+          await commitDeleteRefsChunked(existingThreadRefs);
+        }
       }
 
       // 6b. Remaining user subcollections (/savedChallenges, /academyProgress, /rooms, /progress)
@@ -11305,7 +11562,7 @@ export async function createPersistenceStore(
 
       // Collect any scenario challengeIds referenced in userSavedChallenges so owned scenarios are never orphaned
       const referencedChallengeIds = new Set<string>();
-      for (let pass = 0; pass < 250; pass += 1) {
+      for (let pass = 0; pass < 500; pass += 1) {
         const savedEntriesSnap = await db
           .collection('userSavedChallenges')
           .where('uid', '==', uid)
@@ -11378,30 +11635,40 @@ export async function createPersistenceStore(
       }
       await commitDeleteRefsChunked(existingDirectRefs);
 
-      // 7c. Anonymize /claimedGuestSnapshots where claimedByUid == uid so UID linkage is removed
-      // without allowing duplicate re-import of already-claimed guest snapshots.
-      const nowIso = new Date(nowMs).toISOString();
-      for (let pass = 0; pass < 250; pass += 1) {
+      // 7c. Anonymize /claimedGuestSnapshots where claimedByUid == uid inside fenced transactions
+      //     so UID linkage is removed without allowing duplicate re-import of already-claimed snapshots.
+      for (let pass = 0; pass < 500; pass += 1) {
         const claimedSnap = await db
           .collection('claimedGuestSnapshots')
           .where('claimedByUid', '==', uid)
           .limit(chunkCap)
           .get();
         if (claimedSnap.empty) break;
-        const batch = db.batch();
-        for (const doc of claimedSnap.docs) {
-          const prev = (doc.data() as Partial<ClaimedGuestSnapshotRecord> | undefined) ?? {};
-          batchSetSafe(batch, doc.ref, {
-            snapshotId:
-              typeof prev.snapshotId === 'string' && prev.snapshotId ? prev.snapshotId : doc.id,
-            claimedByUid: 'deleted',
-            claimedAt:
-              typeof prev.claimedAt === 'string' && prev.claimedAt ? prev.claimedAt : nowIso,
-          });
-        }
-        await batch.commit();
+        const sliceRefs = claimedSnap.docs.map((d) => d.ref);
+        let anonymizedInBatch = 0;
+        await db.runTransaction(async (tx) => {
+          const freshSnaps = await Promise.all(sliceRefs.map((r) => tx.get(r)));
+          await txVerifyAndRenewLease(tx, currentStage);
+          const nowIso = new Date(getNowMs()).toISOString();
+          anonymizedInBatch = 0;
+          for (const freshSnap of freshSnaps) {
+            if (!freshSnap.exists) continue;
+            const prev = (freshSnap.data() as Partial<ClaimedGuestSnapshotRecord> | undefined) ?? {};
+            if (prev.claimedByUid !== uid) continue;
+            txSetSafe(tx, freshSnap.ref, {
+              snapshotId:
+                typeof prev.snapshotId === 'string' && prev.snapshotId
+                  ? prev.snapshotId
+                  : freshSnap.id,
+              claimedByUid: 'deleted',
+              claimedAt:
+                typeof prev.claimedAt === 'string' && prev.claimedAt ? prev.claimedAt : nowIso,
+            });
+            anonymizedInBatch += 1;
+          }
+        });
         batchesCommitted += 1;
-        anonymizedGuestSnapshotsCount += claimedSnap.docs.length;
+        anonymizedGuestSnapshotsCount += anonymizedInBatch;
         if (claimedSnap.docs.length < chunkCap) break;
       }
 
@@ -11424,6 +11691,9 @@ export async function createPersistenceStore(
       };
     },
     async verifyUserAccountDataDeleted(uid: string): Promise<AccountDeletionVerificationResult> {
+      if (!VALID_FIREBASE_UID_RE.test(uid)) {
+        throw new Error('Invalid authenticated account UID.');
+      }
       const subjectKey = `user:${uid}`;
       const tutorSubjectKey = buildTutorQuotaKey(subjectKey);
       const userSubjectHash = crypto.createHash('sha256').update(subjectKey).digest('hex');
@@ -11486,7 +11756,64 @@ export async function createPersistenceStore(
       if (!userRoomsSnap.empty) remainingLocations.push('users.rooms');
       if (!userSavedChallengesSubSnap.empty) remainingLocations.push('users.savedChallenges');
       if (!userAcademySnap.empty) remainingLocations.push('users.academyProgress');
-      if (!userTutorThreadsSnap.empty) remainingLocations.push('users.tutorThreads');
+      let hasRemainingTutorThread = !userTutorThreadsSnap.empty;
+      let hasRemainingTutorMessage = false;
+
+      // Independently inspect all tutorThreads DocumentReferences (including missing-parent
+      // threads and missing /users/{uid} root docs) so orphaned AI Assistant messages are
+      // always detected without scanning other users' conversations.
+      const expectedThreadPrefix = `users/${uid}/tutorThreads/`;
+      const tutorThreadsCol = userDocRef.collection('tutorThreads') as FirebaseFirestore.CollectionReference & {
+        listDocuments?: () => Promise<FirebaseFirestore.DocumentReference[]>;
+      };
+      const threadRefsToVerify = new Map<string, FirebaseFirestore.DocumentReference>();
+      if (typeof tutorThreadsCol.listDocuments === 'function') {
+        const listedRefs = await tutorThreadsCol.listDocuments();
+        for (const ref of listedRefs) {
+          if (
+            ref &&
+            typeof ref.path === 'string' &&
+            ref.path.startsWith(expectedThreadPrefix) &&
+            !ref.path.slice(expectedThreadPrefix.length).includes('/')
+          ) {
+            threadRefsToVerify.set(ref.path, ref);
+          }
+        }
+      }
+      for (const doc of userTutorThreadsSnap.docs) {
+        if (
+          doc.ref.path.startsWith(expectedThreadPrefix) &&
+          !doc.ref.path.slice(expectedThreadPrefix.length).includes('/')
+        ) {
+          threadRefsToVerify.set(doc.ref.path, doc.ref);
+        }
+      }
+      const verifyThreadList = Array.from(threadRefsToVerify.values());
+      for (let i = 0; i < verifyThreadList.length; i += 25) {
+        if (hasRemainingTutorThread && hasRemainingTutorMessage) break;
+        const slice = verifyThreadList.slice(i, i + 25);
+        const checks = await Promise.all(
+          slice.map(async (tRef) => {
+            const [tSnap, mSnap] = await Promise.all([
+              hasRemainingTutorThread ? Promise.resolve(null) : tRef.get(),
+              hasRemainingTutorMessage
+                ? Promise.resolve(null)
+                : tRef.collection('messages').limit(1).get(),
+            ]);
+            return {
+              threadExists: Boolean(tSnap?.exists),
+              hasMessages: Boolean(mSnap && !mSnap.empty),
+            };
+          })
+        );
+        for (const chk of checks) {
+          if (chk.threadExists) hasRemainingTutorThread = true;
+          if (chk.hasMessages) hasRemainingTutorMessage = true;
+        }
+      }
+      if (hasRemainingTutorThread) remainingLocations.push('users.tutorThreads');
+      if (hasRemainingTutorMessage) remainingLocations.push('users.tutorThreads.messages');
+
       if (campaignProgressSnap.exists) remainingLocations.push('userCampaignProgress');
       if (leaderboardSnap.exists) remainingLocations.push('leaderboard');
       if (entitlementSnap.exists) remainingLocations.push('entitlements');
@@ -11537,6 +11864,60 @@ export async function createPersistenceStore(
     async cleanupExpiredRecords(options = {}) {
       const now = options.nowMs ?? Date.now();
       const maxBatch = Math.min(500, Math.max(1, options.maxBatch ?? 200));
+
+      const cleanupCompletedAccountDeletions = async (): Promise<number> => {
+        const snap = await db
+          .collection('accountDeletions')
+          .where('expiresAtMs', '<=', now)
+          .limit(maxBatch)
+          .get();
+        if (snap.empty) return 0;
+        let deletedCount = 0;
+        for (const doc of snap.docs) {
+          const deleted = await db.runTransaction(async (tx) => {
+            const freshSnap = await tx.get(doc.ref);
+            if (!freshSnap.exists) return false;
+            const freshData = freshSnap.data() as
+              | (Partial<AccountDeletionStatusRecord> & Record<string, unknown>)
+              | undefined;
+            if (!freshData || typeof freshData.status !== 'string') return false;
+            // NEVER remove incomplete ('in_progress' | 'failed') deletion records, even if
+            // a legacy record had numeric expiresAtMs or expiresAtTimestamp fields.
+            if (freshData.status !== 'completed') {
+              const sanitizedIncomplete: AccountDeletionStatusRecord = {
+                status: freshData.status === 'failed' ? 'failed' : 'in_progress',
+                leaseId: typeof freshData.leaseId === 'string' ? freshData.leaseId : null,
+                leaseExpiresAtMs:
+                  typeof freshData.leaseExpiresAtMs === 'number' ? freshData.leaseExpiresAtMs : 0,
+                attemptCount:
+                  typeof freshData.attemptCount === 'number' ? freshData.attemptCount : 1,
+                lastStage:
+                  typeof freshData.lastStage === 'string' ? freshData.lastStage : 'in_progress',
+                startedAt:
+                  typeof freshData.startedAt === 'string'
+                    ? freshData.startedAt
+                    : new Date(now).toISOString(),
+                updatedAt:
+                  typeof freshData.updatedAt === 'string'
+                    ? freshData.updatedAt
+                    : new Date(now).toISOString(),
+                completedAt: null,
+                expiresAtMs: null,
+              };
+              txSetSafe(tx, doc.ref, sanitizedIncomplete);
+              return false;
+            }
+            if (typeof freshData.expiresAtMs === 'number' && freshData.expiresAtMs <= now) {
+              tx.delete(doc.ref);
+              return true;
+            }
+            return false;
+          });
+          if (deleted) deletedCount += 1;
+        }
+        return deletedCount;
+      };
+
       const [
         deletedDynamicSessions,
         deletedCampaignSessions,
@@ -11557,10 +11938,7 @@ export async function createPersistenceStore(
           db.collection('guestEligibilityTokens').where('expiresAtMs', '<=', now),
           maxBatch
         ),
-        deleteByQuery(
-          db.collection('accountDeletions').where('expiresAtMs', '<=', now),
-          maxBatch
-        ),
+        cleanupCompletedAccountDeletions(),
       ]);
       return {
         deletedDynamicSessions,

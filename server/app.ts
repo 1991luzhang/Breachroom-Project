@@ -7,8 +7,10 @@ import {
   type AccountDeletionAuthAdmin,
   AccountDeletionAuthFailureError,
   AccountDeletionBlockedError,
+  AccountDeletionLeaseLostError,
   AccountDeletionUnavailableError,
   createFirebaseAccountDeletionAuthAdmin,
+  isFirebasePermissionOrConfigError,
   validateAccountDeletionRequest,
 } from './accountDeletion';
 import {
@@ -1621,9 +1623,24 @@ export async function createApp(deps: AppDependencies = {}) {
         return;
       }
 
+      if (!config.accountDeletionEnabled) {
+        logger.warn('account_deletion_disabled', {
+          requestId: req.requestId,
+          databaseMode: store.mode,
+          accountDeletionEnabled: false,
+        });
+        res.status(503).json({
+          error:
+            'Account deletion is not yet enabled in this deployment. No account data was modified.',
+          errorCode: 'account_deletion_unavailable',
+          retryable: false,
+        });
+        return;
+      }
+
       try {
-        // Step 1: Verify full server-side Firestore + Firebase Auth Admin deletion capability upfront
-        // BEFORE mutating any user data or creating rate-limit residue.
+        // Step 1: Verify server-side Firestore read/write/delete capability and Auth Admin reachability
+        // upfront BEFORE acquiring any deletion lease or creating rate-limit residue.
         await Promise.all([
           store.verifyAccountDeletionStorageCapability(uid),
           accountDeletionAuthAdmin.verifyCapability(uid),
@@ -1631,7 +1648,8 @@ export async function createApp(deps: AppDependencies = {}) {
 
         const priorStatus = await store.getAccountDeletionStatus(uid);
         const alreadyCompleted =
-          priorStatus?.status === 'completed' && priorStatus.expiresAtMs > nowMs;
+          priorStatus?.status === 'completed' &&
+          (priorStatus.expiresAtMs === null || priorStatus.expiresAtMs > nowMs);
         if (!alreadyCompleted) {
           const distributedRl = await store.consumeRateLimit(
             `account-delete:user:${uid}`,
@@ -1689,15 +1707,33 @@ export async function createApp(deps: AppDependencies = {}) {
         purgeInMemoryAccountState(uid);
 
         // Steps 5–7: Ordered bottom-up subcollection + top-level Firestore user data deletion
+        // with per-batch transactional lease fencing and renewal.
         let summary: Awaited<ReturnType<typeof store.deleteUserAccountData>>;
         try {
-          summary = await store.deleteUserAccountData(uid, leaseId, { nowMs: nowFn() });
+          summary = await store.deleteUserAccountData(uid, leaseId, {
+            nowMs: nowFn(),
+            nowFn,
+          });
         } catch (storageErr) {
-          await store
-            .markAccountDeletionFailed(uid, leaseId, 'storage_delete_failed', nowFn())
-            .catch(() => {});
+          if (!(storageErr instanceof AccountDeletionLeaseLostError)) {
+            await store
+              .markAccountDeletionFailed(uid, leaseId, 'storage_delete_failed', nowFn())
+              .catch(() => {});
+          }
+          if (
+            !(storageErr instanceof AccountDeletionUnavailableError) &&
+            isFirebasePermissionOrConfigError(storageErr)
+          ) {
+            throw new AccountDeletionUnavailableError(
+              'Account deletion could not finish removing account data because server Firestore permissions became unavailable. Account mutations remain disabled until deletion completes.',
+              { retryable: false, cause: storageErr }
+            );
+          }
           throw storageErr;
         }
+
+        // Verify this worker still owns an active lease before post-delete verification & Auth user deletion
+        await store.updateAccountDeletionStage(uid, leaseId, 'verifying_storage_deleted', nowFn());
 
         // Step 8: Verify post-delete emptiness across all user-owned collections BEFORE deleting Firebase Auth user
         const verification = await store.verifyUserAccountDataDeleted(uid);
@@ -1719,14 +1755,16 @@ export async function createApp(deps: AppDependencies = {}) {
           return;
         }
 
-        // Step 9: Delete Firebase Authentication user record (idempotent if already deleted)
+        // Step 9: Verify & renew lease ownership immediately before Firebase Authentication user deletion
         await store.updateAccountDeletionStage(uid, leaseId, 'deleting_auth_user', nowFn());
         try {
           await accountDeletionAuthAdmin.deleteUser(uid);
         } catch (authErr) {
-          await store
-            .markAccountDeletionFailed(uid, leaseId, 'auth_delete_failed', nowFn())
-            .catch(() => {});
+          if (!(authErr instanceof AccountDeletionLeaseLostError)) {
+            await store
+              .markAccountDeletionFailed(uid, leaseId, 'auth_delete_failed', nowFn())
+              .catch(() => {});
+          }
           throw authErr;
         }
 
@@ -1778,7 +1816,7 @@ export async function createApp(deps: AppDependencies = {}) {
           res.status(409).json({
             error: err.message,
             errorCode: err.errorCode,
-            retryable: true,
+            retryable: err.retryable,
           });
           return;
         }

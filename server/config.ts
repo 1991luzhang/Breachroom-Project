@@ -178,6 +178,7 @@ export interface ServerConfig {
   firebaseProjectId: string;
   firebaseDatabaseId: string;
   firestoreAdminEnabled: boolean;
+  accountDeletionEnabled: boolean;
   scenarioSealSecret: string;
   scenarioSealPreviousSecrets: string[];
   dataDir: string;
@@ -511,6 +512,7 @@ export function loadServerConfig(overrides?: Partial<ServerConfig>): ServerConfi
       return fbFallback.firestoreDatabaseId;
     })(),
     firestoreAdminEnabled: process.env.FIRESTORE_ADMIN_ENABLED === 'true',
+    accountDeletionEnabled: process.env.ACCOUNT_DELETION_ENABLED === 'true',
     scenarioSealSecret,
     scenarioSealPreviousSecrets,
     dataDir: process.env.DATA_DIR?.trim() || path.join(ROOT_DIR, 'data'),

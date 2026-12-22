@@ -247,6 +247,10 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
     ).entities;
     expect(entities?.AccountDeletionStatus).toBeDefined();
     expect(entities?.AccountDeletionStatus?.properties?.leaseId).toBeDefined();
+    expect(
+      entities?.AccountDeletionStatus?.properties?.completedExpiresAtTimestamp
+    ).toBeDefined();
+    expect(entities?.AccountDeletionStatus?.properties?.expiresAtTimestamp).toBeUndefined();
     expect(entities?.AccountDeletionStatus?.required).toEqual([
       'status',
       'leaseExpiresAtMs',
@@ -254,11 +258,10 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
       'lastStage',
       'startedAt',
       'updatedAt',
-      'expiresAtMs',
     ]);
     expect(Object.keys(blueprint.firestore)).toContain('/accountDeletions/{userId}');
 
-    // 4. firestore.indexes.json TTL override on accountDeletions.expiresAtTimestamp
+    // 4. firestore.indexes.json TTL override targets ONLY accountDeletions.completedExpiresAtTimestamp
     const indexesPath = path.resolve(process.cwd(), 'firestore.indexes.json');
     const indexesJson = JSON.parse(fs.readFileSync(indexesPath, 'utf-8')) as {
       fieldOverrides: { collectionGroup: string; fieldPath: string; ttl?: boolean }[];
@@ -267,9 +270,14 @@ describe('Firestore Security Rules & Blueprint Invariants', () => {
       indexesJson.fieldOverrides.some(
         (f) =>
           f.collectionGroup === 'accountDeletions' &&
-          f.fieldPath === 'expiresAtTimestamp' &&
+          f.fieldPath === 'completedExpiresAtTimestamp' &&
           f.ttl === true
       )
     ).toBe(true);
+    expect(
+      indexesJson.fieldOverrides.some(
+        (f) => f.collectionGroup === 'accountDeletions' && f.fieldPath === 'expiresAtTimestamp'
+      )
+    ).toBe(false);
   });
 });

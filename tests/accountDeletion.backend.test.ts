@@ -9,6 +9,7 @@ import {
   ACCOUNT_DELETION_LEASE_TTL_MS,
   AccountDeletionAuthFailureError,
   AccountDeletionBlockedError,
+  AccountDeletionLeaseLostError,
   AccountDeletionUnavailableError,
   type AccountDeletionAuthAdmin,
   buildUserRateLimitBucketKeys,
@@ -101,6 +102,7 @@ interface FakeDocRef {
 }
 
 interface FakeQuery {
+  __colPath: string;
   where: (field: string, op: string, value: unknown) => FakeQuery;
   orderBy: (field: string, dir?: string) => FakeQuery;
   limit: (n: number) => FakeQuery;
@@ -108,19 +110,53 @@ interface FakeQuery {
 }
 
 interface FakeCollectionRef {
+  __colPath: string;
   doc: (id: string) => FakeDocRef;
   where: (field: string, op: string, value: unknown) => FakeQuery;
   orderBy: (field: string, dir?: string) => FakeQuery;
   limit: (n: number) => FakeQuery;
   get: () => Promise<FakeQuerySnapshot>;
+  listDocuments: () => Promise<FakeDocRef[]>;
+}
+
+interface FakeTransactionCommitContext {
+  attempt: number;
+  opCount: number;
+  hasDeleteOp: boolean;
+  paths: string[];
 }
 
 function makeFakeAdminFirestore() {
   const docs = new Map<string, Record<string, unknown>>();
+  const docVersions = new Map<string, number>();
+  const colVersions = new Map<string, number>();
   const committedBatchSizes: number[] = [];
   let failReadsPrefix: string | null = null;
+  let failWritesPrefix: string | null = null;
+  let failDeletesPrefix: string | null = null;
   let failNextBatchCommitError: Error | null = null;
   let onBeforeBatchCommit: ((opCount: number, paths: string[]) => Promise<void>) | null = null;
+  let onBeforeTransactionCommit: ((ctx: FakeTransactionCommitContext) => Promise<void>) | null =
+    null;
+
+  const bumpVersion = (fullPath: string) => {
+    docVersions.set(fullPath, (docVersions.get(fullPath) ?? 0) + 1);
+    const slashIdx = fullPath.lastIndexOf('/');
+    if (slashIdx > 0) {
+      const colPath = fullPath.slice(0, slashIdx);
+      colVersions.set(colPath, (colVersions.get(colPath) ?? 0) + 1);
+    }
+  };
+
+  const setDocInternal = (fullPath: string, value: Record<string, unknown>) => {
+    docs.set(fullPath, value);
+    bumpVersion(fullPath);
+  };
+
+  const deleteDocInternal = (fullPath: string) => {
+    docs.delete(fullPath);
+    bumpVersion(fullPath);
+  };
 
   const assertNoUndefined = (obj: unknown, trail = ''): void => {
     if (obj === undefined) {
@@ -163,11 +199,29 @@ function makeFakeAdminFirestore() {
     return base;
   };
 
+  const makePermissionDeniedError = (op: string, targetPath: string): Error => {
+    const err = new Error(`7 PERMISSION_DENIED (${op}) on ${targetPath}`) as Error & {
+      code?: string;
+    };
+    err.code = '7';
+    return err;
+  };
+
   const checkReadFail = (targetPath: string) => {
-    if (failReadsPrefix && targetPath.startsWith(failReadsPrefix)) {
-      const err = new Error(`7 PERMISSION_DENIED on ${targetPath}`) as Error & { code?: string };
-      err.code = '7';
-      throw err;
+    if (failReadsPrefix !== null && targetPath.startsWith(failReadsPrefix)) {
+      throw makePermissionDeniedError('read', targetPath);
+    }
+  };
+
+  const checkWriteFail = (targetPath: string) => {
+    if (failWritesPrefix !== null && targetPath.startsWith(failWritesPrefix)) {
+      throw makePermissionDeniedError('write', targetPath);
+    }
+  };
+
+  const checkDeleteFail = (targetPath: string) => {
+    if (failDeletesPrefix !== null && targetPath.startsWith(failDeletesPrefix)) {
+      throw makePermissionDeniedError('delete', targetPath);
     }
   };
 
@@ -190,15 +244,18 @@ function makeFakeAdminFirestore() {
         };
       },
       async set(data: Record<string, unknown>, opts?: { merge?: boolean }): Promise<void> {
+        checkWriteFail(fullPath);
         assertNoUndefined(data, fullPath);
-        docs.set(fullPath, applyMerge(docs.get(fullPath), data, opts?.merge));
+        setDocInternal(fullPath, applyMerge(docs.get(fullPath), data, opts?.merge));
       },
       async update(data: Record<string, unknown>): Promise<void> {
+        checkWriteFail(fullPath);
         assertNoUndefined(data, fullPath);
-        docs.set(fullPath, applyMerge(docs.get(fullPath) ?? {}, data, true));
+        setDocInternal(fullPath, applyMerge(docs.get(fullPath) ?? {}, data, true));
       },
       async delete(): Promise<void> {
-        docs.delete(fullPath);
+        checkDeleteFail(fullPath);
+        deleteDocInternal(fullPath);
       },
     };
     return ref;
@@ -211,6 +268,7 @@ function makeFakeAdminFirestore() {
     limitCount?: number
   ): FakeQuery {
     return {
+      __colPath: colPath,
       where(field: string, op: string, value: unknown): FakeQuery {
         return buildQuery(colPath, [...filters, { field, op, value }], orderSpecs, limitCount);
       },
@@ -271,6 +329,7 @@ function makeFakeAdminFirestore() {
 
   function makeCollection(colPath: string): FakeCollectionRef {
     return {
+      __colPath: colPath,
       doc(id: string): FakeDocRef {
         return makeDocRef(`${colPath}/${id}`);
       },
@@ -286,10 +345,24 @@ function makeFakeAdminFirestore() {
       async get(): Promise<FakeQuerySnapshot> {
         return buildQuery(colPath, [], []).get();
       },
+      async listDocuments(): Promise<FakeDocRef[]> {
+        checkReadFail(colPath);
+        const prefix = `${colPath}/`;
+        const directChildIds = new Set<string>();
+        for (const k of docs.keys()) {
+          if (!k.startsWith(prefix)) continue;
+          const rest = k.slice(prefix.length);
+          const childId = rest.split('/')[0];
+          if (childId) {
+            directChildIds.add(childId);
+          }
+        }
+        return Array.from(directChildIds)
+          .sort()
+          .map((childId) => makeDocRef(`${colPath}/${childId}`));
+      },
     };
   }
-
-  let txChain = Promise.resolve();
 
   const db = {
     settings() {
@@ -299,31 +372,34 @@ function makeFakeAdminFirestore() {
       return makeCollection(name);
     },
     batch() {
-      const ops: Array<{ path: string; run: () => void }> = [];
+      const ops: Array<{ kind: 'write' | 'delete'; path: string; run: () => void }> = [];
       return {
         set(ref: { path: string }, data: Record<string, unknown>, opts?: { merge?: boolean }) {
           assertNoUndefined(data, ref.path);
           ops.push({
+            kind: 'write',
             path: ref.path,
             run: () => {
-              docs.set(ref.path, applyMerge(docs.get(ref.path), data, opts?.merge));
+              setDocInternal(ref.path, applyMerge(docs.get(ref.path), data, opts?.merge));
             },
           });
         },
         update(ref: { path: string }, data: Record<string, unknown>) {
           assertNoUndefined(data, ref.path);
           ops.push({
+            kind: 'write',
             path: ref.path,
             run: () => {
-              docs.set(ref.path, applyMerge(docs.get(ref.path) ?? {}, data, true));
+              setDocInternal(ref.path, applyMerge(docs.get(ref.path) ?? {}, data, true));
             },
           });
         },
         delete(ref: { path: string }) {
           ops.push({
+            kind: 'delete',
             path: ref.path,
             run: () => {
-              docs.delete(ref.path);
+              deleteDocInternal(ref.path);
             },
           });
         },
@@ -342,6 +418,10 @@ function makeFakeAdminFirestore() {
             failNextBatchCommitError = null;
             throw err;
           }
+          for (const op of ops) {
+            if (op.kind === 'delete') checkDeleteFail(op.path);
+            else checkWriteFail(op.path);
+          }
           committedBatchSizes.push(ops.length);
           for (const op of ops) {
             op.run();
@@ -351,7 +431,11 @@ function makeFakeAdminFirestore() {
     },
     async runTransaction<T>(
       fn: (tx: {
-        get: (target: { get: () => Promise<unknown> }) => Promise<unknown>;
+        get: (target: {
+          path?: string;
+          __colPath?: string;
+          get: () => Promise<unknown>;
+        }) => Promise<unknown>;
         set: (
           ref: { path: string },
           data: Record<string, unknown>,
@@ -361,43 +445,144 @@ function makeFakeAdminFirestore() {
         delete: (ref: { path: string }) => void;
       }) => Promise<T>
     ): Promise<T> {
-      const runOne = async (): Promise<T> => {
-        const pending: Array<() => void> = [];
+      const maxAttempts = 5;
+      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+        const readDocVersions = new Map<string, number>();
+        const readColVersions = new Map<string, number>();
+        const pending: Array<{ kind: 'write' | 'delete'; path: string; run: () => void }> = [];
+        let hasWritten = false;
+
         const tx = {
-          async get(target: { get: () => Promise<unknown> }) {
+          async get(target: { path?: string; __colPath?: string; get: () => Promise<unknown> }) {
+            if (hasWritten) {
+              throw new Error(
+                'Firestore transactions require all reads to be executed before all writes.'
+              );
+            }
+            if (typeof target.path === 'string') {
+              const v = docVersions.get(target.path) ?? 0;
+              const res = await target.get();
+              if (!readDocVersions.has(target.path)) {
+                readDocVersions.set(target.path, v);
+              }
+              return res;
+            }
+            if (typeof target.__colPath === 'string') {
+              const cv = colVersions.get(target.__colPath) ?? 0;
+              const res = await target.get();
+              if (!readColVersions.has(target.__colPath)) {
+                readColVersions.set(target.__colPath, cv);
+              }
+              return res;
+            }
             return target.get();
           },
           set(ref: { path: string }, data: Record<string, unknown>, opts?: { merge?: boolean }) {
+            hasWritten = true;
             assertNoUndefined(data, ref.path);
-            pending.push(() => {
-              docs.set(ref.path, applyMerge(docs.get(ref.path), data, opts?.merge));
+            pending.push({
+              kind: 'write',
+              path: ref.path,
+              run: () => {
+                setDocInternal(ref.path, applyMerge(docs.get(ref.path), data, opts?.merge));
+              },
             });
           },
           update(ref: { path: string }, data: Record<string, unknown>) {
+            hasWritten = true;
             assertNoUndefined(data, ref.path);
-            pending.push(() => {
-              docs.set(ref.path, applyMerge(docs.get(ref.path) ?? {}, data, true));
+            pending.push({
+              kind: 'write',
+              path: ref.path,
+              run: () => {
+                setDocInternal(ref.path, applyMerge(docs.get(ref.path) ?? {}, data, true));
+              },
             });
           },
           delete(ref: { path: string }) {
-            pending.push(() => {
-              docs.delete(ref.path);
+            hasWritten = true;
+            pending.push({
+              kind: 'delete',
+              path: ref.path,
+              run: () => {
+                deleteDocInternal(ref.path);
+              },
             });
           },
         };
+
         const result = await fn(tx);
+
+        if (pending.length > 500) {
+          throw new Error(
+            `Firestore 500-operation transaction limit exceeded (${pending.length})`
+          );
+        }
+
+        const hasDeleteOp = pending.some((p) => p.kind === 'delete');
+        const paths = pending.map((p) => p.path);
+
+        if (onBeforeTransactionCommit && pending.length > 0) {
+          await onBeforeTransactionCommit({
+            attempt,
+            opCount: pending.length,
+            hasDeleteOp,
+            paths,
+          });
+        }
+
+        if (hasDeleteOp && onBeforeBatchCommit) {
+          await onBeforeBatchCommit(pending.length, paths);
+        }
+
+        let hasConflict = false;
+        for (const [docPath, seenVersion] of readDocVersions.entries()) {
+          if ((docVersions.get(docPath) ?? 0) !== seenVersion) {
+            hasConflict = true;
+            break;
+          }
+        }
+        if (!hasConflict) {
+          for (const [colPath, seenColVersion] of readColVersions.entries()) {
+            if ((colVersions.get(colPath) ?? 0) !== seenColVersion) {
+              hasConflict = true;
+              break;
+            }
+          }
+        }
+
+        if (hasConflict) {
+          if (attempt === maxAttempts) {
+            const abortErr = new Error('10 ABORTED: Transaction contention.') as Error & {
+              code?: string;
+            };
+            abortErr.code = '10';
+            throw abortErr;
+          }
+          continue;
+        }
+
+        if (hasDeleteOp && failNextBatchCommitError) {
+          const err = failNextBatchCommitError;
+          failNextBatchCommitError = null;
+          throw err;
+        }
+
         for (const op of pending) {
-          op();
+          if (op.kind === 'delete') checkDeleteFail(op.path);
+          else checkWriteFail(op.path);
+        }
+
+        if (hasDeleteOp) {
+          committedBatchSizes.push(pending.length);
+        }
+
+        for (const op of pending) {
+          op.run();
         }
         return result;
-      };
-
-      const next = txChain.then(runOne, runOne);
-      txChain = next.then(
-        () => undefined,
-        () => undefined
-      );
-      return next;
+      }
+      throw new Error('Unreachable transaction loop exit');
     },
   };
 
@@ -408,6 +593,12 @@ function makeFakeAdminFirestore() {
     setFailReadsPrefix(prefix: string | null) {
       failReadsPrefix = prefix;
     },
+    setFailWritesPrefix(prefix: string | null) {
+      failWritesPrefix = prefix;
+    },
+    setFailDeletesPrefix(prefix: string | null) {
+      failDeletesPrefix = prefix;
+    },
     setFailNextBatchCommit(err: Error | null) {
       failNextBatchCommitError = err;
     },
@@ -415,6 +606,11 @@ function makeFakeAdminFirestore() {
       hook: ((opCount: number, paths: string[]) => Promise<void>) | null
     ) {
       onBeforeBatchCommit = hook;
+    },
+    setOnBeforeTransactionCommit(
+      hook: ((ctx: FakeTransactionCommitContext) => Promise<void>) | null
+    ) {
+      onBeforeTransactionCommit = hook;
     },
   };
 }
@@ -663,6 +859,7 @@ describe('Phase 1.11 — Secure Account Deletion Backend (POST /api/account/dele
     existingFakeFs?: ReturnType<typeof makeFakeAdminFirestore>;
     existingStore?: PersistenceStore;
     existingAuthHarness?: ReturnType<typeof createFakeAuthAdmin>;
+    accountDeletionEnabled?: boolean;
   }) {
     const tmpDir = makeTempDir();
     const fakeFs = opts?.existingFakeFs ?? makeFakeAdminFirestore();
@@ -671,6 +868,7 @@ describe('Phase 1.11 — Secure Account Deletion Backend (POST /api/account/dele
     const config = loadServerConfig({
       dataDir: tmpDir,
       firestoreAdminEnabled: true,
+      accountDeletionEnabled: opts?.accountDeletionEnabled ?? true,
       firebaseProjectId: 'ringed-bus-f6t0w',
       firebaseDatabaseId: 'ai-studio-breachroom-test',
       geminiApiKey: 'super-secret-gemini-api-key-999111',
@@ -1798,6 +1996,7 @@ describe('Phase 1.11 — Secure Account Deletion Backend (POST /api/account/dele
   it('maps firebase-admin/auth user-not-found as idempotent success and PERMISSION_DENIED as AccountDeletionUnavailableError in createFirebaseAccountDeletionAuthAdmin', async () => {
     const adminAdapter = createFirebaseAccountDeletionAuthAdmin({
       firestoreAdminEnabled: true,
+      accountDeletionEnabled: true,
       firebaseProjectId: 'ringed-bus-f6t0w',
     });
 
@@ -1826,6 +2025,18 @@ describe('Phase 1.11 — Secure Account Deletion Backend (POST /api/account/dele
       retryable: false,
     });
 
+    const disabledFlagAdapter = createFirebaseAccountDeletionAuthAdmin({
+      firestoreAdminEnabled: true,
+      accountDeletionEnabled: false,
+      firebaseProjectId: 'ringed-bus-f6t0w',
+    });
+    await expect(disabledFlagAdapter.verifyCapability('uid-alice')).rejects.toBeInstanceOf(
+      AccountDeletionUnavailableError
+    );
+    await expect(disabledFlagAdapter.deleteUser('uid-alice')).rejects.toBeInstanceOf(
+      AccountDeletionUnavailableError
+    );
+
     const disabledAdapter = createFirebaseAccountDeletionAuthAdmin({
       firestoreAdminEnabled: false,
       firebaseProjectId: 'ringed-bus-f6t0w',
@@ -1833,5 +2044,851 @@ describe('Phase 1.11 — Secure Account Deletion Backend (POST /api/account/dele
     await expect(disabledAdapter.verifyCapability('uid-alice')).rejects.toBeInstanceOf(
       AccountDeletionUnavailableError
     );
+  });
+
+  // -------------------------------------------------------------------------
+  // Independent Security & Reliability Review Regression Suite (Issues 1–5)
+  // -------------------------------------------------------------------------
+
+  it('Issue 1: keeps in_progress and failed deletion records active indefinitely (across 24 hours, 7 days, cleanup runs, server restarts, and legacy TTL records) while expiring completed tombstones after 2 hours', async () => {
+    const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
+    const SEVEN_DAYS_MS = 7 * TWENTY_FOUR_HOURS_MS;
+
+    const { store, fakeFs, authHarness } = await buildFirestoreAppHarness({
+      initialAuthUsers: ['uid-alice', 'uid-bob', 'uid-legacy-ip', 'uid-legacy-failed'],
+    });
+    const nowIso = new Date(nowMs).toISOString();
+    for (const uid of ['uid-alice', 'uid-bob', 'uid-legacy-ip', 'uid-legacy-failed']) {
+      await store.saveUserLegalAcceptance({
+        uid,
+        minimumAge: MINIMUM_AGE_REQUIREMENT,
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAcknowledged: true,
+        termsVersion: CURRENT_TERMS_VERSION,
+        privacyVersion: CURRENT_PRIVACY_VERSION,
+        acceptedAt: nowIso,
+        updatedAt: nowIso,
+      });
+    }
+
+    // 1. Acquire in_progress record for Alice and mark failed record for Bob
+    const aliceLease = await store.acquireAccountDeletionLease('uid-alice', nowMs);
+    expect(aliceLease.status).toBe('acquired');
+    const bobLease = await store.acquireAccountDeletionLease('uid-bob', nowMs);
+    expect(bobLease.status).toBe('acquired');
+    if (bobLease.status === 'acquired') {
+      await store.markAccountDeletionFailed('uid-bob', bobLease.leaseId, 'deleting_auth_user', nowMs);
+    }
+
+    // Verify neither incomplete record has any TTL expiration timestamp assigned
+    const rawAliceDoc = fakeFs.docs.get('accountDeletions/uid-alice');
+    const rawBobDoc = fakeFs.docs.get('accountDeletions/uid-bob');
+    expect(rawAliceDoc?.status).toBe('in_progress');
+    expect(rawAliceDoc?.expiresAtMs).toBeNull();
+    expect(rawAliceDoc?.expiresAtTimestamp).toBeUndefined();
+    expect(rawAliceDoc?.completedExpiresAtTimestamp).toBeUndefined();
+    expect(rawBobDoc?.status).toBe('failed');
+    expect(rawBobDoc?.expiresAtMs).toBeNull();
+    expect(rawBobDoc?.expiresAtTimestamp).toBeUndefined();
+    expect(rawBobDoc?.completedExpiresAtTimestamp).toBeUndefined();
+
+    // 2. Also seed legacy incomplete records that carried past expiresAtMs + expiresAtTimestamp
+    await fakeFs.db.collection('accountDeletions').doc('uid-legacy-ip').set({
+      status: 'in_progress',
+      leaseId: 'legacy-crashed-worker',
+      leaseExpiresAtMs: nowMs + ACCOUNT_DELETION_LEASE_TTL_MS,
+      attemptCount: 1,
+      lastStage: 'deleting_subcollections',
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      completedAt: null,
+      expiresAtMs: nowMs + TWENTY_FOUR_HOURS_MS,
+      expiresAtTimestamp: new Date(nowMs + TWENTY_FOUR_HOURS_MS),
+    });
+    await fakeFs.db.collection('accountDeletions').doc('uid-legacy-failed').set({
+      status: 'failed',
+      leaseId: null,
+      leaseExpiresAtMs: 0,
+      attemptCount: 2,
+      lastStage: 'deleting_auth_user',
+      startedAt: nowIso,
+      updatedAt: nowIso,
+      completedAt: null,
+      expiresAtMs: nowMs + TWENTY_FOUR_HOURS_MS,
+      expiresAtTimestamp: new Date(nowMs + TWENTY_FOUR_HOURS_MS),
+    });
+
+    // 3. Advance clock past 24 hours + 10 minutes, run cleanupExpiredRecords, and restart store & server
+    nowMs += TWENTY_FOUR_HOURS_MS + 10 * 60_000;
+    nowSec = Math.floor(nowMs / 1000);
+    const cleanup24h = await store.cleanupExpiredRecords({ nowMs });
+    expect(cleanup24h.deletedAccountDeletionStatuses).toBe(0);
+
+    // Legacy incomplete records were healed in-place (expiresAtMs: null, legacy TTL stripped) and NOT removed
+    expect(fakeFs.docs.get('accountDeletions/uid-legacy-ip')?.expiresAtMs).toBeNull();
+    expect(fakeFs.docs.get('accountDeletions/uid-legacy-ip')?.expiresAtTimestamp).toBeUndefined();
+    expect(fakeFs.docs.get('accountDeletions/uid-legacy-failed')?.expiresAtMs).toBeNull();
+    expect(
+      fakeFs.docs.get('accountDeletions/uid-legacy-failed')?.expiresAtTimestamp
+    ).toBeUndefined();
+
+    // Fresh store & server restart after 24h+
+    const restart24h = await buildFirestoreAppHarness({
+      existingFakeFs: fakeFs,
+      existingAuthHarness: authHarness,
+      customUsers: {
+        'token-alice-24h': {
+          uid: 'uid-alice',
+          email: 'alice@example.com',
+          emailVerified: true,
+          name: 'Alice',
+          authTimeSeconds: nowSec - 10,
+          signInProvider: 'google.com',
+        },
+        'token-bob-24h': {
+          uid: 'uid-bob',
+          email: 'bob@example.com',
+          emailVerified: true,
+          name: 'Bob',
+          authTimeSeconds: nowSec - 10,
+          signInProvider: 'google.com',
+        },
+        'token-legacy-ip-24h': {
+          uid: 'uid-legacy-ip',
+          email: 'legacy1@example.com',
+          emailVerified: true,
+          name: 'Legacy IP',
+          authTimeSeconds: nowSec - 10,
+          signInProvider: 'google.com',
+        },
+        'token-legacy-failed-24h': {
+          uid: 'uid-legacy-failed',
+          email: 'legacy2@example.com',
+          emailVerified: true,
+          name: 'Legacy Failed',
+          authTimeSeconds: nowSec - 10,
+          signInProvider: 'google.com',
+        },
+      },
+    });
+
+    for (const [uid, tok] of [
+      ['uid-alice', 'token-alice-24h'],
+      ['uid-bob', 'token-bob-24h'],
+      ['uid-legacy-ip', 'token-legacy-ip-24h'],
+      ['uid-legacy-failed', 'token-legacy-failed-24h'],
+    ] as const) {
+      expect(await restart24h.store.isAccountDeletionBlocked(uid, nowMs)).toBe(true);
+      const writeRes = await request(restart24h.app)
+        .post('/api/campaign/rooms/1/session')
+        .set('Authorization', `Bearer ${tok}`)
+        .send({});
+      expect(writeRes.status).toBe(409);
+      expect(writeRes.body.errorCode).toBe('account_deletion_in_progress');
+    }
+
+    // 4. Advance clock by a full 7 days, run cleanupExpiredRecords again, and restart server again
+    nowMs += SEVEN_DAYS_MS;
+    nowSec = Math.floor(nowMs / 1000);
+    const cleanup7d = await restart24h.store.cleanupExpiredRecords({ nowMs });
+    expect(cleanup7d.deletedAccountDeletionStatuses).toBe(0);
+
+    const restart7d = await buildFirestoreAppHarness({
+      existingFakeFs: fakeFs,
+      existingAuthHarness: authHarness,
+      customUsers: {
+        'token-alice-7d': {
+          uid: 'uid-alice',
+          email: 'alice@example.com',
+          emailVerified: true,
+          name: 'Alice',
+          authTimeSeconds: nowSec - 10,
+          signInProvider: 'google.com',
+        },
+        'token-bob-7d': {
+          uid: 'uid-bob',
+          email: 'bob@example.com',
+          emailVerified: true,
+          name: 'Bob',
+          authTimeSeconds: nowSec - 10,
+          signInProvider: 'google.com',
+        },
+      },
+    });
+
+    for (const [uid, tok] of [
+      ['uid-alice', 'token-alice-7d'],
+      ['uid-bob', 'token-bob-7d'],
+    ] as const) {
+      expect(await restart7d.store.isAccountDeletionBlocked(uid, nowMs)).toBe(true);
+      const blockedWrite = await request(restart7d.app)
+        .put('/api/campaign/rooms/1/draft')
+        .set('Authorization', `Bearer ${tok}`)
+        .send({ puzzleState: { answer: 'attempt-after-7d' }, isReplay: false });
+      expect(blockedWrite.status).toBe(409);
+      expect(blockedWrite.body.errorCode).toBe('account_deletion_in_progress');
+    }
+
+    // 5. Because Alice's processing lease expired while her deletion state stayed active, another
+    //    deletion worker can resume and complete cleanup after 7+ days!
+    const completeAliceRes = await request(restart7d.app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-7d')
+      .send({ confirmAccountDeletion: true });
+    expect(completeAliceRes.status).toBe(200);
+    expect(completeAliceRes.body.status).toBe('completed');
+
+    const completedAliceDoc = fakeFs.docs.get('accountDeletions/uid-alice');
+    expect(completedAliceDoc?.status).toBe('completed');
+    expect(completedAliceDoc?.expiresAtMs).toBe(nowMs + ACCOUNT_DELETION_COMPLETED_TTL_MS);
+    expect(completedAliceDoc?.completedExpiresAtTimestamp).toBeInstanceOf(Date);
+
+    // 6. After 2-hour completed TTL elapses, cleanupExpiredRecords removes ONLY Alice's completed
+    //    tombstone while STILL preserving Bob's incomplete failed deletion guard!
+    const cleanupPost2h = await restart7d.store.cleanupExpiredRecords({
+      nowMs: nowMs + ACCOUNT_DELETION_COMPLETED_TTL_MS + 1_000,
+    });
+    expect(cleanupPost2h.deletedAccountDeletionStatuses).toBe(1);
+    expect(fakeFs.docs.has('accountDeletions/uid-alice')).toBe(false);
+    expect(fakeFs.docs.get('accountDeletions/uid-bob')?.status).toBe('failed');
+    expect(
+      await restart7d.store.isAccountDeletionBlocked(
+        'uid-bob',
+        nowMs + ACCOUNT_DELETION_COMPLETED_TTL_MS + 1_000
+      )
+    ).toBe(true);
+  });
+
+  it('Issue 2a/2b/2d: transactionally blocks TOCTOU concurrent writes across two independent server instances when deletion starts after an initial check, and rejects delayed gameplay writes', async () => {
+    // Two independent server + store instances sharing ONLY the underlying Firestore backend (no shared memory/mutexes)
+    const instanceA = await buildFirestoreAppHarness();
+    const instanceB = await buildFirestoreAppHarness({
+      existingFakeFs: instanceA.fakeFs,
+      existingAuthHarness: instanceA.authHarness,
+    });
+    expect(instanceA.store).not.toBe(instanceB.store);
+
+    const nowIso = new Date(nowMs).toISOString();
+    const cid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const scenario = buildSavedScenario('uid-alice', cid, nowIso);
+
+    // 1. TOCTOU test: Instance A starts saveGeneratedChallengeToLibrary when NO deletion record exists,
+    //    passes the initial txAssertAccountWritable read (attempt 1), and pauses right before transaction commit.
+    //    While paused, Instance B begins account deletion (acquiring /accountDeletions/uid-alice).
+    //    Instance A's commit detects the conflict on /accountDeletions/uid-alice, retries atomically,
+    //    and rejects with AccountDeletionBlockedError without writing savedScenarios or userSavedChallenges!
+    let pausedAttemptOne = false;
+    instanceA.fakeFs.setOnBeforeTransactionCommit(async (ctx) => {
+      if (
+        !pausedAttemptOne &&
+        ctx.attempt === 1 &&
+        ctx.paths.some((p) => p.startsWith('savedScenarios/'))
+      ) {
+        pausedAttemptOne = true;
+        // Disable hook during nested lease acquisition so we don't recurse, then restore
+        const leaseRes = await instanceB.store.acquireAccountDeletionLease('uid-alice', nowMs);
+        expect(leaseRes.status).toBe('acquired');
+      }
+    });
+
+    await expect(
+      instanceA.store.saveGeneratedChallengeToLibrary({
+        uid: 'uid-alice',
+        scenario,
+        maxAttempts: 3,
+        maxSavedPerUser: 50,
+        initialSessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      })
+    ).rejects.toBeInstanceOf(AccountDeletionBlockedError);
+
+    instanceA.fakeFs.setOnBeforeTransactionCommit(null);
+    expect(pausedAttemptOne).toBe(true);
+    expect(instanceA.fakeFs.docs.has(`savedScenarios/${cid}`)).toBe(false);
+    expect(instanceA.fakeFs.docs.has(`userSavedChallenges/uid-alice_${cid}`)).toBe(false);
+
+    // 2. Also verify TOCTOU race on startCampaignSession for Bob across independent instances
+    let pausedBobSession = false;
+    instanceA.fakeFs.setOnBeforeTransactionCommit(async (ctx) => {
+      if (
+        !pausedBobSession &&
+        ctx.attempt === 1 &&
+        ctx.paths.some((p) => p.startsWith('campaignSessions/'))
+      ) {
+        pausedBobSession = true;
+        const bobLease = await instanceB.store.acquireAccountDeletionLease('uid-bob', nowMs);
+        expect(bobLease.status).toBe('acquired');
+      }
+    });
+
+    await expect(
+      instanceA.store.startCampaignSession({
+        uid: 'uid-bob',
+        roomId: 1,
+        nowMs,
+      })
+    ).rejects.toBeInstanceOf(AccountDeletionBlockedError);
+
+    instanceA.fakeFs.setOnBeforeTransactionCommit(null);
+    expect(pausedBobSession).toBe(true);
+    for (const [k, v] of instanceA.fakeFs.docs.entries()) {
+      if (k.startsWith('campaignSessions/')) {
+        expect(v.uid).not.toBe('uid-bob');
+      }
+    }
+
+    // 3. Verify delayed store-level mutations across all user write entry points fail closed with AccountDeletionBlockedError
+    await expect(
+      instanceA.store.createDynamicSession({
+        sessionId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        challengeId: cid,
+        ownerType: 'user',
+        ownerId: 'uid-alice',
+        createdAt: nowMs,
+        expiresAt: nowMs + 3_600_000,
+        difficulty: 'Medium',
+        domain: scenario.domain,
+        title: scenario.title,
+        briefing: scenario.briefing,
+        objective: scenario.objective,
+        evidence: scenario.evidence,
+        topology: null,
+        investigationFields: scenario.investigationFields,
+        gradingRules: scenario.gradingRules,
+        hints: scenario.hints,
+        hintsRevealed: 0,
+        expectedAnswer: scenario.expectedAnswer,
+        evaluationCriteria: scenario.evaluationCriteria,
+        explanation: scenario.explanation,
+        stepByStepExplanation: scenario.stepByStepExplanation,
+        keyEvidenceSupportingSolution: scenario.keyEvidenceSupportingSolution,
+        cybersecurityConcepts: scenario.cybersecurityConcepts,
+        defensiveRecommendations: scenario.defensiveRecommendations,
+        maxScore: 1350,
+        attemptsUsed: 0,
+        maxAttempts: 3,
+        bestPointsAwarded: 0,
+        gaveUp: false,
+        status: 'active',
+        gradingStartedAt: null,
+        gradingLockExpiresAt: null,
+        gradingLockId: null,
+        retryCount: 0,
+        cachedEvaluation: null,
+      })
+    ).rejects.toBeInstanceOf(AccountDeletionBlockedError);
+
+    await expect(
+      instanceA.store.saveUserLegalAcceptance({
+        uid: 'uid-alice',
+        minimumAge: MINIMUM_AGE_REQUIREMENT,
+        ageConfirmed: true,
+        termsAccepted: true,
+        privacyAcknowledged: true,
+        termsVersion: CURRENT_TERMS_VERSION,
+        privacyVersion: CURRENT_PRIVACY_VERSION,
+        acceptedAt: nowIso,
+        updatedAt: nowIso,
+      })
+    ).rejects.toBeInstanceOf(AccountDeletionBlockedError);
+
+    await expect(
+      instanceA.store.setChallengeFavorite('uid-alice', cid, true)
+    ).rejects.toBeInstanceOf(AccountDeletionBlockedError);
+
+    await expect(
+      instanceA.store.upsertRehydratedSavedChallenge({
+        uid: 'uid-alice',
+        scenario,
+        maxSavedPerUser: 50,
+        entry: {
+          challengeId: cid,
+          uid: 'uid-alice',
+          incidentId: scenario.incidentId,
+          title: scenario.title,
+          domain: scenario.domain,
+          difficulty: scenario.difficulty,
+          severity: scenario.severity,
+          environment: scenario.environment,
+          maxScore: scenario.maxScore,
+          source: scenario.source,
+          version: scenario.version,
+          generatedAt: scenario.generatedAt,
+          status: 'unfinished',
+          solved: false,
+          gaveUp: false,
+          solutionUnlocked: false,
+          bestScore: 0,
+          bestScorePercent: 0,
+          attemptsCount: 0,
+          maxAttempts: 3,
+          replayCount: 0,
+          hintsRevealed: 0,
+          favorite: false,
+          lastPlayedAt: nowIso,
+          completedAt: null,
+          activeSessionId: null,
+          draftState: null,
+          latestEvaluation: null,
+          lastSubmittedAnswer: null,
+        },
+      })
+    ).rejects.toBeInstanceOf(AccountDeletionBlockedError);
+
+    await expect(
+      instanceA.store.consumeRateLimit('gen:user:uid-alice', 10, 60_000)
+    ).rejects.toBeInstanceOf(AccountDeletionBlockedError);
+
+    // Account-delete endpoint rate-limit bucket remains usable so retries stay rate-limited
+    const retryRl = await instanceA.store.consumeRateLimit(
+      'account-delete:user:uid-alice',
+      5,
+      60_000
+    );
+    expect(retryRl.allowed).toBe(true);
+  });
+
+  it('Issue 2c: aborts a stale worker with AccountDeletionLeaseLostError before destructive commits or Auth deletion when another worker takes over an expired lease', async () => {
+    const workerA = await buildFirestoreAppHarness();
+    const workerB = await buildFirestoreAppHarness({
+      existingFakeFs: workerA.fakeFs,
+      existingAuthHarness: workerA.authHarness,
+    });
+
+    const nowIso = new Date(nowMs).toISOString();
+    const aliceRef = workerA.fakeFs.db.collection('users').doc('uid-alice');
+    await aliceRef.set({ uid: 'uid-alice', callsign: 'LEASE_RACE' });
+    for (let i = 1; i <= 5; i += 1) {
+      await aliceRef.collection('academyProgress').doc(`mod-${i}`).set({
+        challengeId: `mod-${i}`,
+        completed: true,
+        updatedAt: nowIso,
+      });
+    }
+
+    // Pause Worker A right before its first destructive Academy subcollection transaction commits
+    let notifyWorkerAPaused!: () => void;
+    const workerAPaused = new Promise<void>((resolve) => {
+      notifyWorkerAPaused = resolve;
+    });
+    let releaseWorkerA!: () => void;
+    const allowWorkerAToContinue = new Promise<void>((resolve) => {
+      releaseWorkerA = resolve;
+    });
+    let interceptedWorkerA = false;
+
+    workerA.fakeFs.setOnBeforeTransactionCommit(async (ctx) => {
+      if (
+        !interceptedWorkerA &&
+        ctx.hasDeleteOp &&
+        ctx.paths.some((p) => p.startsWith('users/uid-alice/academyProgress/'))
+      ) {
+        interceptedWorkerA = true;
+        notifyWorkerAPaused();
+        await allowWorkerAToContinue;
+      }
+    });
+
+    const workerAResponsePromise = request(workerA.app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({ confirmAccountDeletion: true })
+      .then((r) => r);
+
+    await workerAPaused;
+    workerA.fakeFs.setOnBeforeTransactionCommit(null);
+
+    // Advance time past Worker A's processing lease TTL so Worker B legitimately takes over and completes deletion
+    nowMs += ACCOUNT_DELETION_LEASE_TTL_MS + 5_000;
+    nowSec = Math.floor(nowMs / 1000);
+    const workerBApp = await buildFirestoreAppHarness({
+      existingFakeFs: workerA.fakeFs,
+      existingAuthHarness: workerA.authHarness,
+      customUsers: {
+        'token-alice-worker-b': {
+          uid: 'uid-alice',
+          email: 'alice.secret@example.com',
+          emailVerified: true,
+          name: 'Alice Analyst',
+          authTimeSeconds: nowSec - 10,
+          signInProvider: 'google.com',
+        },
+      },
+    });
+
+    const workerBRes = await request(workerBApp.app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-worker-b')
+      .send({ confirmAccountDeletion: true });
+    expect(workerBRes.status).toBe(200);
+    expect(workerBRes.body).toMatchObject({ deleted: true, status: 'completed' });
+    expect(workerA.authHarness.deletedCalls).toEqual(['uid-alice']);
+
+    // Now release Worker A: its fenced transaction detects lease loss, throws AccountDeletionLeaseLostError (409 retryable),
+    // does NOT overwrite Worker B's completed tombstone with 'failed', and does NOT call authAdmin.deleteUser a second time!
+    releaseWorkerA();
+    const workerARes = await workerAResponsePromise;
+    expect(workerARes.status).toBe(409);
+    expect(workerARes.body).toMatchObject({
+      errorCode: 'account_deletion_in_progress',
+      retryable: true,
+    });
+    expect(workerA.authHarness.deletedCalls).toEqual(['uid-alice']);
+    expect(workerA.fakeFs.docs.get('accountDeletions/uid-alice')?.status).toBe('completed');
+
+    // Direct store assertion: updateAccountDeletionStage & finalizeAccountDeletion also throw AccountDeletionLeaseLostError on stale leaseId
+    await expect(
+      workerB.store.updateAccountDeletionStage('uid-alice', 'stale-lease-id', 'deleting_owned_records', nowMs)
+    ).rejects.toBeInstanceOf(AccountDeletionLeaseLostError);
+    await expect(
+      workerB.store.finalizeAccountDeletion('uid-alice', 'stale-lease-id', nowMs)
+    ).rejects.toBeInstanceOf(AccountDeletionLeaseLostError);
+  });
+
+  it('Issue 3: discovers and deletes orphaned AI Assistant messages under missing thread parents and missing user root docs (>500 messages, interrupted retry, independent verification, and cross-user isolation)', async () => {
+    const { app, store, fakeFs } = await buildFirestoreAppHarness({
+      initialAuthUsers: ['uid-alice', 'uid-bob', 'uid-carol', 'uid-dave'],
+      customUsers: {
+        'token-carol-fresh': {
+          uid: 'uid-carol',
+          email: 'carol@example.com',
+          emailVerified: true,
+          name: 'Carol',
+          authTimeSeconds: nowSec - 10,
+          signInProvider: 'google.com',
+        },
+      },
+    });
+    const nowIso = new Date(nowMs).toISOString();
+
+    // Case (a) + (b): Alice has an existing /users/uid-alice doc, ONE existing thread doc with messages,
+    // and ONE missing-parent thread (thread doc itself does NOT exist!) with messages.
+    const aliceRef = fakeFs.db.collection('users').doc('uid-alice');
+    await aliceRef.set({ uid: 'uid-alice', callsign: 'ALICE_THREADS' });
+    await aliceRef
+      .collection('tutorThreads')
+      .doc('thread-existing')
+      .set({ threadKey: 'thread-existing', updatedAt: nowIso });
+    await aliceRef
+      .collection('tutorThreads')
+      .doc('thread-existing')
+      .collection('messages')
+      .doc('m-1')
+      .set({ role: 'user', content: 'Normal thread msg', createdAt: nowIso });
+    // Missing parent thread doc: write ONLY nested messages under thread-missing-parent!
+    for (let m = 1; m <= 4; m += 1) {
+      await aliceRef
+        .collection('tutorThreads')
+        .doc('thread-missing-parent')
+        .collection('messages')
+        .doc(`orphan-m-${m}`)
+        .set({ role: 'assistant', content: `Orphan reply ${m}`, createdAt: nowIso });
+    }
+    // Confirm mock accuracy: standard .get() on tutorThreads does NOT return thread-missing-parent, whereas listDocuments() DOES
+    const standardThreadsQuery = await aliceRef.collection('tutorThreads').get();
+    expect(standardThreadsQuery.docs.map((d) => d.id)).toEqual(['thread-existing']);
+    const listedThreadRefs = await aliceRef.collection('tutorThreads').listDocuments();
+    expect(listedThreadRefs.map((r) => r.id)).toEqual([
+      'thread-existing',
+      'thread-missing-parent',
+    ]);
+
+    // Case (f): Seed Bob with BOTH normal thread messages AND missing-parent orphaned thread messages
+    await fakeFs.db
+      .collection('users')
+      .doc('uid-bob')
+      .collection('tutorThreads')
+      .doc('bob-normal-thread')
+      .set({ threadKey: 'bob-normal-thread', updatedAt: nowIso });
+    await fakeFs.db
+      .collection('users')
+      .doc('uid-bob')
+      .collection('tutorThreads')
+      .doc('bob-normal-thread')
+      .collection('messages')
+      .doc('bm-1')
+      .set({ role: 'user', content: 'Bob normal chat', createdAt: nowIso });
+    await fakeFs.db
+      .collection('users')
+      .doc('uid-bob')
+      .collection('tutorThreads')
+      .doc('bob-missing-parent')
+      .collection('messages')
+      .doc('bm-orphan-1')
+      .set({ role: 'assistant', content: 'Bob orphan chat', createdAt: nowIso });
+
+    // Execute Alice deletion -> deletes both existing-parent and missing-parent messages
+    const aliceDelRes = await request(app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(aliceDelRes.status).toBe(200);
+    expect(await store.verifyUserAccountDataDeleted('uid-alice')).toEqual({
+      verified: true,
+      remainingLocations: [],
+    });
+    for (const k of fakeFs.docs.keys()) {
+      expect(k.startsWith('users/uid-alice')).toBe(false);
+    }
+
+    // Independent verification check: Dave has neither /users/uid-dave nor /tutorThreads/ghost-t,
+    // ONLY a single orphaned message -> verifyUserAccountDataDeleted MUST detect it!
+    await fakeFs.db
+      .collection('users')
+      .doc('uid-dave')
+      .collection('tutorThreads')
+      .doc('ghost-t')
+      .collection('messages')
+      .doc('ghost-m1')
+      .set({ role: 'user', content: 'Hidden orphan message', createdAt: nowIso });
+    expect((await fakeFs.db.collection('users').doc('uid-dave').get()).exists).toBe(false);
+    const daveVerify = await store.verifyUserAccountDataDeleted('uid-dave');
+    expect(daveVerify.verified).toBe(false);
+    expect(daveVerify.remainingLocations).toContain('users.tutorThreads.messages');
+
+    // Case (c) + (d) + (e): Carol has NO /users/uid-carol root document and NO thread parent documents,
+    // yet has 525 nested messages across two missing threads (> 500 messages).
+    // Interrupt deletion after the first batch, then retry to completion!
+    expect((await fakeFs.db.collection('users').doc('uid-carol').get()).exists).toBe(false);
+    const carolRef = fakeFs.db.collection('users').doc('uid-carol');
+    for (let m = 1; m <= 420; m += 1) {
+      await carolRef
+        .collection('tutorThreads')
+        .doc('carol-ghost-thread-1')
+        .collection('messages')
+        .doc(`cm1-${m}`)
+        .set({ role: 'user', content: `Carol message ${m}`, createdAt: nowIso });
+    }
+    for (let m = 1; m <= 105; m += 1) {
+      await carolRef
+        .collection('tutorThreads')
+        .doc('carol-ghost-thread-2')
+        .collection('messages')
+        .doc(`cm2-${m}`)
+        .set({ role: 'assistant', content: `Carol reply ${m}`, createdAt: nowIso });
+    }
+
+    // Interrupt on the second destructive chunk of Carol's >500 message cleanup
+    let carolChunksSeen = 0;
+    fakeFs.setOnBeforeBatchCommit(async () => {
+      carolChunksSeen += 1;
+      if (carolChunksSeen === 2) {
+        throw new Error('Simulated mid-cleanup transient Firestore interruption');
+      }
+    });
+
+    const carolInterruptedRes = await request(app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-carol-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(carolInterruptedRes.status).toBe(503);
+    expect(carolInterruptedRes.body.retryable).toBe(true);
+    expect((await store.verifyUserAccountDataDeleted('uid-carol')).verified).toBe(false);
+
+    // Clear interruption and retry Carol's deletion -> completes all remaining messages in <= 400-op fenced batches
+    fakeFs.setOnBeforeBatchCommit(null);
+    fakeFs.committedBatchSizes.length = 0;
+    const carolRetryRes = await request(app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-carol-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(carolRetryRes.status).toBe(200);
+    expect(carolRetryRes.body).toMatchObject({ deleted: true, status: 'completed' });
+    expect(Math.max(...fakeFs.committedBatchSizes)).toBeLessThanOrEqual(FIRESTORE_DELETE_BATCH_SIZE);
+    expect(await store.verifyUserAccountDataDeleted('uid-carol')).toEqual({
+      verified: true,
+      remainingLocations: [],
+    });
+    for (const k of fakeFs.docs.keys()) {
+      expect(k.startsWith('users/uid-carol')).toBe(false);
+    }
+
+    // Verify 100% of Bob's normal AND missing-parent conversations remain untouched
+    expect(
+      fakeFs.docs.has('users/uid-bob/tutorThreads/bob-normal-thread/messages/bm-1')
+    ).toBe(true);
+    expect(
+      fakeFs.docs.has('users/uid-bob/tutorThreads/bob-missing-parent/messages/bm-orphan-1')
+    ).toBe(true);
+  });
+
+  it('Issue 4: verifies Firestore read, write, AND delete capabilities before acquiring a lease, preserves the deletion guard on Auth or mid-deletion permission revocation, and keeps Preview mode working', async () => {
+    const { app, store, fakeFs, authHarness } = await buildFirestoreAppHarness();
+    await fakeFs.db.collection('users').doc('uid-alice').set({ uid: 'uid-alice', callsign: 'PERM_TEST' });
+
+    // (a) Read access available (roles/datastore.viewer), write access denied -> 503 before lease acquisition
+    fakeFs.setFailWritesPrefix('systemHealth/');
+    const readOnlyRes = await request(app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(readOnlyRes.status).toBe(503);
+    expect(readOnlyRes.body).toMatchObject({
+      errorCode: 'account_deletion_unavailable',
+      retryable: false,
+    });
+    expect(fakeFs.docs.has('accountDeletions/uid-alice')).toBe(false);
+    expect((await fakeFs.db.collection('users').doc('uid-alice').get()).exists).toBe(true);
+    fakeFs.setFailWritesPrefix(null);
+
+    // (b) Read + Write access available, but Firestore delete() denied -> 503 before lease acquisition
+    fakeFs.setFailDeletesPrefix('systemHealth/');
+    const noDeletePermRes = await request(app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(noDeletePermRes.status).toBe(503);
+    expect(noDeletePermRes.body).toMatchObject({
+      errorCode: 'account_deletion_unavailable',
+      retryable: false,
+    });
+    expect(fakeFs.docs.has('accountDeletions/uid-alice')).toBe(false);
+    expect((await fakeFs.db.collection('users').doc('uid-alice').get()).exists).toBe(true);
+    fakeFs.setFailDeletesPrefix(null);
+    // Clean up the single un-deletable probe doc left when systemHealth delete was simulated as denied
+    for (const k of Array.from(fakeFs.docs.keys())) {
+      if (k.startsWith('systemHealth/deletionProbe_')) fakeFs.docs.delete(k);
+    }
+
+    // (d) Mid-deletion Firestore permission revocation (preflight succeeds, then delete permission on users/* is revoked)
+    fakeFs.setFailDeletesPrefix('users/uid-alice');
+    const midRevokeRes = await request(app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(midRevokeRes.status).toBe(503);
+    expect(midRevokeRes.body).toMatchObject({
+      errorCode: 'account_deletion_unavailable',
+      retryable: false,
+    });
+    expect(JSON.stringify(midRevokeRes.body)).not.toContain('PERMISSION_DENIED');
+    // Persistent /accountDeletions/uid-alice guard MUST remain active (failed, non-expiring) so user data cannot be mutated/resurrected!
+    expect(fakeFs.docs.get('accountDeletions/uid-alice')?.status).toBe('failed');
+    expect(fakeFs.docs.get('accountDeletions/uid-alice')?.expiresAtMs).toBeNull();
+    expect(await store.isAccountDeletionBlocked('uid-alice', nowMs + 86_400_000 * 3)).toBe(true);
+    expect(authHarness.existingAuthUsers.has('uid-alice')).toBe(true);
+    fakeFs.setFailDeletesPrefix(null);
+
+    // (c) Firebase Auth getUser succeeds (roles/firebaseauth.viewer), but deleteUser lacks firebaseauth.users.delete
+    authHarness.setDeleteErrorOnce(
+      new AccountDeletionUnavailableError(
+        'Account deletion could not remove the Firebase Authentication user due to insufficient server permissions.',
+        { retryable: false }
+      )
+    );
+    const authDeleteDeniedRes = await request(app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(authDeleteDeniedRes.status).toBe(503);
+    expect(authDeleteDeniedRes.body).toMatchObject({
+      errorCode: 'account_deletion_unavailable',
+      retryable: false,
+    });
+    expect(fakeFs.docs.get('accountDeletions/uid-alice')?.status).toBe('failed');
+    expect(fakeFs.docs.get('accountDeletions/uid-alice')?.expiresAtMs).toBeNull();
+    expect(await store.isAccountDeletionBlocked('uid-alice', nowMs)).toBe(true);
+
+    // Advance rate-limit window by 61s, restore full permissions, and retry -> completes cleanly!
+    nowMs += 61_000;
+    nowSec = Math.floor(nowMs / 1000);
+    const restoredApp = await buildFirestoreAppHarness({
+      existingFakeFs: fakeFs,
+      existingStore: store,
+      existingAuthHarness: authHarness,
+    });
+    const finalRetryRes = await request(restoredApp.app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(finalRetryRes.status).toBe(200);
+    expect(finalRetryRes.body).toMatchObject({ deleted: true, status: 'completed' });
+    expect(authHarness.existingAuthUsers.has('uid-alice')).toBe(false);
+
+    // (e) Preview / local-atomic mode stays 100% functional for health, gameplay, and personal data export
+    const previewConfig = loadServerConfig({
+      dataDir: makeTempDir(),
+      firestoreAdminEnabled: false,
+      firebaseProjectId: 'ringed-bus-f6t0w',
+      poolAutoReplenishEnabled: false,
+    });
+    const previewStore = new LocalAtomicStore(previewConfig);
+    const { app: previewApp } = await createApp({
+      config: previewConfig,
+      store: previewStore,
+      gemini: stubGemini,
+      tokenVerifier: buildTokenVerifier(),
+      enableFrontendMiddleware: false,
+      nowFn: () => nowMs,
+    });
+    const healthRes = await request(previewApp).get('/api/health');
+    expect(healthRes.status).toBe(200);
+    const exportRes = await request(previewApp)
+      .get('/api/account/export')
+      .set('Authorization', 'Bearer token-bob-fresh');
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.body.account?.uid).toBe('uid-bob');
+    const previewDelRes = await request(previewApp)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-bob-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(previewDelRes.status).toBe(503);
+    expect(previewDelRes.body.errorCode).toBe('account_deletion_unavailable');
+  });
+
+  it('Issue 5: defaults ACCOUNT_DELETION_ENABLED to false in production/Firestore mode so POST /api/account/delete fails closed with 503 while auth, gameplay, and personal data export remain fully functional', async () => {
+    // Verify loadServerConfig defaults accountDeletionEnabled to false even when firestoreAdminEnabled is true
+    const defaultCfg = loadServerConfig({
+      dataDir: makeTempDir(),
+      firestoreAdminEnabled: true,
+      firebaseProjectId: 'ringed-bus-f6t0w',
+    });
+    expect(defaultCfg.accountDeletionEnabled).toBe(false);
+
+    const { app, fakeFs, authHarness } = await buildFirestoreAppHarness({
+      accountDeletionEnabled: false,
+    });
+
+    // 1. POST /api/account/delete fails closed with 503 before touching Firestore or Firebase Auth
+    const disabledDeleteRes = await request(app)
+      .post('/api/account/delete')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({ confirmAccountDeletion: true });
+    expect(disabledDeleteRes.status).toBe(503);
+    expect(disabledDeleteRes.headers['cache-control']).toBe('no-store');
+    expect(disabledDeleteRes.body).toMatchObject({
+      errorCode: 'account_deletion_unavailable',
+      retryable: false,
+    });
+    expect(authHarness.verifyCalls).toEqual([]);
+    expect(authHarness.deletedCalls).toEqual([]);
+    expect(fakeFs.docs.has('accountDeletions/uid-alice')).toBe(false);
+
+    // 2. Normal eligibility acceptance, Campaign gameplay, Academy catalog, and Personal Data Export remain 100% functional
+    const acceptRes = await request(app)
+      .post('/api/eligibility/accept')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({
+        ageConfirmed: true,
+        termsAccepted: true,
+        termsVersion: CURRENT_TERMS_VERSION,
+        privacyVersion: CURRENT_PRIVACY_VERSION,
+      });
+    expect(acceptRes.status).toBe(200);
+
+    const campaignSessionRes = await request(app)
+      .post('/api/campaign/rooms/1/session')
+      .set('Authorization', 'Bearer token-alice-fresh')
+      .send({});
+    expect(campaignSessionRes.status).toBe(200);
+
+    const academyRes = await request(app).get('/api/academy/catalog');
+    expect(academyRes.status).toBe(200);
+
+    const exportRes = await request(app)
+      .get('/api/account/export')
+      .set('Authorization', 'Bearer token-alice-fresh');
+    expect(exportRes.status).toBe(200);
+    expect(exportRes.body.account?.uid).toBe('uid-alice');
   });
 });

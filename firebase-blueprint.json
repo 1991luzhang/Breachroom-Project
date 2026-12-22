@@ -684,7 +684,7 @@
     },
     "AccountDeletionStatus": {
       "title": "AccountDeletionStatus",
-      "description": "Server-only account deletion lease and anti-resurrection status marker with zero PII and automatic TTL cleanup (no client access).",
+      "description": "Server-only account deletion lease and anti-resurrection status marker with zero PII. Incomplete (in_progress/failed) records never expire; completed records expire via completedExpiresAtTimestamp TTL (no client access).",
       "type": "object",
       "properties": {
         "status": {
@@ -720,7 +720,7 @@
         "expiresAtMs": {
           "type": "integer"
         },
-        "expiresAtTimestamp": {
+        "completedExpiresAtTimestamp": {
           "type": "string",
           "format": "date-time"
         }
@@ -731,8 +731,7 @@
         "attemptCount",
         "lastStage",
         "startedAt",
-        "updatedAt",
-        "expiresAtMs"
+        "updatedAt"
       ]
     }
   },
